@@ -44,7 +44,7 @@ impl HardwareDetector {
             ram_gb,
             cpu_cores,
             disk_space_gb: Some(disk_space_gb),
-            is_shared_memory,
+            is_shared_memory: Some(is_shared_memory),
         })
     }
 
@@ -93,7 +93,6 @@ impl HardwareDetector {
             .await
         {
             Ok(output) => {
-                // Get system drive letter (default C:)
                 let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
                 let system_drive_lower = system_drive.to_lowercase();
 
@@ -103,7 +102,6 @@ impl HardwareDetector {
                         continue;
                     }
                     let parts: Vec<&str> = line.split_whitespace().collect();
-                    // Format: "C:  123456789  987654321" (DeviceID FreeSpace Size)
                     if parts.len() >= 3 {
                         let drive_id = parts[0].to_lowercase();
                         if drive_id == system_drive_lower {
@@ -180,7 +178,6 @@ impl HardwareDetector {
     async fn detect_windows_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
         println!("[HW] Starting Windows GPU detection...");
 
-        // Collect all detected GPUs for ranking
         let mut detected_gpus: Vec<(String, GpuBackend, f64, bool)> = Vec::new();
 
         // 1. Try nvidia-smi first (most accurate for NVIDIA)
@@ -194,7 +191,6 @@ impl HardwareDetector {
         {
             Ok(output) => {
                 println!("[HW] nvidia-smi output: {}", output);
-                // nvidia-smi can return multiple lines for multi-GPU
                 for line in output.lines() {
                     let line = line.trim();
                     if line.is_empty() {
@@ -220,8 +216,7 @@ impl HardwareDetector {
             }
         }
 
-        // 2. Try registry qwMemorySize (uint64, no 4GB cap) + DriverDesc for GPU name
-        // This works for all GPU vendors and is the most reliable VRAM source on Windows
+        // 2. Try registry qwMemorySize (uint64, no 4GB cap)
         if detected_gpus.is_empty() {
             println!("[HW] Attempting registry GPU detection (qwMemorySize)...");
             let reg_query = r#"Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object { $props = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($props.'DriverDesc' -or $props.'HardwareInformation.StringDescription') { $name = if ($props.'HardwareInformation.StringDescription') { [System.Text.Encoding]::Unicode.GetString($props.'HardwareInformation.StringDescription').TrimEnd([char]0) } else { $props.'DriverDesc' }; $vram = 0; if ($props.'HardwareInformation.qwMemorySize') { $vram = [BitConverter]::ToUInt64([BitConverter]::GetBytes($props.'HardwareInformation.qwMemorySize'), 0) }; Write-Output "$name|$vram" } }"#;
@@ -258,7 +253,6 @@ impl HardwareDetector {
         }
 
         // 3. Fallback: Get-CimInstance Win32_VideoController (replaces wmic)
-        // Note: AdapterRAM is uint32 and caps at ~4GB — only use if registry failed
         if detected_gpus.is_empty() {
             println!("[HW] Attempting Get-CimInstance GPU detection...");
             let cim_query = "Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, AdapterDACType | Format-Table -HideTableHeaders";
@@ -276,20 +270,14 @@ impl HardwareDetector {
                         if line.is_empty() {
                             continue;
                         }
-                        // Format: "NVIDIA GeForce RTX 4070  8589934592  Internal" or just "Name  RAM"
-                        // Try to split: last numeric token is AdapterRAM, rest is name
                         let parts: Vec<&str> = line.split_whitespace().collect();
                         if parts.len() >= 2 {
-                            // Find the AdapterRAM value (a large number in bytes, or 0)
-                            // Try parsing the second-to-last token as bytes
                             let mut vram_bytes: f64 = 0.0;
                             let mut name_parts_end = parts.len();
 
-                            // Look for a numeric token that could be AdapterRAM
                             for (i, &part) in parts.iter().enumerate() {
                                 if let Ok(val) = part.parse::<f64>() {
                                     if val > 1_000_000.0 {
-                                        // Looks like bytes
                                         vram_bytes = val;
                                         name_parts_end = i;
                                         break;
@@ -300,7 +288,6 @@ impl HardwareDetector {
                             let name = if name_parts_end > 0 {
                                 parts[..name_parts_end].join(" ")
                             } else {
-                                // No VRAM found, entire line is the name
                                 line.to_string()
                             };
 
@@ -351,12 +338,10 @@ impl HardwareDetector {
         // Rank GPUs: prefer dedicated over integrated, then by VRAM descending
         if !detected_gpus.is_empty() {
             detected_gpus.sort_by(|a, b| {
-                // Dedicated (shared=false) comes first
                 let shared_ord = a.3.cmp(&b.3);
                 if shared_ord != std::cmp::Ordering::Equal {
                     return shared_ord;
                 }
-                // Then by VRAM descending
                 b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)
             });
 
@@ -409,7 +394,6 @@ impl HardwareDetector {
             .await
         {
             Ok(output) => {
-                // Parse chipset model
                 let chipset_regex = Regex::new(r"Chipset Model:\s*(.+)")?;
                 let name = chipset_regex
                     .captures(&output)
@@ -420,7 +404,6 @@ impl HardwareDetector {
                         "Unknown GPU".to_string()
                     });
 
-                // Detect Apple Silicon
                 let is_apple_silicon = name.contains("Apple M1")
                     || name.contains("Apple M2")
                     || name.contains("Apple M3")
@@ -440,18 +423,13 @@ impl HardwareDetector {
                 // Apple Silicon uses shared memory
                 let is_shared = is_apple_silicon;
 
-                // Parse VRAM
                 let vram_regex = Regex::new(r"VRAM.*:\s*(\d+)\s*([GM])B")?;
                 let vram_gb = vram_regex
                     .captures(&output)
                     .and_then(|cap| {
                         let value: f64 = cap.get(1)?.as_str().parse().ok()?;
                         let unit = cap.get(2)?.as_str();
-                        Some(if unit == "G" {
-                            value
-                        } else {
-                            value / 1024.0
-                        })
+                        Some(if unit == "G" { value } else { value / 1024.0 })
                     })
                     .unwrap_or_else(|| {
                         eprintln!("Warning: Could not parse VRAM from system_profiler");
@@ -690,7 +668,7 @@ fn is_integrated_gpu(name: &str) -> bool {
     false
 }
 
-fn classify_windows_gpu_backend(name: &str, vram_gb: f64) -> GpuBackend {
+fn classify_windows_gpu_backend(name: &str, _vram_gb: f64) -> GpuBackend {
     let lowercase_name = name.to_lowercase();
 
     if lowercase_name.contains("nvidia")
@@ -724,7 +702,6 @@ mod tests {
     #[test]
     fn test_hardware_detector_creation() {
         let detector = HardwareDetector::new();
-        // Just verify it doesn't panic
         assert!(matches!(
             detector.platform,
             Platform::Windows | Platform::MacOS | Platform::Linux
@@ -736,7 +713,7 @@ mod tests {
         let detector = HardwareDetector::new();
         let cores = detector.detect_cpu_cores();
         assert!(cores > 0);
-        assert!(cores <= 256); // Reasonable upper bound
+        assert!(cores <= 256);
     }
 
     #[test]
@@ -758,6 +735,44 @@ mod tests {
         assert!(matches!(
             classify_windows_gpu_backend("Intel Iris Xe Graphics", 1.0),
             GpuBackend::Intel
+        ));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_intel_iris() {
+        assert!(is_integrated_gpu("Intel Iris Xe Graphics"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_intel_uhd() {
+        assert!(is_integrated_gpu("Intel UHD Graphics 630"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_intel_arc_dedicated() {
+        assert!(!is_integrated_gpu("Intel Arc A770 Graphics"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_nvidia_dedicated() {
+        assert!(!is_integrated_gpu("NVIDIA GeForce RTX 4070"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_amd_apu() {
+        assert!(is_integrated_gpu("AMD Radeon(TM) Graphics"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_amd_rx_dedicated() {
+        assert!(!is_integrated_gpu("AMD Radeon RX 6800 XT"));
+    }
+
+    #[test]
+    fn test_classify_windows_gpu_backend_amd_always_amd() {
+        assert!(matches!(
+            classify_windows_gpu_backend("AMD Radeon RX 6800 XT", 0.0),
+            GpuBackend::Amd
         ));
     }
 }
