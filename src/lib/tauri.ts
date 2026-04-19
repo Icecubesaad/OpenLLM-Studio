@@ -315,6 +315,17 @@ export async function getModelRecommendations(
   }
 }
 
+export async function ollamaChat(
+  modelName: string,
+  messages: ChatMessage[]
+): Promise<string> {
+  const result = await invoke<{ response: string }>('ollama_chat', {
+    modelName,
+    messages,
+  });
+  return result.response;
+}
+
 export function listenToWizardStatus(
   callback: (status: string) => void
 ): Promise<() => void> {

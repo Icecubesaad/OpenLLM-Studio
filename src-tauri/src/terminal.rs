@@ -1,0 +1,362 @@
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use tauri::Emitter;
+
+/// Holds one PTY session: the master, writer, child process, and a reader stop flag.
+struct PtySession {
+    /// Master PTY handle (for resize)
+    master: Box<dyn MasterPty + Send>,
+    /// Writer to send input to the PTY
+    writer: Box<dyn Write + Send>,
+    /// Child process handle
+    child: Box<dyn portable_pty::Child + Send>,
+    /// Flag to stop the reader thread
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Shell types the user can choose from
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ShellType {
+    PowerShell,
+    Cmd,
+    GitBash,
+}
+
+impl Default for ShellType {
+    fn default() -> Self {
+        ShellType::PowerShell
+    }
+}
+
+impl std::fmt::Display for ShellType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ShellType::PowerShell => write!(f, "PowerShell"),
+            ShellType::Cmd => write!(f, "CMD"),
+            ShellType::GitBash => write!(f, "Git Bash"),
+        }
+    }
+}
+
+/// Resolve a ShellType to the actual executable path and args prefix
+fn resolve_shell(shell_type: &ShellType) -> (String, Vec<String>) {
+    match shell_type {
+        ShellType::PowerShell => {
+            let exe = which_powershell();
+            (exe, vec![])
+        }
+        ShellType::Cmd => {
+            ("cmd.exe".to_string(), vec![])
+        }
+        ShellType::GitBash => {
+            let exe = find_git_bash();
+            (exe, vec!["--login".to_string(), "-i".to_string()])
+        }
+    }
+}
+
+fn which_powershell() -> String {
+    // Prefer pwsh (PowerShell 7+) over Windows PowerShell
+    if let Ok(path) = which::which("pwsh") {
+        return path.to_string_lossy().to_string();
+    }
+    // Fall back to Windows PowerShell
+    let ps_path = std::path::PathBuf::from(
+        std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string())
+    )
+    .join("System32")
+    .join("WindowsPowerShell")
+    .join("v1.0")
+    .join("powershell.exe");
+    if ps_path.exists() {
+        ps_path.to_string_lossy().to_string()
+    } else {
+        "powershell.exe".to_string()
+    }
+}
+
+fn find_git_bash() -> String {
+    // Common Git Bash locations on Windows
+    let candidates = [
+        "C:\\Program Files\\Git\\bin\\bash.exe",
+        "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+        "C:\\ProgramData\\Git\\bin\\bash.exe",
+    ];
+    for c in &candidates {
+        if std::path::Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    // Try `which`
+    if let Ok(path) = which::which("bash") {
+        let p = path.to_string_lossy().to_string();
+        if p.contains("Git") {
+            return p;
+        }
+    }
+    // Fallback
+    "bash.exe".to_string()
+}
+
+/// Manages multiple terminal sessions identified by string IDs.
+pub struct TerminalManager {
+    sessions: Mutex<HashMap<String, PtySession>>,
+}
+
+impl TerminalManager {
+    pub fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalOutput {
+    pub id: String,
+    pub data: String,
+}
+
+/// Create a new PTY terminal session.
+///
+/// Spawns a shell process inside a pseudo-terminal. Output is streamed back
+/// to the frontend via a `terminal-output` event.
+#[tauri::command]
+pub async fn terminal_create(
+    id: String,
+    cwd: String,
+    shell_type: Option<ShellType>,
+    app_handle: tauri::AppHandle,
+    manager: tauri::State<'_, TerminalManager>,
+) -> Result<(), String> {
+    // Don't create duplicates
+    {
+        let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
+        if sessions.contains_key(&id) {
+            return Err(format!("Terminal session '{}' already exists", id));
+        }
+    }
+
+    let shell_type = shell_type.unwrap_or_default();
+    let (shell_exe, shell_args) = resolve_shell(&shell_type);
+
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: 24,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("Failed to open PTY: {}", e))?;
+
+    // Build the shell command
+    let mut cmd = CommandBuilder::new(&shell_exe);
+    for arg in &shell_args {
+        cmd.arg(arg);
+    }
+    let cwd_path = std::path::PathBuf::from(&cwd);
+    if cwd_path.is_dir() {
+        cmd.cwd(cwd_path);
+    }
+
+    let child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("Failed to spawn shell '{}': {}", shell_exe, e))?;
+
+    // Writer — for sending keystrokes to the terminal
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| format!("Failed to get PTY writer: {}", e))?;
+
+    // Reader — runs on a background thread, emits events to the frontend
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| format!("Failed to get PTY reader: {}", e))?;
+
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let alive_clone = alive.clone();
+    let id_clone = id.clone();
+
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while alive_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            match reader.read(&mut buf) {
+                Ok(0) => break,    // EOF
+                Ok(n) => {
+                    // Convert to string (lossy for non-utf8 terminal output)
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let payload = TerminalOutput {
+                        id: id_clone.clone(),
+                        data: text,
+                    };
+                    let _ = app_handle.emit("terminal-output", &payload);
+                }
+                Err(e) => {
+                    // On Windows, a broken pipe is normal when the shell exits
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        eprintln!("[terminal] reader error: {}", e);
+                    }
+                    break;
+                }
+            }
+        }
+        // Notify frontend that the terminal exited
+        let _ = app_handle.emit(
+            "terminal-exit",
+            serde_json::json!({ "id": id_clone }),
+        );
+    });
+
+    // Keep the master handle for resize support
+    let master = pair.master;
+
+    let session = PtySession {
+        master,
+        writer,
+        child,
+        alive,
+    };
+
+    manager
+        .sessions
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(id, session);
+
+    Ok(())
+}
+
+/// Write data (user keystrokes) to a terminal session.
+#[tauri::command]
+pub async fn terminal_write(
+    id: String,
+    data: String,
+    manager: tauri::State<'_, TerminalManager>,
+) -> Result<(), String> {
+    let mut sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
+    let session = sessions
+        .get_mut(&id)
+        .ok_or_else(|| format!("Terminal session '{}' not found", id))?;
+    session
+        .writer
+        .write_all(data.as_bytes())
+        .map_err(|e| format!("Failed to write to terminal: {}", e))?;
+    session
+        .writer
+        .flush()
+        .map_err(|e| format!("Failed to flush terminal: {}", e))?;
+    Ok(())
+}
+
+/// Resize a terminal session.
+#[tauri::command]
+pub async fn terminal_resize(
+    id: String,
+    cols: u16,
+    rows: u16,
+    manager: tauri::State<'_, TerminalManager>,
+) -> Result<(), String> {
+    let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
+    let session = sessions
+        .get(&id)
+        .ok_or_else(|| format!("Terminal session '{}' not found", id))?;
+    session
+        .master
+        .resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("Failed to resize terminal: {}", e))?;
+    Ok(())
+}
+
+/// Kill a terminal session.
+#[tauri::command]
+pub async fn terminal_kill(
+    id: String,
+    manager: tauri::State<'_, TerminalManager>,
+) -> Result<(), String> {
+    let mut sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
+    if let Some(mut session) = sessions.remove(&id) {
+        session
+            .alive
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = session.child.kill();
+    }
+    Ok(())
+}
+
+/// Run a command and return the output.
+/// Used by the agent to execute commands and get results.
+/// Uses std::process::Command directly (no PTY needed since we just want output).
+#[tauri::command]
+pub async fn terminal_run_command(
+    command: String,
+    cwd: String,
+) -> Result<String, String> {
+    let shell_exe = which_powershell();
+    let cwd_path = std::path::PathBuf::from(&cwd);
+
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(&shell_exe);
+        // -NoProfile MUST come before -Command
+        cmd.arg("-NoProfile")
+           .arg("-NonInteractive")
+           .arg("-Command")
+           .arg(&command);
+
+        if cwd_path.is_dir() {
+            cmd.current_dir(&cwd_path);
+        }
+
+        // Set CREATE_NO_WINDOW on Windows to prevent console flash
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let output = cmd.output()
+            .map_err(|e| format!("Failed to execute command: {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        let mut result = String::new();
+        if !stdout.is_empty() {
+            result.push_str(&stdout);
+        }
+        if !stderr.is_empty() {
+            if !result.is_empty() {
+                result.push_str("\n");
+            }
+            result.push_str("[stderr] ");
+            result.push_str(&stderr);
+        }
+
+        // Truncate if too large
+        if result.len() > 50_000 {
+            result.truncate(50_000);
+            result.push_str("\n... [output truncated at 50KB]");
+        }
+
+        Ok(format!(
+            "Exit code: {}\n{}",
+            output.status.code().unwrap_or(-1),
+            result.trim()
+        ))
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+

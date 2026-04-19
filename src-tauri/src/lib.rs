@@ -5,6 +5,7 @@ pub mod audit_logger;
 pub mod app_logging;
 pub mod backend_router;
 pub mod coding_agent;
+pub mod coding_commands;
 pub mod commands;
 pub mod compliance;
 pub mod db;
@@ -33,6 +34,7 @@ pub mod sandbox;
 pub mod self_check;
 pub mod team_config;
 pub mod telemetry;
+pub mod terminal;
 pub mod test_generator;
 
 #[cfg(test)]
@@ -62,6 +64,7 @@ pub fn run() {
     
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(
             tauri_plugin_sql::Builder::default()
@@ -141,6 +144,9 @@ pub fn run() {
             let download_manager = download_manager::DownloadManager::new();
             app.manage(download_manager);
             
+            // Create terminal manager
+            app.manage(terminal::TerminalManager::new());
+            
             // Setup system tray with the same icon as the titlebar
             let quit_item = MenuItem::with_id(app, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
             let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
@@ -216,6 +222,18 @@ pub fn run() {
             commands::get_binary_statuses,
             commands::download_binary,
             commands::is_binary_installed,
+            coding_commands::open_folder_dialog,
+            coding_commands::read_workspace_file,
+            coding_commands::write_workspace_file,
+            coding_commands::list_workspace_files,
+            coding_commands::apply_diff,
+            coding_commands::search_code,
+            coding_commands::coding_agent_chat,
+            terminal::terminal_create,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_kill,
+            terminal::terminal_run_command,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

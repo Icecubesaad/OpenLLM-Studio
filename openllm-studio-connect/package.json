@@ -1,0 +1,73 @@
+{
+  "name": "openllm-studio-connect",
+  "displayName": "OpenLLM-Studio Connect",
+  "description": "Bridge VSCode with OpenLLM-Studio for local LLM model management and agentic coding workflows",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "extensionDependencies": [],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "openllmStudio.refresh",
+        "title": "Refresh Models",
+        "category": "OpenLLM-Studio"
+      },
+      {
+        "command": "openllmStudio.applyConfig",
+        "title": "Apply Configuration",
+        "category": "OpenLLM-Studio"
+      },
+      {
+        "command": "openllmStudio.startAgentMode",
+        "title": "Start Agent Mode",
+        "category": "OpenLLM-Studio"
+      },
+      {
+        "command": "openllmStudio.stopAgentMode",
+        "title": "Stop Agent Mode",
+        "category": "OpenLLM-Studio"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "openllmStudio",
+          "title": "OpenLLM-Studio",
+          "icon": "$(robot)"
+        }
+      ]
+    },
+    "views": {
+      "openllmStudio": [
+        {
+          "id": "openllmStudio.sidebar",
+          "name": "OpenLLM-Studio Connect",
+          "type": "webview"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.js",
+    "build:webview": "node esbuild.js --webview",
+    "watch": "node esbuild.js --watch",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/react": "^18.0.0",
+    "@types/react-dom": "^18.0.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.20.0",
+    "typescript": "^5.3.0"
+  },
+  "dependencies": {
+    "@vscode/webview-ui-toolkit": "^1.4.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  }
+}

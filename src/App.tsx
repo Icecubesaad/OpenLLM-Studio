@@ -4,10 +4,11 @@ import { useAppStore } from './store/appStore';
 import { ModelLibraryPage } from './pages/ModelLibraryPage';
 import { ChatPage } from './pages/ChatPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
 import { BinaryDownloadPrompt } from './components/BinaryDownloadPrompt';
 
-type Page = 'library' | 'chat' | 'settings';
+type Page = 'library' | 'chat' | 'coding' | 'settings';
 
 function App() {
   useOllamaHealth();
@@ -114,6 +115,22 @@ function App() {
           </button>
           
           <button
+            onClick={() => setCurrentPage('coding')}
+            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
+              currentPage === 'coding'
+                ? 'bg-dark-accent text-white'
+                : 'text-dark-text-secondary hover:bg-dark-bg'
+            }`}
+            title="Code Editor"
+            aria-label="Code Editor"
+            aria-current={currentPage === 'coding' ? 'page' : undefined}
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+            </svg>
+          </button>
+          
+          <button
             onClick={() => setCurrentPage('settings')}
             className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
               currentPage === 'settings'
@@ -136,6 +153,8 @@ function App() {
             <ModelLibraryPage />
           ) : currentPage === 'chat' ? (
             <ChatPage dbPath={dbPath} />
+          ) : currentPage === 'coding' ? (
+            <CodingPage />
           ) : (
             <SettingsPage />
           )}

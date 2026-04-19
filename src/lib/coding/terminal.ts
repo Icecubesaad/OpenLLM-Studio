@@ -1,0 +1,103 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+export type ShellType = 'PowerShell' | 'Cmd' | 'GitBash';
+
+export interface TerminalOutput {
+  id: string;
+  data: string;
+}
+
+export interface TerminalExit {
+  id: string;
+}
+
+/** Create a new terminal session */
+export async function terminalCreate(id: string, cwd: string, shellType?: ShellType): Promise<void> {
+  return await invoke<void>('terminal_create', { id, cwd, shellType: shellType || null });
+}
+
+/** Write data (keystrokes) to a terminal session */
+export async function terminalWrite(id: string, data: string): Promise<void> {
+  return await invoke<void>('terminal_write', { id, data });
+}
+
+/** Resize a terminal session */
+export async function terminalResize(id: string, cols: number, rows: number): Promise<void> {
+  return await invoke<void>('terminal_resize', { id, cols, rows });
+}
+
+/** List available shell types */
+export function getAvailableShells(): { id: ShellType; label: string }[] {
+  return [
+    { id: 'PowerShell', label: 'PowerShell' },
+    { id: 'Cmd', label: 'Command Prompt' },
+    { id: 'GitBash', label: 'Git Bash' },
+  ];
+}
+
+/** Kill a terminal session */
+export async function terminalKill(id: string): Promise<void> {
+  return await invoke<void>('terminal_kill', { id });
+}
+
+/** Write data to the active terminal (used by agent to show commands) */
+export async function terminalWriteToActive(data: string): Promise<void> {
+  // Find the most recently created terminal's ID from the bus handlers
+  const ids = Array.from(outputHandlers.keys());
+  if (ids.length === 0) return;
+  const activeId = ids[ids.length - 1];
+  return await invoke<void>('terminal_write', { id: activeId, data });
+}
+
+/** Run a command and return the output (used by the agent) */
+export async function terminalRunCommand(command: string, cwd: string): Promise<string> {
+  return await invoke<string>('terminal_run_command', { command, cwd });
+}
+
+/**
+ * Module-level terminal event bus.
+ *
+ * Sets up Tauri event listeners exactly ONCE (immune to React StrictMode
+ * double-mount).  Terminal components register/unregister handlers by ID.
+ */
+const outputHandlers = new Map<string, (data: string) => void>();
+const exitHandlers = new Map<string, () => void>();
+let busInitialized = false;
+
+function initTerminalBus() {
+  if (busInitialized) return;
+  busInitialized = true;
+
+  listen<TerminalOutput>('terminal-output', (event) => {
+    const handler = outputHandlers.get(event.payload.id);
+    if (handler) handler(event.payload.data);
+  }).catch(console.error);
+
+  listen<TerminalExit>('terminal-exit', (event) => {
+    const handler = exitHandlers.get(event.payload.id);
+    if (handler) handler();
+  }).catch(console.error);
+}
+
+/** Register a handler for a terminal's output. Call once per terminal. */
+export function registerTerminalOutput(id: string, handler: (data: string) => void) {
+  initTerminalBus();
+  outputHandlers.set(id, handler);
+}
+
+/** Unregister a terminal's output handler (on close/dispose). */
+export function unregisterTerminalOutput(id: string) {
+  outputHandlers.delete(id);
+}
+
+/** Register a handler for a terminal's exit. */
+export function registerTerminalExit(id: string, handler: () => void) {
+  initTerminalBus();
+  exitHandlers.set(id, handler);
+}
+
+/** Unregister a terminal's exit handler. */
+export function unregisterTerminalExit(id: string) {
+  exitHandlers.delete(id);
+}
