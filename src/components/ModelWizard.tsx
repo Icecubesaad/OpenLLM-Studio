@@ -70,7 +70,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
 
   useEffect(() => {
     const autoFetchKey = step === 3 && hardwareInfo
-      ? `${useCase}:${hardwareInfo.ram_gb}:${hardwareInfo.vram_gb}:${hasAnyApiKey}`
+      ? `${useCase}:${hardwareInfo.ram_gb}:${hardwareInfo.vram_gb}`
       : null;
 
     if (
@@ -78,14 +78,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       && hardwareInfo
       && recommendations.length === 0
       && !loadingRecs
-      && hasAnyApiKey
       && autoFetchKey
       && lastAutoFetchKeyRef.current !== autoFetchKey
     ) {
       lastAutoFetchKeyRef.current = autoFetchKey;
       void fetchRecommendations();
     }
-  }, [step, hardwareInfo, recommendations.length, loadingRecs, hasAnyApiKey, useCase]);
+  }, [step, hardwareInfo, recommendations.length, loadingRecs, useCase]);
 
   useEffect(() => {
     if (step !== 4 || !selectedModel) {
@@ -212,14 +211,6 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
     const oaKey = state.openAiApiKey;
     const preferredProvider = state.wizardProvider;
 
-    if (!orKey && !clKey && !oaKey) {
-      setRecommendations([]);
-      setSelectedModel(null);
-      setLoadingRecs(false);
-      setRecError(null);
-      return;
-    }
-
     const providerCandidates = [
       { provider: preferredProvider, apiKey: preferredProvider === 'openrouter' ? orKey : preferredProvider === 'claude' ? clKey : oaKey },
       { provider: 'openrouter' as const, apiKey: orKey },
@@ -229,19 +220,13 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
 
     const activeProvider = providerCandidates.find((candidate) => candidate.apiKey);
 
-    if (!activeProvider?.apiKey) {
-      setRecommendations([]);
-      setSelectedModel(null);
-      setLoadingRecs(false);
-      setRecError(`The selected AI wizard provider (${preferredProvider}) does not have an API key configured yet.`);
-      return;
-    }
-
-    const selectedProviderModel = activeProvider.provider === 'openrouter'
-      ? state.openRouterModel
-      : activeProvider.provider === 'claude'
-        ? state.claudeModel
-        : state.openAiModel;
+    const selectedProviderModel = activeProvider
+      ? (activeProvider.provider === 'openrouter'
+          ? state.openRouterModel
+          : activeProvider.provider === 'claude'
+            ? state.claudeModel
+            : state.openAiModel)
+      : undefined;
 
     setLoadingRecs(true);
     setRecError(null);
@@ -260,8 +245,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             hardwareInfo.ram_gb,
             hardwareInfo.vram_gb,
             useCase,
-            activeProvider.apiKey || undefined,
-            activeProvider.provider,
+            activeProvider?.apiKey || undefined,
+            activeProvider?.provider || 'openrouter',
             selectedProviderModel,
             hfToken || undefined,
           ) as ModelRecommendation[];
@@ -472,10 +457,10 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
             <div className="space-y-3">
               {recommendations.map((rec) => (
                 <button
-                  key={`${rec.repo_id}:${rec.filename}`}
+                  key={rec.repo_id ? `${rec.repo_id}:${rec.filename}` : rec.model_id}
                   onClick={() => setSelectedModel(rec)}
                   className={`w-full bg-dark-surface rounded-lg p-4 border-2 transition-colors text-left ${
-                    selectedModel?.repo_id === rec.repo_id && selectedModel?.filename === rec.filename
+                    (rec.repo_id ? selectedModel?.repo_id === rec.repo_id && selectedModel?.filename === rec.filename : selectedModel?.model_id === rec.model_id)
                       ? 'border-dark-accent bg-dark-accent bg-opacity-10'
                       : 'border-dark-border hover:border-dark-accent-hover'
                   }`}
@@ -483,7 +468,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                   <div className="flex justify-between items-start mb-2">
                     <div>
                       <h4 className="text-dark-text font-semibold">{rec.model_name}</h4>
-                      <p className="text-sm text-dark-text-secondary">{rec.repo_id}</p>
+                      <p className="text-sm text-dark-text-secondary">{rec.repo_id || rec.model_id}</p>
                     </div>
                     <div className="text-right">
                       <div className="text-dark-accent font-semibold">{(rec.suitability_score * 100).toFixed(0)}%</div>
@@ -499,13 +484,6 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
                   </div>
                 </button>
               ))}
-            </div>
-          ) : !hasAnyApiKey ? (
-            <div className="bg-dark-surface rounded-lg p-6 text-center">
-              <p className="text-dark-text font-medium mb-2">API key is missing</p>
-              <p className="text-dark-text-secondary text-sm">
-                Please add an API key in Settings → Integrations to get AI-powered model recommendations.
-              </p>
             </div>
           ) : recError ? (
             <div className="bg-dark-surface rounded-lg p-6 text-center">

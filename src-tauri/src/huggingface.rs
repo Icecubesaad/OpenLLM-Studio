@@ -109,6 +109,82 @@ impl HfClient {
         Ok(parsed_models)
     }
 
+    /// Search for trending GGUF text-generation models sorted by downloads
+    pub async fn search_trending_gguf(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<HfModel>, AppError> {
+        let url = format!(
+            "https://huggingface.co/api/models?pipeline_tag=text-generation&library=gguf&sort=downloads&direction=-1&limit={}",
+            limit
+        );
+
+        let mut request = self.client.get(&url);
+        if let Some(token) = &self.token {
+            request = request.header("Authorization", format!("Bearer {}", token));
+        }
+
+        let response = request.send().await?;
+
+        if response.status() == 429 {
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(60);
+
+            return Err(AppError::HfError(format!(
+                "Rate limit exceeded. Please retry after {} seconds",
+                retry_after
+            )));
+        }
+
+        if !response.status().is_success() {
+            return Err(AppError::HfError(format!(
+                "Trending search failed with status: {}",
+                response.status()
+            )));
+        }
+
+        let models: Vec<serde_json::Value> = response.json().await?;
+
+        let parsed_models = models
+            .into_iter()
+            .filter_map(|m| {
+                let tags: Vec<String> = m["tags"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let library_name = m["library_name"].as_str().unwrap_or_default();
+                let has_gguf_tag = tags.iter().any(|tag| tag.eq_ignore_ascii_case("gguf"));
+                let is_gguf_repo = has_gguf_tag || library_name.eq_ignore_ascii_case("gguf");
+
+                if !is_gguf_repo {
+                    return None;
+                }
+
+                Some(HfModel {
+                    id: m["id"].as_str().unwrap_or("Unknown").to_string(),
+                    downloads: m["downloads"].as_i64().unwrap_or(0),
+                    likes: m["likes"].as_i64().unwrap_or(0),
+                    last_modified: m["lastModified"]
+                        .as_str()
+                        .unwrap_or("Unknown")
+                        .to_string(),
+                    tags,
+                })
+            })
+            .collect();
+
+        Ok(parsed_models)
+    }
+
     /// Get list of files for a model repository
     pub async fn get_model_files(&self, repo_id: &str) -> Result<Vec<HfModelFile>, AppError> {
         let url = format!("https://huggingface.co/api/models/{}/tree/main", repo_id);
