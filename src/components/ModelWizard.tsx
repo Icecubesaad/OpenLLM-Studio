@@ -38,8 +38,8 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
   const [activeDownloadModelName, setActiveDownloadModelName] = useState<string | null>(null);
   const [wizardStage, setWizardStage] = useState<string | null>(null);
   const { hardwareInfo, isDetecting, redetect } = useHardwareInfo();
-  const { openRouterApiKey, claudeApiKey, openAiApiKey, recommendationApiKey, hfToken } = useAppStore();
-  const hasAnyApiKey = !!(openRouterApiKey || recommendationApiKey || claudeApiKey || openAiApiKey);
+  const { hfToken } = useAppStore();
+
   const recommendationRequestRef = useRef(0);
   const filesRequestRef = useRef(0);
   const lastAutoFetchKeyRef = useRef<string | null>(null);
