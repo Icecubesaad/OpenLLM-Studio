@@ -8,6 +8,7 @@ pub mod coding_agent;
 pub mod coding_commands;
 pub mod commands;
 pub mod compliance;
+pub mod d1_client;
 pub mod db;
 pub mod download_manager;
 pub mod error;
