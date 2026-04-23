@@ -395,7 +395,7 @@ mod tests {
 /// * `Result<OptimizationSettings, AppError>` - Settings or database error
 pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::OptimizationSettings, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention 
+        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name
          FROM optimization_settings 
          WHERE id = 1"
     )?;
@@ -408,6 +408,7 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             num_thread: row.get(3)?,
             flash_attention: row.get(4)?,
             recommended_quantization: String::new(), // Will be calculated based on hardware
+            selected_gpu_name: row.get(5)?,
         })
     });
 
@@ -422,6 +423,7 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
                 num_thread: 8,
                 flash_attention: false,
                 recommended_quantization: String::new(),
+                selected_gpu_name: None,
             })
         }
     }
@@ -446,16 +448,17 @@ pub fn save_optimization_settings(
 
     conn.execute(
         "INSERT OR REPLACE INTO optimization_settings 
-         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, created_at, updated_at) 
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, 
-                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?6), 
-                 ?7)",
+         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, created_at, updated_at) 
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6,
+                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?7), 
+                 ?8)",
         rusqlite::params![
             settings.num_ctx,
             settings.num_gpu,
             settings.num_batch,
             settings.num_thread,
             settings.flash_attention,
+            settings.selected_gpu_name,
             &now,
             &now
         ],

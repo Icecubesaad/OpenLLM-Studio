@@ -107,8 +107,8 @@ pub fn run() {
                         },
                         tauri_plugin_sql::Migration {
                             version: 6,
-                            description: "create agent sessions and messages tables",
-                            sql: include_str!("../migrations/006_agent_sessions.sql"),
+                            description: "add selected_gpu_name column to optimization_settings",
+                            sql: include_str!("../migrations/006_selected_gpu_name.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
                     ],

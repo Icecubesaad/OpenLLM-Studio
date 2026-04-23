@@ -99,6 +99,19 @@ pub struct HardwareInfo {
     /// True if GPU uses shared system RAM (integrated GPUs) rather than dedicated VRAM
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_shared_memory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_gpu_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_gpus: Option<Vec<GpuDevice>>,
+}
+
+/// A single GPU candidate discovered during hardware detection
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuDevice {
+    pub name: String,
+    pub backend: GpuBackend,
+    pub vram_gb: f64,
+    pub is_shared_memory: bool,
 }
 
 /// GPU backend type for hardware acceleration
@@ -177,6 +190,8 @@ pub struct OptimizationSettings {
     pub num_thread: i32,
     pub flash_attention: bool,
     pub recommended_quantization: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_gpu_name: Option<String>,
 }
 
 /// Chat options for Ollama API requests

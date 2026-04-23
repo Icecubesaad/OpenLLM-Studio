@@ -20,6 +20,7 @@ impl OptimizationCalculator {
             num_thread,
             flash_attention,
             recommended_quantization,
+            selected_gpu_name: hardware.selected_gpu_name.clone(),
         }
     }
 
@@ -137,6 +138,8 @@ mod tests {
             cpu_cores: 16,
             disk_space_gb: Some(500.0),
             is_shared_memory: None,
+            selected_gpu_name: Some("NVIDIA GeForce RTX 3060".to_string()),
+            available_gpus: None,
         };
 
         let settings = OptimizationCalculator::calculate(&hardware);

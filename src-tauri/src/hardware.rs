@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::models::{GpuBackend, HardwareInfo};
+use crate::models::{GpuBackend, GpuDevice, HardwareInfo};
 use regex::Regex;
 use std::process::Stdio;
 use std::time::Duration;
@@ -30,31 +30,78 @@ impl HardwareDetector {
         Self { platform }
     }
 
-    /// Detect all hardware information
+    /// Detect all hardware information using automatic GPU selection.
     pub async fn detect(&self) -> Result<HardwareInfo, AppError> {
-        let (gpu_name, gpu_backend, vram_gb, is_shared_memory) = self.detect_gpu().await?;
+        self.detect_with_preference(None).await
+    }
+
+    /// Detect all hardware information and prefer a specific GPU name when available.
+    pub async fn detect_with_preference(
+        &self,
+        preferred_gpu_name: Option<&str>,
+    ) -> Result<HardwareInfo, AppError> {
+        let detected_gpus = self.detect_gpu_inventory().await?;
+        let selected_gpu = self.select_gpu(&detected_gpus, preferred_gpu_name);
         let ram_gb = self.detect_ram().await?;
         let cpu_cores = self.detect_cpu_cores();
         let disk_space_gb = self.detect_disk_space().await?;
 
         Ok(HardwareInfo {
-            gpu_name,
-            gpu_backend,
-            vram_gb,
+            gpu_name: selected_gpu.name.clone(),
+            gpu_backend: selected_gpu.backend.clone(),
+            vram_gb: selected_gpu.vram_gb,
             ram_gb,
             cpu_cores,
             disk_space_gb: Some(disk_space_gb),
-            is_shared_memory: Some(is_shared_memory),
+            is_shared_memory: Some(selected_gpu.is_shared_memory),
+            selected_gpu_name: Some(selected_gpu.name.clone()),
+            available_gpus: Some(detected_gpus),
         })
     }
 
-    /// Detect GPU information based on platform
-    async fn detect_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
+    /// Detect all GPU candidates based on platform.
+    async fn detect_gpu_inventory(&self) -> Result<Vec<GpuDevice>, AppError> {
         match self.platform {
-            Platform::Windows => self.detect_windows_gpu().await,
-            Platform::MacOS => self.detect_macos_gpu().await,
-            Platform::Linux => self.detect_linux_gpu().await,
+            Platform::Windows => self.detect_windows_gpu_inventory().await,
+            Platform::MacOS => {
+                let (name, backend, vram_gb, is_shared_memory) = self.detect_macos_gpu().await?;
+                Ok(vec![GpuDevice {
+                    name,
+                    backend,
+                    vram_gb,
+                    is_shared_memory,
+                }])
+            }
+            Platform::Linux => {
+                let (name, backend, vram_gb, is_shared_memory) = self.detect_linux_gpu().await?;
+                Ok(vec![GpuDevice {
+                    name,
+                    backend,
+                    vram_gb,
+                    is_shared_memory,
+                }])
+            }
         }
+    }
+
+    fn select_gpu(&self, gpus: &[GpuDevice], preferred_gpu_name: Option<&str>) -> GpuDevice {
+        if let Some(preferred_name) = preferred_gpu_name {
+            if let Some(gpu) = gpus
+                .iter()
+                .find(|gpu| gpu.name.eq_ignore_ascii_case(preferred_name))
+            {
+                return gpu.clone();
+            }
+        }
+
+        let mut ranked = gpus.to_vec();
+        ranked.sort_by(compare_gpu_priority);
+        ranked.into_iter().next().unwrap_or(GpuDevice {
+            name: "CPU Only".to_string(),
+            backend: GpuBackend::CpuOnly,
+            vram_gb: 0.0,
+            is_shared_memory: false,
+        })
     }
 
     /// Detect RAM based on platform
@@ -171,187 +218,205 @@ impl HardwareDetector {
     /// Windows GPU detection
     /// Detection order:
     /// 1. nvidia-smi (most accurate for NVIDIA)
-    /// 2. Registry qwMemorySize (accurate VRAM for all vendors, no 4GB cap)
-    /// 3. Get-CimInstance Win32_VideoController (fallback, AdapterRAM capped at 4GB)
-    /// 4. Name-only fallback
-    /// For multi-GPU systems, prefers dedicated GPU over integrated.
-    async fn detect_windows_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
-        println!("[HW] Starting Windows GPU detection...");
+    /// 2. Registry qwMemorySize (accurate VRAM for many drivers)
+    /// 3. Get-CimInstance Win32_VideoController
+    /// 4. Name-only CIM query
+    /// Results are merged and deduplicated before selecting a default GPU.
+    async fn detect_windows_gpu_inventory(&self) -> Result<Vec<GpuDevice>, AppError> {
+        println!("[HW] Starting Windows GPU inventory...");
 
-        let mut detected_gpus: Vec<(String, GpuBackend, f64, bool)> = Vec::new();
+        let mut detected_gpus: Vec<GpuDevice> = Vec::new();
 
-        // 1. Try nvidia-smi first (most accurate for NVIDIA)
         println!("[HW] Attempting nvidia-smi...");
+        for command in windows_nvidia_smi_commands() {
+            match self.execute_command(command.0, &command.1).await {
+                Ok(output) => {
+                    println!("[HW] nvidia-smi output: {}", output);
+                    for line in output.lines() {
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let parts: Vec<&str> = line.split(',').collect();
+                        if parts.len() >= 2 {
+                            let name = parts[0].trim().to_string();
+                            let vram_mb: f64 = parts[1]
+                                .trim()
+                                .split_whitespace()
+                                .next()
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0.0);
+                            detected_gpus.push(GpuDevice {
+                                name,
+                                backend: GpuBackend::Nvidia,
+                                vram_gb: round_gb(vram_mb / 1024.0),
+                                is_shared_memory: false,
+                            });
+                        }
+                    }
+                    break;
+                }
+                Err(e) => {
+                    println!("[HW] nvidia-smi variant failed: {}", e);
+                }
+            }
+        }
+
+        println!("[HW] Attempting registry GPU detection (qwMemorySize)...");
+        let reg_query = r#"
+Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue |
+  Where-Object { $_.PSChildName -match '^\d{4}$' } |
+  ForEach-Object {
+    $props = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+    if ($props.'DriverDesc' -or $props.'HardwareInformation.StringDescription') {
+      $name = if ($props.'HardwareInformation.StringDescription' -is [byte[]]) {
+        [System.Text.Encoding]::Unicode.GetString($props.'HardwareInformation.StringDescription').TrimEnd([char]0)
+      } elseif ($props.'HardwareInformation.StringDescription') {
+        [string]$props.'HardwareInformation.StringDescription'
+      } else {
+        [string]$props.'DriverDesc'
+      }
+      $raw = $props.'HardwareInformation.qwMemorySize'
+      $bytes = 0
+      if ($raw -is [byte[]] -and $raw.Length -ge 8) { $bytes = [BitConverter]::ToUInt64($raw, 0) }
+      elseif ($raw -is [UInt64]) { $bytes = $raw }
+      elseif ($raw -is [Int64]) { $bytes = [UInt64]$raw }
+      elseif ($raw) { try { $bytes = [UInt64]$raw } catch { $bytes = 0 } }
+      Write-Output "$name|$bytes"
+    }
+  }
+"#;
         match self
             .execute_command(
-                "nvidia-smi",
-                &["--query-gpu=name,memory.total", "--format=csv,noheader"],
+                "powershell",
+                &["-NoProfile", "-NonInteractive", "-Command", reg_query],
             )
             .await
         {
             Ok(output) => {
-                println!("[HW] nvidia-smi output: {}", output);
+                println!("[HW] Registry GPU output: {}", output);
                 for line in output.lines() {
                     let line = line.trim();
                     if line.is_empty() {
                         continue;
                     }
-                    let parts: Vec<&str> = line.split(',').collect();
+                    let parts: Vec<&str> = line.split('|').collect();
                     if parts.len() >= 2 {
                         let name = parts[0].trim().to_string();
-                        let vram_mb: f64 = parts[1]
-                            .trim()
-                            .split_whitespace()
-                            .next()
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(0.0);
-                        let vram_gb = vram_mb / 1024.0;
-                        println!("[HW] NVIDIA GPU detected: {} with {} GB VRAM", name, vram_gb);
-                        detected_gpus.push((name, GpuBackend::Nvidia, vram_gb, false));
+                        let vram_bytes: f64 = parts[1].trim().parse().unwrap_or(0.0);
+                        detected_gpus.push(GpuDevice {
+                            backend: classify_windows_gpu_backend(&name, round_gb(vram_bytes / 1_073_741_824.0)),
+                            is_shared_memory: is_integrated_gpu(&name),
+                            name,
+                            vram_gb: round_gb(vram_bytes / 1_073_741_824.0),
+                        });
                     }
                 }
             }
             Err(e) => {
-                println!("[HW] nvidia-smi not available: {}", e);
+                println!("[HW] Registry GPU detection failed: {}", e);
             }
         }
 
-        // 2. Try registry qwMemorySize (uint64, no 4GB cap)
-        if detected_gpus.is_empty() {
-            println!("[HW] Attempting registry GPU detection (qwMemorySize)...");
-            let reg_query = r#"Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object { $props = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($props.'DriverDesc' -or $props.'HardwareInformation.StringDescription') { $name = if ($props.'HardwareInformation.StringDescription') { [System.Text.Encoding]::Unicode.GetString($props.'HardwareInformation.StringDescription').TrimEnd([char]0) } else { $props.'DriverDesc' }; $vram = 0; if ($props.'HardwareInformation.qwMemorySize') { $vram = [BitConverter]::ToUInt64([BitConverter]::GetBytes($props.'HardwareInformation.qwMemorySize'), 0) }; Write-Output "$name|$vram" } }"#;
-            match self
-                .execute_command(
-                    "powershell",
-                    &["-NoProfile", "-NonInteractive", "-Command", reg_query],
-                )
-                .await
-            {
-                Ok(output) => {
-                    println!("[HW] Registry GPU output: {}", output);
-                    for line in output.lines() {
-                        let line = line.trim();
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let parts: Vec<&str> = line.split('|').collect();
-                        if parts.len() >= 2 {
-                            let name = parts[0].trim().to_string();
-                            let vram_bytes: f64 = parts[1].trim().parse().unwrap_or(0.0);
-                            let vram_gb = (vram_bytes / 1_073_741_824.0 * 100.0).round() / 100.0;
-                            let is_shared = is_integrated_gpu(&name);
-                            let backend = classify_windows_gpu_backend(&name, vram_gb);
-                            println!("[HW] Registry GPU: {} with {} GB VRAM (shared={})", name, vram_gb, is_shared);
-                            detected_gpus.push((name, backend, vram_gb, is_shared));
-                        }
+        println!("[HW] Attempting Get-CimInstance GPU detection...");
+        let cim_query = "Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, AdapterDACType | Format-Table -HideTableHeaders";
+        match self
+            .execute_command(
+                "powershell",
+                &["-NoProfile", "-NonInteractive", "-Command", cim_query],
+            )
+            .await
+        {
+            Ok(output) => {
+                println!("[HW] CIM GPU output: {}", output);
+                for line in output.lines() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
                     }
-                }
-                Err(e) => {
-                    println!("[HW] Registry GPU detection failed: {}", e);
-                }
-            }
-        }
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        let mut vram_bytes: f64 = 0.0;
+                        let mut name_parts_end = parts.len();
 
-        // 3. Fallback: Get-CimInstance Win32_VideoController (replaces wmic)
-        if detected_gpus.is_empty() {
-            println!("[HW] Attempting Get-CimInstance GPU detection...");
-            let cim_query = "Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, AdapterDACType | Format-Table -HideTableHeaders";
-            match self
-                .execute_command(
-                    "powershell",
-                    &["-NoProfile", "-NonInteractive", "-Command", cim_query],
-                )
-                .await
-            {
-                Ok(output) => {
-                    println!("[HW] CIM GPU output: {}", output);
-                    for line in output.lines() {
-                        let line = line.trim();
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let parts: Vec<&str> = line.split_whitespace().collect();
-                        if parts.len() >= 2 {
-                            let mut vram_bytes: f64 = 0.0;
-                            let mut name_parts_end = parts.len();
-
-                            for (i, &part) in parts.iter().enumerate() {
-                                if let Ok(val) = part.parse::<f64>() {
-                                    if val > 1_000_000.0 {
-                                        vram_bytes = val;
-                                        name_parts_end = i;
-                                        break;
-                                    }
+                        for (i, &part) in parts.iter().enumerate() {
+                            if let Ok(val) = part.parse::<f64>() {
+                                if val > 1_000_000.0 {
+                                    vram_bytes = val;
+                                    name_parts_end = i;
+                                    break;
                                 }
                             }
-
-                            let name = if name_parts_end > 0 {
-                                parts[..name_parts_end].join(" ")
-                            } else {
-                                line.to_string()
-                            };
-
-                            let is_shared = is_integrated_gpu(&name);
-                            let vram_gb = (vram_bytes / 1_073_741_824.0 * 100.0).round() / 100.0;
-                            let backend = classify_windows_gpu_backend(&name, vram_gb);
-                            println!("[HW] CIM GPU: {} with {} GB VRAM (shared={})", name, vram_gb, is_shared);
-                            detected_gpus.push((name, backend, vram_gb, is_shared));
                         }
+
+                        let name = if name_parts_end > 0 {
+                            parts[..name_parts_end].join(" ")
+                        } else {
+                            line.to_string()
+                        };
+
+                        detected_gpus.push(GpuDevice {
+                            backend: classify_windows_gpu_backend(&name, round_gb(vram_bytes / 1_073_741_824.0)),
+                            is_shared_memory: is_integrated_gpu(&name),
+                            name,
+                            vram_gb: round_gb(vram_bytes / 1_073_741_824.0),
+                        });
                     }
                 }
-                Err(e) => {
-                    println!("[HW] CIM GPU query failed: {}", e);
-                }
+            }
+            Err(e) => {
+                println!("[HW] CIM GPU query failed: {}", e);
             }
         }
 
-        // 4. Final fallback: name-only CIM query
-        if detected_gpus.is_empty() {
-            println!("[HW] Attempting name-only GPU detection...");
-            let name_query = "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name";
-            match self
-                .execute_command(
-                    "powershell",
-                    &["-NoProfile", "-NonInteractive", "-Command", name_query],
-                )
-                .await
-            {
-                Ok(output) => {
-                    println!("[HW] Name-only GPU output: {}", output);
-                    for line in output.lines() {
-                        let name = line.trim().to_string();
-                        if name.is_empty() {
-                            continue;
-                        }
-                        let is_shared = is_integrated_gpu(&name);
-                        let backend = classify_windows_gpu_backend(&name, 0.0);
-                        println!("[HW] Name-only GPU: {} (shared={})", name, is_shared);
-                        detected_gpus.push((name, backend, 0.0, is_shared));
+        println!("[HW] Attempting name-only GPU detection...");
+        let name_query = "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name";
+        match self
+            .execute_command(
+                "powershell",
+                &["-NoProfile", "-NonInteractive", "-Command", name_query],
+            )
+            .await
+        {
+            Ok(output) => {
+                println!("[HW] Name-only GPU output: {}", output);
+                for line in output.lines() {
+                    let name = line.trim().to_string();
+                    if name.is_empty() {
+                        continue;
                     }
+                    detected_gpus.push(GpuDevice {
+                        backend: classify_windows_gpu_backend(&name, 0.0),
+                        is_shared_memory: is_integrated_gpu(&name),
+                        name,
+                        vram_gb: 0.0,
+                    });
                 }
-                Err(e) => {
-                    println!("[HW] Name-only GPU query failed: {}", e);
-                }
+            }
+            Err(e) => {
+                println!("[HW] Name-only GPU query failed: {}", e);
             }
         }
 
-        // Rank GPUs: prefer dedicated over integrated, then by VRAM descending
-        if !detected_gpus.is_empty() {
-            detected_gpus.sort_by(|a, b| {
-                let shared_ord = a.3.cmp(&b.3);
-                if shared_ord != std::cmp::Ordering::Equal {
-                    return shared_ord;
-                }
-                b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)
-            });
-
-            let best = detected_gpus.into_iter().next().unwrap();
-            println!("[HW] Selected best GPU: {} ({} GB, shared={})", best.0, best.2, best.3);
-            return Ok(best);
+        let deduped = dedupe_gpus(detected_gpus);
+        if deduped.is_empty() {
+            println!("[HW] Warning: GPU detection failed, falling back to CPU-only mode");
+            return Ok(vec![GpuDevice {
+                name: "CPU Only".to_string(),
+                backend: GpuBackend::CpuOnly,
+                vram_gb: 0.0,
+                is_shared_memory: false,
+            }]);
         }
 
-        println!("[HW] Warning: GPU detection failed, falling back to CPU-only mode");
-        Ok(("CPU Only".to_string(), GpuBackend::CpuOnly, 0.0, false))
+        for gpu in &deduped {
+            println!(
+                "[HW] Candidate GPU: {} ({} GB, shared={})",
+                gpu.name, gpu.vram_gb, gpu.is_shared_memory
+            );
+        }
+
+        Ok(deduped)
     }
 
     /// Windows RAM detection
@@ -695,6 +760,80 @@ fn classify_windows_gpu_backend(name: &str, _vram_gb: f64) -> GpuBackend {
     GpuBackend::CpuOnly
 }
 
+fn round_gb(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn compare_gpu_priority(a: &GpuDevice, b: &GpuDevice) -> std::cmp::Ordering {
+    let shared_ord = a.is_shared_memory.cmp(&b.is_shared_memory);
+    if shared_ord != std::cmp::Ordering::Equal {
+        return shared_ord;
+    }
+
+    let vram_ord = b
+        .vram_gb
+        .partial_cmp(&a.vram_gb)
+        .unwrap_or(std::cmp::Ordering::Equal);
+    if vram_ord != std::cmp::Ordering::Equal {
+        return vram_ord;
+    }
+
+    backend_priority(&b.backend).cmp(&backend_priority(&a.backend))
+}
+
+fn backend_priority(backend: &GpuBackend) -> u8 {
+    match backend {
+        GpuBackend::Nvidia => 4,
+        GpuBackend::Amd => 3,
+        GpuBackend::Intel => 2,
+        GpuBackend::AppleMetal => 1,
+        GpuBackend::CpuOnly => 0,
+    }
+}
+
+fn dedupe_gpus(gpus: Vec<GpuDevice>) -> Vec<GpuDevice> {
+    use std::collections::BTreeMap;
+
+    let mut deduped: BTreeMap<String, GpuDevice> = BTreeMap::new();
+
+    for gpu in gpus {
+        let key = gpu.name.to_lowercase();
+        match deduped.get_mut(&key) {
+            Some(existing) => {
+                existing.vram_gb = existing.vram_gb.max(gpu.vram_gb);
+                existing.is_shared_memory = existing.is_shared_memory && gpu.is_shared_memory;
+                if backend_priority(&gpu.backend) > backend_priority(&existing.backend) {
+                    existing.backend = gpu.backend;
+                }
+            }
+            None => {
+                deduped.insert(key, gpu);
+            }
+        }
+    }
+
+    let mut values: Vec<GpuDevice> = deduped.into_values().collect();
+    values.sort_by(compare_gpu_priority);
+    values
+}
+
+fn windows_nvidia_smi_commands() -> Vec<(&'static str, Vec<&'static str>)> {
+    vec![
+        (
+            "nvidia-smi",
+            vec!["--query-gpu=name,memory.total", "--format=csv,noheader"],
+        ),
+        (
+            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+            vec!["--query-gpu=name,memory.total", "--format=csv,noheader"],
+        ),
+        (
+            r"C:\Windows\System32\nvidia-smi.exe",
+            vec!["--query-gpu=name,memory.total", "--format=csv,noheader"],
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -774,5 +913,48 @@ mod tests {
             classify_windows_gpu_backend("AMD Radeon RX 6800 XT", 0.0),
             GpuBackend::Amd
         ));
+    }
+
+    #[test]
+    fn test_compare_gpu_priority_prefers_dedicated_then_vram() {
+        let mut gpus = vec![
+            GpuDevice {
+                name: "AMD Radeon(TM) Graphics".to_string(),
+                backend: GpuBackend::Amd,
+                vram_gb: 0.5,
+                is_shared_memory: true,
+            },
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 4080".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 16.0,
+                is_shared_memory: false,
+            },
+        ];
+
+        gpus.sort_by(compare_gpu_priority);
+        assert_eq!(gpus[0].name, "NVIDIA GeForce RTX 4080");
+    }
+
+    #[test]
+    fn test_dedupe_gpus_keeps_highest_vram_entry() {
+        let gpus = vec![
+            GpuDevice {
+                name: "AMD Radeon RX 7800 XT".to_string(),
+                backend: GpuBackend::Amd,
+                vram_gb: 4.0,
+                is_shared_memory: false,
+            },
+            GpuDevice {
+                name: "AMD Radeon RX 7800 XT".to_string(),
+                backend: GpuBackend::Amd,
+                vram_gb: 16.0,
+                is_shared_memory: false,
+            },
+        ];
+
+        let deduped = dedupe_gpus(gpus);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].vram_gb, 16.0);
     }
 }
