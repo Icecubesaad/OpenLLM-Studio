@@ -1,4 +1,4 @@
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useEffect } from 'react';
 import Editor, { OnMount } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
@@ -7,10 +7,11 @@ interface CodeEditorProps {
   content: string;
   path: string;
   readOnly?: boolean;
+  wordWrap?: boolean;
   onChange?: (value: string) => void;
 }
 
-export function CodeEditor({ content, path, readOnly = false, onChange }: CodeEditorProps) {
+export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange }: CodeEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
 
   const handleMount: OnMount = useCallback((editor, monaco) => {
@@ -68,8 +69,16 @@ export function CodeEditor({ content, path, readOnly = false, onChange }: CodeEd
       bracketPairColorization: { enabled: true },
       automaticLayout: true,
       readOnly,
+      wordWrap: wordWrap ? 'on' : 'off',
     });
-  }, [readOnly]);
+  }, [readOnly, wordWrap]);
+
+  // Dynamically toggle word wrap when the prop changes
+  useEffect(() => {
+    if (editorRef.current) {
+      editorRef.current.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' });
+    }
+  }, [wordWrap]);
 
   const handleChange = useCallback(
     (value: string | undefined) => {

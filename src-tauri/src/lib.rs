@@ -33,6 +33,7 @@ pub mod quantization;
 pub mod rag;
 pub mod sandbox;
 pub mod self_check;
+pub mod subscription;
 pub mod team_config;
 pub mod telemetry;
 pub mod terminal;
@@ -64,6 +65,8 @@ pub fn run() {
     println!("=== TAURI APP STARTING ===");
     
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -102,6 +105,12 @@ pub fn run() {
                             sql: include_str!("../migrations/005_is_shared_memory.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 6,
+                            description: "create agent sessions and messages tables",
+                            sql: include_str!("../migrations/006_agent_sessions.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -132,6 +141,13 @@ pub fn run() {
             let db_path = app_data_dir.join("openllm_studio.db");
             println!("[SETUP] Database path: {}", db_path.to_string_lossy());
             app.manage(db_path);
+
+            // Initialize subscription state with Whop config
+            app.manage(subscription::SubscriptionState::new(
+                std::env::var("WHOP_API_KEY").unwrap_or_default(),
+                std::env::var("WHOP_APP_ID").unwrap_or_default(),
+                app_data_dir.clone(),
+            ));
 
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
@@ -236,11 +252,22 @@ pub fn run() {
             coding_commands::apply_diff,
             coding_commands::search_code,
             coding_commands::coding_agent_chat,
+            coding_commands::run_linter,
+            coding_commands::create_agent_session,
+            coding_commands::list_agent_sessions,
+            coding_commands::get_agent_messages,
+            coding_commands::save_agent_message,
+            coding_commands::delete_agent_session,
+            coding_commands::git_checkpoint,
+            coding_commands::git_undo_checkpoint,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_kill,
             terminal::terminal_run_command,
+            subscription::activate_license,
+            subscription::whop_deactivate_license,
+            subscription::get_subscription_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

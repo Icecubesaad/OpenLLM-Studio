@@ -11,6 +11,7 @@ import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
 import { useAppStore } from '../store/appStore';
+import { checkForUpdates, installUpdate } from '../lib/updater';
 import type { OptimizationSettings } from '../lib/types';
 
 type SettingsTab = 'general' | 'performance' | 'integrations' | 'security' | 'about';
@@ -62,6 +63,15 @@ export function SettingsPage() {
   const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState(openAiApiKey || '');
   const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [updateState, setUpdateState] = useState<{
+    checking: boolean;
+    updateAvailable: boolean;
+    version?: string;
+    notes?: string;
+    downloading: boolean;
+    progress?: string;
+    error?: string;
+  }>({ checking: false, updateAvailable: false, downloading: false });
 
   useEffect(() => {
     setOpenRouterApiKeyInput(openRouterApiKey || '');
@@ -579,11 +589,103 @@ export function SettingsPage() {
                     </svg>
                   </div>
                   <h3 className="text-xl font-semibold text-white mb-1">OpenLLM Studio</h3>
-                  <p className="text-[#B1ADA1] text-sm mb-4">Version 1.0.0</p>
+                  <p className="text-[#B1ADA1] text-sm mb-4">Version 0.1.0</p>
                   <p className="text-[#B1ADA1] text-sm max-w-md mx-auto">
                     Your private AI assistant running entirely on your machine. 
                     No data leaves your computer.
                   </p>
+                </div>
+
+                {/* Update Section */}
+                <div className="glass rounded-2xl p-6">
+                  <div className="flex items-center gap-4 mb-4">
+                    <div className="w-10 h-10 rounded-xl bg-[#1F1F1F] flex items-center justify-center border border-[#333333]">
+                      <svg className="w-5 h-5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      </svg>
+                    </div>
+                    <div>
+                      <h3 className="text-base font-medium text-white">Software Updates</h3>
+                      <p className="text-sm text-[#B1ADA1]">Keep OpenLLM Studio up to date</p>
+                    </div>
+                  </div>
+
+                  {updateState.error && (
+                    <div className="mb-4 px-4 py-3 bg-[#2A1A1A] border border-[#5A2A2A] rounded-xl text-sm text-[#E07070]">
+                      {updateState.error}
+                    </div>
+                  )}
+
+                  {updateState.updateAvailable && updateState.version && (
+                    <div className="mb-4 px-4 py-3 bg-[#1A2A1A] border border-[#2A5A2A] rounded-xl">
+                      <p className="text-sm text-[#7ACC7A] font-medium mb-1">
+                        Update available: v{updateState.version}
+                      </p>
+                      {updateState.notes && (
+                        <p className="text-xs text-[#B1ADA1] line-clamp-3">{updateState.notes}</p>
+                      )}
+                    </div>
+                  )}
+
+                  {updateState.downloading && (
+                    <div className="mb-4">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-sm text-[#B1ADA1]">Downloading update...</span>
+                        <span className="text-xs text-[#888]">{updateState.progress || ''}</span>
+                      </div>
+                      <div className="w-full h-2 bg-[#2A2A2A] rounded-full overflow-hidden">
+                        <div className="h-full bg-[#C15F3C] rounded-full animate-pulse" style={{ width: '60%' }} />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex gap-3">
+                    {!updateState.updateAvailable && !updateState.downloading && (
+                      <button
+                        onClick={async () => {
+                          setUpdateState((prev) => ({ ...prev, checking: true, error: undefined }));
+                          const result = await checkForUpdates();
+                          setUpdateState({
+                            checking: false,
+                            updateAvailable: result?.hasUpdate ?? false,
+                            version: result?.version,
+                            notes: result?.notes,
+                            downloading: false,
+                            error: result === null ? 'Failed to check for updates' : undefined,
+                          });
+                          if (result && !result.hasUpdate) {
+                            addToast('You\'re on the latest version!', 'success');
+                          }
+                        }}
+                        disabled={updateState.checking}
+                        className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all disabled:opacity-50"
+                      >
+                        {updateState.checking ? 'Checking...' : 'Check for Updates'}
+                      </button>
+                    )}
+
+                    {updateState.updateAvailable && !updateState.downloading && (
+                      <button
+                        onClick={async () => {
+                          setUpdateState((prev) => ({ ...prev, downloading: true, error: undefined }));
+                          const success = await installUpdate((progress) => {
+                            setUpdateState((prev) => ({
+                              ...prev,
+                              progress: progress.message,
+                              downloading: progress.event !== 'finished' && progress.event !== 'error',
+                              error: progress.event === 'error' ? progress.message : undefined,
+                            }));
+                          });
+                          if (!success) {
+                            setUpdateState((prev) => ({ ...prev, downloading: false }));
+                          }
+                        }}
+                        className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all"
+                      >
+                        Update & Restart
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

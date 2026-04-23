@@ -87,19 +87,26 @@ export class ToolExecutor {
   ): Promise<{ result: string }> {
     try {
       let content = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
+      const lines = content.split('\n');
+
+      // Smart file reading: if file is large and no offset/limit specified, show outline
+      if (!offset && !limit && lines.length > 500) {
+        const outline = this.extractOutline(lines, path);
+        const first50 = lines.slice(0, 50).map((line, i) => `${i + 1}: ${line}`).join('\n');
+        const last20 = lines.slice(-20).map((line, i) => `${lines.length - 20 + i + 1}: ${line}`).join('\n');
+        return {
+          result: `File is ${lines.length} lines. Showing outline + first 50 + last 20 lines. Specify a function name or line range for targeted reading.\n\n${outline}\n\n--- First 50 lines ---\n${first50}\n\n--- Last 20 lines ---\n${last20}`,
+        };
+      }
 
       if (offset || limit) {
-        const lines = content.split('\n');
         const start = (offset || 1) - 1;
         const end = limit ? start + limit : lines.length;
         const selected = lines.slice(start, end);
-        // Add line numbers
         content = selected
           .map((line, i) => `${start + i + 1}: ${line}`)
           .join('\n');
       } else {
-        // Add line numbers for full file
-        const lines = content.split('\n');
         content = lines
           .map((line, i) => `${i + 1}: ${line}`)
           .join('\n');
@@ -109,6 +116,33 @@ export class ToolExecutor {
     } catch (err) {
       return { result: `Error reading file: ${err}` };
     }
+  }
+
+  /** Extract function/class signatures from file for outline view */
+  private extractOutline(lines: string[], path: string): string {
+    const patterns = [
+      /^\s*(export\s+)?(async\s+)?function\s+(\w+)/,
+      /^\s*(export\s+)?(const|let|var)\s+(\w+)\s*=/,
+      /^\s*(export\s+)?(default\s+)?(class|interface|type|enum)\s+(\w+)/,
+      /^\s*(pub\s+)?(async\s+)?fn\s+(\w+)/,
+      /^\s*(pub\s+)?struct\s+(\w+)/,
+      /^\s*(pub\s+)?enum\s+(\w+)/,
+      /^\s*(pub\s+)?trait\s+(\w+)/,
+      /^\s*def\s+(\w+)/,
+      /^\s*class\s+(\w+)/,
+    ];
+    const outline: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      for (const pattern of patterns) {
+        const match = lines[i].match(pattern);
+        if (match) {
+          const name = match[match.length - 1];
+          outline.push(`  L${i + 1}: ${name}`);
+          break;
+        }
+      }
+    }
+    return outline.length > 0 ? `Outline of ${path}:\n${outline.join('\n')}` : `No function/class signatures found in ${path}`;
   }
 
   private async listDirectory(path: string): Promise<{ result: string }> {
@@ -128,9 +162,34 @@ export class ToolExecutor {
     search: string,
     replace: string,
     description: string
-  ): Promise<{ result: string; pendingEdit: PendingEdit }> {
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       const original = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
+
+      // Verify search string exists in the file before proposing edit
+      if (!original.includes(search)) {
+        // Find the closest match to help the model self-correct
+        const lines = original.split('\n');
+        const searchLines = search.split('\n');
+        let bestLine = -1;
+        let bestScore = 0;
+        for (let i = 0; i <= lines.length - searchLines.length; i++) {
+          let score = 0;
+          for (let j = 0; j < searchLines.length; j++) {
+            if (lines[i + j].trim() === searchLines[j].trim()) score += 2;
+            else if (lines[i + j].includes(searchLines[j].trim().split(' ')[0])) score += 1;
+          }
+          if (score > bestScore) { bestScore = score; bestLine = i; }
+        }
+        const contextStart = Math.max(0, bestLine - 2);
+        const contextEnd = Math.min(lines.length, bestLine + searchLines.length + 2);
+        const context = lines.slice(contextStart, contextEnd)
+          .map((line, i) => `${contextStart + i + 1}: ${line}`)
+          .join('\n');
+        return {
+          result: `Error: Search string not found in ${path}. The search string must be an EXACT copy of the code in the file.\n\nNearby lines (closest match):\n${context}\n\nPlease read the file first to get the exact content.`,
+        };
+      }
 
       const edit: PendingEdit = {
         id: `edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -226,10 +285,42 @@ export class ToolExecutor {
     }
   }
 
+  // Blocked commands that are always rejected
+  private static readonly BLOCKED_COMMANDS = [
+    /rm\s+-rf\s+\//,
+    /del\s+\/s\s+\/q\s+C:\\/,
+    /format\s+[A-Z]:/i,
+    /mkfs/,
+    /dd\s+if=/,
+    /:(){ :|:&\s*};:/,
+  ];
+
+  // Commands that require user confirmation (returned as warning)
+  private static readonly CONFIRM_COMMANDS = [
+    /npm\s+publish/,
+    /git\s+push\s+--force/,
+    /docker\s+rm/,
+    /cargo\s+publish/,
+  ];
+
   private async runCommand(command: string): Promise<{ result: string }> {
     try {
-      // Show the command in the user's visible terminal
-      await terminalWriteToActive(`${command}\r`);
+      // Check blocked commands
+      for (const pattern of ToolExecutor.BLOCKED_COMMANDS) {
+        if (pattern.test(command)) {
+          return { result: `Error: Destructive commands are not allowed. Blocked: ${command}` };
+        }
+      }
+
+      // Check confirmation-required commands
+      for (const pattern of ToolExecutor.CONFIRM_COMMANDS) {
+        if (pattern.test(command)) {
+          return { result: `Warning: This command requires user confirmation: ${command}. Please ask the user before running this command.` };
+        }
+      }
+
+      // Show the command in the user's visible terminal (non-blocking, ignore if no terminal)
+      try { await terminalWriteToActive(`${command}\r`); } catch { /* no terminal open */ }
 
       // Execute in a temporary PTY and capture the output for the agent
       const output = await terminalRunCommand(command, this.workspaceRoot);
@@ -239,21 +330,38 @@ export class ToolExecutor {
     }
   }
 
-  async acceptEdit(editId: string): Promise<boolean> {
+  async acceptEdit(editId: string): Promise<{ success: boolean; lintIssues?: codingTauri.LintIssue[] }> {
     const edit = this.pendingEdits.find((e) => e.id === editId);
-    if (!edit || edit.status !== 'pending') return false;
+    if (!edit || edit.status !== 'pending') return { success: false };
 
     try {
+      // Create git checkpoint before applying edit (non-blocking)
+      try {
+        await codingTauri.gitCheckpoint(this.workspaceRoot, edit.description || 'agent edit');
+      } catch { /* not a git repo or git not available — skip */ }
+
       await codingTauri.writeWorkspaceFile(
         edit.path,
         edit.proposed,
         this.workspaceRoot
       );
       edit.status = 'accepted';
-      return true;
+
+      // Run linter on the accepted file for feedback
+      let lintIssues: codingTauri.LintIssue[] | undefined;
+      try {
+        lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
+        if (lintIssues.length > 0) {
+          console.log(`[lint] ${lintIssues.length} issue(s) in ${edit.path} after accept`);
+        }
+      } catch {
+        // Linter not available or failed — non-blocking
+      }
+
+      return { success: true, lintIssues };
     } catch (err) {
       console.error(`Failed to apply edit for "${edit.path}":`, err);
-      return false;
+      return { success: false };
     }
   }
 
@@ -268,7 +376,7 @@ export class ToolExecutor {
     let accepted = 0;
     for (const edit of this.pendingEdits) {
       if (edit.status === 'pending') {
-        const success = await this.acceptEdit(edit.id);
+        const { success } = await this.acceptEdit(edit.id);
         if (success) accepted++;
       }
     }

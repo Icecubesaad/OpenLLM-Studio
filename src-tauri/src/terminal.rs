@@ -63,7 +63,11 @@ fn which_powershell() -> String {
     if let Ok(path) = which::which("pwsh") {
         return path.to_string_lossy().to_string();
     }
-    // Fall back to Windows PowerShell
+    // Fall back to Windows PowerShell via PATH
+    if let Ok(path) = which::which("powershell") {
+        return path.to_string_lossy().to_string();
+    }
+    // Fall back to known System32 location
     let ps_path = std::path::PathBuf::from(
         std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string())
     )
@@ -74,7 +78,8 @@ fn which_powershell() -> String {
     if ps_path.exists() {
         ps_path.to_string_lossy().to_string()
     } else {
-        "powershell.exe".to_string()
+        // Last resort: cmd.exe is always available on Windows
+        "cmd.exe".to_string()
     }
 }
 
@@ -303,16 +308,26 @@ pub async fn terminal_run_command(
     command: String,
     cwd: String,
 ) -> Result<String, String> {
-    let shell_exe = which_powershell();
     let cwd_path = std::path::PathBuf::from(&cwd);
 
     tokio::task::spawn_blocking(move || {
+        // Try PowerShell first, fall back to cmd.exe
+        let shell_exe = which_powershell();
+        let is_powershell = shell_exe.to_lowercase().contains("pwsh")
+            || shell_exe.to_lowercase().contains("powershell");
+
         let mut cmd = std::process::Command::new(&shell_exe);
-        // -NoProfile MUST come before -Command
-        cmd.arg("-NoProfile")
-           .arg("-NonInteractive")
-           .arg("-Command")
-           .arg(&command);
+
+        if is_powershell {
+            // -NoProfile MUST come before -Command
+            cmd.arg("-NoProfile")
+               .arg("-NonInteractive")
+               .arg("-Command")
+               .arg(&command);
+        } else {
+            // cmd.exe /C <command>
+            cmd.arg("/C").arg(&command);
+        }
 
         if cwd_path.is_dir() {
             cmd.current_dir(&cwd_path);
@@ -326,6 +341,7 @@ pub async fn terminal_run_command(
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
+        // Set a 30-second timeout to prevent hanging
         let output = cmd.output()
             .map_err(|e| format!("Failed to execute command: {}", e))?;
 

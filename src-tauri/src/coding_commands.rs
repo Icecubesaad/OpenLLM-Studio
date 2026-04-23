@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::Emitter;
+use rusqlite::Connection;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileNode {
@@ -248,9 +249,21 @@ pub async fn apply_diff(
 pub async fn coding_agent_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    subscription: tauri::State<'_, crate::subscription::SubscriptionState>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
-) -> Result<String, String> {
+    tools: Option<serde_json::Value>,
+) -> Result<crate::models::ChatCompletionResult, String> {
+    // Pro feature gating: tools require an active Pro subscription (bypassed in dev mode)
+    #[cfg(not(debug_assertions))]
+    {
+        if tools.is_some() && !subscription.is_pro().await {
+            return Err("AI Agent requires OpenLLM Pro. Get a license at whop.com/openllm".to_string());
+        }
+    }
+    #[cfg(debug_assertions)]
+    let _ = &subscription; // suppress unused warning in dev
+
     let options = crate::models::ChatOptions {
         temperature: Some(0.3),
         num_ctx: Some(8192),
@@ -261,8 +274,8 @@ pub async fn coding_agent_chat(
     };
 
     let mut token_count = 0;
-    let full_response = runtime_manager
-        .stream_chat_completion(&model_name, &messages, Some(&options), |token| {
+    let result = runtime_manager
+        .stream_chat_completion(&model_name, &messages, Some(&options), tools.as_ref(), |token| {
             token_count += 1;
             let token_event = serde_json::json!({
                 "content": token,
@@ -275,7 +288,7 @@ pub async fn coding_agent_chat(
         .await
         .map_err(|e| format!("Chat failed: {}", e))?;
 
-    Ok(full_response)
+    Ok(result)
 }
 
 /// Search for a pattern across files in the workspace
@@ -293,6 +306,284 @@ pub async fn search_code(
     let results = search_recursive(&root, &query, &pattern, &root)?;
 
     Ok(results)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LintIssue {
+    pub path: String,
+    pub line: Option<u32>,
+    pub message: String,
+    pub severity: String, // "error", "warning", "info"
+}
+
+/// Run a linter appropriate for the file type and return structured issues
+#[tauri::command]
+pub async fn run_linter(
+    path: String,
+    workspace_root: String,
+) -> Result<Vec<LintIssue>, String> {
+    let abs_path = PathBuf::from(&workspace_root).join(&path);
+    let ext = abs_path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let mut issues = Vec::new();
+
+    match ext.as_str() {
+        "ts" | "tsx" | "js" | "jsx" => {
+            let output = std::process::Command::new("npx")
+                .args(["tsc", "--noEmit", "--pretty", "false"])
+                .current_dir(&workspace_root)
+                .output()
+                .map_err(|e| format!("Failed to run tsc: {}", e))?;
+
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for line in stderr.lines() {
+                if let Some((file_info, msg)) = line.split_once(": error ") {
+                    issues.push(LintIssue {
+                        path: path.clone(),
+                        line: extract_line_number(file_info),
+                        message: msg.to_string(),
+                        severity: "error".to_string(),
+                    });
+                } else if let Some((file_info, msg)) = line.split_once(": warning ") {
+                    issues.push(LintIssue {
+                        path: path.clone(),
+                        line: extract_line_number(file_info),
+                        message: msg.to_string(),
+                        severity: "warning".to_string(),
+                    });
+                }
+            }
+        }
+        "py" => {
+            let output = std::process::Command::new("python")
+                .args(["-m", "py_compile", abs_path.to_str().unwrap_or("")])
+                .current_dir(&workspace_root)
+                .output()
+                .map_err(|e| format!("Failed to run py_compile: {}", e))?;
+
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for line in stderr.lines() {
+                if !line.is_empty() {
+                    issues.push(LintIssue {
+                        path: path.clone(),
+                        line: None,
+                        message: line.to_string(),
+                        severity: "error".to_string(),
+                    });
+                }
+            }
+        }
+        "rs" => {
+            let output = std::process::Command::new("cargo")
+                .args(["check", "--message-format=short"])
+                .current_dir(&workspace_root)
+                .output()
+                .map_err(|e| format!("Failed to run cargo check: {}", e))?;
+
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for line in stderr.lines() {
+                if line.contains(": error[") || line.contains(": error: ") {
+                    issues.push(LintIssue {
+                        path: path.clone(),
+                        line: extract_line_number(line),
+                        message: line.split(':').last().unwrap_or(line).trim().to_string(),
+                        severity: "error".to_string(),
+                    });
+                } else if line.contains(": warning[") || line.contains(": warning: ") {
+                    issues.push(LintIssue {
+                        path: path.clone(),
+                        line: extract_line_number(line),
+                        message: line.split(':').last().unwrap_or(line).trim().to_string(),
+                        severity: "warning".to_string(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    Ok(issues)
+}
+
+fn extract_line_number(s: &str) -> Option<u32> {
+    // Parse line number from "file.ts(10,5)" or "file.rs:10:5"
+    let re = regex::Regex::new(r"[(:](\d+)").ok()?;
+    let caps = re.captures(s)?;
+    caps.get(1)?.as_str().parse().ok()
+}
+
+// ─── Agent Session Persistence ───
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSession {
+    pub id: String,
+    pub title: String,
+    pub model_name: String,
+    pub workspace_root: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMessageRow {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub tool_calls_json: Option<String>,
+    pub created_at: String,
+}
+
+#[tauri::command]
+pub async fn create_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    title: String,
+    model_name: String,
+    workspace_root: String,
+) -> Result<AgentSession, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, title, model_name, workspace_root, now, now],
+    ).map_err(|e| format!("Insert error: {}", e))?;
+    Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
+}
+
+#[tauri::command]
+pub async fn list_agent_sessions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+) -> Result<Vec<AgentSession>, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE workspace_root = ?1 ORDER BY updated_at DESC"
+    ).map_err(|e| format!("Query error: {}", e))?;
+    let rows = stmt.query_map(rusqlite::params![workspace_root], |row| {
+        Ok(AgentSession {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            model_name: row.get(2)?,
+            workspace_root: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+        })
+    }).map_err(|e| format!("Query error: {}", e))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
+}
+
+#[tauri::command]
+pub async fn get_agent_messages(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+) -> Result<Vec<AgentMessageRow>, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+    ).map_err(|e| format!("Query error: {}", e))?;
+    let rows = stmt.query_map(rusqlite::params![session_id], |row| {
+        Ok(AgentMessageRow {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            role: row.get(2)?,
+            content: row.get(3)?,
+            tool_calls_json: row.get(4)?,
+            created_at: row.get(5)?,
+        })
+    }).map_err(|e| format!("Query error: {}", e))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
+}
+
+#[tauri::command]
+pub async fn save_agent_message(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    role: String,
+    content: String,
+    tool_calls_json: Option<String>,
+) -> Result<AgentMessageRow, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, session_id, role, content, tool_calls_json, now],
+    ).map_err(|e| format!("Insert error: {}", e))?;
+    // Update session's updated_at
+    conn.execute(
+        "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![now, session_id],
+    ).map_err(|e| format!("Update error: {}", e))?;
+    Ok(AgentMessageRow { id, session_id, role, content, tool_calls_json, created_at: now })
+}
+
+#[tauri::command]
+pub async fn delete_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    conn.execute("DELETE FROM agent_messages WHERE session_id = ?1", rusqlite::params![session_id])
+        .map_err(|e| format!("Delete messages error: {}", e))?;
+    conn.execute("DELETE FROM agent_sessions WHERE id = ?1", rusqlite::params![session_id])
+        .map_err(|e| format!("Delete session error: {}", e))?;
+    Ok(())
+}
+
+// ─── Git Checkpoints ───
+
+#[tauri::command]
+pub async fn git_checkpoint(
+    workspace_root: String,
+    message: String,
+) -> Result<(), String> {
+    let output = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&workspace_root)
+        .output()
+        .map_err(|e| format!("Failed to run git add: {}", e))?;
+
+    if !output.status.success() {
+        return Err(format!("git add failed: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+
+    let output = std::process::Command::new("git")
+        .args(["commit", "-m", &format!("checkpoint: {}", message), "--allow-empty"])
+        .current_dir(&workspace_root)
+        .output()
+        .map_err(|e| format!("Failed to run git commit: {}", e))?;
+
+    if !output.status.success() {
+        return Err(format!("git commit failed: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_undo_checkpoint(
+    workspace_root: String,
+) -> Result<(), String> {
+    let output = std::process::Command::new("git")
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(&workspace_root)
+        .output()
+        .map_err(|e| format!("Failed to run git reset: {}", e))?;
+
+    if !output.status.success() {
+        return Err(format!("git reset failed: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -159,3 +159,25 @@ export function formatToolsForOllama(): string {
     }))
   );
 }
+
+export function getToolsForLlamaServer(): unknown[] {
+  return CODING_TOOLS.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: {
+        type: 'object',
+        properties: Object.fromEntries(
+          Object.entries(tool.parameters).map(([name, param]) => [
+            name,
+            { type: param.type, description: param.description },
+          ])
+        ),
+        required: Object.entries(tool.parameters)
+          .filter(([, param]) => param.required)
+          .map(([name]) => name),
+      },
+    },
+  }));
+}

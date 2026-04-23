@@ -501,8 +501,8 @@ pub async fn send_chat_message(
     .map_err(|e| e.to_string())?;
     
     let mut token_count = 0;
-    let full_response = runtime_manager
-        .stream_chat_completion(&model_name, &messages, options.as_ref(), |token| {
+    let result = runtime_manager
+        .stream_chat_completion(&model_name, &messages, options.as_ref(), None, |token| {
             token_count += 1;
 
             let token_event = serde_json::json!({
@@ -523,11 +523,11 @@ pub async fn send_chat_message(
         &mut conn,
         &conversation_id,
         "assistant",
-        &full_response,
+        &result.content,
     )
     .map_err(|e| e.to_string())?;
     
-    Ok(full_response)
+    Ok(result.content)
 }
 
 #[tauri::command]
@@ -1030,8 +1030,8 @@ pub async fn ollama_chat(
         num_thread: None,
     };
     
-    let response = runtime_manager
-        .stream_chat_completion(&model_name, &messages, Some(&options), |token| {
+    let result = runtime_manager
+        .stream_chat_completion(&model_name, &messages, Some(&options), None, |token| {
             let token_event = serde_json::json!({
                 "content": token,
             });
@@ -1043,7 +1043,7 @@ pub async fn ollama_chat(
         .await
         .map_err(|e| format!("Failed to send chat message: {}", e))?;
     
-    Ok(OllamaChatResponse { response })
+    Ok(OllamaChatResponse { response: result.content })
 }
 
 // ============================================================================

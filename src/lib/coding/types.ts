@@ -31,6 +31,15 @@ export interface SearchResult {
   match_end: number;
 }
 
+export interface ToolCallResult {
+  id: string;
+  type: string;
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
 export interface ToolCall {
   id: string;
   tool: string;
@@ -39,11 +48,18 @@ export interface ToolCall {
   status: 'pending' | 'executing' | 'completed' | 'failed';
 }
 
+export interface ToolResultItem {
+  toolName: string;
+  content: string;
+  toolCallId: string;
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
   content: string;
   toolCalls?: ToolCall[];
+  toolResults?: ToolResultItem[];
   pendingEdits?: PendingEdit[];
   createdAt: string;
 }
@@ -105,11 +121,58 @@ export function getLanguageFromPath(path: string): string {
 export function getFileIcon(name: string): string {
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const iconMap: Record<string, string> = {
-    ts: '🔷', tsx: '🔷', js: '🟡', jsx: '🟡',
-    rs: '🦀', py: '🐍', rb: '💎', go: '🔵',
-    json: '📋', yaml: '📋', yml: '📋', toml: '📋',
-    md: '📝', html: '🌐', css: '🎨', sql: '🗃️',
-    sh: '⚙️', bash: '⚙️',
+    ts: 'TS', tsx: 'TSX', js: 'JS', jsx: 'JSX',
+    rs: 'RS', py: 'PY', rb: 'RB', go: 'GO',
+    java: 'JAVA', kt: 'KT', cs: 'CS', cpp: 'CPP', c: 'C',
+    json: 'JSON', yaml: 'YAML', yml: 'YML', toml: 'TOML',
+    md: 'MD', html: 'HTML', css: 'CSS', scss: 'SCSS', less: 'LESS',
+    sql: 'SQL', sh: 'SH', bash: 'BASH',
+    vue: 'VUE', svelte: 'SVELTE', dockerfile: 'DOCKER',
   };
-  return iconMap[ext] || '📄';
+  return iconMap[ext] || 'FILE';
+}
+
+export function getFileColor(name: string): { bg: string; text: string } {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  const colorMap: Record<string, { bg: string; text: string }> = {
+    ts:   { bg: '#3178C6', text: '#fff' },
+    tsx:  { bg: '#3178C6', text: '#fff' },
+    js:   { bg: '#F0DB4F', text: '#323330' },
+    jsx:  { bg: '#F0DB4F', text: '#323330' },
+    py:   { bg: '#3776AB', text: '#fff' },
+    pyc:  { bg: '#3776AB', text: '#fff' },
+    pyi:  { bg: '#3776AB', text: '#fff' },
+    rs:   { bg: '#DEA584', text: '#3C1418' },
+    go:   { bg: '#00ADD8', text: '#fff' },
+    java: { bg: '#E76F00', text: '#fff' },
+    kt:   { bg: '#7F52FF', text: '#fff' },
+    cpp:  { bg: '#00599C', text: '#fff' },
+    c:    { bg: '#555555', text: '#A8B9CC' },
+    h:    { bg: '#555555', text: '#A8B9CC' },
+    hpp:  { bg: '#00599C', text: '#fff' },
+    cs:   { bg: '#178600', text: '#fff' },
+    html: { bg: '#E34C26', text: '#fff' },
+    htm:  { bg: '#E34C26', text: '#fff' },
+    css:  { bg: '#264DE4', text: '#fff' },
+    scss: { bg: '#CC6699', text: '#fff' },
+    less: { bg: '#1D365D', text: '#fff' },
+    vue:  { bg: '#41B883', text: '#fff' },
+    svelte: { bg: '#FF3E00', text: '#fff' },
+    json: { bg: '#292929', text: '#A2A2A2' },
+    yaml: { bg: '#CB171E', text: '#fff' },
+    yml:  { bg: '#CB171E', text: '#fff' },
+    toml: { bg: '#9C4121', text: '#fff' },
+    md:   { bg: '#083FA1', text: '#fff' },
+    mdx:  { bg: '#083FA1', text: '#fff' },
+    sql:  { bg: '#F29111', text: '#fff' },
+    sh:   { bg: '#89E051', text: '#1A1A1A' },
+    bash: { bg: '#89E051', text: '#1A1A1A' },
+    zsh:  { bg: '#89E051', text: '#1A1A1A' },
+    dockerfile: { bg: '#2496ED', text: '#fff' },
+    prisma: { bg: '#2D3748', text: '#5A67D8' },
+    svg:  { bg: '#FFB13B', text: '#323330' },
+    xml:  { bg: '#0050B2', text: '#fff' },
+    lock: { bg: '#6C6C6C', text: '#fff' },
+  };
+  return colorMap[ext] || { bg: '#555', text: '#ccc' };
 }

@@ -103,8 +103,9 @@ impl RuntimeManager {
         model_name: &str,
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
-    ) -> Result<String, AppError> {
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
         let cancel_token = CancellationToken::new();
         {
             let mut active_cancel = self.active_chat_cancel.lock().await;
@@ -121,21 +122,29 @@ impl RuntimeManager {
             messages_with_system = std::iter::once(ChatMessage {
                 role: "system".to_string(),
                 content: "You are a helpful assistant. Format your responses using proper Markdown:\n- Use **bold** and *italic* for emphasis\n- Use # ## ### for headings, always preceded and followed by a blank line\n- Use fenced code blocks with a language tag on their own line, e.g.:\n  ```python\n  code here\n  ```\n- Use - or 1. for lists\n- Separate paragraphs with a blank line\n- Never run headings, code fences, or list items together on the same line as other text".to_string(),
+                tool_call_id: None,
+                tool_calls: None,
             })
             .chain(messages.iter().cloned())
             .collect();
             &messages_with_system
         };
 
+        // Build the request body, conditionally including tools
+        let mut body = serde_json::json!({
+            "model": model_name,
+            "messages": effective_messages,
+            "stream": true,
+            "temperature": 0.7,
+        });
+        if let Some(tools_value) = tools {
+            body["tools"] = tools_value.clone();
+        }
+
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", base_url))
-            .json(&serde_json::json!({
-                "model": model_name,
-                "messages": effective_messages,
-                "stream": true,
-                "temperature": 0.7,
-            }))
+            .json(&body)
             .send()
             .await?;
 
@@ -152,11 +161,18 @@ impl RuntimeManager {
         let mut pending = String::new();
         let mut stream = response.bytes_stream();
 
+        // Accumulate tool call chunks by index
+        let mut tool_call_accumulator: std::collections::HashMap<usize, ToolCallAccumulated> =
+            std::collections::HashMap::new();
+
         while let Some(chunk) = stream.next().await {
             if cancel_token.is_cancelled() {
                 let mut active_cancel = self.active_chat_cancel.lock().await;
                 *active_cancel = None;
-                return Ok(full_response);
+                return Ok(crate::models::ChatCompletionResult {
+                    content: full_response,
+                    tool_calls: Vec::new(),
+                });
             }
 
             let chunk = match chunk {
@@ -165,7 +181,10 @@ impl RuntimeManager {
                     let mut active_cancel = self.active_chat_cancel.lock().await;
                     *active_cancel = None;
                     if cancel_token.is_cancelled() {
-                        return Ok(full_response);
+                        return Ok(crate::models::ChatCompletionResult {
+                            content: full_response,
+                            tool_calls: Vec::new(),
+                        });
                     }
                     return Err(error.into());
                 }
@@ -186,20 +205,67 @@ impl RuntimeManager {
                 }
 
                 let parsed: OpenAiStreamChunk = serde_json::from_str(payload)?;
-                if let Some(token) = parsed
-                    .choices
-                    .into_iter()
-                    .find_map(|choice| choice.delta.and_then(|delta| delta.content))
-                {
-                    full_response.push_str(&token);
-                    on_token(token)?;
+                for choice in parsed.choices.into_iter() {
+                    if let Some(delta) = choice.delta {
+                        // Handle text content
+                        if let Some(token) = delta.content {
+                            full_response.push_str(&token);
+                            on_token(token)?;
+                        }
+
+                        // Handle tool call chunks — accumulate by index
+                        if let Some(tc_chunks) = delta.tool_calls {
+                            for tc in tc_chunks {
+                                let idx = tc.index.unwrap_or(0);
+                                let entry = tool_call_accumulator.entry(idx).or_insert_with(|| {
+                                    ToolCallAccumulated {
+                                        id: String::new(),
+                                        name: String::new(),
+                                        arguments: String::new(),
+                                    }
+                                });
+                                if let Some(id) = tc.id {
+                                    entry.id = id;
+                                }
+                                if let Some(func) = tc.function {
+                                    if let Some(name) = func.name {
+                                        entry.name = name;
+                                    }
+                                    if let Some(args) = func.arguments {
+                                        entry.arguments.push_str(&args);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+
+        // Reconstruct tool calls from accumulated chunks
+        let mut tool_calls: Vec<crate::models::ToolCallResult> = Vec::new();
+        let mut indices: Vec<usize> = tool_call_accumulator.keys().copied().collect();
+        indices.sort();
+        for idx in indices {
+            let tc = &tool_call_accumulator[&idx];
+            if !tc.name.is_empty() {
+                tool_calls.push(crate::models::ToolCallResult {
+                    id: tc.id.clone(),
+                    call_type: "function".to_string(),
+                    function: crate::models::ToolCallFunction {
+                        name: tc.name.clone(),
+                        arguments: tc.arguments.clone(),
+                    },
+                });
             }
         }
 
         let mut active_cancel = self.active_chat_cancel.lock().await;
         *active_cancel = None;
-        Ok(full_response)
+        Ok(crate::models::ChatCompletionResult {
+            content: full_response,
+            tool_calls,
+        })
     }
 
     pub async fn stop_generation(&self) -> Result<(), AppError> {
@@ -266,6 +332,7 @@ impl RuntimeManager {
             .arg(batch_size.to_string())
             .arg("-t")
             .arg(num_threads.to_string())
+            .arg("--jinja")
             .arg("--no-warmup")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
@@ -438,6 +505,28 @@ struct OpenAiStreamChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAiStreamDelta {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<ToolCallChunk>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ToolCallChunk {
+    index: Option<usize>,
+    id: Option<String>,
+    function: Option<FunctionChunk>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FunctionChunk {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+/// Helper to accumulate streaming tool call chunks into a complete tool call
+struct ToolCallAccumulated {
+    id: String,
+    name: String,
+    arguments: String,
 }
 
 fn default_thread_count() -> i32 {

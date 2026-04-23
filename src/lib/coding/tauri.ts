@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import type { FileNode, SearchResult } from './types';
+import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {
   const selected = await open({
@@ -42,11 +42,21 @@ export async function applyDiff(
   return await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
 }
 
+export interface ChatCompletionResult {
+  content: string;
+  tool_calls: ToolCallResult[];
+}
+
 export async function codingAgentChat(
   modelName: string,
-  messages: { role: string; content: string }[]
-): Promise<string> {
-  return await invoke<string>('coding_agent_chat', { modelName, messages });
+  messages: { role: string; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
+  tools?: unknown[]
+): Promise<ChatCompletionResult> {
+  return await invoke<ChatCompletionResult>('coding_agent_chat', {
+    modelName,
+    messages,
+    tools: tools ?? null,
+  });
 }
 
 export async function searchCode(
@@ -59,4 +69,89 @@ export async function searchCode(
     workspaceRoot,
     filePattern: filePattern || null,
   });
+}
+
+// ─── Subscription ───
+
+export interface LicenseInfo {
+  status: string;
+  customer_email: string | null;
+  plan_name: string | null;
+  expires_at: string | null;
+  membership_id: string | null;
+}
+
+export async function activateLicense(key: string): Promise<LicenseInfo> {
+  return await invoke<LicenseInfo>('activate_license', { key });
+}
+
+export async function deactivateLicense(): Promise<void> {
+  return await invoke<void>('whop_deactivate_license');
+}
+
+export async function getSubscriptionStatus(): Promise<LicenseInfo | null> {
+  return await invoke<LicenseInfo | null>('get_subscription_status');
+}
+
+// ─── Linter ───
+
+export interface LintIssue {
+  path: string;
+  line: number | null;
+  message: string;
+  severity: string;
+}
+
+export async function runLinter(path: string, workspaceRoot: string): Promise<LintIssue[]> {
+  return await invoke<LintIssue[]>('run_linter', { path, workspaceRoot });
+}
+
+// ─── Agent Sessions ───
+
+export interface AgentSession {
+  id: string;
+  title: string;
+  model_name: string;
+  workspace_root: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentMessageRow {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  tool_calls_json: string | null;
+  created_at: string;
+}
+
+export async function createAgentSession(title: string, modelName: string, workspaceRoot: string): Promise<AgentSession> {
+  return await invoke<AgentSession>('create_agent_session', { title, modelName, workspaceRoot });
+}
+
+export async function listAgentSessions(workspaceRoot: string): Promise<AgentSession[]> {
+  return await invoke<AgentSession[]>('list_agent_sessions', { workspaceRoot });
+}
+
+export async function getAgentMessages(sessionId: string): Promise<AgentMessageRow[]> {
+  return await invoke<AgentMessageRow[]>('get_agent_messages', { sessionId });
+}
+
+export async function saveAgentMessage(sessionId: string, role: string, content: string, toolCallsJson?: string): Promise<AgentMessageRow> {
+  return await invoke<AgentMessageRow>('save_agent_message', { sessionId, role, content, toolCallsJson: toolCallsJson ?? null });
+}
+
+export async function deleteAgentSession(sessionId: string): Promise<void> {
+  return await invoke<void>('delete_agent_session', { sessionId });
+}
+
+// ─── Git Checkpoints ───
+
+export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
+  return await invoke<void>('git_checkpoint', { workspaceRoot, message });
+}
+
+export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
 }

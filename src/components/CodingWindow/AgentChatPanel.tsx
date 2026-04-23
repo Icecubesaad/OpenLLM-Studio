@@ -3,13 +3,37 @@ import { listen } from '@tauri-apps/api/event';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { stopChatGeneration } from '../../lib/tauri';
-import { codingAgentChat } from '../../lib/coding/tauri';
-import { ToolExecutor, parseToolCallsFromResponse, tryParseJSON } from '../../lib/coding/toolExecutor';
-import { getToolDefinitionsForPrompt } from '../../lib/coding/tools';
-import type { PendingEdit, AgentMessage, ChatSession } from '../../lib/coding/types';
-import { getFileIcon } from '../../lib/coding/types';
+import { codingAgentChat, readWorkspaceFile, type ChatCompletionResult } from '../../lib/coding/tauri';
+import { ToolExecutor } from '../../lib/coding/toolExecutor';
+import { getToolsForLlamaServer } from '../../lib/coding/tools';
+import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
+import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
+import { getFileIcon, getFileColor } from '../../lib/coding/types';
 import { DiffViewer } from './DiffViewer';
 import { ChatSessionTabs } from './ChatSessionTabs';
+
+/** Minimal file badge like Windsurf — colored pill with extension label */
+function FileBadge({ name }: { name: string }) {
+  const label = getFileIcon(name);
+  const { bg, text } = getFileColor(name);
+  return (
+    <span
+      className="inline-flex items-center justify-center rounded font-bold leading-none select-none flex-shrink-0"
+      style={{
+        backgroundColor: bg,
+        color: text,
+        fontSize: '10px',
+        minWidth: '22px',
+        height: '16px',
+        padding: '1px 4px',
+        letterSpacing: '0.02em',
+      }}
+      title={name}
+    >
+      {label}
+    </span>
+  );
+}
 
 interface AgentChatPanelProps {
   workspaceRoot: string;
@@ -21,76 +45,25 @@ interface AgentChatPanelProps {
   onFileSelect: (path: string) => void;
 }
 
-const THINKING_WORDS = [
-  'Thinking', 'Analyzing', 'Reading', 'Searching',
-  'Crafting', 'Building', 'Weaving', 'Forging',
-  'Compiling', 'Iterating',
-];
-
-const SYSTEM_PROMPT = `You are a coding assistant with access to the user's codebase. You can read files, search code, and propose edits.
-
-Available tools:
-{TOOLS}
-
-To call a tool, wrap a JSON object in <tool_call> tags:
-<tool_call>
-{"name": "tool_name", "arguments": {"param": "value"}}
-</tool_call>
+const SYSTEM_PROMPT = `You are a coding assistant with access to the user's codebase. You can read files, search code, and propose edits using the provided tools.
 
 Paths can be relative to the workspace root (e.g. "src/main.ts") or absolute.
-
-Examples:
-
-To read a file:
-<tool_call>
-{"name": "read_file", "arguments": {"path": "src/main.ts"}}
-</tool_call>
-
-To create a new file:
-<tool_call>
-{"name": "write_file", "arguments": {"path": "hello.py", "content": "print('hello')", "description": "Create hello.py"}}
-</tool_call>
-
-To edit an existing file (search must be a VERBATIM excerpt from the file):
-<tool_call>
-{"name": "edit_file", "arguments": {"path": "src/main.ts", "search": "console.log('old')", "replace": "console.log('new')", "description": "Update log message"}}
-</tool_call>
 
 Important rules:
 - ALWAYS read a file before editing it so you know the exact content to search for
 - The search field must be an EXACT copy of the code in the file
 - Keep edits minimal and focused
 - You can call multiple tools in one response
-- After using tools, briefly summarize what you did`;
+- After using tools, briefly summarize what you did in 1-2 sentences. Do NOT include code in your summary — the user can see the diff. Just describe what changed and why.`;
 
 function ThinkingIndicator() {
-  const [wordIndex, setWordIndex] = useState(0);
-  const [opacity, setOpacity] = useState(1);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setOpacity(0);
-      setTimeout(() => {
-        setWordIndex((prev) => (prev + 1) % THINKING_WORDS.length);
-        setOpacity(1);
-      }, 300);
-    }, 2000);
-    return () => clearInterval(interval);
-  }, []);
-
   return (
-    <div className="flex items-center gap-2 px-3 py-2">
-      <div className="flex gap-1">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-bounce" style={{ animationDelay: '0ms' }} />
-        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-bounce" style={{ animationDelay: '150ms' }} />
-        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-bounce" style={{ animationDelay: '300ms' }} />
+    <div className="flex items-center gap-2 px-3 py-1.5">
+      <div className="relative w-4 h-4">
+        <div className="absolute inset-0 rounded-full bg-[#C15F3C]/30 animate-ping" />
+        <div className="absolute inset-1 rounded-full bg-[#C15F3C]" />
       </div>
-      <span
-        className="text-xs text-[#C15F3C] font-medium transition-opacity duration-300"
-        style={{ opacity }}
-      >
-        {THINKING_WORDS[wordIndex]}...
-      </span>
+      <span className="text-[11px] text-[#888] font-medium">AI is working...</span>
     </div>
   );
 }
@@ -119,8 +92,7 @@ interface ParsedToolCall {
 /** Extract tool call info from a raw tool_call JSON block */
 function parseToolCallInfo(raw: string): ParsedToolCall | null {
   try {
-    // Use the robust parser that handles unescaped newlines
-    const parsed = tryParseJSON(raw.trim());
+    const parsed = JSON.parse(raw.trim());
     if (!parsed) return null;
     
     const toolName: string = (parsed.name || parsed.tool || '') as string;
@@ -238,41 +210,33 @@ function ToolCallCard({ toolCall, isComplete }: { toolCall: ParsedToolCall; isCo
   const colors = actionColors[toolCall.action] || actionColors.Running;
 
   return (
-    <div className={`flex items-center gap-3 px-3 py-2.5 rounded-lg border ${colors.bg} ${colors.border} transition-all`}>
-      {/* File icon */}
-      <span className="text-base flex-shrink-0">
-        {toolCall.tool === 'run_command' ? '⚡' : toolCall.tool === 'search_code' ? '🔍' : toolCall.tool === 'list_directory' ? '📁' : getFileIcon(toolCall.fileName)}
+    <div className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border ${colors.bg} ${colors.border} transition-all`}>
+      {/* File icon / tool icon */}
+      <span className="flex-shrink-0">
+        {toolCall.tool === 'run_command' ? (
+          <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+        ) : toolCall.tool === 'search_code' ? (
+          <svg className="w-3.5 h-3.5 text-[#C07AB0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+        ) : toolCall.tool === 'list_directory' ? (
+          <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        ) : (
+          <FileBadge name={toolCall.fileName} />
+        )}
       </span>
 
-      {/* File name and description */}
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-[#D4D4D4] truncate">{toolCall.fileName}</span>
-        </div>
-        {toolCall.description && (
-          <p className="text-[10px] text-[#888] truncate mt-0.5">{toolCall.description}</p>
-        )}
-      </div>
+      {/* File name */}
+      <span className="text-[11px] text-[#D4D4D4] truncate flex-1">{toolCall.fileName}</span>
 
-      {/* Action badge + spinner */}
-      <div className="flex items-center gap-1.5 flex-shrink-0">
-        {!isComplete && <Spinner className={`w-3 h-3 ${colors.text}`} />}
+      {/* Action badge */}
+      <span className={`text-[10px] font-medium uppercase tracking-wider ${colors.text} flex items-center gap-1 flex-shrink-0`}>
+        {!isComplete && <Spinner className="w-2.5 h-2.5" />}
         {isComplete && (
-          <svg className={`w-3 h-3 ${colors.text}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
         )}
-        <span className={`text-[10px] font-semibold uppercase tracking-wider ${colors.text}`}>
-          {isComplete ? (
-            toolCall.action === 'Creating' ? 'Created' :
-            toolCall.action === 'Editing' ? 'Edited' :
-            toolCall.action === 'Reading' ? 'Read' :
-            toolCall.action === 'Searching' ? 'Searched' :
-            toolCall.action === 'Listing' ? 'Listed' :
-            toolCall.action === 'Running' ? 'Ran' : 'Done'
-          ) : toolCall.action}
-        </span>
-      </div>
+        {isComplete ? 'Done' : toolCall.action}
+      </span>
     </div>
   );
 }
@@ -317,80 +281,6 @@ function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolea
   );
 }
 
-function FileActionCard({
-  edit,
-  onAccept,
-  onReject,
-  onOpenFile,
-  onShowDiff,
-}: {
-  edit: PendingEdit;
-  onAccept: (id: string) => void;
-  onReject: (id: string) => void;
-  onOpenFile: (path: string) => void;
-  onShowDiff: (id: string) => void;
-}) {
-  const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
-  const isNewFile = !edit.original;
-  const isAccepted = edit.status === 'accepted';
-  const isRejected = edit.status === 'rejected';
-
-  return (
-    <div
-      className={`group rounded-lg border transition-all ${
-        isAccepted
-          ? 'border-[#5a9a6e]/40 bg-[#5a9a6e]/10'
-          : isRejected
-          ? 'border-[#666]/30 bg-[#1C1C1C]/50 opacity-60'
-          : 'border-[#C15F3C]/30 bg-[#1C1C1C] hover:border-[#C15F3C]/60'
-      }`}
-    >
-      <button
-        className="w-full text-left px-3 py-2 flex items-center gap-2.5"
-        onClick={() => onOpenFile(edit.path)}
-      >
-        <span className="text-base flex-shrink-0">{getFileIcon(fileName)}</span>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-[#D4D4D4] truncate">{fileName}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wider ${
-                isNewFile
-                  ? 'bg-[#C15F3C]/20 text-[#C15F3C]'
-                  : 'bg-[#D4A843]/20 text-[#D4A843]'
-              }`}
-            >
-              {isNewFile ? 'Creating' : 'Editing'}
-            </span>
-          </div>
-          <p className="text-[10px] text-[#888] truncate mt-0.5">{edit.description}</p>
-        </div>
-        {!isAccepted && !isRejected && (
-          <svg className="w-3.5 h-3.5 text-[#555] group-hover:text-[#C15F3C] transition-colors flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-          </svg>
-        )}
-      </button>
-      {edit.status === 'pending' && (
-        <div className="flex border-t border-[#2A2A2A]/50">
-          <button onClick={(e) => { e.stopPropagation(); onShowDiff(edit.id); }} className="flex-1 px-2 py-1.5 text-[10px] text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all border-r border-[#2A2A2A]/50">
-            View Diff
-          </button>
-          <button onClick={(e) => { e.stopPropagation(); onReject(edit.id); }} className="flex-1 px-2 py-1.5 text-[10px] text-[#B1ADA1] hover:text-[#E07070] hover:bg-[#3A2020] transition-all border-r border-[#2A2A2A]/50">
-            Reject
-          </button>
-          <button onClick={(e) => { e.stopPropagation(); onAccept(edit.id); }} className="flex-1 px-2 py-1.5 text-[10px] text-[#B1ADA1] hover:text-[#7AC090] hover:bg-[#1A3A2A] transition-all">
-            Accept
-          </button>
-        </div>
-      )}
-      {isAccepted && (
-        <div className="px-3 py-1 border-t border-[#5a9a6e]/20 text-[10px] text-[#5a9a6e]">✓ Applied</div>
-      )}
-    </div>
-  );
-}
-
 function MarkdownContent({ content }: { content: string }) {
   return (
     <div className="prose-invert text-xs leading-relaxed break-words [&_pre]:bg-[#0A0A0A] [&_pre]:border [&_pre]:border-[#333] [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_code]:text-[#C15F3C] [&_code]:before:content-[''] [&_code]:after:content-[''] [&_pre>_code]:text-[#D4D4D4] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:my-0.5 [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs [&_strong]:text-white [&_a]:text-[#C15F3C] [&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#999] [&_table]:text-[11px] [&_th]:bg-[#1C1C1C] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#333] [&_th]:border [&_th]:border-[#333]">
@@ -428,9 +318,9 @@ export function AgentChatPanel({
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
   const [showDiff, setShowDiff] = useState<string | null>(null);
-  const [editStatuses, setEditStatuses] = useState<Record<string, 'pending' | 'accepted' | 'rejected'>>({});
   const [agentStep, setAgentStep] = useState(0);
-  const [maxSteps] = useState(5);
+  const [autoMode, setAutoMode] = useState(false);
+  const [showPendingBar, setShowPendingBar] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const streamSeqRef = useRef<number>(0);
   const stopRequestedRef = useRef(false);
@@ -555,14 +445,15 @@ export function AgentChatPanel({
   // ─── Core agent loop ───
   const runAgentLoop = useCallback(async (
     sessionId: string,
-    initialMessages: { role: 'user' | 'assistant' | 'system'; content: string }[],
+    initialMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
     _currentMessages: AgentMessage[],
   ) => {
     const executor = getToolExecutor(sessionId);
     let chatMessages = [...initialMessages];
     let step = 0;
+    const tools = getToolsForLlamaServer();
 
-    while (step < maxSteps && !stopRequestedRef.current) {
+    while (!stopRequestedRef.current) {
       step++;
       setAgentStep(step);
       setIsStreaming(true);
@@ -570,7 +461,7 @@ export function AgentChatPanel({
       streamSeqRef.current = 0;
 
       try {
-        const response = await codingAgentChat(selectedModel, chatMessages);
+        const result: ChatCompletionResult = await codingAgentChat(selectedModel, chatMessages, tools);
 
         setStreamingContent('');
         setIsStreaming(false);
@@ -578,35 +469,52 @@ export function AgentChatPanel({
 
         if (stopRequestedRef.current) break;
 
-        // Parse and execute tool calls
-        const toolCalls = parseToolCallsFromResponse(response);
-        const toolResults: string[] = [];
+        // Execute structured tool calls from the backend
+        const toolCalls = result.tool_calls;
         const newEdits: PendingEdit[] = [];
+        const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
 
         for (const call of toolCalls) {
-          const { result, pendingEdit } = await executor.executeTool(call.tool, call.args);
-          toolResults.push(result);
+          let args: Record<string, unknown> = {};
+          try {
+            args = JSON.parse(call.function.arguments);
+          } catch {
+            // If arguments can't be parsed, skip this tool call
+            toolResultMessages.push({
+              role: 'tool',
+              content: `Error: Could not parse tool arguments: ${call.function.arguments}`,
+              tool_call_id: call.id,
+            });
+            continue;
+          }
+
+          const { result: toolResult, pendingEdit } = await executor.executeTool(call.function.name, args);
           if (pendingEdit) newEdits.push(pendingEdit);
+          toolResultMessages.push({
+            role: 'tool',
+            content: toolResult,
+            tool_call_id: call.id,
+          });
         }
 
-        // Clean response for display
-        const cleanResponse = response
-          .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
-          .replace(/```(?:tool_call|json)\n[\s\S]*?\n```/g, '')
-          .trim();
+        // Build display content from the text portion of the response
+        // Build structured tool results for display
+        const toolResultItems = toolResultMessages.map((r, i) => {
+          const call = toolCalls[i];
+          return {
+            toolName: call?.function.name || 'unknown',
+            content: r.content,
+            toolCallId: r.tool_call_id,
+          };
+        });
 
-        const cleanResults = toolResults.filter(
-          (r) => !r.startsWith('File write proposed') && !r.startsWith('Edit proposed')
-        );
-
-        const assistantContent = cleanResponse + (cleanResults.length > 0
-          ? '\n\n**Tool Results:**\n' + cleanResults.join('\n\n')
-          : '');
+        const assistantContent = result.content || (newEdits.length > 0 ? 'I\'ve proposed the following changes:' : '');
 
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
           role: 'assistant',
           content: assistantContent || (newEdits.length > 0 ? 'I\'ve proposed the following changes:' : 'Done.'),
+          toolResults: toolResultItems.length > 0 ? toolResultItems : undefined,
           pendingEdits: newEdits.length > 0 ? newEdits : undefined,
           createdAt: new Date().toISOString(),
         };
@@ -617,11 +525,15 @@ export function AgentChatPanel({
         // If no tool calls were made, the agent is done — exit loop
         if (toolCalls.length === 0) break;
 
-        // Otherwise, feed tool results back to the model for the next iteration
+        // Feed tool results back as proper role: "tool" messages
         chatMessages = [
           ...chatMessages,
-          { role: 'assistant' as const, content: response },
-          { role: 'user' as const, content: 'Tool results:\n' + toolResults.join('\n\n') + '\n\nContinue with the task. If you are done, provide a summary without tool calls.' },
+          {
+            role: 'assistant' as const,
+            content: result.content,
+            tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+          },
+          ...toolResultMessages,
         ];
       } catch (err) {
         setStreamingContent('');
@@ -639,7 +551,7 @@ export function AgentChatPanel({
 
     setAgentStep(0);
     stopRequestedRef.current = false;
-  }, [selectedModel, maxSteps, getToolExecutor, updateSessionMessages, syncEdits]);
+  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits]);
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
@@ -663,11 +575,25 @@ export function AgentChatPanel({
       renameSession(activeSessionId, title);
     }
 
-    const systemPrompt = SYSTEM_PROMPT.replace('{TOOLS}', getToolDefinitionsForPrompt());
+    // Detect project context for system prompt
+    let projectContextStr = '';
+    try {
+      const ctx = await detectProjectContext(workspaceRoot);
+      projectContextStr = buildProjectContextPrompt(ctx);
+    } catch { /* ignore */ }
+
+    // Load OPENLLM.md project memory if it exists
+    let projectMemory = '';
+    try {
+      projectMemory = await readWorkspaceFile('OPENLLM.md', workspaceRoot);
+    } catch { /* file doesn't exist — that's fine */ }
+
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
+
     const chatMessages = [
-      { role: 'system' as const, content: systemPrompt },
-      { role: 'system' as const, content: `Current workspace: ${workspaceRoot}` },
-      ...activeSession.messages.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+      { role: 'system' as const, content: SYSTEM_PROMPT },
+      { role: 'system' as const, content: workspaceInfo },
+      ...activeSession.messages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
       { role: 'user' as const, content: currentInput },
     ];
 
@@ -685,23 +611,37 @@ export function AgentChatPanel({
 
   const handleAcceptEdit = useCallback(
     async (id: string) => {
-      const success = await toolExecutor.acceptEdit(id);
+      const { success, lintIssues } = await toolExecutor.acceptEdit(id);
       if (success) {
-        setEditStatuses((prev) => ({ ...prev, [id]: 'accepted' }));
         syncEdits();
         onAcceptEdit(id);
         setShowDiff(null);
+
+        // Feed lint issues back to the agent as a tool result
+        if (lintIssues && lintIssues.length > 0) {
+          const lintMsg = lintIssues
+            .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
+            .join('\n');
+          updateSessionMessages(activeSessionId, (prev) => [
+            ...prev,
+            {
+              id: `lint-${Date.now()}`,
+              role: 'tool',
+              content: `Lint issues found after edit:\n${lintMsg}\nPlease fix these issues.`,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+        }
       } else {
         console.error(`Accept failed for edit ${id}`);
       }
     },
-    [toolExecutor, syncEdits, onAcceptEdit]
+    [toolExecutor, syncEdits, onAcceptEdit, activeSessionId, updateSessionMessages]
   );
 
   const handleRejectEdit = useCallback(
     (id: string) => {
       toolExecutor.rejectEdit(id);
-      setEditStatuses((prev) => ({ ...prev, [id]: 'rejected' }));
       syncEdits();
       onRejectEdit(id);
       setShowDiff(null);
@@ -713,6 +653,18 @@ export function AgentChatPanel({
     if (!showDiff) return undefined;
     return toolExecutor.getAllEdits().find((e) => e.id === showDiff);
   }, [showDiff, toolExecutor]);
+
+  // Auto-approve: when autoMode is on, accept all pending edits automatically
+  const pendingEditsList = toolExecutor.getPendingEdits();
+  useEffect(() => {
+    if (!autoMode || pendingEditsList.length === 0) return;
+    const timer = setTimeout(() => {
+      for (const edit of pendingEditsList) {
+        handleAcceptEdit(edit.id);
+      }
+    }, 300); // small delay so user can see the edit appear briefly
+    return () => clearTimeout(timer);
+  }, [autoMode, pendingEditsList.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="flex flex-col h-full bg-[#0A0A0A]">
@@ -794,27 +746,13 @@ export function AgentChatPanel({
                   {msg.content}
                 </div>
               </div>
+            ) : msg.role === 'tool' ? (
+              // Tool results are internal — don't show in chat
+              null
             ) : (
               <div className="space-y-2">
                 {msg.content && (
                   <SmartContent text={msg.content} isStreaming={false} />
-                )}
-                {msg.pendingEdits && msg.pendingEdits.length > 0 && (
-                  <div className="space-y-1.5">
-                    {msg.pendingEdits.map((edit) => {
-                      const liveEdit = { ...edit, status: editStatuses[edit.id] || edit.status };
-                      return (
-                        <FileActionCard
-                          key={edit.id}
-                          edit={liveEdit}
-                          onAccept={handleAcceptEdit}
-                          onReject={handleRejectEdit}
-                          onOpenFile={onFileSelect}
-                          onShowDiff={setShowDiff}
-                        />
-                      );
-                    })}
-                  </div>
                 )}
               </div>
             )}
@@ -823,15 +761,10 @@ export function AgentChatPanel({
 
         {isStreaming && (
           <div className="space-y-2">
-            {agentStep > 1 && (
+            {agentStep > 0 && (
               <div className="flex items-center gap-1.5 px-2 py-1">
-                <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}/{maxSteps}</span>
-                <div className="flex-1 h-0.5 bg-[#2A2A2A] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#C15F3C] rounded-full transition-all duration-300"
-                    style={{ width: `${(agentStep / maxSteps) * 100}%` }}
-                  />
-                </div>
+                <Spinner className="w-3 h-3 text-[#C15F3C]" />
+                <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
               </div>
             )}
             {streamingContent ? (
@@ -844,6 +777,133 @@ export function AgentChatPanel({
 
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Pending changes bar (Windsurf-style) */}
+      {pendingEditsList.length > 0 && (
+        <div className="border-t border-[#2A2A2A] bg-[#111111]">
+          {/* Compact bar */}
+          <div className="flex items-center gap-2 px-3 py-1.5">
+            <button
+              onClick={() => setShowPendingBar(!showPendingBar)}
+              className="flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
+            >
+              <svg className={`w-3 h-3 transition-transform ${showPendingBar ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+              <span>{pendingEditsList.length} change{pendingEditsList.length !== 1 ? 's' : ''} pending</span>
+            </button>
+            <div className="flex-1" />
+            {/* Auto mode toggle */}
+            <button
+              onClick={() => setAutoMode(!autoMode)}
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all ${
+                autoMode ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'text-[#888] hover:text-[#B1ADA1]'
+              }`}
+              title={autoMode ? 'Auto-approve ON — edits accepted automatically' : 'Auto-approve OFF — manual approval required'}
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                {autoMode ? (
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                ) : (
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                )}
+              </svg>
+              Auto
+            </button>
+            {/* Accept all / Reject all */}
+            <button
+              onClick={async () => {
+                const ids = pendingEditsList.map(e => e.id);
+                for (const id of ids) await handleAcceptEdit(id);
+              }}
+              className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#5a9a6e]/20 text-[#7AC090] hover:bg-[#5a9a6e]/40 transition-all"
+            >
+              Accept All
+            </button>
+            <button
+              onClick={() => {
+                const ids = pendingEditsList.map(e => e.id);
+                for (const id of ids) handleRejectEdit(id);
+              }}
+              className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#E07070]/20 text-[#E07070] hover:bg-[#E07070]/40 transition-all"
+            >
+              Reject All
+            </button>
+          </div>
+
+          {/* Expanded file list */}
+          {showPendingBar && (
+            <div className="px-3 pb-2 space-y-1 max-h-[200px] overflow-y-auto">
+              {toolExecutor.getAllEdits().map((edit) => {
+                const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
+                const isNewFile = !edit.original;
+                const isPending = edit.status === 'pending';
+                const isAccepted = edit.status === 'accepted';
+                const isRejected = edit.status === 'rejected';
+                return (
+                  <div
+                    key={edit.id}
+                    className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-[11px] transition-all ${
+                      isAccepted
+                        ? 'border-[#5a9a6e]/30 bg-[#5a9a6e]/10'
+                        : isRejected
+                        ? 'border-[#666]/20 bg-[#1C1C1C]/50 opacity-50'
+                        : 'border-[#333] bg-[#1C1C1C] hover:border-[#C15F3C]/40'
+                    }`}
+                  >
+                    <span className="flex-shrink-0"><FileBadge name={fileName} /></span>
+                    <span
+                      className={`truncate flex-1 cursor-pointer ${isAccepted ? 'text-[#7AC090]' : isRejected ? 'text-[#888] line-through' : 'text-[#D4D4D4]'}`}
+                      onClick={() => onFileSelect(edit.path)}
+                    >
+                      {fileName}
+                    </span>
+                    <span className={`px-1 py-0.5 rounded text-[9px] font-medium uppercase tracking-wider flex items-center gap-0.5 ${
+                      isAccepted ? 'bg-[#5a9a6e]/20 text-[#7AC090]' :
+                      isRejected ? 'bg-[#666]/20 text-[#888]' :
+                      isNewFile ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'bg-[#D4A843]/20 text-[#D4A843]'
+                    }`}>
+                      {isPending && isStreaming && <Spinner className="w-2 h-2" />}
+                      {isAccepted ? (isNewFile ? 'Created' : 'Edited') : isRejected ? 'Rejected' : isNewFile ? 'Creating' : 'Editing'}
+                    </span>
+                    {isPending && (
+                      <div className="flex items-center gap-0.5 flex-shrink-0">
+                        <button
+                          onClick={() => setShowDiff(edit.id)}
+                          className="p-0.5 text-[#888] hover:text-white transition-colors"
+                          title="View diff"
+                        >
+                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
+                          </svg>
+                        </button>
+                        <button
+                          onClick={() => handleRejectEdit(edit.id)}
+                          className="p-0.5 text-[#888] hover:text-[#E07070] transition-colors"
+                          title="Reject"
+                        >
+                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                        <button
+                          onClick={() => handleAcceptEdit(edit.id)}
+                          className="p-0.5 text-[#888] hover:text-[#7AC090] transition-colors"
+                          title="Accept"
+                        >
+                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Input */}
       <div className="px-3 py-3 border-t border-[#2A2A2A] bg-[#111111]">

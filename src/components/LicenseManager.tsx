@@ -1,13 +1,5 @@
 import { useState, useEffect } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-
-interface LicenseInfo {
-  license_type: 'subscription' | 'lifetime';
-  expiration_date: number | null;
-  created_at: number;
-  validated_at: number;
-  is_valid: boolean;
-}
+import { activateLicense, deactivateLicense, getSubscriptionStatus, type LicenseInfo } from '../lib/coding/tauri';
 
 export function LicenseManager() {
   const [licenseKey, setLicenseKey] = useState('');
@@ -22,31 +14,25 @@ export function LicenseManager() {
 
   const loadLicenseInfo = async () => {
     try {
-      const dbPath = await invoke<string>('get_db_path');
-      const info = await invoke<LicenseInfo | null>('get_license_info', { dbPath });
+      const info = await getSubscriptionStatus();
       setLicenseInfo(info);
     } catch (err) {
       console.error('Failed to load license info:', err);
     }
   };
 
-  const handleValidate = async () => {
+  const handleActivate = async () => {
     setLoading(true);
     setError('');
     setSuccess('');
-    
+
     try {
-      const dbPath = await invoke<string>('get_db_path');
-      const info = await invoke<LicenseInfo>('validate_license', {
-        dbPath,
-        licenseKey: licenseKey.trim()
-      });
-      
+      const info = await activateLicense(licenseKey.trim());
       setLicenseInfo(info);
       setSuccess('License activated successfully!');
       setLicenseKey('');
     } catch (err) {
-      setError(err as string);
+      setError(`${err}`);
     } finally {
       setLoading(false);
     }
@@ -54,54 +40,46 @@ export function LicenseManager() {
 
   const handleDeactivate = async () => {
     if (!confirm('Are you sure you want to deactivate your Pro license?')) return;
-    
+
     setLoading(true);
     setError('');
-    
+
     try {
-      const dbPath = await invoke<string>('get_db_path');
-      await invoke('deactivate_license', { dbPath });
+      await deactivateLicense();
       setLicenseInfo(null);
       setSuccess('License deactivated successfully');
     } catch (err) {
-      setError(err as string);
+      setError(`${err}`);
     } finally {
       setLoading(false);
     }
   };
 
-  const formatDate = (timestamp: number) => {
-    return new Date(timestamp * 1000).toLocaleDateString();
-  };
+  const isActive = licenseInfo?.status === 'active' || licenseInfo?.status === 'trialing';
 
   return (
     <div className="space-y-4">
-      {licenseInfo ? (
+      {licenseInfo && isActive ? (
         <div className="bg-[#1F1F1F] border border-[#333333] p-4 rounded-lg space-y-2">
           <div className="flex justify-between items-center">
             <span className="font-medium text-white">Status:</span>
-            <span className={licenseInfo.is_valid ? 'text-[#5a9a6e]' : 'text-[#c45c5c]'}>
-              {licenseInfo.is_valid ? 'Active' : 'Expired'}
-            </span>
+            <span className="text-[#5a9a6e]">Active</span>
           </div>
-          
-          <div className="flex justify-between items-center">
-            <span className="font-medium text-white">Type:</span>
-            <span className="capitalize text-[#B1ADA1]">{licenseInfo.license_type}</span>
-          </div>
-          
-          {licenseInfo.expiration_date && (
+
+          {licenseInfo.plan_name && (
             <div className="flex justify-between items-center">
-              <span className="font-medium text-white">Expires:</span>
-              <span className="text-[#B1ADA1]">{formatDate(licenseInfo.expiration_date)}</span>
+              <span className="font-medium text-white">Plan:</span>
+              <span className="text-[#B1ADA1]">{licenseInfo.plan_name}</span>
             </div>
           )}
-          
-          <div className="flex justify-between items-center">
-            <span className="font-medium text-white">Activated:</span>
-            <span className="text-[#B1ADA1]">{formatDate(licenseInfo.created_at)}</span>
-          </div>
-          
+
+          {licenseInfo.customer_email && (
+            <div className="flex justify-between items-center">
+              <span className="font-medium text-white">Email:</span>
+              <span className="text-[#B1ADA1]">{licenseInfo.customer_email}</span>
+            </div>
+          )}
+
           <div className="pt-2">
             <h3 className="font-medium mb-2 text-white">Enabled Features:</h3>
             <ul className="list-disc list-inside text-sm space-y-1 text-[#B1ADA1]">
@@ -112,7 +90,7 @@ export function LicenseManager() {
               <li>Compliance Suite</li>
             </ul>
           </div>
-          
+
           <button
             onClick={handleDeactivate}
             disabled={loading}
@@ -126,43 +104,52 @@ export function LicenseManager() {
           <p className="text-sm text-[#B1ADA1]">
             Enter your Pro license key to unlock premium features.
           </p>
-          
+
           <div>
             <input
               type="text"
               value={licenseKey}
               onChange={(e) => setLicenseKey(e.target.value)}
-              placeholder="lifetime:0:abc123..."
+              placeholder="Enter Whop license key..."
               className="w-full px-3 py-2 bg-[#1F1F1F] border border-[#333333] rounded-lg text-white placeholder-[#B1ADA1] focus:outline-none focus:border-[#C15F3C]"
               disabled={loading}
             />
           </div>
-          
+
           <button
-            onClick={handleValidate}
+            onClick={handleActivate}
             disabled={loading || !licenseKey.trim()}
             className="w-full px-4 py-2 bg-[#C15F3C] text-white rounded-lg hover:bg-[#A84E2F] disabled:opacity-50 transition-all"
           >
-            {loading ? 'Validating...' : 'Activate License'}
+            {loading ? 'Activating...' : 'Activate License'}
           </button>
-          
+
           <a
-            href="https://openllm.studio/pricing"
+            href="https://whop.com/openllm"
             target="_blank"
             rel="noopener noreferrer"
             className="block text-center text-sm text-[#C15F3C] hover:underline"
           >
-            Purchase a Pro License
+            Upgrade to Pro — $9/mo or $79/yr
+          </a>
+
+          <a
+            href="https://whop.com/@me/settings/memberships/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block text-center text-xs text-[#888] hover:text-[#B1ADA1]"
+          >
+            Manage your membership
           </a>
         </div>
       )}
-      
+
       {error && (
         <div className="p-3 bg-[#1F1F1F] border border-[#c45c5c] text-[#c45c5c] rounded-lg">
           {error}
         </div>
       )}
-      
+
       {success && (
         <div className="p-3 bg-[#1F1F1F] border border-[#5a9a6e] text-[#5a9a6e] rounded-lg">
           {success}

@@ -39,6 +39,33 @@ pub struct Message {
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCallResult>>,
+}
+
+/// A tool call returned by the model in a chat completion response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallResult {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub call_type: String,
+    pub function: ToolCallFunction,
+}
+
+/// The function name and arguments for a tool call
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallFunction {
+    pub name: String,
+    pub arguments: String,
+}
+
+/// Result of a chat completion that may contain tool calls
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatCompletionResult {
+    pub content: String,
+    pub tool_calls: Vec<ToolCallResult>,
 }
 
 /// Download progress event emitted during model downloads
@@ -247,6 +274,8 @@ mod tests {
         let chat_message = ChatMessage {
             role: "user".to_string(),
             content: "Hello!".to_string(),
+            tool_call_id: None,
+            tool_calls: None,
         };
         
         let json = serde_json::to_string(&chat_message).unwrap();

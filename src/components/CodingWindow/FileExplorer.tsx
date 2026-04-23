@@ -1,7 +1,31 @@
 import { useState, useCallback, useEffect } from 'react';
 import { listWorkspaceFiles, openFolderDialog } from '../../lib/coding/tauri';
+import { getRecentProjects, addRecentProject, removeRecentProject } from '../../lib/coding/workspace';
 import type { FileNode } from '../../lib/coding/types';
-import { getFileIcon } from '../../lib/coding/types';
+import { getFileIcon, getFileColor } from '../../lib/coding/types';
+
+/** Colored file extension badge */
+function FileBadge({ name }: { name: string }) {
+  const label = getFileIcon(name);
+  const { bg, text } = getFileColor(name);
+  return (
+    <span
+      className="inline-flex items-center justify-center rounded font-bold leading-none select-none flex-shrink-0"
+      style={{
+        backgroundColor: bg,
+        color: text,
+        fontSize: '9px',
+        minWidth: '20px',
+        height: '14px',
+        padding: '0px 3px',
+        letterSpacing: '0.02em',
+      }}
+      title={name}
+    >
+      {label}
+    </span>
+  );
+}
 
 interface FileExplorerProps {
   workspaceRoot: string | null;
@@ -19,6 +43,7 @@ export function FileExplorer({
   const [tree, setTree] = useState<FileNode[]>([]);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(false);
+  const [, setRefreshKey] = useState(0);
 
   // Auto-load root when workspaceRoot changes
   useEffect(() => {
@@ -55,6 +80,7 @@ export function FileExplorer({
     try {
       const folder = await openFolderDialog();
       if (folder) {
+        addRecentProject(folder);
         onFolderOpen(folder);
         setExpandedDirs(new Set([folder]));
         await loadDirectory(folder);
@@ -89,13 +115,15 @@ export function FileExplorer({
     }
   }, [workspaceRoot, loadDirectory]);
 
+  const recentProjects = getRecentProjects();
+
   if (!workspaceRoot) {
     return (
       <div className="flex flex-col h-full bg-[#111111] border-r border-[#2A2A2A]">
         <div className="p-3 border-b border-[#2A2A2A]">
           <h2 className="text-sm font-medium text-white">Explorer</h2>
         </div>
-        <div className="flex-1 flex items-center justify-center p-4">
+        <div className="flex-1 flex flex-col p-4 gap-3">
           <button
             onClick={handleOpenFolder}
             className="w-full px-4 py-3 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all flex items-center justify-center gap-2"
@@ -110,6 +138,39 @@ export function FileExplorer({
             </svg>
             <span>Open Folder</span>
           </button>
+          {recentProjects.length > 0 && (
+            <div className="space-y-1">
+              <h3 className="text-[10px] uppercase tracking-wider text-[#888] font-medium px-1">Recent</h3>
+              {recentProjects.map((path) => {
+                const name = path.split(/[\\/]/).pop() || path;
+                return (
+                  <div key={path} className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-[#1C1C1C] transition-colors cursor-pointer">
+                    <button
+                      onClick={async () => {
+                        addRecentProject(path);
+                        onFolderOpen(path);
+                        setExpandedDirs(new Set([path]));
+                        await loadDirectory(path);
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+                    >
+                      <span className="text-xs">📁</span>
+                      <span className="text-xs text-[#B1ADA1] truncate" title={path}>{name}</span>
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); removeRecentProject(path); setRefreshKey((k) => k + 1); }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 text-[#666] hover:text-[#E07070] transition-all"
+                      title="Remove"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -248,7 +309,7 @@ function FileTree({
             }`}
             style={{ paddingLeft }}
           >
-            <span className="flex-shrink-0 text-xs">{getFileIcon(node.name)}</span>
+            <FileBadge name={node.name} />
             <span
               className={`truncate ${
                 isActive ? 'text-white' : 'text-[#B1ADA1]'

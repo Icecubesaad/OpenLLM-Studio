@@ -434,6 +434,8 @@ mod tests {
             ChatMessage {
                 role: "user".to_string(),
                 content: "Hello!".to_string(),
+                tool_call_id: None,
+                tool_calls: None,
             }
         ];
         
