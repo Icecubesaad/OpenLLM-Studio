@@ -5,9 +5,19 @@ interface HardwareInfoSectionProps {
   hardwareInfo: HardwareInfo | null;
   onRedetect: () => void;
   isDetecting: boolean;
+  selectedGpuName?: string | null;
+  isSavingSelection?: boolean;
+  onSelectGpu?: (gpuName: string | null) => void;
 }
 
-export function HardwareInfoSection({ hardwareInfo, onRedetect, isDetecting }: HardwareInfoSectionProps) {
+export function HardwareInfoSection({
+  hardwareInfo,
+  onRedetect,
+  isDetecting,
+  selectedGpuName,
+  isSavingSelection = false,
+  onSelectGpu,
+}: HardwareInfoSectionProps) {
   const getBackendLabel = (backend: string) => {
     switch (backend) {
       case 'nvidia':
@@ -42,6 +52,9 @@ export function HardwareInfoSection({ hardwareInfo, onRedetect, isDetecting }: H
     }
   };
 
+  const gpuOptions = hardwareInfo?.available_gpus ?? [];
+  const effectiveSelectedGpu = selectedGpuName ?? hardwareInfo?.selected_gpu_name ?? null;
+
   return (
     <div className="glass rounded-2xl p-6">
       <div className="flex items-center justify-between mb-6">
@@ -51,7 +64,7 @@ export function HardwareInfoSection({ hardwareInfo, onRedetect, isDetecting }: H
         </div>
         <button
           onClick={onRedetect}
-          disabled={isDetecting}
+          disabled={isDetecting || isSavingSelection}
           className="px-4 py-2 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] hover:border-[#C15F3C] text-white rounded-xl text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isDetecting ? (
@@ -67,6 +80,32 @@ export function HardwareInfoSection({ hardwareInfo, onRedetect, isDetecting }: H
           )}
         </button>
       </div>
+
+      {hardwareInfo && onSelectGpu && gpuOptions.length > 0 && (
+        <div className="mb-6 rounded-xl border border-[#2A2A2A] bg-[#121212] p-4">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h4 className="text-sm font-medium text-white">Preferred GPU</h4>
+              <p className="mt-1 text-xs text-[#B1ADA1]">
+                Auto chooses the dedicated GPU with the highest VRAM. You can pin a specific adapter here.
+              </p>
+            </div>
+            <select
+              value={effectiveSelectedGpu ?? '__auto__'}
+              onChange={(e) => onSelectGpu(e.target.value === '__auto__' ? null : e.target.value)}
+              disabled={isDetecting || isSavingSelection}
+              className="min-w-[280px] rounded-xl border border-[#333333] bg-[#1F1F1F] px-4 py-3 text-sm text-white focus:border-[#C15F3C] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <option value="__auto__">Auto (highest VRAM)</option>
+              {gpuOptions.map((gpu) => (
+                <option key={gpu.name} value={gpu.name}>
+                  {gpu.name} - {gpu.vram_gb.toFixed(1)} GB{gpu.is_shared_memory ? ' shared' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
 
       {isDetecting ? (
         <div className="flex flex-col items-center justify-center py-12">

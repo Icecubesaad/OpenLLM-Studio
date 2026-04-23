@@ -136,6 +136,27 @@ export function SettingsPage() {
     addToast('Hardware detected successfully', 'success');
   };
 
+  const handleSelectGpu = async (gpuName: string | null) => {
+    if (!currentSettings) {
+      return;
+    }
+
+    const nextSettings = {
+      ...currentSettings,
+      selected_gpu_name: gpuName,
+    };
+
+    try {
+      await saveSettings(nextSettings);
+      setPendingSettings(null);
+      await redetect();
+      addToast(gpuName ? `Using ${gpuName}` : 'GPU selection set to Auto', 'success');
+    } catch (err) {
+      console.error('Failed to save GPU selection:', err);
+      addToast('Failed to save GPU selection', 'error');
+    }
+  };
+
   const handleSaveOpenRouterKey = () => {
     const nextValue = openRouterApiKeyInput.trim() || null;
     setOpenRouterApiKey(nextValue);
@@ -215,6 +236,9 @@ export function SettingsPage() {
                   hardwareInfo={hardwareInfo}
                   onRedetect={handleRedetect}
                   isDetecting={isDetecting}
+                  selectedGpuName={currentSettings?.selected_gpu_name ?? null}
+                  isSavingSelection={isSaving}
+                  onSelectGpu={handleSelectGpu}
                 />
 
                 {/* Runtime Engine */}

@@ -99,6 +99,12 @@ pub fn run() {
                             sql: include_str!("../migrations/005_is_shared_memory.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 6,
+                            description: "add selected_gpu_name column to optimization_settings",
+                            sql: include_str!("../migrations/006_selected_gpu_name.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),

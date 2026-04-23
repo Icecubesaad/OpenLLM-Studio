@@ -3,6 +3,16 @@ use crate::models::{Conversation, DownloadProgress, LoadedModel, Message, Model,
 use rusqlite::Connection;
 use tauri::{Emitter, Manager};
 
+fn get_selected_gpu_name_from_conn(conn: &Connection) -> Option<String> {
+    conn.query_row(
+        "SELECT selected_gpu_name FROM optimization_settings WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .ok()
+    .flatten()
+}
+
 /// Check if Ollama is running and return version information
 ///
 /// This command sends a GET request to http://localhost:11434/api/version
@@ -81,6 +91,8 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
                 cpu_cores: row.get(4)?,
                 disk_space_gb: row.get(5)?,
                 is_shared_memory: row.get(6).ok().flatten(),
+                selected_gpu_name: row.get(0).ok(),
+                available_gpus: None,
             })
         },
     );
@@ -90,8 +102,11 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
     }
     
     // No valid cache, detect fresh
+    let selected_gpu_name = get_selected_gpu_name_from_conn(&conn);
     let detector = crate::hardware::HardwareDetector::new();
-    let info = detector.detect().await
+    let info = detector
+        .detect_with_preference(selected_gpu_name.as_deref())
+        .await
         .map_err(|e| format!("Hardware detection failed: {}", e))?;
     
     // Store in cache
@@ -753,10 +768,19 @@ mod tests {
 ///
 /// **Validates: Requirements 1.1-1.7, 2.1-2.5, 3.1-3.5**
 #[tauri::command]
-pub async fn detect_hardware() -> Result<crate::models::HardwareInfo, String> {
+pub async fn detect_hardware(app_handle: tauri::AppHandle) -> Result<crate::models::HardwareInfo, String> {
+    let db_path = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to get app data dir: {}", e))?
+        .join("openllm_studio.db");
+    let selected_gpu_name = Connection::open(&db_path)
+        .ok()
+        .and_then(|conn| get_selected_gpu_name_from_conn(&conn));
+
     let detector = crate::hardware::HardwareDetector::new();
     detector
-        .detect()
+        .detect_with_preference(selected_gpu_name.as_deref())
         .await
         .map_err(|e| e.to_string())
 }

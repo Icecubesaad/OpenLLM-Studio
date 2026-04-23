@@ -52,6 +52,13 @@ export interface CuratedModel {
 }
 
 // Hardware detection types
+export interface GpuDevice {
+  name: string;
+  backend: 'nvidia' | 'amd' | 'intel' | 'apple_metal' | 'cpu_only';
+  vram_gb: number;
+  is_shared_memory: boolean;
+}
+
 export interface HardwareInfo {
   gpu_name: string;
   gpu_backend: 'nvidia' | 'amd' | 'intel' | 'apple_metal' | 'cpu_only';
@@ -60,6 +67,8 @@ export interface HardwareInfo {
   cpu_cores: number;
   disk_space_gb?: number;
   is_shared_memory?: boolean;
+  selected_gpu_name?: string;
+  available_gpus?: GpuDevice[];
 }
 
 // HuggingFace types
@@ -115,6 +124,7 @@ export interface OptimizationSettings {
   num_thread: number;
   flash_attention: boolean;
   recommended_quantization: string;
+  selected_gpu_name?: string | null;
 }
 
 export interface ChatOptions {

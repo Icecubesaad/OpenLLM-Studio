@@ -35,6 +35,13 @@ export function useHardwareInfo() {
         vram_gb: 0,
         ram_gb: 8.0,
         cpu_cores: 4,
+        selected_gpu_name: 'CPU Only',
+        available_gpus: [{
+          name: 'CPU Only',
+          backend: 'cpu_only',
+          vram_gb: 0,
+          is_shared_memory: false,
+        }],
       });
     } finally {
       setIsDetecting(false);
