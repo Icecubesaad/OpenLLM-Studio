@@ -107,7 +107,6 @@ See README.md for detailed installation instructions.
 ## Future Releases
 
 ### Planned Features
-- Model fine-tuning interface
 - RAG (Retrieval Augmented Generation) support
 - Multi-model conversations
 - Voice input/output

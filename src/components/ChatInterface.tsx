@@ -5,6 +5,7 @@ import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
 import type { Conversation, Message } from '../lib/types';
+import { useAppStore } from '../store/appStore';
 
 interface ChatInterfaceProps {
   dbPath: string;
@@ -30,7 +31,22 @@ export function ChatInterface({
   const [error, setError] = useState<string | null>(null);
   const [pendingMessages, setPendingMessages] = useState<Message[]>([]);
   const [isStopping, setIsStopping] = useState(false);
+  const [lastSubmittedMessage, setLastSubmittedMessage] = useState<string>('');
+  const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const lastSeqRef = useRef<number>(0);
+  const bufferedTokenRef = useRef('');
+  const flushTimerRef = useRef<number | null>(null);
+  const optimizationSettings = useAppStore((state) => state.optimizationSettings);
+
+  const flushBufferedTokens = () => {
+    if (!bufferedTokenRef.current) {
+      return;
+    }
+
+    const buffered = bufferedTokenRef.current;
+    bufferedTokenRef.current = '';
+    setStreamingContent((prev) => prev + buffered);
+  };
 
   const visibleMessages = pendingMessages.length > 0
     ? [...messages, ...pendingMessages]
@@ -39,14 +55,13 @@ export function ChatInterface({
   useEffect(() => {
     if (pendingMessages.length === 0) return;
 
-    const persistedUserMessages = new Set(
+    const persistedMessages = new Set(
       messages
-        .filter((message) => message.role === 'user')
         .map((message) => `${message.role}:${message.content}:${message.conversation_id}`)
     );
 
     setPendingMessages((current) =>
-      current.filter((message) => !persistedUserMessages.has(`${message.role}:${message.content}:${message.conversation_id}`))
+      current.filter((message) => !persistedMessages.has(`${message.role}:${message.content}:${message.conversation_id}`))
     );
   }, [messages, pendingMessages.length]);
 
@@ -67,8 +82,13 @@ export function ChatInterface({
           if (seq <= lastSeqRef.current) return;
           lastSeqRef.current = seq;
         }
-
-        setStreamingContent((prev) => prev + content);
+        bufferedTokenRef.current += content;
+        if (flushTimerRef.current === null) {
+          flushTimerRef.current = window.setTimeout(() => {
+            flushBufferedTokens();
+            flushTimerRef.current = null;
+          }, 40);
+        }
       });
 
       return unlistenFn;
@@ -84,6 +104,11 @@ export function ChatInterface({
 
     return () => {
       mounted = false;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      flushBufferedTokens();
       if (unlisten) unlisten();
     };
   }, [conversation.id]);
@@ -93,8 +118,15 @@ export function ChatInterface({
 
     setError(null);
     setIsStopping(false);
+    setLastSubmittedMessage(content);
     setIsStreaming(true);
+    setStatusLabel('Preparing local model...');
     setStreamingContent('');
+    bufferedTokenRef.current = '';
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
     lastSeqRef.current = 0;
     setPendingMessages((current) => [
       ...current,
@@ -118,10 +150,18 @@ export function ChatInterface({
         conversation.id,
         conversation.model_name,
         outgoingMessages,
-        {
-          num_ctx: 2048,
-          num_predict: 512,
-        }
+        optimizationSettings
+          ? {
+              num_ctx: optimizationSettings.num_ctx,
+              num_gpu: optimizationSettings.num_gpu,
+              num_batch: optimizationSettings.num_batch,
+              num_thread: optimizationSettings.num_thread,
+              num_predict: 512,
+            }
+          : {
+              num_ctx: 2048,
+              num_predict: 512,
+            }
       );
 
       if (messages.length === 0) {
@@ -130,22 +170,43 @@ export function ChatInterface({
         });
       }
 
-      if (!streamingContent && response) {
-        setStreamingContent(response);
+      if (response.trim()) {
+        setStatusLabel('Finalizing response...');
+        setPendingMessages((current) => [
+          ...current,
+          {
+            id: `pending-assistant-${Date.now()}`,
+            conversation_id: conversation.id,
+            role: 'assistant',
+            content: response,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+
+      if (!response.trim()) {
+        setStatusLabel('Refreshing chat...');
       }
 
       await onRefreshMessages();
     } catch (err) {
       if (!isStopping) {
-        setPendingMessages([]);
+        setPendingMessages((current) => current.filter((message) => message.role !== 'assistant'));
         const errorMessage = err instanceof Error ? err.message : 'Failed to send message';
-        setError(errorMessage);
+        setError(toFriendlyChatError(errorMessage));
+        setStatusLabel(null);
         console.error('Failed to send chat message:', err);
       }
     } finally {
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      flushBufferedTokens();
       setIsStreaming(false);
       setIsStopping(false);
       setStreamingContent('');
+      setStatusLabel(null);
     }
   };
 
@@ -155,12 +216,22 @@ export function ChatInterface({
     }
 
     setIsStopping(true);
+    setStatusLabel('Stopping generation...');
     try {
       await stopChatGeneration();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to stop generation';
-      setError(errorMessage);
+      setError(toFriendlyChatError(errorMessage));
+      setStatusLabel(null);
     }
+  };
+
+  const handleRetry = () => {
+    if (!lastSubmittedMessage || isStreaming) {
+      return;
+    }
+
+    void handleSend(lastSubmittedMessage);
   };
 
   const handleModelChange = (model: string) => {
@@ -187,7 +258,11 @@ export function ChatInterface({
     <div className="flex flex-col h-full bg-[#0A0A0A]">
       {error && (
         <div className="p-4">
-          <ErrorBanner message={error} />
+          <ErrorBanner
+            message={error}
+            onRetry={lastSubmittedMessage ? handleRetry : undefined}
+            onDismiss={() => setError(null)}
+          />
         </div>
       )}
 
@@ -195,6 +270,7 @@ export function ChatInterface({
         messages={visibleMessages}
         streamingContent={streamingContent}
         isLoading={isLoadingMessages || (isStreaming && !streamingContent)}
+        statusLabel={statusLabel}
       />
 
       <ChatInput
@@ -206,7 +282,30 @@ export function ChatInterface({
         availableModels={availableModels}
         onModelChange={handleModelChange}
         isGenerating={isStreaming}
+        statusLabel={statusLabel}
       />
     </div>
   );
+}
+
+function toFriendlyChatError(message: string): string {
+  const normalized = message.toLowerCase();
+
+  if (normalized.includes('timed out') || normalized.includes('timeout')) {
+    return 'The model took too long to respond. Try a smaller model or send the message again.';
+  }
+
+  if (normalized.includes('not installed')) {
+    return 'This model is not installed yet. Download it from the Model Library and try again.';
+  }
+
+  if (normalized.includes('runtime') || normalized.includes('rejected the chat request')) {
+    return 'The local model runtime is not ready right now. Try again in a moment.';
+  }
+
+  if (normalized.includes('failed to open database')) {
+    return 'The local chat database could not be opened. Restart the app and try again.';
+  }
+
+  return message;
 }

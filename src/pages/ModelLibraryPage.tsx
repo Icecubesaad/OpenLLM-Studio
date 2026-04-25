@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
-import { ModelStatusIndicator } from '../components/ModelStatusIndicator';
 import { ModelLibraryTabs } from '../components/ModelLibraryTabs';
 import { ModelWizard } from '../components/ModelWizard';
 
@@ -8,7 +7,7 @@ export function ModelLibraryPage() {
   const [showWizard, setShowWizard] = useState(false);
 
   return (
-    <div className="flex flex-col h-screen bg-dark-bg">
+    <div className="flex flex-col h-full min-h-0 bg-dark-bg">
       <CustomTitleBar />
       
       <div className="flex items-center justify-between px-8 py-4 border-b border-dark-border bg-dark-bg-secondary">
@@ -26,7 +25,6 @@ export function ModelLibraryPage() {
             </svg>
             <span className="font-medium">Model Wizard</span>
           </button>
-          <ModelStatusIndicator />
         </div>
       </div>
       

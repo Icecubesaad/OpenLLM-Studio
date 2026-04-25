@@ -1,7 +1,16 @@
 use crate::db;
 use crate::models::{Conversation, DownloadProgress, LoadedModel, Message, Model, OllamaVersion};
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseManifest {
+    pub latest_version: String,
+    pub download_url: String,
+    pub notes: Option<String>,
+}
 
 fn get_selected_gpu_name_from_conn(conn: &Connection) -> Option<String> {
     conn.query_row(
@@ -52,6 +61,59 @@ pub async fn get_db_path(app_handle: tauri::AppHandle) -> Result<String, String>
     
     println!("[CMD] get_db_path returning: {}", db_path.to_string_lossy());
     Ok(db_path.to_string_lossy().to_string())
+}
+
+fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
+        .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
+
+    let mut has_selected_gpu_name = false;
+    let mut pragma_stmt = conn
+        .prepare("PRAGMA table_info(optimization_settings)")
+        .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
+    let pragma_rows = pragma_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read optimization settings schema: {}", e))?;
+
+    for column_name in pragma_rows {
+        let column_name = column_name
+            .map_err(|e| format!("Failed to parse optimization settings schema: {}", e))?;
+        if column_name == "selected_gpu_name" {
+            has_selected_gpu_name = true;
+            break;
+        }
+    }
+
+    if !has_selected_gpu_name {
+        conn.execute_batch(include_str!("../migrations/006_selected_gpu_name.sql"))
+            .map_err(|e| format!("Failed to add selected_gpu_name column: {}", e))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn fetch_release_manifest(url: Option<String>) -> Result<ReleaseManifest, String> {
+    let manifest_url = url.unwrap_or_else(|| "https://openllm.studio/version.json".to_string());
+
+    let response = reqwest::Client::new()
+        .get(&manifest_url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch release manifest: {}", e))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "Release manifest request failed with status {}",
+            response.status()
+        ));
+    }
+
+    response
+        .json::<ReleaseManifest>()
+        .await
+        .map_err(|e| format!("Failed to parse release manifest: {}", e))
 }
 
 /// Detect hardware specifications with caching
@@ -978,6 +1040,8 @@ pub async fn get_optimization_settings(
 ) -> Result<crate::models::OptimizationSettings, String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_optimization_settings_schema(&conn)?;
     
     db::get_optimization_settings(&conn)
         .map_err(|e| e.to_string())
@@ -1003,6 +1067,8 @@ pub async fn save_optimization_settings(
 ) -> Result<(), String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_optimization_settings_schema(&conn)?;
     
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())
@@ -1028,8 +1094,6 @@ pub async fn test_ollama_registration(file_path: String, model_name: String) -> 
 
     Ok(format!("GGUF file is ready for local runtime registration: {}", model_name))
 }
-
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OllamaChatResponse {
@@ -1068,125 +1132,6 @@ pub async fn ollama_chat(
         .map_err(|e| format!("Failed to send chat message: {}", e))?;
     
     Ok(OllamaChatResponse { response: result.content })
-}
-
-// ============================================================================
-// License Management Commands
-// ============================================================================
-
-/// Validate and activate a license key
-///
-/// This command validates a license key using Ed25519 cryptographic signatures
-/// and stores it in the database if valid. The validation is performed offline
-/// without requiring internet connectivity.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-/// * `license_key` - The license key string to validate
-///
-/// # Returns
-/// * `Result<crate::license::LicenseInfo, String>` - License info if valid, error message otherwise
-#[tauri::command]
-pub async fn validate_license(
-    db_path: String,
-    license_key: String,
-) -> Result<crate::license::LicenseInfo, String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    // Validate the license key
-    let license_info = license_manager
-        .validate_license(&license_key)
-        .map_err(|e| format!("Invalid license key: {}", e))?;
-
-    // Check if the license is valid (not expired)
-    if !license_info.is_valid {
-        return Err("License has expired".to_string());
-    }
-
-    // Store the validated license in the database
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    license_manager
-        .store_license(&conn, &license_key, &license_info)
-        .map_err(|e| format!("Failed to store license: {}", e))?;
-
-    Ok(license_info)
-}
-
-/// Check if Pro tier is enabled
-///
-/// This command checks if a valid Pro license exists in the database.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-///
-/// # Returns
-/// * `Result<bool, String>` - True if Pro is enabled, false otherwise
-#[tauri::command]
-pub async fn is_pro_enabled(db_path: String) -> Result<bool, String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    Ok(license_manager.is_pro_enabled(&conn))
-}
-
-/// Get current license information
-///
-/// This command retrieves the current license information from the database.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-///
-/// # Returns
-/// * `Result<Option<crate::license::LicenseInfo>, String>` - License info if exists, None otherwise
-#[tauri::command]
-pub async fn get_license_info(
-    db_path: String,
-) -> Result<Option<crate::license::LicenseInfo>, String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    license_manager
-        .get_license_info(&conn)
-        .map_err(|e| format!("Failed to get license info: {}", e))
-}
-
-/// Deactivate the current license
-///
-/// This command removes the current license from the database, disabling Pro features.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-///
-/// # Returns
-/// * `Result<(), String>` - Success or error message
-#[tauri::command]
-pub async fn deactivate_license(db_path: String) -> Result<(), String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    license_manager
-        .deactivate_license(&conn)
-        .map_err(|e| format!("Failed to deactivate license: {}", e))
 }
 
 /// Get AI-powered model recommendations based on hardware and use case
@@ -1333,81 +1278,4 @@ pub async fn is_binary_installed(
     
     let manager = crate::llama_binaries::LlamaBinaryManager::new(app_data_dir);
     Ok(manager.is_installed(&variant).await)
-}
-
-#[cfg(test)]
-mod license_tests {
-    use super::*;
-
-    fn setup_test_license_db() -> String {
-        let temp_dir = std::env::temp_dir();
-        let db_path = temp_dir
-            .join(format!("test_license_{}.db", uuid::Uuid::new_v4()))
-            .to_str()
-            .unwrap()
-            .to_string();
-
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-
-        // Create licenses table
-        conn.execute(
-            "CREATE TABLE licenses (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                key_hash TEXT NOT NULL UNIQUE,
-                license_type TEXT NOT NULL CHECK(license_type IN ('subscription', 'lifetime')),
-                expiration_date INTEGER,
-                created_at INTEGER NOT NULL,
-                validated_at INTEGER NOT NULL
-            )",
-            [],
-        )
-        .unwrap();
-
-        db_path
-    }
-
-    fn cleanup_test_license_db(db_path: &str) {
-        let _ = std::fs::remove_file(db_path);
-    }
-
-    #[tokio::test]
-    async fn test_is_pro_enabled_no_license() {
-        let db_path = setup_test_license_db();
-
-        let result = is_pro_enabled(db_path.clone()).await.unwrap();
-        assert!(!result);
-
-        cleanup_test_license_db(&db_path);
-    }
-
-    #[tokio::test]
-    async fn test_validate_license_invalid_format() {
-        let db_path = setup_test_license_db();
-
-        let result = validate_license(db_path.clone(), "invalid".to_string()).await;
-        assert!(result.is_err());
-
-        cleanup_test_license_db(&db_path);
-    }
-
-    #[tokio::test]
-    async fn test_get_license_info_no_license() {
-        let db_path = setup_test_license_db();
-
-        let result = get_license_info(db_path.clone()).await.unwrap();
-        assert!(result.is_none());
-
-        cleanup_test_license_db(&db_path);
-    }
-
-    #[tokio::test]
-    async fn test_deactivate_license() {
-        let db_path = setup_test_license_db();
-
-        // Deactivating when no license exists should succeed
-        let result = deactivate_license(db_path.clone()).await;
-        assert!(result.is_ok());
-
-        cleanup_test_license_db(&db_path);
-    }
 }

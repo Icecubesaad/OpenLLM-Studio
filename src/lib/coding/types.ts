@@ -61,6 +61,7 @@ export interface AgentMessage {
   toolCalls?: ToolCall[];
   toolResults?: ToolResultItem[];
   pendingEdits?: PendingEdit[];
+  editSummary?: { path: string; added: number; removed: number };
   createdAt: string;
 }
 

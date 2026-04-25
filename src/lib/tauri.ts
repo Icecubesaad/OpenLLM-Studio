@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions } from './types';
+import type { ReleaseManifest } from './release';
 
 // Type definitions matching Rust structs
 export interface OllamaVersion {
@@ -62,6 +63,10 @@ export async function listModels(): Promise<Model[]> {
 
 export async function getLoadedModel(): Promise<LoadedModel | null> {
   return await invoke<LoadedModel | null>('get_loaded_model');
+}
+
+export async function fetchReleaseManifest(url?: string): Promise<ReleaseManifest> {
+  return await invoke<ReleaseManifest>('fetch_release_manifest', { url: url ?? null });
 }
 
 export async function getConversations(dbPath: string): Promise<Conversation[]> {

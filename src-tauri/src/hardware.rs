@@ -635,8 +635,6 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
     /// Execute a command with timeout (hidden window on Windows)
     #[cfg(target_os = "windows")]
     async fn execute_command(&self, cmd: &str, args: &[&str]) -> Result<String, AppError> {
-        use std::os::windows::process::CommandExt;
-        
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         
         let output = tokio::time::timeout(

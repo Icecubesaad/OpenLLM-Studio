@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
+use tokio::process::Command as TokioCommand;
+use tokio::time::{timeout, Duration};
 
 /// Holds one PTY session: the master, writer, child process, and a reader stop flag.
 struct PtySession {
@@ -310,69 +312,64 @@ pub async fn terminal_run_command(
 ) -> Result<String, String> {
     let cwd_path = std::path::PathBuf::from(&cwd);
 
-    tokio::task::spawn_blocking(move || {
-        // Try PowerShell first, fall back to cmd.exe
-        let shell_exe = which_powershell();
-        let is_powershell = shell_exe.to_lowercase().contains("pwsh")
-            || shell_exe.to_lowercase().contains("powershell");
+    // Try PowerShell first, fall back to cmd.exe
+    let shell_exe = which_powershell();
+    let is_powershell = shell_exe.to_lowercase().contains("pwsh")
+        || shell_exe.to_lowercase().contains("powershell");
 
-        let mut cmd = std::process::Command::new(&shell_exe);
+    let mut cmd = TokioCommand::new(&shell_exe);
 
-        if is_powershell {
-            // -NoProfile MUST come before -Command
-            cmd.arg("-NoProfile")
-               .arg("-NonInteractive")
-               .arg("-Command")
-               .arg(&command);
-        } else {
-            // cmd.exe /C <command>
-            cmd.arg("/C").arg(&command);
+    if is_powershell {
+        // -NoProfile MUST come before -Command
+        cmd.arg("-NoProfile")
+            .arg("-NonInteractive")
+            .arg("-Command")
+            .arg(&command);
+    } else {
+        // cmd.exe /C <command>
+        cmd.arg("/C").arg(&command);
+    }
+
+    if cwd_path.is_dir() {
+        cmd.current_dir(&cwd_path);
+    }
+
+    // Set CREATE_NO_WINDOW on Windows to prevent console flash
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "Command timed out after 30 seconds".to_string())?
+        .map_err(|e| format!("Failed to execute command: {}", e))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    let mut result = String::new();
+    if !stdout.is_empty() {
+        result.push_str(&stdout);
+    }
+    if !stderr.is_empty() {
+        if !result.is_empty() {
+            result.push_str("\n");
         }
+        result.push_str("[stderr] ");
+        result.push_str(&stderr);
+    }
 
-        if cwd_path.is_dir() {
-            cmd.current_dir(&cwd_path);
-        }
+    // Truncate oversized command output so the agent UI stays responsive.
+    if result.len() > 50_000 {
+        result.truncate(50_000);
+        result.push_str("\n... [output truncated at 50KB]");
+    }
 
-        // Set CREATE_NO_WINDOW on Windows to prevent console flash
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        // Set a 30-second timeout to prevent hanging
-        let output = cmd.output()
-            .map_err(|e| format!("Failed to execute command: {}", e))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-        let mut result = String::new();
-        if !stdout.is_empty() {
-            result.push_str(&stdout);
-        }
-        if !stderr.is_empty() {
-            if !result.is_empty() {
-                result.push_str("\n");
-            }
-            result.push_str("[stderr] ");
-            result.push_str(&stderr);
-        }
-
-        // Truncate if too large
-        if result.len() > 50_000 {
-            result.truncate(50_000);
-            result.push_str("\n... [output truncated at 50KB]");
-        }
-
-        Ok(format!(
-            "Exit code: {}\n{}",
-            output.status.code().unwrap_or(-1),
-            result.trim()
-        ))
-    })
-    .await
-    .map_err(|e| format!("Task join error: {}", e))?
+    Ok(format!(
+        "Exit code: {}\n{}",
+        output.status.code().unwrap_or(-1),
+        result.trim()
+    ))
 }
-

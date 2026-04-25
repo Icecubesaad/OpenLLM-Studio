@@ -9,9 +9,10 @@ interface MessageListProps {
   messages: Message[];
   streamingContent: string;
   isLoading?: boolean;
+  statusLabel?: string | null;
 }
 
-function TypingIndicator() {
+function TypingIndicator({ statusLabel }: { statusLabel?: string | null }) {
   return (
     <div className="flex items-center gap-3 mb-6">
       {/* AI Avatar */}
@@ -24,7 +25,7 @@ function TypingIndicator() {
       {/* Typing indicator */}
       <div className="bg-[#1C1C1C] border border-[#333333] rounded-2xl rounded-tl-md px-4 py-3">
         <div className="flex items-center gap-1.5">
-          <span className="text-[#B1ADA1] text-sm mr-2">Generating</span>
+          <span className="text-[#B1ADA1] text-sm mr-2">{statusLabel || 'Generating response...'}</span>
           <div className="w-1.5 h-1.5 bg-[#C15F3C] rounded-full typing-dot"></div>
           <div className="w-1.5 h-1.5 bg-[#C15F3C] rounded-full typing-dot"></div>
           <div className="w-1.5 h-1.5 bg-[#C15F3C] rounded-full typing-dot"></div>
@@ -63,7 +64,12 @@ function StreamingMessage({ content }: { content: string }) {
   );
 }
 
-export function MessageList({ messages, streamingContent, isLoading = false }: MessageListProps) {
+export function MessageList({
+  messages,
+  streamingContent,
+  isLoading = false,
+  statusLabel = null,
+}: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -98,7 +104,7 @@ export function MessageList({ messages, streamingContent, isLoading = false }: M
         ))}
         
         {/* Show typing indicator when loading and no streaming content yet */}
-        {isLoading && !streamingContent && <TypingIndicator />}
+        {isLoading && !streamingContent && <TypingIndicator statusLabel={statusLabel} />}
         
         {/* Show streaming content */}
         {streamingContent && <StreamingMessage content={streamingContent} />}

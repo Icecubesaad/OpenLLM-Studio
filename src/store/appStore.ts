@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import type { Model, Conversation, Message, LoadedModel, HardwareInfo, OptimizationSettings, HfDownloadProgress } from '../lib/types';
 import type { ToastMessage } from '../components/ToastContainer';
+import type { ReleaseManifest } from '../lib/release';
+
+export interface ReleaseUpdateInfo extends ReleaseManifest {
+  detectedAt: string;
+}
 
 interface AppState {
   // Ollama connection
@@ -20,6 +25,7 @@ interface AppState {
   isStreaming: boolean;
   streamingContent: string;
   toasts: ToastMessage[];
+  releaseUpdate: ReleaseUpdateInfo | null;
   
   // Hardware and optimization
   hardwareInfo: HardwareInfo | null;
@@ -70,6 +76,7 @@ interface AppState {
   removeHfDownload: (modelName: string) => void;
   addToast: (message: string, type: ToastMessage['type']) => void;
   removeToast: (id: string) => void;
+  setReleaseUpdate: (releaseUpdate: ReleaseUpdateInfo | null) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -101,6 +108,7 @@ export const useAppStore = create<AppState>((set) => ({
   isStreaming: false,
   streamingContent: '',
   toasts: [],
+  releaseUpdate: null,
   hardwareInfo: null,
   optimizationSettings: null,
   hfToken: localStorage.getItem('openllm-hf-token'),
@@ -232,4 +240,6 @@ export const useAppStore = create<AppState>((set) => ({
   removeToast: (id) => set((state) => ({
     toasts: state.toasts.filter((toast) => toast.id !== id),
   })),
+
+  setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 }));

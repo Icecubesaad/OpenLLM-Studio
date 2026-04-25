@@ -39,7 +39,7 @@ export class ToolExecutor {
   async executeTool(
     toolName: string,
     args: Record<string, unknown>
-  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
     // Resolve relative paths to absolute paths within the workspace
     const rawPath = args.path as string | undefined;
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
@@ -303,7 +303,7 @@ export class ToolExecutor {
     /cargo\s+publish/,
   ];
 
-  private async runCommand(command: string): Promise<{ result: string }> {
+  private async runCommand(command: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     try {
       // Check blocked commands
       for (const pattern of ToolExecutor.BLOCKED_COMMANDS) {
@@ -312,10 +312,10 @@ export class ToolExecutor {
         }
       }
 
-      // Check confirmation-required commands
+      // Check confirmation-required commands — pause for user approval
       for (const pattern of ToolExecutor.CONFIRM_COMMANDS) {
         if (pattern.test(command)) {
-          return { result: `Warning: This command requires user confirmation: ${command}. Please ask the user before running this command.` };
+          return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
         }
       }
 
@@ -327,6 +327,17 @@ export class ToolExecutor {
       return { result: `Command: ${command}\n${output}` };
     } catch (err) {
       return { result: `Error running command: ${err}` };
+    }
+  }
+
+  /** Run a command that was previously approved by the user (bypasses confirmation check) */
+  async runApprovedCommand(command: string): Promise<string> {
+    try {
+      try { await terminalWriteToActive(`${command}\r`); } catch { /* no terminal open */ }
+      const output = await terminalRunCommand(command, this.workspaceRoot);
+      return output;
+    } catch (err) {
+      return `Error running command: ${err}`;
     }
   }
 

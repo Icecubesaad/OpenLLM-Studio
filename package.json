@@ -1,7 +1,7 @@
 {
   "name": "openllm-studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "A beautiful desktop application for managing and interacting with local AI models",
   "author": "Your Name",
   "license": "MIT",
@@ -25,8 +25,6 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.7.0",
     "@tauri-apps/plugin-opener": "^2",
-    "@tauri-apps/plugin-process": "^2.3.1",
-    "@tauri-apps/plugin-updater": "^2.10.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",

@@ -1,6 +1,6 @@
 [package]
 name = "openllm-studio"
-version = "1.0.0"
+version = "0.1.0"
 description = "A beautiful desktop application for managing and interacting with local AI models"
 authors = ["Your Name <your.email@example.com>"]
 license = "MIT"
@@ -44,11 +44,7 @@ hex = "0.4"
 zip = "2"
 portable-pty = "0.8"
 which = "6"
-tauri-plugin-process = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rand = "0.8"
-
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-updater = "2"

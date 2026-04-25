@@ -7,12 +7,14 @@ import { SettingsPage } from './pages/SettingsPage';
 import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
 import { BinaryDownloadPrompt } from './components/BinaryDownloadPrompt';
+import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
+import { fetchReleaseManifest } from './lib/tauri';
 
 type Page = 'library' | 'chat' | 'coding' | 'settings';
 
 function App() {
   useOllamaHealth();
-  const { toasts, removeToast } = useAppStore();
+  const { toasts, removeToast, addToast, setReleaseUpdate, releaseUpdate } = useAppStore();
   const [currentPage, setCurrentPage] = useState<Page>('library');
   const [dbPath, setDbPath] = useState<string>('');
   const [showBinaryPrompt, setShowBinaryPrompt] = useState(false);
@@ -64,26 +66,47 @@ function App() {
     return () => window.removeEventListener('navigate-to-chat', handleNavigateToChat);
   }, []);
 
+  useEffect(() => {
+    const checkForUpdate = async () => {
+      try {
+        const manifest = await fetchReleaseManifest(RELEASE_MANIFEST_URL);
+        if (isRemoteVersionNewer(APP_VERSION, manifest.latestVersion)) {
+          setReleaseUpdate({
+            ...manifest,
+            detectedAt: new Date().toISOString(),
+          });
+          addToast(`Update ${manifest.latestVersion} is available`, 'info');
+        } else {
+          setReleaseUpdate(null);
+        }
+      } catch (err) {
+        console.warn('Release manifest check failed:', err);
+      }
+    };
+
+    checkForUpdate();
+  }, [addToast, setReleaseUpdate]);
+
   if (!dbPath) {
     return (
-      <div className="flex items-center justify-center h-screen bg-dark-bg">
+      <div className="flex items-center justify-center h-full bg-dark-bg">
         <p className="text-dark-text">Loading...</p>
       </div>
     );
   }
 
   return (
-    <div className="h-screen bg-dark-bg">
+    <div className="h-full overflow-hidden bg-dark-bg">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       
       {showBinaryPrompt && (
         <BinaryDownloadPrompt onBinaryReady={() => setShowBinaryPrompt(false)} />
       )}
       
-      <div className="flex h-full">
-        <SideNav currentPage={currentPage} onNavigate={setCurrentPage} />
+      <div className="flex h-full overflow-hidden">
+        <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
         
-        <div className="flex-1">
+        <div className="flex-1 min-h-0">
           {currentPage === 'library' ? (
             <ModelLibraryPage />
           ) : currentPage === 'chat' ? (
@@ -105,7 +128,15 @@ interface NavItem {
   icon: React.ReactNode;
 }
 
-function SideNav({ currentPage, onNavigate }: { currentPage: Page; onNavigate: (p: Page) => void }) {
+function SideNav({
+  currentPage,
+  onNavigate,
+  updateAvailable,
+}: {
+  currentPage: Page;
+  onNavigate: (p: Page) => void;
+  updateAvailable: boolean;
+}) {
   const topItems: NavItem[] = [
     {
       id: 'library',
@@ -152,11 +183,12 @@ function SideNav({ currentPage, onNavigate }: { currentPage: Page; onNavigate: (
 
   const renderItem = (item: NavItem) => {
     const active = currentPage === item.id;
+    const showUpdateDot = item.id === 'settings' && updateAvailable;
     return (
       <button
         key={item.id}
         onClick={() => onNavigate(item.id)}
-        className={`group relative w-full flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl transition-all focus:outline-none ${
+        className={`group relative w-full overflow-hidden flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl transition-[background-color,color,transform] duration-200 ease-out focus:outline-none active:scale-[0.98] ${
           active
             ? 'bg-[#1C1C1C] text-white'
             : 'text-[#7A7A7A] hover:text-white hover:bg-[#141414]'
@@ -165,11 +197,16 @@ function SideNav({ currentPage, onNavigate }: { currentPage: Page; onNavigate: (
         aria-label={item.label}
         aria-current={active ? 'page' : undefined}
       >
-        {active && (
-          <span className="absolute left-0 top-1/2 -translate-y-1/2 h-6 w-0.5 bg-[#C15F3C] rounded-r-full" />
+        <span
+          className={`absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r-full bg-[#C15F3C] transition-all duration-200 ease-out ${
+            active ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0'
+          }`}
+        />
+        {showUpdateDot && (
+          <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-[#C15F3C] ring-2 ring-[#0A0A0A]" />
         )}
         {item.icon}
-        <span className={`text-[10px] font-medium tracking-wide transition-colors ${active ? 'text-white' : 'text-[#6B6B6B] group-hover:text-[#B1ADA1]'}`}>
+        <span className={`text-[10px] font-medium tracking-wide transition-colors duration-200 ${active ? 'text-white' : 'text-[#6B6B6B] group-hover:text-[#B1ADA1]'}`}>
           {item.label}
         </span>
       </button>

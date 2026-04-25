@@ -249,21 +249,10 @@ pub async fn apply_diff(
 pub async fn coding_agent_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
-    subscription: tauri::State<'_, crate::subscription::SubscriptionState>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
-    // Pro feature gating: tools require an active Pro subscription (bypassed in dev mode)
-    #[cfg(not(debug_assertions))]
-    {
-        if tools.is_some() && !subscription.is_pro().await {
-            return Err("AI Agent requires OpenLLM Pro. Get a license at whop.com/openllm".to_string());
-        }
-    }
-    #[cfg(debug_assertions)]
-    let _ = &subscription; // suppress unused warning in dev
-
     let options = crate::models::ChatOptions {
         temperature: Some(0.3),
         num_ctx: Some(8192),
@@ -415,6 +404,33 @@ fn extract_line_number(s: &str) -> Option<u32> {
     caps.get(1)?.as_str().parse().ok()
 }
 
+/// Ensure agent_sessions and agent_messages tables exist
+fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS agent_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+        [],
+    ).map_err(|e| format!("Create agent_sessions error: {}", e))?;
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS agent_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            tool_calls_json TEXT,
+            created_at TEXT NOT NULL
+        )",
+        [],
+    ).map_err(|e| format!("Create agent_messages error: {}", e))?;
+    Ok(())
+}
+
 // ─── Agent Session Persistence ───
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -446,6 +462,7 @@ pub async fn create_agent_session(
 ) -> Result<AgentSession, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -462,6 +479,7 @@ pub async fn list_agent_sessions(
 ) -> Result<Vec<AgentSession>, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let mut stmt = conn.prepare(
         "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE workspace_root = ?1 ORDER BY updated_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
@@ -485,6 +503,7 @@ pub async fn get_agent_messages(
 ) -> Result<Vec<AgentMessageRow>, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let mut stmt = conn.prepare(
         "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
     ).map_err(|e| format!("Query error: {}", e))?;
@@ -511,6 +530,7 @@ pub async fn save_agent_message(
 ) -> Result<AgentMessageRow, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -532,6 +552,7 @@ pub async fn delete_agent_session(
 ) -> Result<(), String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     conn.execute("DELETE FROM agent_messages WHERE session_id = ?1", rusqlite::params![session_id])
         .map_err(|e| format!("Delete messages error: {}", e))?;
     conn.execute("DELETE FROM agent_sessions WHERE id = ?1", rusqlite::params![session_id])

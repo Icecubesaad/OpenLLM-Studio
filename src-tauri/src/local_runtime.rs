@@ -269,10 +269,13 @@ impl RuntimeManager {
     }
 
     pub async fn stop_generation(&self) -> Result<(), AppError> {
+        // Only cancel the active generation token — do NOT kill the runtime.
+        // The streaming loop checks cancel_token.is_cancelled() and returns
+        // early, keeping the model loaded for the next turn.
         if let Some(token) = self.active_chat_cancel.lock().await.take() {
             token.cancel();
         }
-        self.stop_runtime().await
+        Ok(())
     }
 
     pub async fn stop_runtime(&self) -> Result<(), AppError> {
@@ -339,7 +342,6 @@ impl RuntimeManager {
 
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
             command.creation_flags(CREATE_NO_WINDOW);
         }
 

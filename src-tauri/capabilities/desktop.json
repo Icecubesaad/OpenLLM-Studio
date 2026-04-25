@@ -9,7 +9,5 @@
     "main"
   ],
   "permissions": [
-    "updater:default",
-    "process:default"
   ]
 }

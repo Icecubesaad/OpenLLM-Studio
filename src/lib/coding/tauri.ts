@@ -71,30 +71,6 @@ export async function searchCode(
   });
 }
 
-// ─── Subscription ───
-
-export interface LicenseInfo {
-  status: string;
-  customer_email: string | null;
-  plan_name: string | null;
-  expires_at: string | null;
-  membership_id: string | null;
-}
-
-export async function activateLicense(key: string): Promise<LicenseInfo> {
-  return await invoke<LicenseInfo>('activate_license', { key });
-}
-
-export async function deactivateLicense(): Promise<void> {
-  return await invoke<void>('whop_deactivate_license');
-}
-
-export async function getSubscriptionStatus(): Promise<LicenseInfo | null> {
-  return await invoke<LicenseInfo | null>('get_subscription_status');
-}
-
-// ─── Linter ───
-
 export interface LintIssue {
   path: string;
   line: number | null;
@@ -105,8 +81,6 @@ export interface LintIssue {
 export async function runLinter(path: string, workspaceRoot: string): Promise<LintIssue[]> {
   return await invoke<LintIssue[]>('run_linter', { path, workspaceRoot });
 }
-
-// ─── Agent Sessions ───
 
 export interface AgentSession {
   id: string;
@@ -145,8 +119,6 @@ export async function saveAgentMessage(sessionId: string, role: string, content:
 export async function deleteAgentSession(sessionId: string): Promise<void> {
   return await invoke<void>('delete_agent_session', { sessionId });
 }
-
-// ─── Git Checkpoints ───
 
 export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
   return await invoke<void>('git_checkpoint', { workspaceRoot, message });

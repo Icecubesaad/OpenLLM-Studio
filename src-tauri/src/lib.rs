@@ -4,7 +4,6 @@
 pub mod audit_logger;
 pub mod app_logging;
 pub mod backend_router;
-pub mod coding_agent;
 pub mod coding_commands;
 pub mod commands;
 pub mod compliance;
@@ -16,11 +15,9 @@ pub mod gdpr_reporter;
 pub mod hardware;
 pub mod hipaa_reporter;
 pub mod huggingface;
-pub mod license;
 pub mod llama_binaries;
 pub mod local_runtime;
 pub mod loop_detector;
-pub mod lora_trainer;
 pub mod memory_optimizer;
 pub mod metrics;
 pub mod model_recommender;
@@ -30,10 +27,8 @@ pub mod model_store;
 pub mod optimization;
 pub mod personalization;
 pub mod quantization;
-pub mod rag;
 pub mod sandbox;
 pub mod self_check;
-pub mod subscription;
 pub mod team_config;
 pub mod telemetry;
 pub mod terminal;
@@ -53,20 +48,11 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Enable console output on Windows
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-    }
-
     let _ = rustls::crypto::ring::default_provider().install_default();
     
     println!("=== TAURI APP STARTING ===");
     
     tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -142,13 +128,6 @@ pub fn run() {
             println!("[SETUP] Database path: {}", db_path.to_string_lossy());
             app.manage(db_path);
 
-            // Initialize subscription state with Whop config
-            app.manage(subscription::SubscriptionState::new(
-                std::env::var("WHOP_API_KEY").unwrap_or_default(),
-                std::env::var("WHOP_APP_ID").unwrap_or_default(),
-                app_data_dir.clone(),
-            ));
-
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
                 .expect("Failed to create model root");
@@ -210,6 +189,7 @@ pub fn run() {
             greet,
             commands::get_db_path,
             commands::check_ollama_health,
+            commands::fetch_release_manifest,
             commands::list_models,
             commands::get_loaded_model,
             commands::get_conversations,
@@ -236,10 +216,6 @@ pub fn run() {
             commands::save_optimization_settings,
             commands::test_ollama_registration,
             commands::ollama_chat,
-            commands::validate_license,
-            commands::is_pro_enabled,
-            commands::get_license_info,
-            commands::deactivate_license,
             commands::get_model_recommendations,
             commands::get_recommended_binary,
             commands::get_binary_statuses,
@@ -265,9 +241,6 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_kill,
             terminal::terminal_run_command,
-            subscription::activate_license,
-            subscription::whop_deactivate_license,
-            subscription::get_subscription_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

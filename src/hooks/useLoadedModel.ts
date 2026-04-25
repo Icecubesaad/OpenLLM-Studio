@@ -6,8 +6,11 @@ export function useLoadedModel() {
   const [isLoading, setIsLoading] = useState(true);
   const { loadedModel, setLoadedModel, currentConversationId } = useAppStore();
 
-  const refreshLoadedModel = async () => {
-    setIsLoading(true);
+  const refreshLoadedModel = async (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+    }
+
     try {
       const model = await getLoadedModel();
       setLoadedModel(model);
@@ -15,7 +18,9 @@ export function useLoadedModel() {
       console.error('Failed to get loaded model:', err);
       setLoadedModel(null);
     } finally {
-      setIsLoading(false);
+      if (!silent) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -23,7 +28,9 @@ export function useLoadedModel() {
     refreshLoadedModel();
     
     // Poll every 10 seconds
-    const interval = setInterval(refreshLoadedModel, 10000);
+    const interval = setInterval(() => {
+      void refreshLoadedModel(true);
+    }, 10000);
     
     return () => clearInterval(interval);
   }, []);
@@ -31,7 +38,7 @@ export function useLoadedModel() {
   // Refresh when conversation switches
   useEffect(() => {
     if (currentConversationId) {
-      refreshLoadedModel();
+      void refreshLoadedModel(true);
     }
   }, [currentConversationId]);
 

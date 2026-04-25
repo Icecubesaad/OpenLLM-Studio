@@ -1,6 +1,9 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useAppStore } from '../store/appStore';
 
 export function CustomTitleBar() {
+  const releaseUpdate = useAppStore((state) => state.releaseUpdate);
+
   const handleMinimize = () => {
     getCurrentWindow().minimize();
   };
@@ -27,6 +30,15 @@ export function CustomTitleBar() {
         />
         <span className="text-white font-medium text-sm">OpenLLM Studio</span>
       </div>
+
+      {releaseUpdate && (
+        <button
+          onClick={() => window.open(releaseUpdate.downloadUrl, '_blank', 'noopener,noreferrer')}
+          className="rounded-full border border-[#C15F3C]/40 bg-[#1F1612] px-3 py-1 text-[11px] font-medium text-[#F0C1B0] transition-colors hover:border-[#C15F3C] hover:text-white"
+        >
+          Update {releaseUpdate.latestVersion} Available
+        </button>
+      )}
       
       {/* Window controls */}
       <div className="flex items-center gap-0.5">

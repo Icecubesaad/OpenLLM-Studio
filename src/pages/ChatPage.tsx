@@ -45,6 +45,12 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   };
 
   const handleDeleteConversation = async (id: string) => {
+    const conversationToDelete = conversations.find((conversation) => conversation.id === id);
+    const label = conversationToDelete?.title || 'this conversation';
+    if (!window.confirm(`Delete "${label}"? This cannot be undone.`)) {
+      return;
+    }
+
     await deleteConversation(dbPath, id);
     await refreshConversations();
 
@@ -55,7 +61,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   };
 
   return (
-    <div className="flex flex-col h-screen bg-[#0A0A0A]">
+    <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
@@ -89,7 +95,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                     key={conversation.id}
                     className={`group relative rounded-xl transition-all ${
                       currentConversationId === conversation.id
-                        ? 'bg-[#1C1C1C] border border-[#333333]'
+                        ? 'bg-[#1C1C1C] border border-[#333333] shadow-[0_0_0_1px_rgba(193,95,60,0.08)]'
                         : 'hover:bg-[#1C1C1C] border border-transparent'
                     }`}
                   >
@@ -101,9 +107,12 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                         <svg className="w-4 h-4 text-[#B1ADA1] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
                         </svg>
-                        <span className={`${currentConversationId === conversation.id ? 'text-white' : 'text-[#B1ADA1]'} truncate`}>
+                        <span className={`${currentConversationId === conversation.id ? 'text-white' : 'text-[#B1ADA1]'} truncate font-medium`}>
                           {conversation.title}
                         </span>
+                      </div>
+                      <div className="mt-1 pl-6 text-[11px] text-[#6B6B6B] truncate">
+                        {conversation.model_name}
                       </div>
                     </button>
 

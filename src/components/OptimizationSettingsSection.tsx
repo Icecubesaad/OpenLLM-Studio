@@ -25,29 +25,38 @@ export function OptimizationSettingsSection({
     onChange({ ...settings, [key]: value });
   };
 
-  const estimateVramUsage = () => {
+  const estimateGpuCacheUsage = () => {
     if (!hardwareInfo) return 0;
-    
-    const baseModelVram = 4.0;
-    const contextVram = (settings.num_ctx / 2048) * 1.0;
-    const total = baseModelVram + contextVram;
-    
+    if (hardwareInfo.gpu_backend === 'cpu_only' || settings.num_gpu === 0) return 0;
+
+    // Rough KV-cache estimate only. Model weights vary by model and quantization.
+    const kvCachePer2kTokensGb = 0.12;
+    const gpuRuntimeOverheadGb = 0.15;
+    const contextCacheGb = (settings.num_ctx / 2048) * kvCachePer2kTokensGb;
+    const total = gpuRuntimeOverheadGb + contextCacheGb;
+
     return settings.flash_attention ? total * 0.8 : total;
   };
 
-  const vramUsage = estimateVramUsage();
-  const vramExceeded = hardwareInfo && vramUsage > hardwareInfo.vram_gb;
+  const gpuCacheUsage = estimateGpuCacheUsage();
+  const availableGpuMemory = hardwareInfo
+    ? (
+        hardwareInfo.gpu_backend === 'cpu_only'
+          ? Math.max(hardwareInfo.ram_gb * 0.25, 0.5)
+          : hardwareInfo.vram_gb
+      )
+    : 0;
+  const vramExceeded = hardwareInfo && settings.num_gpu > 0 && gpuCacheUsage > availableGpuMemory;
   const isCpuOnly = hardwareInfo?.gpu_backend === 'cpu_only';
 
   return (
     <div className="glass rounded-2xl p-6">
       <div className="mb-6">
         <h3 className="text-base font-medium text-white">Optimization Settings</h3>
-        <p className="text-sm text-[#B1ADA1] mt-1">Fine-tune model performance</p>
+        <p className="text-sm text-[#B1ADA1] mt-1">Adjust model performance</p>
       </div>
 
       <div className="space-y-6">
-        {/* Context Length */}
         <div>
           <div className="flex justify-between items-center mb-3">
             <label className="text-sm text-[#B1ADA1]">Context Length</label>
@@ -69,7 +78,6 @@ export function OptimizationSettingsSection({
           </p>
         </div>
 
-        {/* GPU Layer Allocation */}
         <div>
           <div className="flex justify-between items-center mb-3">
             <label className="text-sm text-[#B1ADA1]">GPU Layer Allocation</label>
@@ -94,7 +102,6 @@ export function OptimizationSettingsSection({
           </p>
         </div>
 
-        {/* Flash Attention */}
         <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
           <div>
             <label className="text-sm text-[#B1ADA1] block">Flash Attention</label>
@@ -114,13 +121,12 @@ export function OptimizationSettingsSection({
           </button>
         </div>
 
-        {/* VRAM Estimation */}
         {hardwareInfo && (
           <div className="pt-4 border-t border-[#2A2A2A]">
             <div className="flex justify-between items-center mb-3">
-              <span className="text-sm text-[#B1ADA1]">Estimated VRAM Usage</span>
+              <span className="text-sm text-[#B1ADA1]">Estimated GPU KV Cache</span>
               <span className={`text-sm font-medium ${vramExceeded ? 'text-[#c45c5c]' : 'text-white'}`}>
-                {vramUsage.toFixed(1)} GB / {hardwareInfo.vram_gb.toFixed(1)} GB
+                {gpuCacheUsage.toFixed(2)} GB / {availableGpuMemory.toFixed(1)} GB
               </span>
             </div>
             <div className="w-full bg-[#2A2A2A] rounded-full h-2">
@@ -128,23 +134,25 @@ export function OptimizationSettingsSection({
                 className={`h-2 rounded-full transition-all ${
                   vramExceeded ? 'bg-[#c45c5c]' : 'bg-gradient-to-r from-[#C15F3C] to-[#D47A5A]'
                 }`}
-                style={{ width: `${Math.min((vramUsage / hardwareInfo.vram_gb) * 100, 100)}%` }}
+                style={{ width: `${Math.min((gpuCacheUsage / Math.max(availableGpuMemory, 0.1)) * 100, 100)}%` }}
               />
             </div>
+            <p className="mt-2 text-xs text-[#8E8A80]">
+              Cache estimate only. Real memory depends on selected model and quantization.
+            </p>
             {vramExceeded && (
               <div className="mt-4 p-4 bg-[#1F1F1F] border border-[#c45c5c] rounded-xl">
                 <p className="text-[#c45c5c] text-xs font-medium mb-2">
-                  ⚠️ VRAM usage exceeds available memory
+                  WARNING: Estimated GPU cache exceeds available memory
                 </p>
                 <p className="text-[#B1ADA1] text-xs">
-                  Reduce context length or enable Flash Attention
+                  Try lowering context length, enabling Flash Attention, or running with CPU only.
                 </p>
               </div>
             )}
           </div>
         )}
 
-        {/* Recommended Quantization */}
         {settings.recommended_quantization && (
           <div className="flex justify-between items-center py-3 border-t border-[#2A2A2A]">
             <span className="text-sm text-[#B1ADA1]">Recommended Quantization</span>
@@ -154,11 +162,10 @@ export function OptimizationSettingsSection({
           </div>
         )}
 
-        {/* Action Buttons */}
         <div className="flex gap-3 pt-4 border-t border-[#2A2A2A]">
           <button
             onClick={onSave}
-            disabled={isSaving || (vramExceeded ?? false)}
+            disabled={isSaving}
             className="flex-1 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isSaving ? 'Saving...' : 'Save Settings'}
