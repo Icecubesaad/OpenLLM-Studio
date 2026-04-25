@@ -198,29 +198,41 @@ export function SettingsPage() {
       
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        <div className="w-56 border-r border-[#2A2A2A] flex flex-col bg-[#111111]">
-          <div className="p-4">
-            <h1 className="text-lg font-semibold text-white">Settings</h1>
+        <div className="w-60 border-r border-[#1F1F1F] flex flex-col bg-[#0C0C0C]">
+          <div className="px-5 py-5 border-b border-[#1F1F1F]">
+            <h1 className="text-[15px] font-semibold text-white tracking-tight">Settings</h1>
+            <p className="text-[11px] text-[#6B6B6B] mt-0.5">Configure OpenLLM Studio</p>
           </div>
-          
-          <nav className="flex-1 px-2">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all mb-1 ${
-                  activeTab === tab.id
-                    ? 'bg-[#1C1C1C] text-white border border-[#333333]'
-                    : 'text-[#B1ADA1] hover:text-white hover:bg-[#1C1C1C]'
-                }`}
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={tab.icon} />
-                </svg>
-                {tab.label}
-              </button>
-            ))}
+
+          <nav className="flex-1 px-2 py-3">
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all mb-0.5 ${
+                    active
+                      ? 'bg-[#1A1A1A] text-white'
+                      : 'text-[#8A8A8A] hover:text-white hover:bg-[#141414]'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute left-0 top-1/2 -translate-y-1/2 h-5 w-0.5 bg-[#C15F3C] rounded-r-full" />
+                  )}
+                  <svg className={`w-4 h-4 ${active ? 'text-[#C15F3C]' : 'text-[#6B6B6B]'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
+                  </svg>
+                  {tab.label}
+                </button>
+              );
+            })}
           </nav>
+
+          <div className="px-4 py-3 border-t border-[#1F1F1F]">
+            <p className="text-[10px] text-[#555] uppercase tracking-wider">OpenLLM Studio</p>
+            <p className="text-[11px] text-[#7A7A7A] mt-0.5">v1.0.0</p>
+          </div>
         </div>
 
         {/* Content */}

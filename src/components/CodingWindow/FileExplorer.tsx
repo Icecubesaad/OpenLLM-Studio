@@ -2,30 +2,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { listWorkspaceFiles, openFolderDialog } from '../../lib/coding/tauri';
 import { getRecentProjects, addRecentProject, removeRecentProject } from '../../lib/coding/workspace';
 import type { FileNode } from '../../lib/coding/types';
-import { getFileIcon, getFileColor } from '../../lib/coding/types';
-
-/** Colored file extension badge */
-function FileBadge({ name }: { name: string }) {
-  const label = getFileIcon(name);
-  const { bg, text } = getFileColor(name);
-  return (
-    <span
-      className="inline-flex items-center justify-center rounded font-bold leading-none select-none flex-shrink-0"
-      style={{
-        backgroundColor: bg,
-        color: text,
-        fontSize: '9px',
-        minWidth: '20px',
-        height: '14px',
-        padding: '0px 3px',
-        letterSpacing: '0.02em',
-      }}
-      title={name}
-    >
-      {label}
-    </span>
-  );
-}
+import { FileIcon, FolderIcon } from '../../lib/coding/fileIcons';
 
 interface FileExplorerProps {
   workspaceRoot: string | null;
@@ -144,7 +121,7 @@ export function FileExplorer({
               {recentProjects.map((path) => {
                 const name = path.split(/[\\/]/).pop() || path;
                 return (
-                  <div key={path} className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-[#1C1C1C] transition-colors cursor-pointer">
+                  <div key={path} className="group flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[#1C1C1C] transition-colors cursor-pointer">
                     <button
                       onClick={async () => {
                         addRecentProject(path);
@@ -152,9 +129,9 @@ export function FileExplorer({
                         setExpandedDirs(new Set([path]));
                         await loadDirectory(path);
                       }}
-                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left"
                     >
-                      <span className="text-xs">📁</span>
+                      <FolderIcon size={14} />
                       <span className="text-xs text-[#B1ADA1] truncate" title={path}>{name}</span>
                     </button>
                     <button
@@ -267,11 +244,11 @@ function FileTree({
             <div key={node.path}>
               <button
                 onClick={() => onToggleDir(node.path)}
-                className="w-full text-left px-2 py-1 text-sm hover:bg-[#1C1C1C] transition-colors flex items-center gap-1.5 group"
+                className="w-full text-left px-2 py-[3px] text-[13px] hover:bg-[#1C1C1C] transition-colors flex items-center gap-1 group"
                 style={{ paddingLeft }}
               >
                 <svg
-                  className={`w-3 h-3 text-[#B1ADA1] transition-transform flex-shrink-0 ${
+                  className={`w-3 h-3 text-[#707070] group-hover:text-[#B1ADA1] transition-transform flex-shrink-0 ${
                     isExpanded ? 'rotate-90' : ''
                   }`}
                   fill="currentColor"
@@ -279,10 +256,8 @@ function FileTree({
                 >
                   <path d="M8 5v14l11-7z" />
                 </svg>
-                <span className="text-[#B1ADA1] flex-shrink-0">
-                  {isExpanded ? '📂' : '📁'}
-                </span>
-                <span className="text-[#D4D4D4] truncate">{node.name}</span>
+                <FolderIcon open={isExpanded} size={14} className="mr-1" />
+                <span className="text-[#CCCCCC] truncate">{node.name}</span>
               </button>
               {isExpanded && node.children && (
                 <FileTree
@@ -302,21 +277,16 @@ function FileTree({
           <button
             key={node.path}
             onClick={() => onFileSelect(node.path)}
-            className={`w-full text-left px-2 py-1 text-sm transition-colors flex items-center gap-1.5 ${
+            className={`w-full text-left px-2 py-[3px] text-[13px] transition-colors flex items-center gap-2 group ${
               isActive
-                ? 'bg-[#1C1C1C] border-l-2 border-[#C15F3C]'
-                : 'hover:bg-[#1C1C1C]'
+                ? 'bg-[#1E1E1E] text-white'
+                : 'hover:bg-[#1C1C1C] text-[#CCCCCC]'
             }`}
-            style={{ paddingLeft }}
+            style={{ paddingLeft: paddingLeft + 16 }}
+            title={node.name}
           >
-            <FileBadge name={node.name} />
-            <span
-              className={`truncate ${
-                isActive ? 'text-white' : 'text-[#B1ADA1]'
-              }`}
-            >
-              {node.name}
-            </span>
+            <FileIcon name={node.name} size={14} />
+            <span className="truncate">{node.name}</span>
           </button>
         );
       })}

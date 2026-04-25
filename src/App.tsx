@@ -81,72 +81,7 @@ function App() {
       )}
       
       <div className="flex h-full">
-        <nav className="w-16 bg-dark-surface border-r border-dark-border flex flex-col items-center py-4 gap-4">
-          <button
-            onClick={() => setCurrentPage('library')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'library'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Model Library"
-            aria-label="Model Library"
-            aria-current={currentPage === 'library' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={() => setCurrentPage('chat')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'chat'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Chat"
-            aria-label="Chat"
-            aria-current={currentPage === 'chat' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={() => setCurrentPage('coding')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'coding'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Code Editor"
-            aria-label="Code Editor"
-            aria-current={currentPage === 'coding' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={() => setCurrentPage('settings')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'settings'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Settings"
-            aria-label="Settings"
-            aria-current={currentPage === 'settings' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-          </button>
-        </nav>
+        <SideNav currentPage={currentPage} onNavigate={setCurrentPage} />
         
         <div className="flex-1">
           {currentPage === 'library' ? (
@@ -161,6 +96,92 @@ function App() {
         </div>
       </div>
     </div>
+  );
+}
+
+interface NavItem {
+  id: Page;
+  label: string;
+  icon: React.ReactNode;
+}
+
+function SideNav({ currentPage, onNavigate }: { currentPage: Page; onNavigate: (p: Page) => void }) {
+  const topItems: NavItem[] = [
+    {
+      id: 'library',
+      label: 'Models',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5v-9Z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h8M8 14h5" />
+        </svg>
+      ),
+    },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.86 9.86 0 0 1-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'coding',
+      label: 'Code',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14" />
+        </svg>
+      ),
+    },
+  ];
+
+  const bottomItems: NavItem[] = [
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+          <circle cx="12" cy="12" r="3" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+    },
+  ];
+
+  const renderItem = (item: NavItem) => {
+    const active = currentPage === item.id;
+    return (
+      <button
+        key={item.id}
+        onClick={() => onNavigate(item.id)}
+        className={`group relative w-full flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl transition-all focus:outline-none ${
+          active
+            ? 'bg-[#1C1C1C] text-white'
+            : 'text-[#7A7A7A] hover:text-white hover:bg-[#141414]'
+        }`}
+        title={item.label}
+        aria-label={item.label}
+        aria-current={active ? 'page' : undefined}
+      >
+        {active && (
+          <span className="absolute left-0 top-1/2 -translate-y-1/2 h-6 w-0.5 bg-[#C15F3C] rounded-r-full" />
+        )}
+        {item.icon}
+        <span className={`text-[10px] font-medium tracking-wide transition-colors ${active ? 'text-white' : 'text-[#6B6B6B] group-hover:text-[#B1ADA1]'}`}>
+          {item.label}
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <nav className="w-[68px] bg-[#0A0A0A] border-r border-[#1F1F1F] flex flex-col items-stretch py-3 px-2 gap-1">
+      {topItems.map(renderItem)}
+      <div className="flex-1" />
+      {bottomItems.map(renderItem)}
+    </nav>
   );
 }
 

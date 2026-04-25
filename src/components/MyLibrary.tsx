@@ -1,6 +1,7 @@
 import { useModels } from '../hooks/useModels';
 import { useModelDelete } from '../hooks/useModelDelete';
 import { useModelDownload } from '../hooks/useModelDownload';
+import { useHfDownload } from '../hooks/useHfDownload';
 import { ErrorBanner } from './ErrorBanner';
 import { LoadingSpinner } from './LoadingSpinner';
 import { formatBytes, formatSpeed } from '../lib/utils';
@@ -9,6 +10,7 @@ export function MyLibrary() {
   const { installedModels, isLoading, error, refreshModels } = useModels();
   const { deleteModel, error: deleteError } = useModelDelete(refreshModels);
   const { downloads } = useModelDownload(refreshModels);
+  const { cancelDownload } = useHfDownload();
 
   const handleUseInChat = (modelName: string) => {
     // Store selected model in localStorage
@@ -53,36 +55,50 @@ export function MyLibrary() {
             {downloadingModels.map(([modelName, progress]) => (
               <div
                 key={modelName}
-                className="bg-dark-surface border border-dark-border rounded-xl p-5 hover:border-dark-accent transition-all"
+                className="bg-dark-surface border border-dark-border rounded-xl p-5 hover:border-dark-accent/40 transition-all"
               >
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-dark-accent bg-opacity-20 rounded-lg flex items-center justify-center">
-                      <svg className="w-5 h-5 text-dark-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <div className="flex items-center justify-between mb-3 gap-3">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-10 h-10 bg-dark-accent/10 rounded-lg flex items-center justify-center flex-shrink-0">
+                      <svg className="w-5 h-5 text-dark-accent animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                       </svg>
                     </div>
-                    <div>
-                      <h3 className="text-dark-text font-medium">{modelName}</h3>
-                      <p className="text-dark-text-secondary text-sm">{progress.status}</p>
-                      <p className="text-dark-text-secondary text-xs mt-1">
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-dark-text font-medium truncate font-mono text-sm">{modelName}</h3>
+                      <p className="text-dark-text-secondary text-xs capitalize">{progress.status}</p>
+                      <p className="text-dark-text-muted text-xs mt-1 font-mono">
                         {typeof progress.downloadedBytes === 'number' && typeof progress.totalBytes === 'number' && progress.totalBytes > 0
                           ? `${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}`
-                          : 'Preparing download'}
+                          : 'Preparing…'}
                         {typeof progress.speedMbps === 'number' && progress.speedMbps > 0
-                          ? ` | ${formatSpeed(progress.speedMbps)}`
+                          ? ` · ${formatSpeed(progress.speedMbps)}`
                           : ''}
                       </p>
                     </div>
                   </div>
-                  <span className="text-dark-accent font-semibold">{progress.percentage}%</span>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <span className="text-dark-accent font-semibold tabular-nums text-sm">{progress.percentage}%</span>
+                    <button
+                      onClick={() => cancelDownload(modelName).catch(() => {})}
+                      className="p-1.5 rounded-lg text-dark-text-muted hover:text-dark-danger hover:bg-dark-danger/10 transition-all"
+                      title="Cancel download"
+                      aria-label="Cancel download"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
-                
-                <div className="w-full bg-dark-bg rounded-full h-2 overflow-hidden">
+
+                <div className="w-full bg-dark-bg rounded-full h-1.5 overflow-hidden relative">
                   <div
-                    className="bg-gradient-to-r from-dark-accent to-dark-accent-light h-2 rounded-full transition-all duration-300"
+                    className="bg-gradient-to-r from-dark-accent to-dark-accent-light h-full rounded-full transition-all duration-300 relative overflow-hidden"
                     style={{ width: `${progress.percentage}%` }}
-                  />
+                  >
+                    <div className="absolute inset-0 shimmer" />
+                  </div>
                 </div>
               </div>
             ))}
@@ -111,15 +127,15 @@ export function MyLibrary() {
         </div>
 
         {installedModels.length === 0 ? (
-          <div className="bg-dark-surface border border-dark-border rounded-xl p-12 text-center">
-            <div className="w-16 h-16 bg-dark-bg rounded-full flex items-center justify-center mx-auto mb-4">
-              <svg className="w-8 h-8 text-dark-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
+          <div className="bg-dark-surface border border-dashed border-dark-border rounded-2xl p-14 text-center">
+            <div className="w-16 h-16 bg-gradient-to-br from-dark-accent/20 to-dark-accent/5 rounded-2xl flex items-center justify-center mx-auto mb-5 border border-dark-accent/20">
+              <svg className="w-8 h-8 text-dark-accent" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
               </svg>
             </div>
-            <h3 className="text-dark-text font-medium mb-2">No models installed</h3>
-            <p className="text-dark-text-secondary text-sm mb-6">
-              Download models from the Browse tab or use the Model Wizard to get started
+            <h3 className="text-dark-text font-semibold text-base mb-1.5">No models yet</h3>
+            <p className="text-dark-text-secondary text-sm max-w-sm mx-auto">
+              Head to the <span className="text-dark-accent font-medium">Search</span> tab or open the <span className="text-dark-accent font-medium">Model Wizard</span> to install your first GGUF model.
             </p>
           </div>
         ) : (

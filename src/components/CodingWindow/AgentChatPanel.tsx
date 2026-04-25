@@ -8,32 +8,9 @@ import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { getToolsForLlamaServer } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
-import { getFileIcon, getFileColor } from '../../lib/coding/types';
+import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
 import { ChatSessionTabs } from './ChatSessionTabs';
-
-/** Minimal file badge like Windsurf — colored pill with extension label */
-function FileBadge({ name }: { name: string }) {
-  const label = getFileIcon(name);
-  const { bg, text } = getFileColor(name);
-  return (
-    <span
-      className="inline-flex items-center justify-center rounded font-bold leading-none select-none flex-shrink-0"
-      style={{
-        backgroundColor: bg,
-        color: text,
-        fontSize: '10px',
-        minWidth: '22px',
-        height: '16px',
-        padding: '1px 4px',
-        letterSpacing: '0.02em',
-      }}
-      title={name}
-    >
-      {label}
-    </span>
-  );
-}
 
 interface AgentChatPanelProps {
   workspaceRoot: string;
@@ -45,25 +22,37 @@ interface AgentChatPanelProps {
   onFileSelect: (path: string) => void;
 }
 
-const SYSTEM_PROMPT = `You are a coding assistant with access to the user's codebase. You can read files, search code, and propose edits using the provided tools.
+const SYSTEM_PROMPT = `You are a precise, agentic coding assistant with full access to the user's workspace through tools.
 
-Paths can be relative to the workspace root (e.g. "src/main.ts") or absolute.
+## Core principles
+- Think step-by-step before each tool call. State a short plan before calling tools when the task is non-trivial.
+- ALWAYS read a file before editing it. The \`search\` string in edit_file MUST be an exact, character-for-character copy of the current file contents — whitespace, quotes, and line breaks must match.
+- Prefer minimal, focused edits. Do NOT rewrite whole files unless necessary.
+- When creating new files, use write_file. When changing existing files, use edit_file.
+- You can call multiple tools per turn when they are independent.
+- Paths can be relative to the workspace root (e.g. "src/main.ts") or absolute.
 
-Important rules:
-- ALWAYS read a file before editing it so you know the exact content to search for
-- The search field must be an EXACT copy of the code in the file
-- Keep edits minimal and focused
-- You can call multiple tools in one response
-- After using tools, briefly summarize what you did in 1-2 sentences. Do NOT include code in your summary — the user can see the diff. Just describe what changed and why.`;
+## Response style
+- NEVER include fenced code blocks (\`\`\`) in your final summary — the user sees every change as a diff in the side panel. Repeating code is noise.
+- After tools run, reply in 1–3 short sentences describing what changed and why.
+- If a task is ambiguous, ask one clarifying question rather than guessing.
+- If a tool call fails, read the error, adjust, and retry. Don't give up on simple tasks.`;
+
+/** Strip fenced code blocks from a summary — keeps inline code. */
+function stripFencedCodeBlocks(content: string): string {
+  // Remove ```lang\n...\n``` fences but preserve surrounding text
+  return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 function ThinkingIndicator() {
   return (
-    <div className="flex items-center gap-2 px-3 py-1.5">
-      <div className="relative w-4 h-4">
-        <div className="absolute inset-0 rounded-full bg-[#C15F3C]/30 animate-ping" />
-        <div className="absolute inset-1 rounded-full bg-[#C15F3C]" />
+    <div className="flex items-center gap-2.5 px-3 py-2">
+      <div className="flex items-center gap-1">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] typing-dot" />
+        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] typing-dot" />
+        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] typing-dot" />
       </div>
-      <span className="text-[11px] text-[#888] font-medium">AI is working...</span>
+      <span className="text-[11px] text-[#888] font-medium tracking-wide">Thinking…</span>
     </div>
   );
 }
@@ -220,12 +209,12 @@ function ToolCallCard({ toolCall, isComplete }: { toolCall: ParsedToolCall; isCo
         ) : toolCall.tool === 'list_directory' ? (
           <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
         ) : (
-          <FileBadge name={toolCall.fileName} />
+          <FileIcon name={toolCall.fileName} size={14} />
         )}
       </span>
 
       {/* File name */}
-      <span className="text-[11px] text-[#D4D4D4] truncate flex-1">{toolCall.fileName}</span>
+      <span className="text-[11px] text-[#D4D4D4] truncate flex-1 font-mono">{toolCall.fileName}</span>
 
       {/* Action badge */}
       <span className={`text-[10px] font-medium uppercase tracking-wider ${colors.text} flex items-center gap-1 flex-shrink-0`}>
@@ -508,12 +497,16 @@ export function AgentChatPanel({
           };
         });
 
-        const assistantContent = result.content || (newEdits.length > 0 ? 'I\'ve proposed the following changes:' : '');
+        // If edits were proposed, strip fenced code blocks from the summary text —
+        // the diff viewer already shows the code. This prevents duplication.
+        const rawContent = result.content || '';
+        const cleanedContent = newEdits.length > 0 ? stripFencedCodeBlocks(rawContent) : rawContent;
+        const assistantContent = cleanedContent || (newEdits.length > 0 ? 'Proposed the changes above.' : '');
 
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
           role: 'assistant',
-          content: assistantContent || (newEdits.length > 0 ? 'I\'ve proposed the following changes:' : 'Done.'),
+          content: assistantContent || (newEdits.length > 0 ? 'Proposed the changes above.' : 'Done.'),
           toolResults: toolResultItems.length > 0 ? toolResultItems : undefined,
           pendingEdits: newEdits.length > 0 ? newEdits : undefined,
           createdAt: new Date().toISOString(),
@@ -851,7 +844,7 @@ export function AgentChatPanel({
                         : 'border-[#333] bg-[#1C1C1C] hover:border-[#C15F3C]/40'
                     }`}
                   >
-                    <span className="flex-shrink-0"><FileBadge name={fileName} /></span>
+                    <span className="flex-shrink-0"><FileIcon name={fileName} size={14} /></span>
                     <span
                       className={`truncate flex-1 cursor-pointer ${isAccepted ? 'text-[#7AC090]' : isRejected ? 'text-[#888] line-through' : 'text-[#D4D4D4]'}`}
                       onClick={() => onFileSelect(edit.path)}
@@ -867,35 +860,15 @@ export function AgentChatPanel({
                       {isAccepted ? (isNewFile ? 'Created' : 'Edited') : isRejected ? 'Rejected' : isNewFile ? 'Creating' : 'Editing'}
                     </span>
                     {isPending && (
-                      <div className="flex items-center gap-0.5 flex-shrink-0">
-                        <button
-                          onClick={() => setShowDiff(edit.id)}
-                          className="p-0.5 text-[#888] hover:text-white transition-colors"
-                          title="View diff"
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
-                          </svg>
-                        </button>
-                        <button
-                          onClick={() => handleRejectEdit(edit.id)}
-                          className="p-0.5 text-[#888] hover:text-[#E07070] transition-colors"
-                          title="Reject"
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        </button>
-                        <button
-                          onClick={() => handleAcceptEdit(edit.id)}
-                          className="p-0.5 text-[#888] hover:text-[#7AC090] transition-colors"
-                          title="Accept"
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                          </svg>
-                        </button>
-                      </div>
+                      <button
+                        onClick={() => setShowDiff(edit.id)}
+                        className="p-0.5 text-[#888] hover:text-white transition-colors flex-shrink-0"
+                        title="View diff"
+                      >
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
+                        </svg>
+                      </button>
                     )}
                   </div>
                 );

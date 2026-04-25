@@ -254,12 +254,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                 return (
                   <div
                     key={filePath}
-                    className={`flex items-center gap-1.5 px-3 py-1 border-r border-[#2A2A2A] text-xs cursor-pointer group transition-colors ${
+                    className={`flex items-center gap-1.5 px-3 py-1 border-r border-[#2A2A2A] text-[12px] font-code cursor-pointer group transition-colors ${
                       isActive ? 'bg-[#0A0A0A] text-[#D4D4D4]' : 'bg-[#111111] text-[#888] hover:text-[#B1ADA1] hover:bg-[#1C1C1C]'
                     }`}
                     onClick={() => handleFileSelect(filePath)}
                   >
-                    <span className="truncate max-w-[120px]">{tabName}</span>
+                    <span className="truncate max-w-[140px]">{tabName}</span>
                     {isUnsaved && <span className="text-[#C15F3C] text-[8px]">●</span>}
                     <button
                       onClick={(e) => { e.stopPropagation(); handleCloseTab(filePath); }}
@@ -325,7 +325,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
 
         {/* Breadcrumbs */}
         {activeFile && (
-          <div className="flex items-center h-6 px-3 bg-[#111111] border-b border-[#2A2A2A] text-[11px] text-[#888] gap-1 overflow-x-auto">
+          <div className="flex items-center h-6 px-3 bg-[#111111] border-b border-[#2A2A2A] text-[11px] font-code text-[#888] gap-1 overflow-x-auto">
             {activeFile.split(/[\\/]/).map((segment, i, arr) => (
               <span key={i} className="flex items-center gap-1 flex-shrink-0">
                 <span className={i === arr.length - 1 ? 'text-[#D4D4D4]' : 'hover:text-[#B1ADA1] cursor-pointer'}>
