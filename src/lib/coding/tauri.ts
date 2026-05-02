@@ -1,14 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: 'Open Folder',
-  });
-  return selected ?? null;
+  const selected = await invoke<string | null>('open_folder_dialog');
+  if (!selected) {
+    return null;
+  }
+
+  // Normalize Windows extended-length paths for downstream tools/components.
+  if (selected.startsWith('\\\\?\\')) {
+    return selected.slice(4);
+  }
+
+  return selected;
 }
 
 export async function readWorkspaceFile(
@@ -45,6 +49,7 @@ export async function applyDiff(
 export interface ChatCompletionResult {
   content: string;
   tool_calls: ToolCallResult[];
+  finish_reason?: string;
 }
 
 export async function codingAgentChat(
@@ -120,10 +125,26 @@ export async function deleteAgentSession(sessionId: string): Promise<void> {
   return await invoke<void>('delete_agent_session', { sessionId });
 }
 
+export async function createWorkspaceDirectory(path: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+}
+
+export async function deleteWorkspacePath(path: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('delete_workspace_path', { path, workspaceRoot });
+}
+
+export async function renameWorkspacePath(oldPath: string, newPath: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
+}
+
 export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
   return await invoke<void>('git_checkpoint', { workspaceRoot, message });
 }
 
 export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
   return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
+}
+
+export async function agentLog(message: string): Promise<void> {
+  return await invoke<void>('agent_log', { message });
 }

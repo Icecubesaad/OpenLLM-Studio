@@ -458,8 +458,12 @@ impl HfClient {
             repo_id, filename
         );
 
-        let temp_dir = std::env::temp_dir();
-        let temp_path = temp_dir.join(format!("{}.tmp", filename));
+        // Put temp file in the model store directory (same drive as final dest)
+        // to avoid cross-drive rename failures on Windows. Include model_name
+        // to prevent collisions when downloading same filename from different repos.
+        let models_root = model_store::models_root_for_app(&app_handle)?;
+        let model_dir = model_store::ensure_model_dir(&models_root, model_name)?;
+        let temp_path = model_dir.join(format!("{}.download.tmp", filename));
         let download_client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(15))
@@ -472,7 +476,8 @@ impl HfClient {
 
         for attempt in 1..=3 {
             if cancel_token.is_cancelled() {
-                let _ = tokio::fs::remove_file(&temp_path).await;
+                // Don't delete temp file — pause needs it for resume.
+                // cancel_download() handles cleanup when user explicitly cancels.
                 return Err(AppError::DownloadError("Download cancelled".to_string()));
             }
 
@@ -520,10 +525,16 @@ impl HfClient {
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(60);
                 
-                return Err(AppError::HfError(format!(
-                    "Rate limit exceeded. Please retry after {} seconds",
-                    retry_after
-                )));
+                println!("[HF] Rate limited (429), sleeping {}s before retry", retry_after);
+                let _ = app_handle.emit(
+                    "hf-download-status",
+                    HfDownloadStatus {
+                        model_name: model_name.to_string(),
+                        status: format!("Rate limited, retrying in {}s...", retry_after),
+                    },
+                );
+                tokio::time::sleep(Duration::from_secs(retry_after)).await;
+                continue;
             }
 
             if !(response.status().is_success() || response.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
@@ -558,7 +569,8 @@ impl HfClient {
 
             while let Some(chunk_result) = stream.next().await {
                 if cancel_token.is_cancelled() {
-                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    // Don't delete temp file — pause needs it for resume.
+                    // cancel_download() handles cleanup when user explicitly cancels.
                     return Err(AppError::DownloadError("Download cancelled".to_string()));
                 }
 
@@ -607,6 +619,7 @@ impl HfClient {
                         speed_mbps,
                         percentage,
                         eta_seconds,
+                        status: None,
                     };
 
                     let _ = app_handle.emit("hf-download-progress", &progress);
@@ -696,25 +709,27 @@ impl HfClient {
             },
         );
 
-        let models_root = model_store::models_root_for_app(&app_handle)?;
-        let model_dir = model_store::ensure_model_dir(&models_root, model_name)?;
         let final_path = model_dir.join(filename);
         
-        // Handle file move errors
+        // Rename (same-directory, so no cross-drive issue). Fall back to copy+delete.
         println!("[HF] Moving file to: {}", final_path.display());
         if let Err(e) = tokio::fs::rename(&temp_path, &final_path).await {
+            println!("[HF] Rename failed ({}), falling back to copy+delete", e);
+            if let Err(copy_err) = tokio::fs::copy(&temp_path, &final_path).await {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                let _ = app_handle.emit(
+                    "hf-download-status",
+                    HfDownloadStatus {
+                        model_name: model_name.to_string(),
+                        status: "Failed to move file".to_string(),
+                    },
+                );
+                return Err(AppError::DownloadError(format!(
+                    "Failed to move file into the local model store: {}. Please check permissions.",
+                    copy_err
+                )));
+            }
             let _ = tokio::fs::remove_file(&temp_path).await;
-            let _ = app_handle.emit(
-                "hf-download-status",
-                HfDownloadStatus {
-                    model_name: model_name.to_string(),
-                    status: "Failed to move file".to_string(),
-                },
-            );
-            return Err(AppError::DownloadError(format!(
-                "Failed to move file into the local model store: {}. Please check permissions.",
-                e
-            )));
         }
         println!("[HF] File moved successfully");
 
@@ -743,6 +758,22 @@ impl HfClient {
                 status: "success".to_string(),
                 completed: Some(total_bytes as i64),
                 total: Some(total_bytes as i64),
+            },
+        );
+        // Emit progress with status='success' so the frontend listener
+        // can detect completion AFTER validation and installation.
+        let _ = app_handle.emit(
+            "hf-download-progress",
+            HfDownloadProgress {
+                model_name: model_name.to_string(),
+                repo_id: repo_id.to_string(),
+                filename: filename.to_string(),
+                bytes_downloaded: total_bytes,
+                total_bytes,
+                speed_mbps: 0.0,
+                percentage: 100.0,
+                eta_seconds: None,
+                status: Some("success".to_string()),
             },
         );
 

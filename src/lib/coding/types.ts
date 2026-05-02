@@ -52,6 +52,8 @@ export interface ToolResultItem {
   toolName: string;
   content: string;
   toolCallId: string;
+  /** Args the tool was called with — used to show file name / command / query in the result card. */
+  args?: Record<string, unknown>;
 }
 
 export interface AgentMessage {

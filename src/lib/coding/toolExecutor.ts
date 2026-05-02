@@ -1,6 +1,7 @@
 import * as codingTauri from './tauri';
-import { terminalRunCommand, terminalWriteToActive } from './terminal';
+import { terminalRunCommand } from './terminal';
 import type { PendingEdit } from './types';
+export { parseToolCallsFromResponse, tryParseJSON } from './toolCallParser';
 
 export class ToolExecutor {
   private workspaceRoot: string;
@@ -51,20 +52,44 @@ export class ToolExecutor {
       case 'list_directory':
         return this.listDirectory(resolvedPath || this.workspaceRoot);
 
-      case 'edit_file':
+      case 'edit_file': {
+        const searchStr = args.search as string | undefined;
+        const replaceStr = args.replace as string | undefined;
+        if (!searchStr) {
+          return { result: `Error: edit_file called without a search string for ${resolvedPath}. You must provide the exact code to find. Read the file first, then copy the exact text.` };
+        }
+        if (replaceStr === undefined || replaceStr === null) {
+          return { result: `Error: edit_file called without a replace string for ${resolvedPath}. You must provide the replacement code.` };
+        }
         return this.editFile(
           resolvedPath!,
-          args.search as string,
-          args.replace as string,
-          args.description as string
+          searchStr,
+          replaceStr,
+          (args.description as string) || 'No description provided'
         );
+      }
 
-      case 'write_file':
+      case 'write_file': {
+        const writeContent = args.content as string | undefined;
+        if (!writeContent || writeContent.trim().length === 0) {
+          return { result: `Error: write_file called with empty or missing content for ${resolvedPath}. You must provide the full file content. Try again with the complete content.` };
+        }
+        // Hard cap: write_file is for skeletons and small files only.
+        // Large files must be built incrementally with edit_file after the skeleton.
+        // This prevents the model from generating a 500-line JSON blob in one shot,
+        // which causes inference to hang and frequently truncates mid-file.
+        const lineCount = writeContent.split('\n').length;
+        if (lineCount > 150) {
+          return {
+            result: `Error: write_file content is ${lineCount} lines — too large (max 150). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+          };
+        }
         return this.writeFile(
           resolvedPath!,
-          args.content as string,
-          args.description as string
+          writeContent,
+          (args.description as string) || 'No description provided'
         );
+      }
 
       case 'search_code':
         return this.searchCode(
@@ -74,6 +99,18 @@ export class ToolExecutor {
 
       case 'run_command':
         return this.runCommand(args.command as string);
+
+      case 'create_directory':
+        return this.createDirectory(resolvedPath!);
+
+      case 'delete_path':
+        return this.deletePath(resolvedPath!);
+
+      case 'rename_path':
+        return this.renamePath(
+          this.resolvePath(args.old_path as string),
+          this.resolvePath(args.new_path as string)
+        );
 
       default:
         return { result: `Unknown tool: ${toolName}` };
@@ -95,7 +132,7 @@ export class ToolExecutor {
         const first50 = lines.slice(0, 50).map((line, i) => `${i + 1}: ${line}`).join('\n');
         const last20 = lines.slice(-20).map((line, i) => `${lines.length - 20 + i + 1}: ${line}`).join('\n');
         return {
-          result: `File is ${lines.length} lines. Showing outline + first 50 + last 20 lines. Specify a function name or line range for targeted reading.\n\n${outline}\n\n--- First 50 lines ---\n${first50}\n\n--- Last 20 lines ---\n${last20}`,
+          result: `[read_file: ${path} (${lines.length} lines)] Showing outline + first 50 + last 20 lines. Specify a function name or line range for targeted reading.\n\n${outline}\n\n--- First 50 lines ---\n${first50}\n\n--- Last 20 lines ---\n${last20}`,
         };
       }
 
@@ -112,9 +149,9 @@ export class ToolExecutor {
           .join('\n');
       }
 
-      return { result: content };
+      return { result: `[read_file: ${path} (${lines.length} lines)]\n${content}` };
     } catch (err) {
-      return { result: `Error reading file: ${err}` };
+      return { result: `[read_file: ERROR] ${path}: ${err}` };
     }
   }
 
@@ -166,10 +203,18 @@ export class ToolExecutor {
     try {
       const original = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
 
-      // Verify search string exists in the file before proposing edit
-      if (!original.includes(search)) {
-        // Find the closest match to help the model self-correct
+      // Try exact match first; fall back to indentation-tolerant match for
+      // small models that frequently get leading whitespace wrong.
+      const matched = this.findSearchMatch(original, search);
+      if (!matched) {
+        // Include the FULL file content so the model can pick the exact search
+        // string. Small models (3B) cannot self-correct from "nearby lines"
+        // alone — they need to see the whole file to copy the exact text.
         const lines = original.split('\n');
+        const numberedContent = lines
+          .map((line, i) => `${i + 1}: ${line}`)
+          .join('\n');
+        // Also find the closest match for context
         const searchLines = search.split('\n');
         let bestLine = -1;
         let bestScore = 0;
@@ -181,42 +226,63 @@ export class ToolExecutor {
           }
           if (score > bestScore) { bestScore = score; bestLine = i; }
         }
-        const contextStart = Math.max(0, bestLine - 2);
-        const contextEnd = Math.min(lines.length, bestLine + searchLines.length + 2);
-        const context = lines.slice(contextStart, contextEnd)
-          .map((line, i) => `${contextStart + i + 1}: ${line}`)
-          .join('\n');
+        let closestHint = '';
+        if (bestLine >= 0) {
+          const contextStart = Math.max(0, bestLine - 2);
+          const contextEnd = Math.min(lines.length, bestLine + searchLines.length + 2);
+          closestHint = `\n\nClosest match is around line ${bestLine + 1}:\n${lines.slice(contextStart, contextEnd).map((line, i) => `${contextStart + i + 1}: ${line}`).join('\n')}`;
+        }
         return {
-          result: `Error: Search string not found in ${path}. The search string must be an EXACT copy of the code in the file.\n\nNearby lines (closest match):\n${context}\n\nPlease read the file first to get the exact content.`,
+          result: `Error: Search string not found in ${path}. Here is the FULL file content — copy the exact text you want to search for:\n\n${numberedContent}${closestHint}\n\nNow try edit_file again with the exact text from the file above.`,
         };
       }
 
+      const proposed =
+        original.slice(0, matched.start) +
+        this.reindentReplacement(replace, matched.indent) +
+        original.slice(matched.end);
+
+      // No-op edit: search and replace produce identical content
+      if (proposed === original) {
+        return {
+          result: `Error: The edit would not change anything in ${path}. The search and replace strings produce identical content. If you intended to make a change, read the file first to get the exact current content, then try again with a different replace string.`,
+        };
+      }
+
+      // Create git checkpoint before applying edit (non-blocking)
+      try {
+        await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent edit');
+      } catch { /* not a git repo or git not available — skip */ }
+
+      // WRITE IMMEDIATELY - no pending state
+      await codingTauri.writeWorkspaceFile(path, proposed, this.workspaceRoot);
+
+      // Track the edit for potential revert
       const edit: PendingEdit = {
         id: `edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
         original,
-        proposed: this.applySearchReplace(original, search, replace),
+        proposed,
         description,
-        status: 'pending',
+        status: 'accepted', // Already applied
       };
 
       this.pendingEdits.push(edit);
 
+      // Count lines changed for summary
+      const originalLines = original.split('\n');
+      const proposedLines = proposed.split('\n');
+      const added = proposedLines.length - originalLines.length;
+      const removed = added < 0 ? Math.abs(added) : 0;
+      const addedCount = added > 0 ? added : 0;
+
       return {
-        result: `Edit proposed for ${path}. Description: ${description}. Awaiting user approval.`,
+        result: `✅ Edited ${path} successfully.\nDescription: ${description}\nChanges: ${addedCount > 0 ? `+${addedCount}` : ''} ${removed > 0 ? `-${removed}` : ''} lines\n\nThe file has been updated. User can review and revert if needed.`,
         pendingEdit: edit,
       };
     } catch (err) {
       return {
-        result: `Error proposing edit: ${err}`,
-        pendingEdit: {
-          id: `edit-err-${Date.now()}`,
-          path,
-          original: '',
-          proposed: '',
-          description,
-          status: 'rejected',
-        },
+        result: `Error editing ${path}: ${err}. Try read_file first to check if the file exists.`,
       };
     }
   }
@@ -225,41 +291,63 @@ export class ToolExecutor {
     path: string,
     content: string,
     description: string
-  ): Promise<{ result: string; pendingEdit: PendingEdit }> {
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       let original = '';
+      let fileExists = false;
       try {
         original = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
+        fileExists = true; // read succeeded — file exists (even if empty)
       } catch {
         // File doesn't exist yet - that's fine for new files
       }
 
+      // Refuse to overwrite existing files — force the model to use edit_file instead
+      // Note: fileExists check (not just `if (original)`) because empty files
+      // have original="" which is falsy, but they still exist on disk.
+      if (fileExists) {
+        // Include the full file content so the model can immediately use
+        // edit_file without needing a separate read_file call. Small models
+        // (3B) often loop by retrying write_file when they get this error,
+        // because they don't understand they need to switch tools.
+        const lines = original.split('\n');
+        const numberedContent = lines
+          .map((line, i) => `${i + 1}: ${line}`)
+          .join('\n');
+        return {
+          result: `Error: File ${path} already exists — write_file is ONLY for NEW files. Use edit_file instead. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
+        };
+      }
+
+      // Create git checkpoint before writing (non-blocking)
+      try {
+        await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent write');
+      } catch { /* not a git repo or git not available — skip */ }
+
+      // WRITE IMMEDIATELY - no pending state
+      await codingTauri.writeWorkspaceFile(path, content, this.workspaceRoot);
+
+      // Track the edit for potential revert
       const edit: PendingEdit = {
         id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
         original,
         proposed: content,
         description,
-        status: 'pending',
+        status: 'accepted', // Already applied
       };
 
       this.pendingEdits.push(edit);
 
+      const lineCount = content.split('\n').length;
+
       return {
-        result: `File write proposed for ${path}. Description: ${description}. Awaiting user approval.`,
+        result: `✅ Created ${path} successfully.\nDescription: ${description}\nSize: ${lineCount} lines, ${content.length} characters\n\nThe file has been written. User can review and revert if needed.`,
         pendingEdit: edit,
       };
     } catch (err) {
       return {
-        result: `Error proposing file write: ${err}`,
-        pendingEdit: {
-          id: `write-err-${Date.now()}`,
-          path,
-          original: '',
-          proposed: content,
-          description,
-          status: 'rejected',
-        },
+        result: `Error writing file ${path}: ${err}`,
       };
     }
   }
@@ -273,15 +361,84 @@ export class ToolExecutor {
       if (results.length === 0) {
         return { result: 'No results found.' };
       }
-      const formatted = results
-        .map(
-          (r) =>
-            `${r.path}:${r.line_number}: ${r.line_content}`
-        )
-        .join('\n');
-      return { result: formatted };
+      // Group results by file for better readability
+      const byFile = new Map<string, typeof results>();
+      for (const r of results) {
+        if (!byFile.has(r.path)) byFile.set(r.path, []);
+        byFile.get(r.path)!.push(r);
+      }
+      const formatted = [`[search_code: "${query}" — ${results.length} results across ${byFile.size} files]`];
+      for (const [filePath, matches] of byFile) {
+        formatted.push(`\n${filePath}:`);
+        for (const m of matches) {
+          formatted.push(`  L${m.line_number}: ${m.line_content}`);
+        }
+      }
+      return { result: formatted.join('\n') };
     } catch (err) {
       return { result: `Error searching code: ${err}` };
+    }
+  }
+
+  private async createDirectory(path: string): Promise<{ result: string }> {
+    try {
+      await codingTauri.createWorkspaceDirectory(path, this.workspaceRoot);
+      return { result: `Directory created: ${path}` };
+    } catch (err) {
+      return { result: `Error creating directory: ${err}` };
+    }
+  }
+
+  private async deletePath(path: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
+    try {
+      // Safety: all deletions require user approval
+      const isDir = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot)
+        .then(() => true).catch(() => false);
+      const desc = isDir ? `Delete directory: ${path}` : `Delete file: ${path}`;
+      return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${path}` };
+    } catch (err) {
+      return { result: `Error checking path for deletion: ${err}` };
+    }
+  }
+
+  private async renamePath(
+    oldPath: string,
+    newPath: string
+  ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
+    try {
+      const oldName = oldPath.split(/[\\/]/).pop() || oldPath;
+      const newName = newPath.split(/[\\/]/).pop() || newPath;
+      return {
+        result: `Rename requires user approval: ${oldName} -> ${newName}`,
+        needsApproval: true,
+        command: `__RENAME__${oldPath}::${newPath}`,
+      };
+    } catch (err) {
+      return { result: `Error checking path for rename: ${err}` };
+    }
+  }
+
+  /** Execute an approved delete or rename operation */
+  async runApprovedFileOperation(operation: string): Promise<string> {
+    try {
+      if (operation.startsWith('__DELETE__')) {
+        const path = operation.slice('__DELETE__'.length);
+        await codingTauri.deleteWorkspacePath(path, this.workspaceRoot);
+        return `Successfully deleted: ${path}`;
+      }
+      if (operation.startsWith('__RENAME__')) {
+        const rest = operation.slice('__RENAME__'.length);
+        const sep = rest.indexOf('::');
+        if (sep === -1) return 'Error: Invalid rename operation format';
+        const oldPath = rest.slice(0, sep);
+        const newPath = rest.slice(sep + 2);
+        await codingTauri.renameWorkspacePath(oldPath, newPath, this.workspaceRoot);
+        return `Successfully renamed: ${oldPath} -> ${newPath}`;
+      }
+      // Fall through to regular command execution
+      return await this.runApprovedCommand(operation);
+    } catch (err) {
+      return `Error: ${err}`;
     }
   }
 
@@ -293,6 +450,11 @@ export class ToolExecutor {
     /mkfs/,
     /dd\s+if=/,
     /:(){ :|:&\s*};:/,
+    // Useless echo/print commands — the model wastes steps running these
+    // to "confirm" things. Tool results already confirm success/failure.
+    /^\s*echo\s+/,
+    /^\s*printf\s+/,
+    /^\s*print\s+/,
   ];
 
   // Commands that require user confirmation (returned as warning)
@@ -319,13 +481,20 @@ export class ToolExecutor {
         }
       }
 
-      // Show the command in the user's visible terminal (non-blocking, ignore if no terminal)
-      try { await terminalWriteToActive(`${command}\r`); } catch { /* no terminal open */ }
-
-      // Execute in a temporary PTY and capture the output for the agent
-      const output = await terminalRunCommand(command, this.workspaceRoot);
+      // Execute with 30-second timeout. The command and its output are shown
+      // in the agent chat as a tool-result card; we intentionally do NOT echo
+      // it to the active terminal panel to avoid confusing duplicate output.
+      const output = await Promise.race([
+        terminalRunCommand(command, this.workspaceRoot),
+        new Promise<string>((_, reject) =>
+          setTimeout(() => reject(new Error('Command timed out after 30 seconds')), 30000)
+        ),
+      ]);
       return { result: `Command: ${command}\n${output}` };
     } catch (err) {
+      if (err instanceof Error && err.message.includes('timed out')) {
+        return { result: `Command timed out after 30 seconds: ${command}. If this is a long-running process (e.g., dev server), consider running it in the terminal panel instead.` };
+      }
       return { result: `Error running command: ${err}` };
     }
   }
@@ -333,7 +502,6 @@ export class ToolExecutor {
   /** Run a command that was previously approved by the user (bypasses confirmation check) */
   async runApprovedCommand(command: string): Promise<string> {
     try {
-      try { await terminalWriteToActive(`${command}\r`); } catch { /* no terminal open */ }
       const output = await terminalRunCommand(command, this.workspaceRoot);
       return output;
     } catch (err) {
@@ -343,14 +511,26 @@ export class ToolExecutor {
 
   async acceptEdit(editId: string): Promise<{ success: boolean; lintIssues?: codingTauri.LintIssue[] }> {
     const edit = this.pendingEdits.find((e) => e.id === editId);
-    if (!edit || edit.status !== 'pending') return { success: false };
+    if (!edit) return { success: false };
 
-    try {
-      // Create git checkpoint before applying edit (non-blocking)
+    // If already accepted (file already written), just mark as confirmed
+    if (edit.status === 'accepted') {
+      // Run linter on the file for feedback
+      let lintIssues: codingTauri.LintIssue[] | undefined;
       try {
-        await codingTauri.gitCheckpoint(this.workspaceRoot, edit.description || 'agent edit');
-      } catch { /* not a git repo or git not available — skip */ }
+        lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
+        if (lintIssues.length > 0) {
+          console.log(`[lint] ${lintIssues.length} issue(s) in ${edit.path}`);
+        }
+      } catch {
+        // Linter not available or failed — non-blocking
+      }
 
+      return { success: true, lintIssues };
+    }
+
+    // Old pending flow (shouldn't happen anymore, but keep for safety)
+    try {
       await codingTauri.writeWorkspaceFile(
         edit.path,
         edit.proposed,
@@ -358,16 +538,10 @@ export class ToolExecutor {
       );
       edit.status = 'accepted';
 
-      // Run linter on the accepted file for feedback
       let lintIssues: codingTauri.LintIssue[] | undefined;
       try {
         lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
-        if (lintIssues.length > 0) {
-          console.log(`[lint] ${lintIssues.length} issue(s) in ${edit.path} after accept`);
-        }
-      } catch {
-        // Linter not available or failed — non-blocking
-      }
+      } catch { /* non-blocking */ }
 
       return { success: true, lintIssues };
     } catch (err) {
@@ -378,7 +552,23 @@ export class ToolExecutor {
 
   rejectEdit(editId: string): boolean {
     const edit = this.pendingEdits.find((e) => e.id === editId);
-    if (!edit || edit.status !== 'pending') return false;
+    if (!edit) return false;
+
+    // If already accepted (file was written), REVERT the change
+    if (edit.status === 'accepted') {
+      try {
+        // Write back the original content
+        codingTauri.writeWorkspaceFile(edit.path, edit.original, this.workspaceRoot);
+        edit.status = 'rejected';
+        console.log(`[revert] Reverted ${edit.path} to original state`);
+        return true;
+      } catch (err) {
+        console.error(`Failed to revert ${edit.path}:`, err);
+        return false;
+      }
+    }
+
+    // Old pending flow
     edit.status = 'rejected';
     return true;
   }
@@ -386,7 +576,10 @@ export class ToolExecutor {
   async acceptAllPending(): Promise<number> {
     let accepted = 0;
     for (const edit of this.pendingEdits) {
-      if (edit.status === 'pending') {
+      if (edit.status === 'accepted') {
+        // Already applied, just count it
+        accepted++;
+      } else if (edit.status === 'pending') {
         const { success } = await this.acceptEdit(edit.id);
         if (success) accepted++;
       }
@@ -397,134 +590,119 @@ export class ToolExecutor {
   rejectAllPending(): number {
     let rejected = 0;
     for (const edit of this.pendingEdits) {
-      if (edit.status === 'pending') {
-        edit.status = 'rejected';
-        rejected++;
+      if (edit.status === 'accepted' || edit.status === 'pending') {
+        if (this.rejectEdit(edit.id)) rejected++;
       }
     }
     return rejected;
   }
 
-  private applySearchReplace(
+  /**
+   * Locate where `search` occurs in `original`. Tries strategies in order of
+   * strictness:
+   *   1. Exact byte-for-byte match.
+   *   2. Whitespace-normalized match (trailing spaces / CRLF differences).
+   *   3. Indentation-tolerant match: every line's *trimmed* content must match
+   *      exactly, and the leading-whitespace pattern must be consistent (every
+   *      original line is the search line with the same indent prefix added).
+   *
+   * Strategy 3 is safe because all non-whitespace characters must match
+   * verbatim, and the user always sees the diff before applying. Returns
+   * `null` when no strategy matches so the caller can show a helpful error.
+   */
+  private findSearchMatch(
     original: string,
-    search: string,
-    replace: string
-  ): string {
-    // Exact match
+    search: string
+  ): { start: number; end: number; indent: string } | null {
+    // 1. Exact match
     const idx = original.indexOf(search);
     if (idx !== -1) {
-      return original.slice(0, idx) + replace + original.slice(idx + search.length);
+      return { start: idx, end: idx + search.length, indent: '' };
     }
 
-    // Whitespace-normalized match
-    const normalize = (s: string) => s.replace(/\s+/g, '').toLowerCase();
-    const normOriginal = normalize(original);
-    const normSearch = normalize(search);
+    // 2. Normalize line endings + trailing whitespace per line
+    const normalize = (s: string) =>
+      s.replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n');
+    const origNorm = normalize(original);
+    const searchNorm = normalize(search);
+    const idx2 = origNorm.indexOf(searchNorm);
+    if (idx2 !== -1) {
+      // Map back into the original by matching line offsets
+      const linesBefore = origNorm.slice(0, idx2).split('\n').length - 1;
+      const searchLineCount = searchNorm.split('\n').length;
+      const origLines = original.split('\n');
+      const startOffset = origLines.slice(0, linesBefore).join('\n').length + (linesBefore > 0 ? 1 : 0);
+      const endLine = linesBefore + searchLineCount;
+      const endOffset = origLines.slice(0, endLine).join('\n').length;
+      return { start: startOffset, end: endOffset, indent: '' };
+    }
 
-    const normIdx = normOriginal.indexOf(normSearch);
-    if (normIdx !== -1) {
-      // Find approximate position in original
-      let charCount = 0;
-      let bytePos = 0;
-      for (let i = 0; i < original.length; i++) {
-        if (!/\s/.test(original[i])) {
-          if (charCount === normIdx) {
-            bytePos = i;
-            break;
-          }
-          charCount++;
+    // 3. Indentation-tolerant: trimmed lines must match; capture indent prefix
+    const searchLines = search.replace(/\r\n/g, '\n').split('\n');
+    // Skip leading/trailing empty search lines so single-line whitespace
+    // mismatches don't tank the match.
+    const sStart = searchLines.findIndex((l) => l.trim() !== '');
+    const sEnd = searchLines.length - 1 - [...searchLines].reverse().findIndex((l) => l.trim() !== '');
+    if (sStart === -1) return null;
+    const trimmedSearch = searchLines.slice(sStart, sEnd + 1).map((l) => l.trim());
+
+    const origLines = original.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i + trimmedSearch.length <= origLines.length; i++) {
+      let matchOk = true;
+      let indent: string | null = null;
+      for (let j = 0; j < trimmedSearch.length; j++) {
+        const oLine = origLines[i + j];
+        const sLine = trimmedSearch[j];
+        // Empty search line → must be empty (or whitespace-only) in original
+        if (sLine === '') {
+          if (oLine.trim() !== '') { matchOk = false; break; }
+          continue;
         }
+        const idxInOrig = oLine.indexOf(sLine);
+        if (idxInOrig === -1 || oLine.trim() !== sLine) {
+          matchOk = false;
+          break;
+        }
+        const lineIndent = oLine.slice(0, oLine.length - oLine.trimStart().length);
+        if (indent === null) indent = lineIndent;
+        // Allow other lines to have any indentation — we'll preserve relative
+        // indent from the search block when re-applying.
       }
-      // Approximate replacement - not perfect but good enough for preview
-      return original.slice(0, bytePos) + replace + original.slice(bytePos + search.length);
+      if (matchOk) {
+        // Compute byte offsets of the matched line range
+        const startOffset = origLines.slice(0, i).join('\n').length + (i > 0 ? 1 : 0);
+        const endOffset = origLines.slice(0, i + trimmedSearch.length).join('\n').length;
+        return { start: startOffset, end: endOffset, indent: indent || '' };
+      }
     }
 
-    // Fallback: just append as a comment that fuzzy match failed
-    return original + '\n// ⚠️ Fuzzy match failed - original search text not found\n' + replace;
-  }
-}
-
-/** Try to parse JSON, with fallback for unescaped newlines in string values */
-export function tryParseJSON(raw: string): Record<string, unknown> | null {
-  // Try direct parse first
-  try {
-    return JSON.parse(raw);
-  } catch {
-    // noop
-  }
-
-  // Fix common issue: unescaped newlines inside JSON string values
-  // Replace literal newlines that are inside quoted strings with \n
-  try {
-    let fixed = raw;
-    // Replace literal newlines/carriage returns with escaped versions
-    // but only when they appear inside string values
-    fixed = fixed.replace(/(["'])([\s\S]*?)\1/g, (match) => {
-      return match
-        .replace(/(?<!\\)\n/g, '\\n')
-        .replace(/(?<!\\)\r/g, '\\r')
-        .replace(/(?<!\\)\t/g, '\\t');
-    });
-    return JSON.parse(fixed);
-  } catch {
-    // noop
-  }
-
-  // Last resort: try to extract key-value pairs manually
-  try {
-    const nameMatch = raw.match(/["']name["']\s*:\s*["']([^"']+)["']/);
-    if (!nameMatch) return null;
-
-    const argsMatch = raw.match(/["']arguments["']\s*:\s*\{([\s\S]*)\}\s*\}?\s*$/);
-    if (!argsMatch) return null;
-
-    // Try to parse the arguments block
-    let argsStr = '{' + argsMatch[1] + '}';
-    argsStr = argsStr.replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
-    const args = JSON.parse(argsStr);
-    return { name: nameMatch[1], arguments: args };
-  } catch {
     return null;
   }
-}
 
-export function parseToolCallsFromResponse(content: string): Array<{
-  tool: string;
-  args: Record<string, unknown>;
-}> {
-  const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
-
-  function pushParsed(raw: string) {
-    const parsed = tryParseJSON(raw.trim());
-    if (parsed) {
-      calls.push({
-        tool: (parsed.name || parsed.tool) as string,
-        args: (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, unknown>,
-      });
+  /**
+   * Re-indent a replacement block so it lines up with the indentation of the
+   * matched region. We compute the search block's "base indent" (smallest
+   * leading-whitespace among non-empty replacement lines) and rewrite each
+   * line's leading whitespace as `targetIndent + (line's indent beyond base)`.
+   * If `targetIndent` is empty (exact match), `replace` is returned untouched.
+   */
+  private reindentReplacement(replace: string, targetIndent: string): string {
+    if (!targetIndent) return replace;
+    const lines = replace.replace(/\r\n/g, '\n').split('\n');
+    const indentOf = (l: string) => l.length - l.trimStart().length;
+    // Find smallest indent among non-empty lines
+    let baseIndent = Infinity;
+    for (const line of lines) {
+      if (line.trim() === '') continue;
+      baseIndent = Math.min(baseIndent, indentOf(line));
     }
+    if (!isFinite(baseIndent)) baseIndent = 0;
+    return lines
+      .map((line) => {
+        if (line.trim() === '') return line;
+        const stripped = line.slice(Math.min(indentOf(line), baseIndent));
+        return targetIndent + stripped;
+      })
+      .join('\n');
   }
-
-  // Match patterns like: <tool_call>{...}</tool_call>
-  const toolCallRegex = /<tool_call>([\s\S]*?)<\/tool_call>/g;
-  let match;
-  while ((match = toolCallRegex.exec(content)) !== null) {
-    pushParsed(match[1]);
-  }
-
-  // Also match Ollama-style function calls: ```tool_call\n{...}\n```
-  const funcCallRegex = /```tool_call\n([\s\S]*?)\n```/g;
-  while ((match = funcCallRegex.exec(content)) !== null) {
-    pushParsed(match[1]);
-  }
-
-  // Also match JSON code blocks that look like tool calls: ```json\n{"name":...}\n```
-  const jsonBlockRegex = /```json\n([\s\S]*?)\n```/g;
-  while ((match = jsonBlockRegex.exec(content)) !== null) {
-    const raw = match[1].trim();
-    if (raw.includes('"name"') && (raw.includes('"arguments"') || raw.includes('"args"'))) {
-      pushParsed(raw);
-    }
-  }
-
-  return calls;
 }

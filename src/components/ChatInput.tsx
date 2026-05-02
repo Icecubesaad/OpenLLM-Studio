@@ -9,7 +9,6 @@ interface ChatInputProps {
   availableModels: string[];
   onModelChange: (model: string) => void;
   isGenerating?: boolean;
-  statusLabel?: string | null;
 }
 
 export function ChatInput({
@@ -21,7 +20,6 @@ export function ChatInput({
   availableModels,
   onModelChange,
   isGenerating = false,
-  statusLabel = null,
 }: ChatInputProps) {
   const [value, setValue] = useState('');
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
@@ -80,21 +78,10 @@ export function ChatInput({
   const selectedModelLabel = getModelDisplayName(selectedModel);
 
   return (
-    <div className="p-4 pb-6">
+    <div className="border-t border-[#20242B] bg-[#0A0A0A]/95 p-4 pb-6">
       <div className="max-w-3xl mx-auto">
-        {statusLabel && (
-          <div className="mb-2 flex items-center justify-between rounded-xl border border-[#2E2A26] bg-[#141414] px-3 py-2 text-xs">
-            <span className="text-[#D7D2C4]">{statusLabel}</span>
-            {isGenerating && (
-              <span className="rounded-full border border-[#4A332B] bg-[#221713] px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#E9A88F]">
-                Live
-              </span>
-            )}
-          </div>
-        )}
-
-        <div className="glass-strong overflow-visible rounded-2xl p-1 glow-crail-sm">
-          <div className="flex items-center gap-2 bg-[#1C1C1C] rounded-xl p-2 overflow-visible">
+        <div className="overflow-visible rounded-2xl border border-[#242A34] bg-[#11161D] p-1 shadow-[0_18px_45px_rgba(0,0,0,0.28)]">
+          <div className="flex items-center gap-2 rounded-xl bg-[#0F1318] p-2 overflow-visible">
             <div ref={modelMenuRef} className="relative flex-shrink-0">
               <button
                 type="button"
@@ -104,7 +91,7 @@ export function ChatInput({
                   }
                 }}
                 disabled={disabled || isGenerating}
-                className="relative h-10 w-[240px] px-3 bg-[#1F1F1F] hover:bg-[#252525] border border-[#333] hover:border-[#C15F3C] rounded-lg text-white text-sm font-medium text-left focus:outline-none focus:border-[#C15F3C] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="relative h-10 w-[240px] px-3 bg-[#151A21] hover:bg-[#1A2028] border border-[#2A303A] hover:border-[#C15F3C] rounded-lg text-white text-sm font-medium text-left focus:outline-none focus:border-[#C15F3C] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 title={selectedModelLabel}
               >
                 <span className="block truncate pr-6">{selectedModelLabel}</span>
@@ -146,13 +133,14 @@ export function ChatInput({
             </div>
 
             <textarea
+              data-testid="chat-input"
               ref={textareaRef}
               value={value}
               onChange={(e) => setValue(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={disabled || isGenerating}
               placeholder={isGenerating ? 'Generating...' : placeholder}
-              className="flex-1 px-4 py-2.5 bg-transparent text-white text-sm placeholder-[#6B6B6B] resize-none focus:outline-none disabled:opacity-50 leading-relaxed"
+              className="flex-1 px-4 py-2.5 bg-transparent text-white text-sm placeholder-[#6B7280] resize-none focus:outline-none disabled:opacity-50 leading-relaxed"
               rows={1}
               style={{ minHeight: '40px', maxHeight: '150px' }}
             />

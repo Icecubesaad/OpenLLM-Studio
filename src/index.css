@@ -24,6 +24,17 @@
   --text-muted: #B1ADA1;
   --glass-bg: rgba(28, 28, 28, 0.8);
   --glass-border: rgba(255, 255, 255, 0.1);
+  --background: #0A0A0A;
+  --foreground: #FFFFFF;
+  --card: #111111;
+  --card-foreground: #FFFFFF;
+  --muted: #161616;
+  --muted-foreground: #B1ADA1;
+  --border: #2A2A2A;
+  --input: #2A2A2A;
+  --primary: #C15F3C;
+  --primary-foreground: #FFFFFF;
+  --radius: 0.625rem;
 }
 
 html,
@@ -258,4 +269,35 @@ code {
   );
   background-size: 200% 100%;
   animation: shimmer 2s infinite;
+}
+
+/* Streamdown code block refinements */
+[data-streamdown='code-block'] {
+  border-color: #2A2A2A !important;
+  background: #121212 !important;
+  border-radius: 0.9rem !important;
+  padding: 0.55rem !important;
+}
+
+[data-streamdown='code-block-header'] {
+  color: #8E8A80 !important;
+}
+
+[data-streamdown='code-block-actions'] {
+  border-color: #2A2A2A !important;
+  background: rgba(16, 16, 16, 0.9) !important;
+}
+
+[data-streamdown='code-block-body'] {
+  border: 0 !important;
+  background: #0A0A0A !important;
+  border-radius: 0.65rem !important;
+  padding: 0.85rem !important;
+}
+
+[data-streamdown='code-block-body'] pre {
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
 }

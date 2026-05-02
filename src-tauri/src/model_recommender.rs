@@ -81,8 +81,11 @@ impl ModelRecommender {
                     match self.get_ai_recommendations(available_ram_gb, available_vram_gb, &use_case, key, provider, model, hf_token, app_handle).await {
                         Ok(ai_recs) => {
                             let existing_ids: Vec<String> = all_models.iter().map(|c| c.model_id.clone()).collect();
+                            let existing_names: Vec<String> = all_models.iter().map(|c| c.model_name.to_lowercase()).collect();
                             for rec in ai_recs {
-                                if !existing_ids.contains(&rec.model_id) {
+                                if !existing_ids.contains(&rec.model_id)
+                                    && !existing_names.contains(&rec.model_name.to_lowercase())
+                                {
                                     all_models.push(rec);
                                 }
                             }
@@ -230,7 +233,32 @@ impl ModelRecommender {
             });
         }
 
-        Ok(recommendations)
+        // Deduplicate by model_name: multiple providers/repos can host the same model
+        // (e.g. bartowski/Qwen3-8B-GGUF and Qwen/Qwen3-8B-GGUF). Keep the highest-scored.
+        let mut seen_names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (i, rec) in recommendations.iter().enumerate() {
+            let key = rec.model_name.to_lowercase();
+            match seen_names.get(&key) {
+                Some(&existing_idx) => {
+                    if rec.suitability_score > recommendations[existing_idx].suitability_score {
+                        seen_names.insert(key, i);
+                    }
+                }
+                None => {
+                    seen_names.insert(key, i);
+                }
+            }
+        }
+        let keep_indices: std::collections::HashSet<usize> = seen_names.into_values().collect();
+        let mut deduped: Vec<ModelRecommendation> = recommendations
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| keep_indices.contains(i))
+            .map(|(_, r)| r)
+            .collect();
+        deduped.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+
+        Ok(deduped)
     }
 
     async fn get_ai_recommendations(

@@ -65,6 +65,10 @@ export async function getLoadedModel(): Promise<LoadedModel | null> {
   return await invoke<LoadedModel | null>('get_loaded_model');
 }
 
+export async function setClipboardText(text: string): Promise<void> {
+  return await invoke<void>('set_clipboard_text', { text });
+}
+
 export async function fetchReleaseManifest(url?: string): Promise<ReleaseManifest> {
   return await invoke<ReleaseManifest>('fetch_release_manifest', { url: url ?? null });
 }

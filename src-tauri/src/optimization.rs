@@ -21,6 +21,7 @@ impl OptimizationCalculator {
             flash_attention,
             recommended_quantization,
             selected_gpu_name: hardware.selected_gpu_name.clone(),
+            gpu_mode: "balanced".to_string(),
         }
     }
 
@@ -53,7 +54,7 @@ impl OptimizationCalculator {
     fn calculate_gpu_layers(gpu_backend: &GpuBackend) -> i32 {
         match gpu_backend {
             GpuBackend::CpuOnly => 0,
-            _ => 1, // Ollama auto-detects optimal layer count
+            _ => -1, // -1 = auto-detect: llama-server fits layers to available VRAM
         }
     }
 }
@@ -119,7 +120,7 @@ mod tests {
     #[test]
     fn test_gpu_layers_gpu() {
         let layers = OptimizationCalculator::calculate_gpu_layers(&GpuBackend::Nvidia);
-        assert_eq!(layers, 1);
+        assert_eq!(layers, -1);
     }
 
     #[test]
@@ -145,10 +146,11 @@ mod tests {
         let settings = OptimizationCalculator::calculate(&hardware);
 
         assert_eq!(settings.num_ctx, (10.0 * 2048.0) as i32);
-        assert_eq!(settings.num_gpu, 1);
+        assert_eq!(settings.num_gpu, -1);
         assert_eq!(settings.num_batch, 512);
         assert_eq!(settings.num_thread, 16);
         assert_eq!(settings.flash_attention, false);
         assert_eq!(settings.recommended_quantization, "Q5_K_M or Q8_0");
+        assert_eq!(settings.gpu_mode, "balanced");
     }
 }

@@ -125,6 +125,7 @@ export interface OptimizationSettings {
   flash_attention: boolean;
   recommended_quantization: string;
   selected_gpu_name?: string | null;
+  gpu_mode: string; // "balanced" or "gpu_intensive"
 }
 
 export interface ChatOptions {

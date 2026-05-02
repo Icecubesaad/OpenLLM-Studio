@@ -53,7 +53,7 @@ export function ChatSessionTabs({
   };
 
   return (
-    <div className="flex items-center h-8 bg-[#111111] border-b border-[#2A2A2A] px-1 relative">
+    <div data-testid="agent-session-tabs" className="flex items-center h-9 bg-[#0B0B0B] border-b border-[#242424] px-1.5 relative">
       {/* Scrollable tabs */}
       <div
         ref={tabsContainerRef}
@@ -68,8 +68,8 @@ export function ChatSessionTabs({
               key={session.id}
               className={`group flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-t cursor-pointer transition-all flex-shrink-0 max-w-[160px] ${
                 isActive
-                  ? 'bg-[#0A0A0A] text-[#D4D4D4] border border-[#333] border-b-0'
-                  : 'text-[#888] hover:text-[#B1ADA1] hover:bg-[#1C1C1C]'
+                  ? 'bg-[#181818] text-[#F2F2F2] border border-[#333]'
+                  : 'text-[#888] hover:text-[#D4D4D4] hover:bg-[#151515]'
               }`}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}

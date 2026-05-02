@@ -66,6 +66,8 @@ pub struct ToolCallFunction {
 pub struct ChatCompletionResult {
     pub content: String,
     pub tool_calls: Vec<ToolCallResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 /// Download progress event emitted during model downloads
@@ -173,6 +175,8 @@ pub struct HfDownloadProgress {
     pub speed_mbps: f64,
     pub percentage: f64,
     pub eta_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +196,7 @@ pub struct OptimizationSettings {
     pub recommended_quantization: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_gpu_name: Option<String>,
+    pub gpu_mode: String, // "balanced" or "gpu_intensive"
 }
 
 /// Chat options for Ollama API requests

@@ -15,11 +15,19 @@ const DEFAULT_RUNTIME_PORT: u16 = 12434;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+struct SpawnOptions {
+    num_ctx: i32,
+    num_gpu: i32,
+    num_batch: i32,
+    num_thread: i32,
+}
+
 struct ActiveRuntime {
     model_name: String,
     model_size: i64,
     port: u16,
     process: Child,
+    spawn_opts: SpawnOptions,
 }
 
 pub struct RuntimeManager {
@@ -77,7 +85,23 @@ impl RuntimeManager {
             let mut state = self.state.lock().await;
             if let Some(active) = state.as_mut() {
                 if active.model_name == model_name && active.process.try_wait()?.is_none() {
-                    return Ok(format!("http://127.0.0.1:{}", active.port));
+                    // Reuse the running model only if the key spawn params match.
+                    // A mismatch (e.g. larger num_ctx or different num_gpu) means we
+                    // must restart the server with the new options.
+                    let requested = SpawnOptions {
+                        num_ctx: options.and_then(|o| o.num_ctx).unwrap_or(8192),
+                        num_gpu: options.and_then(|o| o.num_gpu).unwrap_or(-1),
+                        num_batch: options.and_then(|o| o.num_batch).unwrap_or(512),
+                        num_thread: options.and_then(|o| o.num_thread).unwrap_or_else(default_thread_count),
+                    };
+                    if active.spawn_opts.num_ctx >= requested.num_ctx
+                        && active.spawn_opts.num_gpu == requested.num_gpu
+                        && active.spawn_opts.num_batch == requested.num_batch
+                        && active.spawn_opts.num_thread == requested.num_thread
+                    {
+                        return Ok(format!("http://127.0.0.1:{}", active.port));
+                    }
+                    // Params differ — fall through to restart.
                 }
             }
         }
@@ -87,12 +111,19 @@ impl RuntimeManager {
         let process = self.spawn_runtime_process(&model_path, options, port).await?;
         self.wait_for_runtime(port).await?;
 
+        let spawn_opts = SpawnOptions {
+            num_ctx: options.and_then(|o| o.num_ctx).unwrap_or(8192),
+            num_gpu: options.and_then(|o| o.num_gpu).unwrap_or(-1),
+            num_batch: options.and_then(|o| o.num_batch).unwrap_or(512),
+            num_thread: options.and_then(|o| o.num_thread).unwrap_or_else(default_thread_count),
+        };
         let mut state = self.state.lock().await;
         *state = Some(ActiveRuntime {
             model_name: manifest.name,
             model_size: manifest.size,
             port,
             process,
+            spawn_opts,
         });
 
         Ok(format!("http://127.0.0.1:{}", port))
@@ -105,6 +136,7 @@ impl RuntimeManager {
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
+        mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
         let cancel_token = CancellationToken::new();
         {
@@ -130,15 +162,27 @@ impl RuntimeManager {
             &messages_with_system
         };
 
-        // Build the request body, conditionally including tools
+        // Build the request body, conditionally including tools.
+        // Honor caller-supplied temperature and num_predict (max_tokens). num_ctx is set
+        // when the runtime spawns the model (see ensure_model_loaded), not per-request.
+        let temperature = options.and_then(|o| o.temperature).unwrap_or(0.7);
         let mut body = serde_json::json!({
             "model": model_name,
             "messages": effective_messages,
             "stream": true,
-            "temperature": 0.7,
+            "temperature": temperature,
         });
+        if let Some(max_tokens) = options.and_then(|o| o.num_predict) {
+            if max_tokens > 0 {
+                body["max_tokens"] = serde_json::json!(max_tokens);
+            }
+        }
         if let Some(tools_value) = tools {
             body["tools"] = tools_value.clone();
+            // Explicitly request tool use — without this, small models often
+            // output tool calls as ```json text blocks instead of using the
+            // native function-calling format that the chat template supports.
+            body["tool_choice"] = serde_json::json!("auto");
         }
 
         let response = self
@@ -159,6 +203,7 @@ impl RuntimeManager {
 
         let mut full_response = String::new();
         let mut pending = String::new();
+        let mut finish_reason: Option<String> = None;
         let mut stream = response.bytes_stream();
 
         // Accumulate tool call chunks by index
@@ -172,6 +217,7 @@ impl RuntimeManager {
                 return Ok(crate::models::ChatCompletionResult {
                     content: full_response,
                     tool_calls: Vec::new(),
+                    finish_reason: None,
                 });
             }
 
@@ -184,6 +230,7 @@ impl RuntimeManager {
                         return Ok(crate::models::ChatCompletionResult {
                             content: full_response,
                             tool_calls: Vec::new(),
+                            finish_reason: None,
                         });
                     }
                     return Err(error.into());
@@ -206,6 +253,10 @@ impl RuntimeManager {
 
                 let parsed: OpenAiStreamChunk = serde_json::from_str(payload)?;
                 for choice in parsed.choices.into_iter() {
+                    // Capture finish_reason (e.g. "length" = truncated, "stop" = normal)
+                    if let Some(ref fr) = choice.finish_reason {
+                        finish_reason = Some(fr.clone());
+                    }
                     if let Some(delta) = choice.delta {
                         // Handle text content
                         if let Some(token) = delta.content {
@@ -213,7 +264,7 @@ impl RuntimeManager {
                             on_token(token)?;
                         }
 
-                        // Handle tool call chunks — accumulate by index
+                        // Handle tool call chunks — accumulate by index and emit live deltas
                         if let Some(tc_chunks) = delta.tool_calls {
                             for tc in tc_chunks {
                                 let idx = tc.index.unwrap_or(0);
@@ -224,17 +275,27 @@ impl RuntimeManager {
                                         arguments: String::new(),
                                     }
                                 });
+                                let mut delta_event = ToolCallDelta {
+                                    index: idx,
+                                    id: None,
+                                    name: None,
+                                    arguments_delta: None,
+                                };
                                 if let Some(id) = tc.id {
-                                    entry.id = id;
+                                    entry.id = id.clone();
+                                    delta_event.id = Some(id);
                                 }
                                 if let Some(func) = tc.function {
                                     if let Some(name) = func.name {
-                                        entry.name = name;
+                                        entry.name = name.clone();
+                                        delta_event.name = Some(name);
                                     }
                                     if let Some(args) = func.arguments {
                                         entry.arguments.push_str(&args);
+                                        delta_event.arguments_delta = Some(args);
                                     }
                                 }
+                                on_tool_delta(delta_event)?;
                             }
                         }
                     }
@@ -265,6 +326,7 @@ impl RuntimeManager {
         Ok(crate::models::ChatCompletionResult {
             content: full_response,
             tool_calls,
+            finish_reason,
         })
     }
 
@@ -502,6 +564,7 @@ struct OpenAiStreamChunk {
 #[derive(Debug, Deserialize)]
 struct OpenAiStreamChoice {
     delta: Option<OpenAiStreamDelta>,
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -529,6 +592,16 @@ struct ToolCallAccumulated {
     id: String,
     name: String,
     arguments: String,
+}
+
+/// Live tool-call delta emitted to callers as the model streams a tool call.
+/// Each field is `Some` only when a new value arrived in that chunk.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ToolCallDelta {
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments_delta: Option<String>,
 }
 
 fn default_thread_count() -> i32 {

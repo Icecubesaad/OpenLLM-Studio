@@ -97,6 +97,12 @@ pub fn run() {
                             sql: include_str!("../migrations/006_selected_gpu_name.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 7,
+                            description: "add gpu_mode column to optimization_settings",
+                            sql: include_str!("../migrations/007_gpu_mode.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -188,6 +194,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             commands::get_db_path,
+            commands::set_clipboard_text,
             commands::check_ollama_health,
             commands::fetch_release_manifest,
             commands::list_models,
@@ -234,8 +241,12 @@ pub fn run() {
             coding_commands::get_agent_messages,
             coding_commands::save_agent_message,
             coding_commands::delete_agent_session,
+            coding_commands::create_workspace_directory,
+            coding_commands::delete_workspace_path,
+            coding_commands::rename_workspace_path,
             coding_commands::git_checkpoint,
             coding_commands::git_undo_checkpoint,
+            coding_commands::agent_log,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,

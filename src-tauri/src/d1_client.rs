@@ -129,6 +129,16 @@ impl D1Client {
             known_families.iter().any(|f| lower.contains(f))
         };
 
+        // Normalize model_id for dedup: strip author prefix and -GGUF/-gguf suffixes
+        // so that bartowski/Qwen3-8B-GGUF and Qwen/Qwen3-8B-GGUF map to the same key.
+        let normalize_key = |model_id: &str| -> String {
+            let name_part = model_id.split('/').last().unwrap_or(model_id);
+            name_part
+                .replace("-GGUF", "").replace("-gguf", "")
+                .replace("-Quant", "").replace("-BLAS", "")
+                .to_lowercase()
+        };
+
         // Deduplicate: keep only the best file per model (prefer Q4_K_M, Q5_K_M, etc.)
         let preferred = ["Q4_K_M", "Q5_K_M", "Q4_K_S", "Q6_K", "Q8_0", "Q5_K_S", "Q3_K_M", "Q3_K_S", "Q2_K"];
         // Skip non-quantized files (F32, F16, etc.) — they're huge and impractical
@@ -137,6 +147,7 @@ impl D1Client {
         // Collect ALL rows per model (skip junk and skip_quants), then pick the
         // row with the highest-quality preferred quantization (lowest index in preferred[]).
         // This fixes the bug where Q2_K was picked over Q4_K_M because SQL orders by RAM ASC.
+        // Key is normalized model name so different providers for the same model are merged.
         let mut best_per_model: std::collections::HashMap<String, (usize, D1Recommendation)> = std::collections::HashMap::new();
 
         for row in &rows {
@@ -152,9 +163,23 @@ impl D1Client {
             });
             // Only consider rows with a preferred quantization for best-pick
             if let Some(idx) = pref_idx {
-                let entry = best_per_model.get(&row.model_id);
-                if entry.is_none() || idx < entry.unwrap().0 {
-                    best_per_model.insert(row.model_id.clone(), (idx, row.clone()));
+                let key = normalize_key(&row.model_id);
+                let entry = best_per_model.get(&key);
+                // Same normalized name: keep the one with better quant OR more downloads
+                let should_replace = match entry {
+                    None => true,
+                    Some((existing_idx, existing_row)) => {
+                        if idx < *existing_idx {
+                            true // Better quantization
+                        } else if idx == *existing_idx && row.downloads > existing_row.downloads {
+                            true // Same quant, more downloads
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if should_replace {
+                    best_per_model.insert(key, (idx, row.clone()));
                 }
             }
         }
@@ -164,12 +189,13 @@ impl D1Client {
         deduped.sort_by(|a, b| b.downloads.cmp(&a.downloads));
 
         // Second pass: fill remaining slots with any quantization (except skipped/junk)
-        let mut seen_models: std::collections::HashSet<String> = deduped.iter().map(|r| r.model_id.clone()).collect();
+        let mut seen_models: std::collections::HashSet<String> = deduped.iter().map(|r| normalize_key(&r.model_id)).collect();
         for row in &rows {
             if deduped.len() >= limit * 3 {
                 break;
             }
-            if seen_models.contains(&row.model_id) {
+            let key = normalize_key(&row.model_id);
+            if seen_models.contains(&key) {
                 continue;
             }
             if is_junk(&row.model_id) {
@@ -179,7 +205,7 @@ impl D1Client {
             if skip_quants.contains(&quant) {
                 continue;
             }
-            seen_models.insert(row.model_id.clone());
+            seen_models.insert(key);
             deduped.push(row.clone());
         }
 

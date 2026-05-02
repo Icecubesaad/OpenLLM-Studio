@@ -6,6 +6,8 @@ import { stopChatGeneration } from '../../lib/tauri';
 import {
   codingAgentChat,
   readWorkspaceFile,
+  listWorkspaceFiles,
+  agentLog,
   createAgentSession,
   listAgentSessions,
   getAgentMessages,
@@ -14,7 +16,8 @@ import {
   type ChatCompletionResult,
 } from '../../lib/coding/tauri';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
-import { getToolsForLlamaServer } from '../../lib/coding/tools';
+import { parseToolCallsFromResponse } from '../../lib/coding/toolCallParser';
+import { getToolsForLlamaServer, buildToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
@@ -29,23 +32,40 @@ interface AgentChatPanelProps {
   onRejectEdit: (id: string) => void;
   onEditsUpdate: (edits: PendingEdit[]) => void;
   onFileSelect: (path: string) => void;
+  onFileExplorerRefresh: () => void;
+  /** Called with (resolvedPath, decodedContentSoFar) as write_file streams */
+  onStreamingWrite?: (path: string, content: string) => void;
+  /** Called when the write_file tool call finishes executing */
+  onStreamingWriteDone?: () => void;
 }
 
-const SYSTEM_PROMPT = `You are a precise, agentic coding assistant with full access to the user's workspace through tools.
+const MAX_AGENT_STEPS = 50;
 
-## Core principles
-- Think step-by-step before each tool call. State a short plan before calling tools when the task is non-trivial.
-- ALWAYS read a file before editing it. The \`search\` string in edit_file MUST be an exact, character-for-character copy of the current file contents — whitespace, quotes, and line breaks must match.
-- Prefer minimal, focused edits. Do NOT rewrite whole files unless necessary.
-- When creating new files, use write_file. When changing existing files, use edit_file.
-- You can call multiple tools per turn when they are independent.
-- Paths can be relative to the workspace root (e.g. "src/main.ts") or absolute.
+const SYSTEM_PROMPT = `You are a coding agent. You MUST use tools to do everything. You have: read_file, edit_file, write_file, run_command, search_code, list_directory, create_directory, delete_path, rename_path.
 
-## Response style
-- NEVER include fenced code blocks (\`\`\`) in your final summary — the user sees every change as a diff in the side panel. Repeating code is noise.
-- After tools run, reply in 1–3 short sentences describing what changed and why.
-- If a task is ambiguous, ask one clarifying question rather than guessing.
-- If a tool call fails, read the error, adjust, and retry. Don't give up on simple tasks.`;
+CRITICAL RULES (violating any = FAILURE):
+- ALWAYS use a tool call. NEVER paste code directly in chat text. Use the tool calling format shown below.
+- ALWAYS read the tool result. If it says "✅ Created" or "✅ Edited", the operation succeeded.
+- Files are written IMMEDIATELY. Users can review and revert if needed.
+- NEVER run echo, printf, or print commands. Tool results already confirm success.
+- NEVER create directories unless the user asked for one.
+- NEVER re-read a file you just wrote or edited — you already know its content.
+- read_file BEFORE edit_file (edits fail if you have not read the file).
+- write_file is ONLY for NEW files. If the file exists, use edit_file.
+- One edit per tool call. Wait for the result before the next edit.
+- For large files: create a minimal skeleton with write_file first, then add content with edit_file.
+- If workspace is EMPTY, skip exploration — use write_file directly.
+- Keep text output to ONE short sentence stating what you did. No paragraphs, no lists, no explanations.
+- When creating a file with multiple functions, include ALL functions in ONE write_file call.
+- NEVER call write_file twice for the same file in one response - it overwrites the previous content.
+
+Tool call format (use this EXACT format):
+{"name": "tool_name", "arguments": {"path": "file.py", "content": "...", ...}}
+
+EXAMPLES:
+Good: write_file("utils.js", "function add() {...}\n\nfunction subtract() {...}")
+Bad: write_file("utils.js", "function add() {...}") then write_file("utils.js", "function subtract() {...}") ❌ This overwrites!`;
+const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote.`;
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {
@@ -89,13 +109,8 @@ interface ParsedToolCall {
 
 /** Extract tool call info from a raw tool_call JSON block */
 function parseToolCallInfo(raw: string): ParsedToolCall | null {
-  try {
-    const parsed = JSON.parse(raw.trim());
-    if (!parsed) return null;
-    
-    const toolName: string = (parsed.name || parsed.tool || '') as string;
-    const args = (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, string>;
-    const path: string = args.path || args.file || '';
+  const buildInfo = (toolName: string, args: Record<string, string>): ParsedToolCall => {
+    const path: string = args.path || args.file || args.old_path || '';
     const fileName = path ? (path.split(/[\\/]/).pop() || path) : '';
     const desc: string = args.description || '';
 
@@ -106,6 +121,9 @@ function parseToolCallInfo(raw: string): ParsedToolCall | null {
       search_code: 'Searching',
       list_directory: 'Listing',
       run_command: 'Running',
+      create_directory: 'Creating folder',
+      delete_path: 'Deleting',
+      rename_path: 'Renaming',
     };
 
     let displayName = fileName;
@@ -113,6 +131,8 @@ function parseToolCallInfo(raw: string): ParsedToolCall | null {
       displayName = args.command || 'command';
     } else if (toolName === 'search_code') {
       displayName = args.query || 'code';
+    } else if (toolName === 'create_directory') {
+      displayName = path || args.name || 'folder';
     } else if (!displayName) {
       displayName = toolName;
     }
@@ -120,11 +140,29 @@ function parseToolCallInfo(raw: string): ParsedToolCall | null {
     return {
       tool: toolName,
       fileName: displayName,
-      action: actionMap[toolName] || 'Running',
+      action: actionMap[toolName] || 'Working',
       description: desc || (toolName === 'run_command' ? args.command || '' : ''),
     };
+  };
+
+  try {
+    const parsed = JSON.parse(raw.trim());
+    if (!parsed) return null;
+
+    const toolName: string = (parsed.name || parsed.tool || '') as string;
+    const args = (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, string>;
+    return buildInfo(toolName, args);
   } catch {
-    return null;
+    const toolName = raw.match(/["'](?:name|tool)["']\s*:\s*["']([^"']+)/)?.[1]
+      || raw.match(/\b(read_file|write_file|edit_file|create_directory|list_directory|search_code|run_command|delete_path|rename_path)\b/)?.[1]
+      || '';
+    if (!toolName) return null;
+    const args: Record<string, string> = {};
+    for (const key of ['path', 'file', 'old_path', 'new_path', 'command', 'query', 'description']) {
+      const match = raw.match(new RegExp(`["']${key}["']\\s*:\\s*["']([^"']*)`));
+      if (match) args[key] = match[1];
+    }
+    return buildInfo(toolName, args);
   }
 }
 
@@ -194,89 +232,109 @@ function splitContentSegments(text: string): ContentSegment[] {
   return segments;
 }
 
-/** Styled tool-call card – shows file icon, name, action, and an animated spinner */
-function ToolCallCard({ toolCall, isComplete }: { toolCall: ParsedToolCall; isComplete: boolean }) {
-  const actionColors: Record<string, { bg: string; text: string; border: string }> = {
-    Creating: { bg: 'bg-[#1a2f1a]', text: 'text-[#7AC090]', border: 'border-[#2a4a2a]' },
-    Editing:  { bg: 'bg-[#2a2510]', text: 'text-[#D4A843]', border: 'border-[#3a3520]' },
-    Reading:  { bg: 'bg-[#1a1a2f]', text: 'text-[#7A9AC0]', border: 'border-[#2a2a4a]' },
-    Searching:{ bg: 'bg-[#2a1a2a]', text: 'text-[#C07AB0]', border: 'border-[#3a2a3a]' },
-    Listing:  { bg: 'bg-[#1a2a2a]', text: 'text-[#7AC0B0]', border: 'border-[#2a3a3a]' },
-    Running:  { bg: 'bg-[#2a1a10]', text: 'text-[#C15F3C]', border: 'border-[#3a2a1a]' },
+/** Unified tool card — used both during live execution and in chat history.
+ *  Shows ONE card per tool call with filename, action, and line info.
+ *  No separate "processing" / "done" boxes — just one card that transitions. */
+function UnifiedToolCard({
+  toolName,
+  args,
+  status,
+  resultContent,
+}: {
+  toolName: string;
+  args: Record<string, unknown>;
+  status: 'pending' | 'executing' | 'completed' | 'failed';
+  resultContent?: string;
+}) {
+  const actionMap: Record<string, { active: string; past: string }> = {
+    read_file: { active: 'Reading', past: 'Read' },
+    write_file: { active: 'Creating', past: 'Created' },
+    edit_file: { active: 'Editing', past: 'Edited' },
+    list_directory: { active: 'Listing', past: 'Listed' },
+    search_code: { active: 'Searching', past: 'Searched' },
+    run_command: { active: 'Running', past: 'Ran' },
+    create_directory: { active: 'Creating folder', past: 'Created folder' },
+    delete_path: { active: 'Deleting', past: 'Deleted' },
+    rename_path: { active: 'Renaming', past: 'Renamed' },
   };
+  const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
 
-  const colors = actionColors[toolCall.action] || actionColors.Running;
-
-  return (
-    <div className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border ${colors.bg} ${colors.border} transition-all`}>
-      {/* File icon / tool icon */}
-      <span className="flex-shrink-0">
-        {toolCall.tool === 'run_command' ? (
-          <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        ) : toolCall.tool === 'search_code' ? (
-          <svg className="w-3.5 h-3.5 text-[#C07AB0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-        ) : toolCall.tool === 'list_directory' ? (
-          <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-        ) : (
-          <FileIcon name={toolCall.fileName} size={14} />
-        )}
-      </span>
-
-      {/* File name */}
-      <span className="text-[11px] text-[#D4D4D4] truncate flex-1 font-mono">{toolCall.fileName}</span>
-
-      {/* Action badge */}
-      <span className={`text-[10px] font-medium uppercase tracking-wider ${colors.text} flex items-center gap-1 flex-shrink-0`}>
-        {!isComplete && <Spinner className="w-2.5 h-2.5" />}
-        {isComplete && (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-        {isComplete ? 'Done' : toolCall.action}
-      </span>
-    </div>
-  );
-}
-
-/** Live tool execution card — shown while agent is running tools */
-function ToolExecutionCard({ tool }: { tool: { id: string; name: string; args: Record<string, unknown>; status: string } }) {
-  const actionMap: Record<string, string> = {
-    read_file: 'Reading',
-    write_file: 'Creating',
-    edit_file: 'Editing',
-    list_directory: 'Listing',
-    search_code: 'Searching',
-    run_command: 'Running',
+  // Extract path/filename from args (handles both parsed and raw streaming args)
+  const rawArgs = (args.__raw as string | undefined) || '';
+  const extractFromRaw = (key: string): string => {
+    const re = new RegExp(`["']${key}["']\\s*:\\s*["']([^"']*)`);
+    const m = rawArgs.match(re);
+    return m ? m[1] : '';
   };
-  const action = actionMap[tool.name] || 'Running';
-  const path = (tool.args.path as string) || '';
-  const fileName = path ? (path.split(/[\\/]/).pop() || path) : (tool.args.command as string) || tool.name;
+  const path =
+    (args.path as string) ||
+    (args.file as string) ||
+    (args.old_path as string) ||
+    extractFromRaw('path') ||
+    extractFromRaw('file') ||
+    extractFromRaw('old_path') ||
+    '';
+  const command = (args.command as string) || extractFromRaw('command') || '';
+  const query = (args.query as string) || extractFromRaw('query') || '';
+  const fileName = path
+    ? (path.split(/[\\/]/).pop() || path)
+    : command || query || toolName;
 
-  const isDone = tool.status === 'completed';
-  const isFailed = tool.status === 'failed';
+  // Auto-detect error/pending from result content
+  const effectiveFailed = status === 'failed' || 
+    (status === 'completed' && resultContent && (
+      resultContent.trimStart().startsWith('Error') ||
+      resultContent.includes('Error:')
+    ));
+  
+  const isPending = status === 'pending' || 
+    (status === 'completed' && resultContent && (
+      resultContent.includes('PENDING') ||
+      resultContent.includes('⚠️') ||
+      resultContent.includes('awaiting approval') ||
+      resultContent.includes('NOT YET WRITTEN')
+    ));
+  
+  const isDone = status === 'completed' && !effectiveFailed && !isPending;
+  const isFailed = effectiveFailed;
+  const isInProgress = status === 'pending' || status === 'executing' || isPending;
 
-  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
+  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : isPending ? 'text-[#D4A843]' : 'text-[#B1ADA1]';
+
+  // Build line range info for read_file
+  let lineInfo = '';
+  if (toolName === 'read_file') {
+    const offset = args.offset as number | undefined;
+    const limit = args.limit as number | undefined;
+    if (offset && limit) {
+      lineInfo = `L${offset}–${offset + limit - 1}`;
+    }
+  }
 
   return (
     <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md border bg-[#111111] border-[#2A2A2A] transition-all">
       <span className="flex-shrink-0">
-        {tool.name === 'run_command' ? (
+        {toolName === 'run_command' ? (
           <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        ) : tool.name === 'search_code' ? (
+        ) : toolName === 'search_code' ? (
           <svg className="w-3.5 h-3.5 text-[#C07AB0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-        ) : tool.name === 'list_directory' ? (
+        ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
           <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
         ) : (
           <FileIcon name={fileName} size={14} />
         )}
       </span>
       <span className="text-[11px] text-[#D4D4D4] truncate flex-1 font-mono">{fileName}</span>
-      {typeof tool.args.offset === 'number' && typeof tool.args.limit === 'number' && (
-        <span className="text-[10px] text-[#888]">, lines {tool.args.offset as number} to {(tool.args.offset as number) + (tool.args.limit as number) - 1}</span>
+      {lineInfo && (
+        <span className="text-[10px] text-[#888] font-mono">{lineInfo}</span>
       )}
       <span className={`text-[10px] font-medium uppercase tracking-wider ${statusColor} flex items-center gap-1 flex-shrink-0`}>
-        {!isDone && !isFailed && <Spinner className="w-2.5 h-2.5" />}
+        {isInProgress && !isPending && <Spinner className="w-2.5 h-2.5" />}
+        {isPending && (
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        )}
         {isDone && (
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -287,71 +345,13 @@ function ToolExecutionCard({ tool }: { tool: { id: string; name: string; args: R
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         )}
-        {isDone ? 'Done' : isFailed ? 'Failed' : action}
+        {isDone ? actionInfo.past : isFailed ? 'Failed' : isPending ? 'Pending' : actionInfo.active}
       </span>
     </div>
   );
 }
 
-/** Completed tool result card — shown in chat history for tool messages */
-function ToolResultCard({ content, toolName }: { content: string; toolName?: string }) {
-  // Extract tool name and file/command from content
-  let displayTool = toolName || 'tool';
-  let displayFile = '';
-  let isError = content.startsWith('Error');
-
-  const pathMatch = content.match(/(?:for|in|proposed for|from)\s+([\w/.\\-]+)/);
-  if (pathMatch) displayFile = pathMatch[1].split(/[\\/]/).pop() || pathMatch[1];
-
-  const cmdMatch = content.match(/Command:\s*(.+?)(?:\n|$)/);
-  if (cmdMatch) {
-    displayTool = 'run_command';
-    displayFile = cmdMatch[1];
-  }
-
-  const actionMap: Record<string, string> = {
-    read_file: 'Read',
-    write_file: 'Created',
-    edit_file: 'Edited',
-    list_directory: 'Listed',
-    search_code: 'Searched',
-    run_command: 'Ran',
-  };
-  const action = actionMap[displayTool] || 'Ran';
-
-  return (
-    <div className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border transition-all ${isError ? 'bg-[#2a1010] border-[#3a2020]' : 'bg-[#111111] border-[#2A2A2A]'}`}>
-      <span className="flex-shrink-0">
-        {isError ? (
-          <svg className="w-3.5 h-3.5 text-[#E07070]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        ) : displayTool === 'run_command' ? (
-          <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        ) : displayTool === 'search_code' ? (
-          <svg className="w-3.5 h-3.5 text-[#C07AB0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-        ) : displayTool === 'list_directory' ? (
-          <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-        ) : (
-          <FileIcon name={displayFile || 'file'} size={14} />
-        )}
-      </span>
-      <span className="text-[11px] text-[#D4D4D4] truncate flex-1 font-mono">{displayFile || action}</span>
-      <span className={`text-[10px] font-medium uppercase tracking-wider flex items-center gap-1 flex-shrink-0 ${isError ? 'text-[#E07070]' : 'text-[#7AC090]'}`}>
-        {isError ? (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        ) : (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-        {isError ? 'Error' : action}
-      </span>
-    </div>
-  );
-}
+// ToolResultCard removed — replaced by UnifiedToolCard for consistent display
 
 /** Inline edit summary card — "Edited style.css +447 -36" */
 function EditSummaryCard({ editSummary }: { editSummary: { path: string; added: number; removed: number } }) {
@@ -371,33 +371,61 @@ function EditSummaryCard({ editSummary }: { editSummary: { path: string; added: 
   );
 }
 
-/** Command approval card with Allow / Skip buttons */
+/** Command/file-op approval card with Allow / Skip buttons */
 function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; onAllow: () => void; onSkip: () => void }) {
+  // Detect file operations vs shell commands for better labels
+  const isDelete = command.startsWith('__DELETE__');
+  const isRename = command.startsWith('__RENAME__');
+  const displayCommand = isDelete
+    ? command.slice('__DELETE__'.length)
+    : isRename
+    ? (() => {
+        const rest = command.slice('__RENAME__'.length);
+        const sep = rest.indexOf('::');
+        if (sep === -1) return rest;
+        return `${rest.slice(0, sep)} → ${rest.slice(sep + 2)}`;
+      })()
+    : command;
+
+  const label = isDelete ? 'Delete' : isRename ? 'Rename' : 'Run';
+  const shellLabel = isDelete ? 'file/folder' : isRename ? 'paths' : 'shell';
+  const warningColor = isDelete ? 'text-[#E07070]' : 'text-[#D4A843]';
+
   return (
     <div className="rounded-xl border border-[#2A2A2A] bg-[#111111] overflow-hidden">
       {/* Header */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[#2A2A2A]">
-        <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+        <svg className={`w-3.5 h-3.5 ${warningColor}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          {isDelete ? (
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+          ) : isRename ? (
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+          ) : (
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+          )}
         </svg>
-        <span className="text-[11px] text-[#B1ADA1] font-medium">Run</span>
-        <span className="text-[11px] text-[#D4A843] font-mono bg-[#2A2510] px-1.5 py-0.5 rounded">pwsh</span>
-        <span className="text-[11px] text-[#B1ADA1]">command?</span>
+        <span className="text-[11px] text-[#B1ADA1] font-medium">{label}</span>
+        <span className={`text-[11px] ${warningColor} font-mono bg-[#2A2510] px-1.5 py-0.5 rounded`}>{shellLabel}</span>
+        <span className="text-[11px] text-[#B1ADA1]">{isDelete ? '?' : isRename ? '?' : 'command?'}</span>
       </div>
       {/* Command text */}
       <div className="px-3 py-2 bg-[#0A0A0A]">
-        <code className="text-[11px] text-[#D4D4D4] font-mono">{command}</code>
+        <code className="text-[11px] text-[#D4D4D4] font-mono">{displayCommand}</code>
       </div>
       {/* Actions */}
       <div className="flex items-center gap-2 px-3 py-2">
         <button
           onClick={onAllow}
-          className="flex items-center gap-1 px-3 py-1 bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] text-[11px] font-medium rounded-lg transition-all"
+          className={`flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg transition-all ${
+            isDelete
+              ? 'bg-[#E07070]/20 hover:bg-[#E07070]/30 text-[#E07070]'
+              : 'bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090]'
+          }`}
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
-          Allow
+          {isDelete ? 'Delete' : 'Allow'}
         </button>
         <button
           onClick={onSkip}
@@ -413,8 +441,10 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
   );
 }
 
-/** Renders streaming/message content, replacing tool_call blocks with styled cards */
-function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+/** Renders streaming/message content — text as markdown, tool_call segments
+ *  as UnifiedToolCard. Since the model outputs tool calls as text JSON
+ *  (not structured tool_calls), this is the primary way tool cards appear. */
+function SmartContent({ text }: { text: string }) {
   const segments = useMemo(() => splitContentSegments(text), [text]);
 
   if (segments.length === 0) return null;
@@ -429,23 +459,13 @@ function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolea
             </div>
           );
         }
+        // tool_call or partial_tool_call → DON'T render cards here
+        // These are just the model's OUTPUT, not actual execution results.
+        // Tool execution cards are shown separately via executingTools state.
+        // Showing them here causes the "CREATED but not actually created" bug
+        // because the card appears with a green checkmark before the tool runs.
         if ((seg.type === 'tool_call' || seg.type === 'partial_tool_call') && seg.toolCall) {
-          return (
-            <ToolCallCard
-              key={i}
-              toolCall={seg.toolCall}
-              isComplete={seg.type === 'tool_call' && !isStreaming}
-            />
-          );
-        }
-        // Partial tool call without parseable info – show spinner
-        if (seg.type === 'partial_tool_call') {
-          return (
-            <div key={i} className="flex items-center gap-3 px-3 py-2.5 rounded-lg border bg-[#1C1C1C] border-[#333]">
-              <Spinner className="w-3.5 h-3.5 text-[#C15F3C]" />
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#B1ADA1]">Preparing...</span>
-            </div>
-          );
+          return null; // Skip - actual execution is shown via executingTools
         }
         return null;
       })}
@@ -453,10 +473,91 @@ function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolea
   );
 }
 
+/** A fenced code block in chat with a hover-revealed copy button. */
+function ChatCodeBlock({ language, children }: { language?: string; children: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const codeRef = useRef<HTMLElement>(null);
+
+  const handleCopy = async () => {
+    const text = codeRef.current?.innerText ?? '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback: select + execCommand for older webviews
+      const sel = window.getSelection();
+      const range = document.createRange();
+      if (codeRef.current) {
+        range.selectNodeContents(codeRef.current);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        try { document.execCommand('copy'); } catch { /* give up */ }
+        sel?.removeAllRanges();
+      }
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="group relative my-2">
+      <pre className="bg-[#0A0A0A] border border-[#333] rounded-lg p-3 overflow-x-auto select-text">
+        <code ref={codeRef} className={`text-[#D4D4D4] select-text ${language ? `language-${language}` : ''}`}>
+          {children}
+        </code>
+      </pre>
+      <button
+        onClick={handleCopy}
+        title={copied ? 'Copied!' : 'Copy code'}
+        className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1C1C1C]/90 hover:bg-[#2A2A2A] border border-[#333] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+      >
+        {copied ? (
+          <>
+            <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+            </svg>
+            Copied
+          </>
+        ) : (
+          <>
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            Copy
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
+
 function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert text-xs leading-relaxed break-words [&_pre]:bg-[#0A0A0A] [&_pre]:border [&_pre]:border-[#333] [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_code]:text-[#C15F3C] [&_code]:before:content-[''] [&_code]:after:content-[''] [&_pre>_code]:text-[#D4D4D4] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:my-0.5 [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs [&_strong]:text-white [&_a]:text-[#C15F3C] [&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#999] [&_table]:text-[11px] [&_th]:bg-[#1C1C1C] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#333] [&_th]:border [&_th]:border-[#333]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+    <div className="prose-invert text-xs leading-relaxed break-words select-text [&_code]:text-[#C15F3C] [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:my-0.5 [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs [&_strong]:text-white [&_a]:text-[#C15F3C] [&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#999] [&_table]:text-[11px] [&_th]:bg-[#1C1C1C] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#333] [&_th]:border [&_th]:border-[#333]">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          // Replace fenced code blocks with our ChatCodeBlock so users can
+          // copy them with a click. Inline `code` keeps the default styling.
+          code({ inline, className, children, ...props }: {
+            inline?: boolean;
+            className?: string;
+            children?: React.ReactNode;
+          } & React.HTMLAttributes<HTMLElement>) {
+            if (inline) {
+              return <code className={className} {...props}>{children}</code>;
+            }
+            const match = /language-(\w+)/.exec(className || '');
+            return <ChatCodeBlock language={match?.[1]}>{children}</ChatCodeBlock>;
+          },
+          // Strip the default <pre> wrapper since ChatCodeBlock supplies its own
+          pre({ children }) {
+            return <>{children}</>;
+          },
+        }}
+      >
+        {content}
+      </ReactMarkdown>
     </div>
   );
 }
@@ -468,12 +569,43 @@ export function AgentChatPanel({
   onRejectEdit,
   onEditsUpdate,
   onFileSelect,
+  onFileExplorerRefresh: onFileExplorerRefreshProp,
+  onStreamingWrite,
+  onStreamingWriteDone,
 }: AgentChatPanelProps) {
+  // Data-testid constants for E2E testing
+  const TEST_IDS = {
+    container: 'agent-chat-panel',
+    modelSelector: 'agent-model-selector',
+    sessionTabs: 'agent-session-tabs',
+    newSessionBtn: 'agent-new-session-btn',
+    messagesContainer: 'agent-messages',
+    messageUser: 'agent-message-user',
+    messageAssistant: 'agent-message-assistant',
+    toolResultCard: 'agent-tool-result',
+    toolExecutionCard: 'agent-tool-executing',
+    pendingBar: 'agent-pending-bar',
+    pendingFile: 'agent-pending-file',
+    acceptAllBtn: 'agent-accept-all-btn',
+    rejectAllBtn: 'agent-reject-all-btn',
+    autoModeToggle: 'agent-auto-mode-toggle',
+    inputField: 'agent-input',
+    sendBtn: 'agent-send-btn',
+    stopBtn: 'agent-stop-btn',
+    thinkingIndicator: 'agent-thinking',
+    stepIndicator: 'agent-step',
+    jumpToLatest: 'agent-jump-to-latest',
+    diffViewer: 'agent-diff-viewer',
+    commandApproval: 'agent-command-approval',
+    allowBtn: 'agent-allow-btn',
+    skipBtn: 'agent-skip-btn',
+  } as const;
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
+  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0] || null;
+  const activeMessages = activeSession?.messages ?? [];
 
   // Load sessions from DB on mount (or create default)
   useEffect(() => {
@@ -505,12 +637,36 @@ export function AgentChatPanel({
           loaded.push({
             id: dbSess.id,
             title: dbSess.title,
-            messages: dbMessages.map((m) => ({
-              id: m.id,
-              role: m.role as 'user' | 'assistant' | 'tool',
-              content: m.content,
-              createdAt: m.created_at,
-            })),
+            messages: dbMessages.map((m) => {
+              // Hydrate structured payloads (toolResults, pendingEdits, editSummary)
+              // that we serialize into tool_calls_json on save. Older messages
+              // may have null or only `toolCalls` — handle both shapes.
+              let extra: Partial<AgentMessage> = {};
+              if (m.tool_calls_json) {
+                try {
+                  const parsed = JSON.parse(m.tool_calls_json);
+                  if (parsed && typeof parsed === 'object') {
+                    if (Array.isArray(parsed)) {
+                      extra = { toolCalls: parsed };
+                    } else {
+                      extra = {
+                        toolCalls: parsed.toolCalls,
+                        toolResults: parsed.toolResults,
+                        pendingEdits: parsed.pendingEdits,
+                        editSummary: parsed.editSummary,
+                      };
+                    }
+                  }
+                } catch { /* ignore malformed json */ }
+              }
+              return {
+                id: m.id,
+                role: m.role as 'user' | 'assistant' | 'tool',
+                content: m.content,
+                createdAt: m.created_at,
+                ...extra,
+              };
+            }),
             modelName: dbSess.model_name,
             createdAt: dbSess.created_at,
             lastActiveAt: dbSess.updated_at,
@@ -553,8 +709,29 @@ export function AgentChatPanel({
   const [autoMode, setAutoMode] = useState(false);
   const [showPendingBar, setShowPendingBar] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  // Sticky-bottom scrolling: only auto-scroll while the user is at/near the
+  // bottom of the chat. If they scroll up to read earlier content, we stop
+  // forcing scroll on every new token and instead show a "jump to latest"
+  // affordance. This is what the tester complained about — being unable to
+  // scroll up while a long response was streaming.
+  const isAtBottomRef = useRef(true);
+  const [isAtBottom, setIsAtBottom] = useState(true);
   const streamSeqRef = useRef<number>(0);
   const stopRequestedRef = useRef(false);
+  const isStreamingRef = useRef(false);
+  const streamingContentRef = useRef('');
+
+  // ─── File tree cache ───
+  // Built once per workspace open and invalidated when the file explorer
+  // refreshes. Avoids a full 2-level directory walk on every message send.
+  const fileTreeCacheRef = useRef<{ workspaceRoot: string; tree: string } | null>(null);
+
+  // Wrap the prop so every refresh also busts the file tree cache.
+  const onFileExplorerRefresh = useCallback(() => {
+    fileTreeCacheRef.current = null;
+    onFileExplorerRefreshProp();
+  }, [onFileExplorerRefreshProp]);
 
   // ─── Live tool execution display ───
   const [executingTools, setExecutingTools] = useState<Array<{ id: string; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed' }>>([]);
@@ -573,9 +750,10 @@ export function AgentChatPanel({
     return toolExecutorsRef.current[sessionId];
   }, [workspaceRoot]);
 
-  // Reset executors when workspace changes
+  // Reset executors and file tree cache when workspace changes
   useEffect(() => {
     toolExecutorsRef.current = {};
+    fileTreeCacheRef.current = null;
   }, [workspaceRoot]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
@@ -585,29 +763,186 @@ export function AgentChatPanel({
     onEditsUpdate(toolExecutor.getPendingEdits());
   }, [onEditsUpdate, toolExecutor]);
 
-  // ─── Streaming listener ───
+  // ─── Streaming write tracking ───
+  // As tokens arrive, we scan for a write_file tool call and extract the
+  // content field incrementally so the editor can show it live.
+  const streamingWriteStateRef = useRef<{
+    active: boolean;
+    path: string;
+    rawContent: string; // accumulated raw (JSON-escaped) content string
+    inContentValue: boolean; // true once we've passed `"content":"`
+  }>({ active: false, path: '', rawContent: '', inContentValue: false });
+
+  // ─── Streaming listener (always active, uses ref to gate) ───
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     const setup = async () => {
       unlisten = await listen<{ content: string; seq?: number }>('chat-token', (event) => {
-        if (!isStreaming) return;
+        if (!isStreamingRef.current) return;
         const { content, seq } = event.payload;
         if (!content) return;
         if (seq !== undefined) {
           if (seq <= streamSeqRef.current) return;
           streamSeqRef.current = seq;
         }
-        setStreamingContent((prev) => prev + content);
+        streamingContentRef.current += content;
+        setStreamingContent(streamingContentRef.current);
+
+        // ─── Live streaming write detection ───
+        // Parse write_file path + content incrementally from the token stream
+        // so the editor shows the file being written in real-time.
+        const ws = streamingWriteStateRef.current;
+        const fullText = streamingContentRef.current;
+
+        if (!ws.active) {
+          // Look for write_file tool call starting — detect the path first
+          const pathMatch = fullText.match(
+            /["']name["']\s*:\s*["']write_file["'][\s\S]*?["']path["']\s*:\s*["']([^"']+)["']/
+          );
+          if (pathMatch) {
+            ws.active = true;
+            ws.path = pathMatch[1];
+            ws.rawContent = '';
+            ws.inContentValue = false;
+          }
+        }
+
+        if (ws.active && !ws.inContentValue) {
+          // Look for the start of the "content": "..." value
+          const contentKeyIdx = fullText.indexOf('"content"');
+          if (contentKeyIdx !== -1) {
+            // Find the opening quote of the value after "content":
+            const afterKey = fullText.slice(contentKeyIdx + '"content"'.length);
+            const colonQuoteMatch = afterKey.match(/^\s*:\s*"/);
+            if (colonQuoteMatch) {
+              ws.inContentValue = true;
+              // rawContent starts after the opening quote
+              const valueStart = contentKeyIdx + '"content"'.length + colonQuoteMatch[0].length;
+              ws.rawContent = fullText.slice(valueStart);
+            }
+          }
+        } else if (ws.active && ws.inContentValue) {
+          // Accumulate: rawContent is everything after the opening quote of "content"
+          // Re-derive from fullText each time (simpler than incremental tracking)
+          const contentKeyIdx = fullText.indexOf('"content"');
+          if (contentKeyIdx !== -1) {
+            const afterKey = fullText.slice(contentKeyIdx + '"content"'.length);
+            const colonQuoteMatch = afterKey.match(/^\s*:\s*"/);
+            if (colonQuoteMatch) {
+              const valueStart = contentKeyIdx + '"content"'.length + colonQuoteMatch[0].length;
+              ws.rawContent = fullText.slice(valueStart);
+            }
+          }
+        }
+
+        // If we have a path and some raw content, decode and push to editor
+        if (ws.active && ws.inContentValue && ws.path && ws.rawContent && onStreamingWrite) {
+          // Strip any trailing closing characters that aren't part of the content
+          // (e.g. `"` that closes the JSON string, or `}` closing the object).
+          // We do a best-effort unescape of what we have so far.
+          let raw = ws.rawContent;
+          // Remove trailing unescaped quote (end of JSON string) if present
+          const trailingQuoteIdx = raw.search(/(?<!\\)"/);
+          if (trailingQuoteIdx !== -1) {
+            raw = raw.slice(0, trailingQuoteIdx);
+          }
+          if (raw.length > 0) {
+            const decoded = raw
+              .replace(/\\n/g, '\n')
+              .replace(/\\r/g, '\r')
+              .replace(/\\t/g, '\t')
+              .replace(/\\"/g, '"')
+              .replace(/\\\\/g, '\\');
+            onStreamingWrite(ws.path, decoded);
+          }
+        }
       });
     };
     setup();
     return () => { if (unlisten) unlisten(); };
-  }, [isStreaming]);
+  }, [onStreamingWrite]);
 
-  // Auto-scroll
+  // ─── Live tool-call delta listener ───
+  // The runtime emits `chat-tool-delta` events as the model streams tool
+  // calls (incrementally building up the function name and JSON arguments).
+  // We surface them as pending cards in `executingTools` so the UI shows
+  // what the agent is about to do BEFORE the full call is parsed and run.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeSession.messages, streamingContent]);
+    let unlisten: (() => void) | undefined;
+    const setup = async () => {
+      unlisten = await listen<{
+        index: number;
+        id?: string | null;
+        name?: string | null;
+        arguments_delta?: string | null;
+      }>('chat-tool-delta', (event) => {
+        if (!isStreamingRef.current) return;
+        const { index, id, name, arguments_delta } = event.payload;
+        const slotId = id || `tool-stream-${index}`;
+        setExecutingTools((prev) => {
+          const existing = prev.find((t) => t.id === slotId || (!id && t.id === `tool-stream-${index}`));
+          if (existing) {
+            // Accumulate streamed argument fragments and try to parse JSON
+            const prevArgsRaw = (existing.args.__raw as string | undefined) || '';
+            const newArgsRaw = arguments_delta ? prevArgsRaw + arguments_delta : prevArgsRaw;
+            let parsedArgs: Record<string, unknown> = { __raw: newArgsRaw };
+            try {
+              const parsed = JSON.parse(newArgsRaw);
+              if (parsed && typeof parsed === 'object') {
+                parsedArgs = { ...parsed, __raw: newArgsRaw };
+              }
+            } catch { /* incomplete JSON — keep raw only */ }
+            return prev.map((t) =>
+              t === existing
+                ? { ...t, name: name || t.name, args: parsedArgs }
+                : t,
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: slotId,
+              name: name || 'tool',
+              args: { __raw: arguments_delta || '' },
+              status: 'pending' as const,
+            },
+          ];
+        });
+      });
+    };
+    setup();
+    return () => { if (unlisten) unlisten(); };
+  }, []);
+
+  // Sticky-bottom auto-scroll: only auto-scroll if the user was already at
+  // the bottom of the chat. If they're scrolled up reading earlier content,
+  // leave their scroll position alone so streaming tokens don't yank them
+  // back down.
+  useEffect(() => {
+    if (!isAtBottomRef.current) return;
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  }, [activeMessages, streamingContent]);
+
+  // Track whether the user is at/near the bottom of the message list.
+  // Threshold: within 80px of the bottom counts as "at bottom".
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const onScroll = () => {
+      const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+      const atBottom = distanceFromBottom < 80;
+      isAtBottomRef.current = atBottom;
+      setIsAtBottom(atBottom);
+    };
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => container.removeEventListener('scroll', onScroll);
+  }, [sessionsLoaded]);
+
+  const jumpToLatest = useCallback(() => {
+    isAtBottomRef.current = true;
+    setIsAtBottom(true);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, []);
 
   // Update model when available models change
   useEffect(() => {
@@ -635,13 +970,41 @@ export function AgentChatPanel({
     );
   }, []);
 
-  // Fire-and-forget DB persistence for a single message
+  // Fire-and-forget DB persistence for a single message.
+  // We pack any structured payloads (toolCalls, toolResults, pendingEdits,
+  // editSummary) into the existing tool_calls_json column so reloads can
+  // restore the chat exactly as it was — including which files were proposed
+  // for edit, the per-tool result cards, and the diff summary chips.
   const dbSaveMessage = useCallback(async (sessionId: string, msg: AgentMessage) => {
     try {
-      const toolCallsJson = msg.toolCalls ? JSON.stringify(msg.toolCalls) : undefined;
+      const hasStructured =
+        msg.toolCalls || msg.toolResults || msg.pendingEdits || msg.editSummary;
+      const toolCallsJson = hasStructured
+        ? JSON.stringify({
+            toolCalls: msg.toolCalls,
+            toolResults: msg.toolResults,
+            pendingEdits: msg.pendingEdits,
+            editSummary: msg.editSummary,
+          })
+        : undefined;
       await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson);
     } catch { /* ignore DB write errors — state is the source of truth */ }
   }, []);
+
+  const persistStoppedPartial = useCallback((sessionId: string) => {
+    const partial = streamingContentRef.current.trim();
+    if (!partial) return false;
+
+    const stoppedMessage: AgentMessage = {
+      id: `msg-${Date.now()}-stopped`,
+      role: 'assistant',
+      content: `${streamingContentRef.current}\n\n_Generation stopped._`,
+      createdAt: new Date().toISOString(),
+    };
+    updateSessionMessages(sessionId, (prev) => [...prev, stoppedMessage]);
+    dbSaveMessage(sessionId, stoppedMessage);
+    return true;
+  }, [dbSaveMessage, updateSessionMessages]);
 
   const createNewSession = useCallback(async () => {
     try {
@@ -714,15 +1077,103 @@ export function AgentChatPanel({
     const executor = getToolExecutor(sessionId);
     let chatMessages = [...initialMessages];
     let step = 0;
+    const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
+    const filesRead = new Set<string>(); // track files read via read_file for read-before-edit enforcement
     const tools = getToolsForLlamaServer();
 
     while (!stopRequestedRef.current) {
       step++;
       setAgentStep(step);
+      isStreamingRef.current = true;
       setIsStreaming(true);
+      streamingContentRef.current = '';
       setStreamingContent('');
       streamSeqRef.current = 0;
       setExecutingTools([]);
+      // Reset streaming write state for each new step
+      streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
+
+      // Step cap: prevent infinite loops
+      if (step > MAX_AGENT_STEPS) {
+        const capMessage: AgentMessage = {
+          id: `msg-${Date.now()}-cap`,
+          role: 'assistant',
+          content: `Reached maximum step limit (${MAX_AGENT_STEPS}). Stopping to prevent infinite loops. You can continue by sending another message.`,
+          createdAt: new Date().toISOString(),
+        };
+        updateSessionMessages(sessionId, (prev) => [...prev, capMessage]);
+        dbSaveMessage(sessionId, capMessage);
+        break;
+      }
+
+      // Context window management: graduated compaction to prevent context overflow
+      if (chatMessages.length > 25) {
+        const systemMsgs = chatMessages.filter(m => m.role === 'system');
+        const nonSystemMsgs = chatMessages.filter(m => m.role !== 'system');
+
+        // Always preserve the first user message (original request)
+        const firstUserMsg = nonSystemMsgs.find(m => m.role === 'user');
+        const restNonSystem = firstUserMsg ? nonSystemMsgs.filter(m => m !== firstUserMsg) : nonSystemMsgs;
+
+        // Keep last 15 messages from the rest
+        const recentMsgs = restNonSystem.slice(-15);
+
+        // Truncate long tool results in kept messages (1500 char cap)
+        const truncatedRecent = recentMsgs.map(m => {
+          if (m.role === 'tool' && m.content.length > 1500) {
+            return { ...m, content: m.content.slice(0, 1500) + '\n...[truncated for context window]' };
+          }
+          return m;
+        });
+
+        const omittedCount = restNonSystem.length - recentMsgs.length;
+        // Build a useful summary of what was omitted
+        const omittedUserMsgs = restNonSystem.slice(0, omittedCount).filter(m => m.role === 'user');
+        const omittedSummary = omittedUserMsgs.length > 0
+          ? ` Earlier user messages: ${omittedUserMsgs.map(m => `"${m.content.slice(0, 80)}"`).join('; ')}`
+          : '';
+
+        if (omittedCount > 0) {
+          const summaryMsg = { role: 'system' as const, content: `[Context: ${omittedCount} earlier messages omitted to save context window.${omittedSummary}]` };
+          chatMessages = firstUserMsg
+            ? [...systemMsgs, firstUserMsg, summaryMsg, ...truncatedRecent]
+            : [...systemMsgs, summaryMsg, ...truncatedRecent];
+        } else {
+          chatMessages = firstUserMsg
+            ? [...systemMsgs, firstUserMsg, ...truncatedRecent]
+            : [...systemMsgs, ...truncatedRecent];
+        }
+
+        // Drop orphaned tool messages — every role:tool message must be preceded
+        // by a role:assistant message with tool_calls. If the assistant message
+        // was dropped by compaction, the tool message becomes orphaned and will
+        // cause API errors, so remove it.
+        const compacted: typeof chatMessages = [];
+        for (let i = 0; i < chatMessages.length; i++) {
+          const msg = chatMessages[i];
+          if (msg.role === 'tool') {
+            // Check if the preceding message is an assistant with tool_calls
+            const prev = compacted[compacted.length - 1];
+            if (prev && prev.role === 'assistant' && prev.tool_calls && prev.tool_calls.length > 0) {
+              compacted.push(msg);
+            }
+            // else: orphaned tool message — skip it
+          } else {
+            compacted.push(msg);
+          }
+        }
+        chatMessages = compacted;
+      }
+
+      // Ensure the first message is always our coding system prompt — if context
+      // compaction or any other logic drops it, Rust will inject a generic
+      // "You are a helpful assistant" fallback, which breaks tool usage.
+      if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
+        chatMessages = [
+          { role: 'system' as const, content: SYSTEM_PROMPT },
+          ...chatMessages,
+        ];
+      }
 
       try {
         let result: ChatCompletionResult | undefined;
@@ -730,6 +1181,21 @@ export function AgentChatPanel({
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             result = await codingAgentChat(selectedModel, chatMessages, tools);
+            // ─── Raw LLM output logging for debugging (visible in terminal) ───
+            const logData = {
+              content: result.content?.slice(0, 500),
+              tool_calls: result.tool_calls?.map(tc => ({
+                name: tc.function.name,
+                args: tc.function.arguments?.slice(0, 200),
+              })),
+              has_tool_calls: result.tool_calls.length > 0,
+            };
+            agentLog(`Step ${step} | Content: ${logData.content}`).catch(() => {});
+            if (logData.tool_calls && logData.tool_calls.length > 0) {
+              agentLog(`Step ${step} | Tool calls: ${logData.tool_calls.map(tc => `${tc.name}(${tc.args})`).join(', ')}`).catch(() => {});
+            } else {
+              agentLog(`Step ${step} | No tool calls (text-only response)`).catch(() => {});
+            }
             break; // success
           } catch (err) {
             lastErr = err;
@@ -743,44 +1209,147 @@ export function AgentChatPanel({
           throw lastErr;
         }
 
-        setStreamingContent('');
-        setIsStreaming(false);
+        // Stop accumulating tokens but keep streaming UI active for tool execution
+        isStreamingRef.current = false;
         streamSeqRef.current = 0;
 
-        if (stopRequestedRef.current) break;
+        if (stopRequestedRef.current) {
+          persistStoppedPartial(sessionId);
+          setIsStreaming(false);
+          streamingContentRef.current = '';
+          setStreamingContent('');
+          break;
+        }
 
-        // Execute structured tool calls from the backend
-        const toolCalls = result.tool_calls;
+        // Execute structured tool calls from the backend. Some local coder
+        // models ignore function-calling metadata and instead print tool JSON
+        // into the message body, so recover those calls before falling back to
+        // a corrective turn.
+        let toolCalls = result.tool_calls;
+        if (toolCalls.length === 0) {
+          const parsedTextCalls = parseToolCallsFromResponse(result.content);
+          if (parsedTextCalls.length > 0) {
+            agentLog(`Step ${step} | Recovered tool calls from text: ${parsedTextCalls.map(c => c.tool).join(', ')}`).catch(() => {});
+            toolCalls = parsedTextCalls.map((call, index) => ({
+              id: `text-tool-${Date.now()}-${index}`,
+              type: 'function',
+              function: {
+                name: call.tool,
+                arguments: JSON.stringify(call.args),
+              },
+            }));
+          }
+        }
+
+        // ─── Truncation detection (AFTER recovery attempt) ───
+        // If the model was truncated AND we couldn't recover any tool calls,
+        // inject a corrective nudge. If we DID recover calls, execute them
+        // (even if partial — a partial file is better than no file).
+        const hasUnclosedJsonBlock = result.content.includes('```json') &&
+          (result.content.match(/```json/g) || []).length >
+          (result.content.match(/\n```/g) || []).length;
+        const isTruncated = result.finish_reason === 'length' || hasUnclosedJsonBlock;
+
+        if (isTruncated && toolCalls.length === 0) {
+          agentLog(`Step ${step} | Truncation detected with no recoverable calls (finish_reason=${result.finish_reason})`).catch(() => {});
+          chatMessages.push(
+            { role: 'assistant' as const, content: result.content },
+            {
+              role: 'system' as const,
+              content: 'Your previous response was TRUNCATED — you ran out of output tokens and your tool call was too incomplete to recover. IMPORTANT: Do NOT put the entire file content in one write_file call. Instead: 1) Create a minimal skeleton with write_file (just the basic structure, 10-20 lines). 2) Then use edit_file to add content section by section. Try again now with a minimal skeleton.',
+            },
+          );
+          continue;
+        }
+
+        // If no tool calls and the model gave a text-only response, check for
+        // corrective re-prompt below (after display message is persisted)
         const newEdits: PendingEdit[] = [];
         const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
 
-        // Populate live tool execution display
-        setExecutingTools(toolCalls.map((call) => ({
-          id: call.id,
-          name: call.function.name,
-          args: (() => { try { return JSON.parse(call.function.arguments); } catch { return {}; } })(),
-          status: 'pending' as const,
-        })));
+        // Populate live tool execution display — only for structured tool_calls
+        // from the API. Text-recovered calls are already shown via SmartContent
+        // parsing the streaming text, so skip them to avoid duplicate cards.
+        const structuredToolCalls = result.tool_calls;
+        if (structuredToolCalls.length > 0) {
+          setExecutingTools(structuredToolCalls.map((call) => ({
+            id: call.id,
+            name: call.function.name,
+            args: (() => { try { return JSON.parse(call.function.arguments); } catch { return {}; } })(),
+            status: 'pending' as const,
+          })));
+        } else {
+          setExecutingTools([]);
+        }
 
-        for (const call of toolCalls) {
+        // ─── Parallel read-only + sequential write tool execution ───
+        // Classify tools: read-only tools can run in parallel; write/dangerous
+        // tools must run sequentially (order matters, may need approval).
+        const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_code']);
+
+        // Helper to execute a single tool call and return its result
+        async function executeOneToolCall(call: ToolCallResult): Promise<{
+          toolCallId: string;
+          content: string;
+          pendingEdit?: PendingEdit;
+          needsRefresh?: boolean;
+        }> {
           let args: Record<string, unknown> = {};
           try {
             args = JSON.parse(call.function.arguments);
           } catch {
             setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
-            toolResultMessages.push({
-              role: 'tool',
-              content: `Error: Could not parse tool arguments: ${call.function.arguments}`,
-              tool_call_id: call.id,
-            });
-            continue;
+            // Detect truncation: if the JSON looks incomplete (doesn't end with }),
+            // the model's output was likely cut off by num_predict limit.
+            const rawArgs = call.function.arguments;
+            const trimmed = rawArgs.trimEnd();
+            const looksTruncated = trimmed.length > 50 && !trimmed.endsWith('}');
+            const truncationHint = looksTruncated
+              ? ' Your output was likely TRUNCATED — the JSON is incomplete. Break your task into smaller steps: create the file with a minimal skeleton first, then add content with edit_file.'
+              : ' Make sure your arguments are valid JSON with all required fields.';
+            return {
+              toolCallId: call.id,
+              content: `Error: Could not parse tool arguments for ${call.function.name}.${truncationHint} First 200 chars: ${rawArgs.slice(0, 200)}`,
+            };
           }
 
           setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'executing' as const } : t));
 
+          // ─── Read-before-edit enforcement ───
+          // Track files read via read_file or created via write_file; reject edit_file on unread files
+          const filePath = String(args.path || '');
+          if (call.function.name === 'read_file' && filePath) {
+            filesRead.add(filePath);
+          }
+          if (call.function.name === 'write_file' && filePath) {
+            filesRead.add(filePath); // newly created files are "known" — edit_file is allowed on them
+          }
+          if (call.function.name === 'edit_file' && filePath && !filesRead.has(filePath)) {
+            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+            return {
+              toolCallId: call.id,
+              content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first. Call read_file, then retry edit_file.`,
+            };
+          }
+
           const { result: toolResult, pendingEdit, needsApproval, command: cmd } = await executor.executeTool(call.function.name, args);
 
-          // ─── Command approval pause ───
+          // ─── Post-execution file tracking ───
+          // If edit_file failed (search not found), mark the file as unread
+          // so the model is forced to re-read before the next edit attempt.
+          // If write_file failed because file exists, mark it as read so
+          // edit_file is allowed on the next attempt.
+          if (toolResult.trimStart().startsWith('Error')) {
+            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+            if (call.function.name === 'edit_file' && filePath) {
+              filesRead.delete(filePath); // force re-read
+            }
+            if (call.function.name === 'write_file' && filePath) {
+              filesRead.add(filePath); // file exists, allow edit_file
+            }
+          }
+
+          // ─── Command/file-op approval pause ───
           if (needsApproval && cmd) {
             setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'pending' as const } : t));
             setPendingApproval({ command: cmd, toolCallId: call.id });
@@ -792,47 +1361,245 @@ export function AgentChatPanel({
 
             let resultContent: string;
             if (approved) {
-              const output = await executor.runApprovedCommand(cmd);
-              resultContent = `Command: ${cmd}\n${output}`;
+              const output = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
+                ? await executor.runApprovedFileOperation(cmd)
+                : await executor.runApprovedCommand(cmd);
+              resultContent = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
+                ? output
+                : `Command: ${cmd}\n${output}`;
               setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
+              if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+                onFileExplorerRefresh();
+              }
             } else {
-              resultContent = `Command skipped by user: ${cmd}`;
+              resultContent = cmd.startsWith('__DELETE__')
+                ? `Deletion skipped by user`
+                : cmd.startsWith('__RENAME__')
+                ? `Rename skipped by user`
+                : `Command skipped by user: ${cmd}`;
               setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
             }
-            toolResultMessages.push({
-              role: 'tool',
-              content: resultContent,
-              tool_call_id: call.id,
-            });
-            continue;
+            return { toolCallId: call.id, content: resultContent };
           }
 
-          if (pendingEdit) newEdits.push(pendingEdit);
+          if (pendingEdit) {
+            newEdits.push(pendingEdit);
+            // Auto-approve inside the agent loop when autoMode is on.
+            // The React useEffect approach was too late — the loop continued
+            // before the edit was approved, causing the model to see "PENDING"
+            // and get stuck. Approve immediately so the file is on disk
+            // before the next LLM step.
+            if (autoMode) {
+              const { success } = await toolExecutor.acceptEdit(pendingEdit.id);
+              if (success) {
+                onFileExplorerRefresh();
+                onStreamingWriteDone?.();
+                // Replace the "PENDING" result with a confirmed result
+                // Explicitly tell the model the file now EXISTS so it uses
+                // edit_file for additional content (not write_file again).
+                return {
+                  toolCallId: call.id,
+                  content: `File ${String(args.path || '')} created successfully (${String(args.content || '').length} chars). The file now EXISTS — if you need to add more content, use edit_file (NOT write_file).`,
+                  needsRefresh: true,
+                };
+              } else {
+                onStreamingWriteDone?.();
+                return {
+                  toolCallId: call.id,
+                  content: `Error: Auto-approve failed for ${String(args.path || '')}. The edit was rejected.`,
+                };
+              }
+            }
+            // Manual mode: streaming write is done (pending edit created), clear live preview
+            onStreamingWriteDone?.();
+          }
           setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
-          toolResultMessages.push({
-            role: 'tool',
-            content: toolResult,
-            tool_call_id: call.id,
-          });
+          const needsRefresh = call.function.name === 'create_directory';
+          if (needsRefresh) onFileExplorerRefresh();
+          return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
+        }
+
+        // Split into parallel (read-only) and sequential (write/dangerous) groups
+        const parallelCalls = toolCalls.filter(c => READ_ONLY_TOOLS.has(c.function.name));
+        let sequentialCalls = toolCalls.filter(c => !READ_ONLY_TOOLS.has(c.function.name));
+
+        // Enforce one write tool per step — if the model requests multiple edits,
+        // only execute the first and tell it to proceed one at a time.
+        const WRITE_TOOLS = new Set(['edit_file', 'write_file', 'create_directory']);
+        const writeCalls = sequentialCalls.filter(c => WRITE_TOOLS.has(c.function.name));
+        if (writeCalls.length > 1) {
+          // Keep the first write call + any non-write sequential calls (delete, rename, etc.)
+          let firstWriteSeen = false;
+          const kept: typeof sequentialCalls = [];
+          const deferred: typeof sequentialCalls = [];
+          for (const call of sequentialCalls) {
+            if (WRITE_TOOLS.has(call.function.name)) {
+              if (!firstWriteSeen) { kept.push(call); firstWriteSeen = true; }
+              else deferred.push(call);
+            } else {
+              kept.push(call);
+            }
+          }
+          sequentialCalls = kept;
+          // Add a tool result for each deferred call telling the model to do one at a time
+          for (const call of deferred) {
+            toolResultMessages.push({
+              role: 'tool',
+              content: `Skipped: You requested multiple edits in one step. Make one edit at a time — after this edit is reviewed, you can proceed with the next change.`,
+              tool_call_id: call.id,
+            });
+          }
+        }
+
+        // ─── Deduplicate write tools across steps ───
+        // If the model tries to edit the same file with the same search string
+        // it already used, skip it and tell the model to move on.
+        // Key includes searchHash so different edits to the same file are allowed.
+        for (const call of [...sequentialCalls]) {
+          if (!WRITE_TOOLS.has(call.function.name)) continue;
+          try {
+            const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            const path = String(args.path || '');
+            const search = String(args.search || '');
+            const searchHash = search.slice(0, 80);
+            // Check if this exact edit (same file + same search string) was already attempted
+            const alreadyDone = loopHistory.some(h =>
+              h.toolName === call.function.name && h.primaryArg === path && h.searchHash === searchHash && !h.wasError
+            );
+            if (alreadyDone && search) {
+              // Remove from sequentialCalls and add a skip result
+              sequentialCalls = sequentialCalls.filter(c => c.id !== call.id);
+              toolResultMessages.push({
+                role: 'tool',
+                content: `Skipped: You already edited ${path} with the same search string in a previous step. Do not repeat the same edit. Move on to the next change or respond to the user if done.`,
+                tool_call_id: call.id,
+              });
+            }
+          } catch { /* ignore parse errors */ }
+        }
+
+        // Execute read-only tools in parallel
+        if (parallelCalls.length > 0) {
+          const parallelResults = await Promise.all(parallelCalls.map(c => executeOneToolCall(c)));
+          for (const r of parallelResults) {
+            toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          }
+        }
+
+        // Execute write/dangerous tools sequentially with UI stagger
+        const stagger = sequentialCalls.length > 1 ? 180 : 0;
+        for (const call of sequentialCalls) {
+          const r = await executeOneToolCall(call);
+          toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
         }
 
         setExecutingTools([]);
 
-        // Build display content from the text portion of the response
-        // Build structured tool results for display
-        const toolResultItems = toolResultMessages.map((r, i) => {
+        // ─── Generic loop detection ───
+        // Track (toolName, primaryArg, searchHash, wasError) for each tool call this step.
+        // primaryArg is the first useful string arg (path, command, query, etc.)
+        // — no hardcoded tool names or regex patterns.
+        // Build a Map from toolResultMessages by tool_call_id so we can look up
+        // results correctly even after one-write-per-step filtering changes indices.
+        const resultMap = new Map(toolResultMessages.map(r => [r.tool_call_id, r]));
+        for (let i = 0; i < toolCalls.length; i++) {
           const call = toolCalls[i];
+          let primaryArg = '';
+          let searchHash = '';
+          try {
+            const a = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            primaryArg = String(a.path || a.command || a.query || a.search || '');
+            searchHash = String(a.search || '').slice(0, 80);
+          } catch { /* empty */ }
+          const resultMsg = resultMap.get(call.id);
+          const wasError = resultMsg ? resultMsg.content.toLowerCase().startsWith('error') : false;
+          loopHistory.push({ toolName: call.function.name, primaryArg, searchHash, wasError });
+        }
+
+        if (step > 1) {
+          // ─── Loop detection: exact repeat + oscillation ───
+          // Exact repeat: same (toolName + primaryArg) appeared 3+ times in history.
+          const seen = new Map<string, number>();
+          let duplicateKey = '';
+          for (const entry of loopHistory) {
+            const key = `${entry.toolName}::${entry.primaryArg}`;
+            const count = (seen.get(key) || 0) + 1;
+            seen.set(key, count);
+            if (count >= 3 && entry.primaryArg) { duplicateKey = key; break; }
+          }
+
+          // Oscillation: any key repeats >= 3 times across the full window
+          // (catches A→B→A→B→A patterns that the exact-repeat check misses
+          // because it only fires when the same key appears 3 times in a row).
+          let oscillationKey = '';
+          if (!duplicateKey && loopHistory.length >= 6) {
+            const allCounts = new Map<string, number>();
+            for (const entry of loopHistory) {
+              if (!entry.primaryArg) continue;
+              const key = `${entry.toolName}::${entry.primaryArg}`;
+              const count = (allCounts.get(key) || 0) + 1;
+              allCounts.set(key, count);
+              if (count >= 3) { oscillationKey = key; break; }
+            }
+          }
+
+          // Detect: 3+ consecutive errors at the end of history
+          let consecutiveErrors = 0;
+          for (let i = loopHistory.length - 1; i >= 0; i--) {
+            if (loopHistory[i].wasError) consecutiveErrors++;
+            else break;
+          }
+
+          const loopKey = duplicateKey || oscillationKey;
+          if (loopKey || consecutiveErrors >= 3) {
+            const reason = loopKey
+              ? `You have called the same tool on the same target multiple times (${loopKey.split('::').join(' on ')}).`
+              : `Your last ${consecutiveErrors} tool calls all returned errors.`;
+            agentLog(`Step ${step} | LOOP DETECTED: ${reason} Injecting nudge.`).catch(() => {});
+            chatMessages.push({
+              role: 'system' as const,
+              content: `Note: ${reason} Try a different approach — read the file again to see its current state, or ask the user for guidance. If the task is complete, summarize what was done.`,
+            });
+          }
+        }
+
+        // Build display content from the text portion of the response
+        // Build structured tool results for display (match by tool_call_id, not index)
+        const toolResultItems = toolResultMessages.map((r) => {
+          const call = toolCalls.find(c => c.id === r.tool_call_id);
+          let parsedArgs: Record<string, unknown> | undefined;
+          if (call) {
+            try { parsedArgs = JSON.parse(call.function.arguments); } catch { /* keep undefined */ }
+          }
           return {
             toolName: call?.function.name || 'unknown',
             content: r.content,
             toolCallId: r.tool_call_id,
+            args: parsedArgs,
           };
         });
 
         // If edits were proposed, strip fenced code blocks from the summary text —
         // the diff viewer already shows the code. This prevents duplication.
+        // Also strip tool-call JSON blocks when tool results exist — they're shown
+        // as UnifiedToolCard via msg.toolResults, so showing them in SmartContent
+        // too would create duplicate cards.
         const rawContent = result.content || '';
-        const cleanedContent = newEdits.length > 0 ? stripFencedCodeBlocks(rawContent) : rawContent;
+        let cleanedContent = newEdits.length > 0 ? stripFencedCodeBlocks(rawContent) : rawContent;
+        // Strip tool-call JSON blocks whenever tool calls were executed —
+        // whether native (structured tool_calls) or text-recovered.
+        // They're already shown as UnifiedToolCards via msg.toolResults,
+        // so leaving them in SmartContent creates duplicate cards.
+        if (toolCalls.length > 0) {
+          cleanedContent = cleanedContent
+            .replace(/```(?:tool_call|json)\n[\s\S]*?\n```/g, '')
+            .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
+            // Also strip bare JSON tool call objects that weren't fenced
+            .replace(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        }
         const assistantContent = cleanedContent || (newEdits.length > 0 ? 'Proposed the changes above.' : '');
 
         const assistantMessage: AgentMessage = {
@@ -848,22 +1615,81 @@ export function AgentChatPanel({
         dbSaveMessage(sessionId, assistantMessage);
         syncEdits();
 
+        // Step complete — clear streaming UI now that the message is in chat
+        setIsStreaming(false);
+        streamingContentRef.current = '';
+        setStreamingContent('');
+
+        // Corrective re-prompt: if the model output text without calling any
+        // tools, nudge it harder. This covers both code blocks AND the model
+        // explaining what it will do instead of actually doing it.
+        // Threshold: 300 chars gives larger models room to reason before acting.
+        // Allow up to 4 corrective turns before giving up.
+        if (toolCalls.length === 0 && result.content) {
+          const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
+          const isExplaining = result.content.length > 300 && !hasCodeBlock;
+          if ((hasCodeBlock || isExplaining) && step <= 4) {
+            agentLog(`Step ${step} | Corrective re-prompt: model output text without tools`).catch(() => {});
+            chatMessages.push(
+              { role: 'assistant' as const, content: result.content },
+              {
+                role: 'system' as const,
+                content: hasCodeBlock
+                  ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
+                  : ACTION_HINT_PROMPT,
+              },
+            );
+            continue;
+          }
+        }
+
         // If no tool calls were made, the agent is done — exit loop
         if (toolCalls.length === 0) break;
 
         // Feed tool results back as proper role: "tool" messages
+        // When tool calls were recovered from text (not native API tool_calls),
+        // the model doesn't understand the tool role, so convert results to
+        // role: "user" messages instead — modeled on Continue.dev's approach.
+        const usedNativeToolCalls = result.tool_calls.length > 0;
+        const feedbackMessages = usedNativeToolCalls
+          ? toolResultMessages
+          : toolResultMessages.map(r => {
+              // Find the matching tool call to include the tool name in the
+              // feedback — small models need explicit context about which tool
+              // produced this result, otherwise they can't self-correct.
+              const matchingCall = toolCalls.find(c => c.id === r.tool_call_id);
+              const toolLabel = matchingCall?.function.name || 'tool';
+              return {
+                role: 'user' as const,
+                content: `[Result of ${toolLabel}]: ${r.content}`,
+              };
+            });
+
+        // When tool calls were recovered from text (not native function calling),
+        // strip the ```json blocks from the assistant message. Otherwise the model
+        // sees its own ```json output on the next step and tries to redo it,
+        // causing the "write_file again on an existing file" loop.
+        const cleanedAssistantContent = usedNativeToolCalls
+          ? result.content
+          : stripFencedCodeBlocks(result.content || '') || '';
+
         chatMessages = [
           ...chatMessages,
           {
             role: 'assistant' as const,
-            content: result.content,
-            tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+            content: cleanedAssistantContent,
+            tool_calls: usedNativeToolCalls ? toolCalls : undefined,
           },
-          ...toolResultMessages,
+          ...feedbackMessages,
         ];
       } catch (err) {
-        setStreamingContent('');
+        isStreamingRef.current = false;
         setIsStreaming(false);
+        if (stopRequestedRef.current) {
+          persistStoppedPartial(sessionId);
+        }
+        streamingContentRef.current = '';
+        setStreamingContent('');
         setExecutingTools([]);
         const errorMessage: AgentMessage = {
           id: `msg-${Date.now()}-err`,
@@ -880,11 +1706,11 @@ export function AgentChatPanel({
     setAgentStep(0);
     setExecutingTools([]);
     stopRequestedRef.current = false;
-  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits, dbSaveMessage]);
+  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone]);
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
-    if (!input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
+    if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
 
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
@@ -900,7 +1726,7 @@ export function AgentChatPanel({
     stopRequestedRef.current = false;
 
     // Auto-title from first message
-    if (activeSession.messages.length === 0) {
+    if (activeMessages.length === 0) {
       const title = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
       renameSession(activeSessionId, title);
     }
@@ -912,28 +1738,67 @@ export function AgentChatPanel({
       projectContextStr = buildProjectContextPrompt(ctx);
     } catch { /* ignore */ }
 
+    // Build file tree for initial context (2 levels deep).
+    // Cached per workspace — invalidated on file explorer refresh or workspace change.
+    let fileTreeStr = '';
+    if (fileTreeCacheRef.current?.workspaceRoot === workspaceRoot) {
+      fileTreeStr = fileTreeCacheRef.current.tree;
+    } else {
+      try {
+        const rootNodes = await listWorkspaceFiles(workspaceRoot, workspaceRoot);
+        const treeLines: string[] = [];
+        for (const node of rootNodes) {
+          if (node.name.startsWith('.') && node.name !== '.env') continue;
+          if (node.name === 'node_modules' || node.name === 'target' || node.name === 'dist' || node.name === 'build') continue;
+          const prefix = node.type === 'directory' ? '📁' : '📄';
+          treeLines.push(`${prefix} ${node.name}`);
+          if (node.type === 'directory') {
+            try {
+              const childPath = node.path || node.name;
+              const children = await listWorkspaceFiles(childPath, workspaceRoot);
+              for (const child of children.slice(0, 20)) {
+                if (child.name.startsWith('.')) continue;
+                const childPrefix = child.type === 'directory' ? '📁' : '📄';
+                treeLines.push(`  ${childPrefix} ${child.name}`);
+              }
+              if (children.length > 20) treeLines.push(`  ... +${children.length - 20} more`);
+            } catch { /* permission error, skip */ }
+          }
+        }
+        fileTreeStr = treeLines.length > 0
+          ? '\n\nFile tree:\n' + treeLines.join('\n')
+          : '\n\nThis workspace is EMPTY — no files found. Use write_file to create new files. Do NOT try to read_file or edit_file, as there are no existing files.';
+        fileTreeCacheRef.current = { workspaceRoot, tree: fileTreeStr };
+      } catch { /* ignore */ }
+    }
+
     // Load OPENLLM.md project memory if it exists
     let projectMemory = '';
     try {
       projectMemory = await readWorkspaceFile('OPENLLM.md', workspaceRoot);
     } catch { /* file doesn't exist — that's fine */ }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
-
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
     const chatMessages = [
       { role: 'system' as const, content: SYSTEM_PROMPT },
+      { role: 'system' as const, content: buildToolsSystemMessage() },
       { role: 'system' as const, content: workspaceInfo },
-      ...activeSession.messages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+      ...activeMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
       { role: 'user' as const, content: currentInput },
     ];
 
-    await runAgentLoop(activeSessionId, chatMessages, activeSession.messages);
-  }, [input, isStreaming, pendingApproval, selectedModel, activeSessionId, activeSession, workspaceRoot, updateSessionMessages, renameSession, runAgentLoop, dbSaveMessage]);
+    await runAgentLoop(activeSessionId, chatMessages, activeMessages);
+  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, updateSessionMessages, renameSession, runAgentLoop, dbSaveMessage]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
+    isStreamingRef.current = false;
     try { await stopChatGeneration(); } catch { /* ignore */ }
+    if (activeSessionId) {
+      persistStoppedPartial(activeSessionId);
+    }
     setIsStreaming(false);
+    streamingContentRef.current = '';
     setStreamingContent('');
     streamSeqRef.current = 0;
     setAgentStep(0);
@@ -944,7 +1809,7 @@ export function AgentChatPanel({
       approvalResolveRef.current = null;
       setPendingApproval(null);
     }
-  }, []);
+  }, [activeSessionId, persistStoppedPartial]);
 
   const handleAcceptEdit = useCallback(
     async (id: string) => {
@@ -952,6 +1817,7 @@ export function AgentChatPanel({
       if (success) {
         syncEdits();
         onAcceptEdit(id);
+        onFileExplorerRefresh();
         setShowDiff(null);
 
         // Add inline edit summary card to chat
@@ -971,26 +1837,26 @@ export function AgentChatPanel({
           updateSessionMessages(activeSessionId, (prev) => [...prev, editNotif]);
         }
 
-        // Feed lint issues back to the agent as a tool result
+        // Feed lint issues back to the agent as a tool result so the model
+        // can self-correct on the next user message or continuation
         if (lintIssues && lintIssues.length > 0) {
           const lintMsg = lintIssues
             .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
             .join('\n');
-          updateSessionMessages(activeSessionId, (prev) => [
-            ...prev,
-            {
-              id: `lint-${Date.now()}`,
-              role: 'tool',
-              content: `Lint issues found after edit:\n${lintMsg}\nPlease fix these issues.`,
-              createdAt: new Date().toISOString(),
-            },
-          ]);
+          const lintNotif: AgentMessage = {
+            id: `lint-${Date.now()}`,
+            role: 'assistant',
+            content: `⚠️ Lint issues detected after accepting edit:\n${lintMsg}\n\nYou can ask me to fix these issues.`,
+            createdAt: new Date().toISOString(),
+          };
+          updateSessionMessages(activeSessionId, (prev) => [...prev, lintNotif]);
+          dbSaveMessage(activeSessionId, lintNotif);
         }
       } else {
         console.error(`Accept failed for edit ${id}`);
       }
     },
-    [toolExecutor, syncEdits, onAcceptEdit, activeSessionId, updateSessionMessages]
+    [toolExecutor, syncEdits, onAcceptEdit, onFileExplorerRefresh, activeSessionId, updateSessionMessages]
   );
 
   const handleRejectEdit = useCallback(
@@ -1020,8 +1886,20 @@ export function AgentChatPanel({
     return () => clearTimeout(timer);
   }, [autoMode, pendingEditsList.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Auto-expand the pending changes bar the first time edits show up so the
+  // user actually notices files require approval. The tester reported they
+  // thought files were "Created" but nothing landed on disk because they
+  // never opened the bar to click Accept.
+  const prevPendingCountRef = useRef(0);
+  useEffect(() => {
+    if (pendingEditsList.length > prevPendingCountRef.current && pendingEditsList.length > 0) {
+      setShowPendingBar(true);
+    }
+    prevPendingCountRef.current = pendingEditsList.length;
+  }, [pendingEditsList.length]);
+
   return (
-    <div className="flex flex-col h-full bg-[#0A0A0A]">
+    <div className="flex flex-col h-full bg-[#0B0B0B]">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
           <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
@@ -1029,11 +1907,19 @@ export function AgentChatPanel({
       ) : (
       <>
       {/* Model selector */}
-      <div className="px-3 py-2 border-b border-[#2A2A2A] bg-[#111111]">
+      <div className="px-3 py-3 border-b border-[#242424] bg-[#0F0F0F]">
+        <div className="mb-2 flex items-center justify-between">
+          <div>
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#777]">Agent</p>
+            <h2 className="text-sm font-semibold text-white">Coding Workspace</h2>
+          </div>
+          <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-[#C15F3C]' : 'bg-[#5a9a6e]'}`} />
+        </div>
         <select
+          data-testid={TEST_IDS.modelSelector}
           value={selectedModel}
           onChange={(e) => setSelectedModel(e.target.value)}
-          className="w-full bg-[#1C1C1C] border border-[#333333] text-white text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-[#C15F3C]"
+          className="w-full bg-[#181818] border border-[#333333] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
         >
           {availableModels.map((model) => (
             <option key={model} value={model}>{model}</option>
@@ -1074,8 +1960,8 @@ export function AgentChatPanel({
       )}
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-3">
-        {activeSession.messages.length === 0 && !isStreaming && (
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto px-4 py-4 space-y-3 relative bg-[#080808]">
+        {activeMessages.length === 0 && !isStreaming && (
           <div className="text-center py-12">
             <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center shadow-lg shadow-[#C15F3C]/20">
               <svg className="w-7 h-7 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1098,27 +1984,29 @@ export function AgentChatPanel({
           </div>
         )}
 
-        {activeSession.messages.map((msg) => (
-          <div key={msg.id}>
+        {activeMessages.map((msg) => (
+          <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant}>
             {msg.role === 'user' ? (
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-xs leading-relaxed">
+                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-xs leading-relaxed select-text whitespace-pre-wrap break-words">
                   {msg.content}
                 </div>
               </div>
             ) : msg.role === 'tool' ? (
-              <ToolResultCard content={msg.content} />
+              <div data-testid={TEST_IDS.toolResultCard} className="text-[11px] text-[#888] px-2 py-1 bg-[#111111] rounded-md border border-[#2A2A2A]">
+                <span className="font-medium text-[#B1ADA1]">Tool result:</span> {msg.content.slice(0, 200)}{msg.content.length > 200 ? '…' : ''}
+              </div>
             ) : msg.editSummary ? (
               <EditSummaryCard editSummary={msg.editSummary} />
             ) : (
               <div className="space-y-2">
                 {msg.content && (
-                  <SmartContent text={msg.content} isStreaming={false} />
+                  <SmartContent text={msg.content} />
                 )}
                 {msg.toolResults && msg.toolResults.length > 0 && (
                   <div className="space-y-1">
                     {msg.toolResults.map((tr) => (
-                      <ToolResultCard key={tr.toolCallId} content={tr.content} toolName={tr.toolName} />
+                      <UnifiedToolCard key={tr.toolCallId} toolName={tr.toolName} args={tr.args || {}} status="completed" resultContent={tr.content} />
                     ))}
                   </div>
                 )}
@@ -1128,23 +2016,27 @@ export function AgentChatPanel({
         ))}
 
         {isStreaming && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-testid="agent-streaming">
             {agentStep > 0 && (
-              <div className="flex items-center gap-1.5 px-2 py-1">
+              <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
                 <Spinner className="w-3 h-3 text-[#C15F3C]" />
                 <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
               </div>
             )}
             {streamingContent ? (
-              <SmartContent text={streamingContent} isStreaming={true} />
-            ) : (
-              <ThinkingIndicator />
-            )}
+              <SmartContent text={streamingContent} />
+            ) : executingTools.length === 0 ? (
+              <div data-testid={TEST_IDS.thinkingIndicator}>
+                <ThinkingIndicator />
+              </div>
+            ) : null}
             {/* Live executing tool cards */}
             {executingTools.length > 0 && (
-              <div className="space-y-1 pl-1">
+              <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
                 {executingTools.map((tool) => (
-                  <ToolExecutionCard key={tool.id} tool={tool} />
+                  <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
+                    <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} />
+                  </div>
                 ))}
               </div>
             )}
@@ -1153,7 +2045,7 @@ export function AgentChatPanel({
 
         {/* Pending command approval card */}
         {pendingApproval && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
             <CommandApprovalCard
               command={pendingApproval.command}
               onAllow={() => approvalResolveRef.current?.(true)}
@@ -1163,14 +2055,33 @@ export function AgentChatPanel({
         )}
 
         <div ref={messagesEndRef} />
+
+        {/* Jump-to-latest pill — appears only when the user has scrolled up
+            from the bottom while content is being added. Clicking re-arms
+            sticky-bottom scrolling so subsequent tokens follow the latest. */}
+        {!isAtBottom && (
+          <button
+            data-testid={TEST_IDS.jumpToLatest}
+            onClick={jumpToLatest}
+            className="sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1C1C1C] border border-[#C15F3C]/40 text-[11px] text-[#D4D4D4] hover:border-[#C15F3C] hover:bg-[#2A2A2A] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
+            style={{ width: 'fit-content', display: 'flex' }}
+            title="Jump to latest"
+          >
+            <svg className="w-3 h-3 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+            </svg>
+            <span>Jump to latest</span>
+          </button>
+        )}
       </div>
 
       {/* Pending changes bar (Windsurf-style) */}
       {pendingEditsList.length > 0 && (
-        <div className="border-t border-[#2A2A2A] bg-[#111111]">
+        <div className="border-t border-[#2A2A2A] bg-[#111111]" data-testid={TEST_IDS.pendingBar}>
           {/* Compact bar */}
           <div className="flex items-center gap-2 px-3 py-1.5">
             <button
+              data-testid="agent-toggle-pending-bar"
               onClick={() => setShowPendingBar(!showPendingBar)}
               className="flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
             >
@@ -1182,6 +2093,7 @@ export function AgentChatPanel({
             <div className="flex-1" />
             {/* Auto mode toggle */}
             <button
+              data-testid={TEST_IDS.autoModeToggle}
               onClick={() => setAutoMode(!autoMode)}
               className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all ${
                 autoMode ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'text-[#888] hover:text-[#B1ADA1]'
@@ -1197,24 +2109,28 @@ export function AgentChatPanel({
               </svg>
               Auto
             </button>
-            {/* Accept all / Reject all */}
+            {/* Keep all / Revert all */}
             <button
+              data-testid={TEST_IDS.acceptAllBtn}
               onClick={async () => {
                 const ids = pendingEditsList.map(e => e.id);
                 for (const id of ids) await handleAcceptEdit(id);
               }}
               className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#5a9a6e]/20 text-[#7AC090] hover:bg-[#5a9a6e]/40 transition-all"
+              title="Keep all changes (files already written)"
             >
-              Accept All
+              Keep All
             </button>
             <button
+              data-testid={TEST_IDS.rejectAllBtn}
               onClick={() => {
                 const ids = pendingEditsList.map(e => e.id);
                 for (const id of ids) handleRejectEdit(id);
               }}
               className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#E07070]/20 text-[#E07070] hover:bg-[#E07070]/40 transition-all"
+              title="Revert all changes to original state"
             >
-              Reject All
+              Revert All
             </button>
           </div>
 
@@ -1273,10 +2189,10 @@ export function AgentChatPanel({
       )}
 
       {/* Input */}
-      <div className="px-3 py-3 border-t border-[#2A2A2A] bg-[#111111]">
+      <div className="px-3 py-3 border-t border-[#242424] bg-[#0F0F0F]">
         <div className="relative">
-          <input
-            type="text"
+          <textarea
+            data-testid={TEST_IDS.inputField}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -1285,12 +2201,19 @@ export function AgentChatPanel({
                 handleSend();
               }
             }}
-            placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent...'}
+            placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (Shift+Enter for new line)'}
             disabled={isStreaming || !!pendingApproval || availableModels.length === 0}
-            className="w-full bg-[#1C1C1C] border border-[#333333] text-white text-sm rounded-xl pl-3 pr-10 py-2.5 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all"
+            rows={1}
+            className="w-full bg-[#181818] border border-[#333333] text-white text-sm rounded-xl pl-3 pr-10 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-hidden min-h-[48px] max-h-[140px] shadow-inner"
+            onInput={(e) => {
+              const target = e.target as HTMLTextAreaElement;
+              target.style.height = 'auto';
+              target.style.height = Math.min(target.scrollHeight, 120) + 'px';
+            }}
           />
           {isStreaming || !!pendingApproval ? (
             <button
+              data-testid={TEST_IDS.stopBtn}
               onClick={handleStop}
               className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all"
               title={!!pendingApproval ? 'Cancel' : 'Stop'}
@@ -1301,6 +2224,7 @@ export function AgentChatPanel({
             </button>
           ) : (
             <button
+              data-testid={TEST_IDS.sendBtn}
               onClick={handleSend}
               disabled={!input.trim() || !!pendingApproval || availableModels.length === 0}
               className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed"

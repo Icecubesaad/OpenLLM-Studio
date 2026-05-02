@@ -65,12 +65,20 @@ export function ChatPage({ dbPath }: ChatPageProps) {
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div className="w-64 border-r border-[#2A2A2A] flex flex-col bg-[#111111]">
-          <div className="p-3">
+        <div data-testid="conversation-list" className="w-72 border-r border-[#2A2A2A] flex flex-col bg-[#111111]">
+          <div className="p-4 border-b border-[#2A2A2A]">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.16em] text-[#7F8794]">Chats</p>
+                <h2 className="text-sm font-semibold text-white">History</h2>
+              </div>
+              <span className="rounded-full border border-[#333333] px-2 py-0.5 text-[11px] text-[#9AA3AF]">{conversations.length}</span>
+            </div>
             <button
+              data-testid="new-chat"
               onClick={createNewSession}
               disabled={installedModels.length === 0}
-              className="w-full px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_10px_28px_rgba(193,95,60,0.22)]"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -79,7 +87,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-2">
+          <div className="flex-1 overflow-y-auto px-3 py-3">
             {isLoadingConversations ? (
               <div className="text-center py-8">
                 <p className="text-[#B1ADA1] text-xs">Loading conversations...</p>
@@ -93,6 +101,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                 {conversations.map((conversation) => (
                   <div
                     key={conversation.id}
+                    data-testid="conversation-item"
                     className={`group relative rounded-xl transition-all ${
                       currentConversationId === conversation.id
                         ? 'bg-[#1C1C1C] border border-[#333333] shadow-[0_0_0_1px_rgba(193,95,60,0.08)]'
@@ -117,6 +126,8 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                     </button>
 
                     <button
+                      data-testid="delete-conversation"
+                      title="Delete conversation"
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleDeleteConversation(conversation.id);

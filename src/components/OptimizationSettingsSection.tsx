@@ -21,7 +21,7 @@ export function OptimizationSettingsSection({
     return null;
   }
 
-  const handleChange = (key: keyof OptimizationSettings, value: number | boolean) => {
+  const handleChange = (key: keyof OptimizationSettings, value: number | boolean | string) => {
     onChange({ ...settings, [key]: value });
   };
 
@@ -80,25 +80,37 @@ export function OptimizationSettingsSection({
 
         <div>
           <div className="flex justify-between items-center mb-3">
-            <label className="text-sm text-[#B1ADA1]">GPU Layer Allocation</label>
-            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
-              {isCpuOnly ? 'CPU Only' : settings.num_gpu === 0 ? 'CPU Only' : 'Auto'}
-            </span>
+            <label className="text-sm text-[#B1ADA1]">GPU Mode</label>
+            <div className="flex bg-[#1F1F1F] rounded-lg p-0.5">
+              <button
+                onClick={() => handleChange('gpu_mode', 'balanced')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
+                  settings.gpu_mode !== 'gpu_intensive'
+                    ? 'bg-[#C15F3C] text-white'
+                    : 'text-[#B1ADA1] hover:text-white'
+                }`}
+              >
+                Balanced
+              </button>
+              <button
+                onClick={() => handleChange('gpu_mode', 'gpu_intensive')}
+                disabled={isCpuOnly}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                  settings.gpu_mode === 'gpu_intensive'
+                    ? 'bg-[#C15F3C] text-white'
+                    : 'text-[#B1ADA1] hover:text-white'
+                }`}
+              >
+                GPU Intensive
+              </button>
+            </div>
           </div>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            value={settings.num_gpu}
-            onChange={(e) => handleChange('num_gpu', parseInt(e.target.value))}
-            disabled={isCpuOnly}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#D47A5A] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110"
-          />
           <p className="text-xs text-[#B1ADA1] mt-2">
             {isCpuOnly
               ? 'GPU acceleration not available'
-              : 'Model layers on GPU (0 = CPU only)'}
+              : settings.gpu_mode === 'gpu_intensive'
+                ? 'Maximizes GPU usage — larger batch size, auto-offloads as many layers as VRAM allows'
+                : 'Auto-detect GPU/CPU split — balanced performance and memory usage'}
           </p>
         </div>
 

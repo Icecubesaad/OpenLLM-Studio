@@ -63,11 +63,22 @@ pub async fn get_db_path(app_handle: tauri::AppHandle) -> Result<String, String>
     Ok(db_path.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+pub fn set_clipboard_text(text: String) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| format!("Failed to access clipboard: {}", e))?;
+
+    clipboard
+        .set_text(text)
+        .map_err(|e| format!("Failed to write clipboard text: {}", e))
+}
+
 fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
 
     let mut has_selected_gpu_name = false;
+    let mut has_gpu_mode = false;
     let mut pragma_stmt = conn
         .prepare("PRAGMA table_info(optimization_settings)")
         .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
@@ -80,13 +91,20 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
             .map_err(|e| format!("Failed to parse optimization settings schema: {}", e))?;
         if column_name == "selected_gpu_name" {
             has_selected_gpu_name = true;
-            break;
+        }
+        if column_name == "gpu_mode" {
+            has_gpu_mode = true;
         }
     }
 
     if !has_selected_gpu_name {
         conn.execute_batch(include_str!("../migrations/006_selected_gpu_name.sql"))
             .map_err(|e| format!("Failed to add selected_gpu_name column: {}", e))?;
+    }
+
+    if !has_gpu_mode {
+        conn.execute_batch(include_str!("../migrations/007_gpu_mode.sql"))
+            .map_err(|e| format!("Failed to add gpu_mode column: {}", e))?;
     }
 
     Ok(())
@@ -579,19 +597,26 @@ pub async fn send_chat_message(
     
     let mut token_count = 0;
     let result = runtime_manager
-        .stream_chat_completion(&model_name, &messages, options.as_ref(), None, |token| {
-            token_count += 1;
+        .stream_chat_completion(
+            &model_name,
+            &messages,
+            options.as_ref(),
+            None,
+            |token| {
+                token_count += 1;
 
-            let token_event = serde_json::json!({
-                "conversation_id": conversation_id,
-                "content": token,
-                "seq": token_count,
-            });
+                let token_event = serde_json::json!({
+                    "conversation_id": conversation_id,
+                    "content": token,
+                    "seq": token_count,
+                });
 
-            app_handle
-                .emit("chat-token", &token_event)
-                .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
-        })
+                app_handle
+                    .emit("chat-token", &token_event)
+                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+            },
+            |_delta| Ok(()),
+        )
         .await
         .map_err(|e| e.to_string())?;
     
@@ -1106,28 +1131,46 @@ pub struct OllamaChatResponse {
 pub async fn ollama_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
 ) -> Result<OllamaChatResponse, String> {
+    let db_settings = rusqlite::Connection::open(db_path.as_path())
+        .ok()
+        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+
+    let is_gpu_intensive = db_settings
+        .as_ref()
+        .map(|s| s.gpu_mode.as_str())
+        .unwrap_or("balanced")
+        == "gpu_intensive";
+
     let options = crate::models::ChatOptions {
         temperature: Some(0.7),
-        num_ctx: Some(2048),
+        num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(2048)),
         num_predict: Some(512),
-        num_gpu: None,
-        num_batch: None,
-        num_thread: None,
+        num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
+        num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
+        num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
     };
     
     let result = runtime_manager
-        .stream_chat_completion(&model_name, &messages, Some(&options), None, |token| {
-            let token_event = serde_json::json!({
-                "content": token,
-            });
+        .stream_chat_completion(
+            &model_name,
+            &messages,
+            Some(&options),
+            None,
+            |token| {
+                let token_event = serde_json::json!({
+                    "content": token,
+                });
 
-            app_handle
-                .emit("chat-token", &token_event)
-                .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
-        })
+                app_handle
+                    .emit("chat-token", &token_event)
+                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+            },
+            |_delta| Ok(()),
+        )
         .await
         .map_err(|e| format!("Failed to send chat message: {}", e))?;
     

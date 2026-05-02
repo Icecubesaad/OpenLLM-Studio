@@ -244,36 +244,132 @@ pub async fn apply_diff(
     Ok(new_content)
 }
 
+/// Create a directory (and any parent directories) within the workspace
+#[tauri::command]
+pub async fn create_workspace_directory(
+    path: String,
+    workspace_root: String,
+) -> Result<(), String> {
+    let validated = validate_path_for_write(&path, &workspace_root)?;
+
+    tokio::fs::create_dir_all(&validated)
+        .await
+        .map_err(|e| format!("Failed to create directory: {}", e))
+}
+
+/// Delete a file or directory within the workspace
+#[tauri::command]
+pub async fn delete_workspace_path(
+    path: String,
+    workspace_root: String,
+) -> Result<(), String> {
+    let validated = validate_path(&path, &workspace_root)?;
+
+    // Safety: refuse to delete the workspace root itself
+    let root = PathBuf::from(workspace_root)
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    if validated == root {
+        return Err("Cannot delete the workspace root directory".to_string());
+    }
+
+    if validated.is_dir() {
+        tokio::fs::remove_dir_all(&validated)
+            .await
+            .map_err(|e| format!("Failed to delete directory: {}", e))
+    } else if validated.is_file() {
+        tokio::fs::remove_file(&validated)
+            .await
+            .map_err(|e| format!("Failed to delete file: {}", e))
+    } else {
+        Err(format!("Path does not exist: {}", validated.display()))
+    }
+}
+
+/// Rename or move a file/directory within the workspace
+#[tauri::command]
+pub async fn rename_workspace_path(
+    old_path: String,
+    new_path: String,
+    workspace_root: String,
+) -> Result<(), String> {
+    let validated_old = validate_path(&old_path, &workspace_root)?;
+    let validated_new = validate_path_for_write(&new_path, &workspace_root)?;
+
+    // Ensure the new path's parent directory exists
+    if let Some(parent) = validated_new.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create parent directory: {}", e))?;
+    }
+
+    tokio::fs::rename(&validated_old, &validated_new)
+        .await
+        .map_err(|e| format!("Failed to rename: {}", e))
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
+    // Read the user's optimization settings from the DB so GPU layers,
+    // thread count, batch size, etc. are honoured. Fall back to sensible
+    // defaults if the DB read fails (first-run, corrupt DB, etc.).
+    let db_settings = Connection::open(db_path.as_path())
+        .ok()
+        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+
+    // Both modes use num_gpu=-1 (auto-detect) so llama-server's VRAM fitter
+    // can adjust layer offload to what actually fits. Hardcoding 999 bypasses
+    // the fitter and causes OOM on small-VRAM GPUs.
+    //
+    // GPU Intensive mode: auto-detect + larger batch + flash_attention forced on
+    // Balanced mode: auto-detect + user-configured batch & flash_attention
+    let is_gpu_intensive = db_settings
+        .as_ref()
+        .map(|s| s.gpu_mode.as_str())
+        .unwrap_or("balanced")
+        == "gpu_intensive";
+
     let options = crate::models::ChatOptions {
-        temperature: Some(0.3),
-        num_ctx: Some(8192),
-        num_predict: Some(4096),
-        num_gpu: None,
-        num_batch: None,
-        num_thread: None,
+        temperature: Some(0.1),
+        num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768)),
+        num_predict: Some(8192),
+        num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
+        num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
+        num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
     };
 
     let mut token_count = 0;
+    let app_handle_tc = app_handle.clone();
     let result = runtime_manager
-        .stream_chat_completion(&model_name, &messages, Some(&options), tools.as_ref(), |token| {
-            token_count += 1;
-            let token_event = serde_json::json!({
-                "content": token,
-                "seq": token_count,
-            });
-            app_handle
-                .emit("chat-token", &token_event)
-                .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
-        })
+        .stream_chat_completion(
+            &model_name,
+            &messages,
+            Some(&options),
+            tools.as_ref(),
+            |token| {
+                token_count += 1;
+                let token_event = serde_json::json!({
+                    "content": token,
+                    "seq": token_count,
+                });
+                app_handle
+                    .emit("chat-token", &token_event)
+                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+            },
+            |delta| {
+                app_handle_tc
+                    .emit("chat-tool-delta", &delta)
+                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+            },
+        )
         .await
         .map_err(|e| format!("Chat failed: {}", e))?;
 
@@ -909,4 +1005,12 @@ mod tests {
         });
         assert_eq!(nodes[0].node_type, "directory");
     }
+}
+
+/// Log a message from the frontend agent to the terminal (dev mode).
+/// This bridges React console.log → Rust println so agent steps appear
+/// in the `npm run tauri dev` terminal output.
+#[tauri::command]
+pub fn agent_log(message: String) {
+    println!("[AGENT] {}", message);
 }

@@ -107,15 +107,18 @@ function App() {
         <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
         
         <div className="flex-1 min-h-0">
-          {currentPage === 'library' ? (
+          <div className="h-full" style={{ display: currentPage === 'library' ? 'contents' : 'none' }}>
             <ModelLibraryPage />
-          ) : currentPage === 'chat' ? (
+          </div>
+          <div className="h-full" style={{ display: currentPage === 'chat' ? 'contents' : 'none' }}>
             <ChatPage dbPath={dbPath} />
-          ) : currentPage === 'coding' ? (
+          </div>
+          <div className="h-full" style={{ display: currentPage === 'coding' ? 'contents' : 'none' }}>
             <CodingPage />
-          ) : (
+          </div>
+          <div className="h-full" style={{ display: currentPage === 'settings' ? 'contents' : 'none' }}>
             <SettingsPage />
-          )}
+          </div>
         </div>
       </div>
     </div>

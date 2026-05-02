@@ -30,11 +30,12 @@ export function ChatInterface({
   const [streamingContent, setStreamingContent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pendingMessages, setPendingMessages] = useState<Message[]>([]);
-  const [isStopping, setIsStopping] = useState(false);
   const [lastSubmittedMessage, setLastSubmittedMessage] = useState<string>('');
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const lastSeqRef = useRef<number>(0);
   const bufferedTokenRef = useRef('');
+  const streamingContentRef = useRef('');
+  const isStoppingRef = useRef(false);
   const flushTimerRef = useRef<number | null>(null);
   const optimizationSettings = useAppStore((state) => state.optimizationSettings);
 
@@ -45,7 +46,8 @@ export function ChatInterface({
 
     const buffered = bufferedTokenRef.current;
     bufferedTokenRef.current = '';
-    setStreamingContent((prev) => prev + buffered);
+    streamingContentRef.current += buffered;
+    setStreamingContent(streamingContentRef.current);
   };
 
   const visibleMessages = pendingMessages.length > 0
@@ -117,11 +119,12 @@ export function ChatInterface({
     if (!content.trim() || isStreaming) return;
 
     setError(null);
-    setIsStopping(false);
+    isStoppingRef.current = false;
     setLastSubmittedMessage(content);
     setIsStreaming(true);
     setStatusLabel('Preparing local model...');
     setStreamingContent('');
+    streamingContentRef.current = '';
     bufferedTokenRef.current = '';
     if (flushTimerRef.current !== null) {
       window.clearTimeout(flushTimerRef.current);
@@ -156,11 +159,11 @@ export function ChatInterface({
               num_gpu: optimizationSettings.num_gpu,
               num_batch: optimizationSettings.num_batch,
               num_thread: optimizationSettings.num_thread,
-              num_predict: 512,
+              num_predict: 4096,
             }
           : {
-              num_ctx: 2048,
-              num_predict: 512,
+              num_ctx: 8192,
+              num_predict: 4096,
             }
       );
 
@@ -170,7 +173,9 @@ export function ChatInterface({
         });
       }
 
-      if (response.trim()) {
+      const finalResponse = response.trim() ? response : streamingContentRef.current;
+
+      if (finalResponse.trim()) {
         setStatusLabel('Finalizing response...');
         setPendingMessages((current) => [
           ...current,
@@ -178,19 +183,32 @@ export function ChatInterface({
             id: `pending-assistant-${Date.now()}`,
             conversation_id: conversation.id,
             role: 'assistant',
-            content: response,
+            content: finalResponse,
             created_at: new Date().toISOString(),
           },
         ]);
       }
 
-      if (!response.trim()) {
+      if (!finalResponse.trim()) {
         setStatusLabel('Refreshing chat...');
       }
 
       await onRefreshMessages();
     } catch (err) {
-      if (!isStopping) {
+      flushBufferedTokens();
+      const partial = streamingContentRef.current.trim();
+      if (isStoppingRef.current && partial) {
+        setPendingMessages((current) => [
+          ...current,
+          {
+            id: `pending-assistant-stopped-${Date.now()}`,
+            conversation_id: conversation.id,
+            role: 'assistant',
+            content: streamingContentRef.current,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      } else if (!isStoppingRef.current) {
         setPendingMessages((current) => current.filter((message) => message.role !== 'assistant'));
         const errorMessage = err instanceof Error ? err.message : 'Failed to send message';
         setError(toFriendlyChatError(errorMessage));
@@ -204,8 +222,9 @@ export function ChatInterface({
       }
       flushBufferedTokens();
       setIsStreaming(false);
-      setIsStopping(false);
+      isStoppingRef.current = false;
       setStreamingContent('');
+      streamingContentRef.current = '';
       setStatusLabel(null);
     }
   };
@@ -215,8 +234,9 @@ export function ChatInterface({
       return;
     }
 
-    setIsStopping(true);
+    isStoppingRef.current = true;
     setStatusLabel('Stopping generation...');
+    flushBufferedTokens();
     try {
       await stopChatGeneration();
     } catch (err) {
@@ -282,7 +302,6 @@ export function ChatInterface({
         availableModels={availableModels}
         onModelChange={handleModelChange}
         isGenerating={isStreaming}
-        statusLabel={statusLabel}
       />
     </div>
   );
