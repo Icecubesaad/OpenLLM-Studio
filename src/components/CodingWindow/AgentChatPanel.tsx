@@ -58,6 +58,7 @@ CRITICAL RULES (violating any = FAILURE):
 - Keep text output to ONE short sentence stating what you did. No paragraphs, no lists, no explanations.
 - When creating a file with multiple functions, include ALL functions in ONE write_file call.
 - NEVER call write_file twice for the same file in one response - it overwrites the previous content.
+- When the ENTIRE task is finished, call attempt_completion with a one-sentence summary. Do NOT keep exploring, re-reading, or re-listing.
 
 Tool call format (use this EXACT format):
 {"name": "tool_name", "arguments": {"path": "file.py", "content": "...", ...}}
@@ -65,7 +66,20 @@ Tool call format (use this EXACT format):
 EXAMPLES:
 Good: write_file("utils.js", "function add() {...}\n\nfunction subtract() {...}")
 Bad: write_file("utils.js", "function add() {...}") then write_file("utils.js", "function subtract() {...}") ❌ This overwrites!`;
-const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote.`;
+const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote. If the entire task is done, call attempt_completion.`;
+const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
+const MAX_TEXT_RETRIES = 2;
+const REREAD_COOLDOWN_STEPS = 3;
+const FAILED_EDIT_THRESHOLD = 2;
+// Heuristic: text-only summaries that signal task completion
+const COMPLETION_PATTERNS = [
+  /\ball\s+(bugs?|issues?|fixes?|tasks?|files?)\s+(are\s+)?(fixed|created|done|complete)/i,
+  /\btask\s+(is\s+)?(complete|completed|finished|done)/i,
+  /\ball\s+done\b/i,
+  /\bfinished\s+(fixing|creating|all)/i,
+  /\bi['']ve\s+(fixed|created|completed|finished)\s+all/i,
+  /\bsuccessfully\s+(fixed|created|completed)\s+all/i,
+];
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {
@@ -1079,6 +1093,14 @@ export function AgentChatPanel({
     let step = 0;
     const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
     const filesRead = new Set<string>(); // track files read via read_file for read-before-edit enforcement
+    const recentReads = new Map<string, number>(); // path → step of last read (for cooldown)
+    const recentEdits = new Map<string, number>(); // path → step of last successful edit (invalidates cooldown)
+    const failedEditsPerFile = new Map<string, number>(); // path → consecutive failed/dedup edit count
+    let textOnlyRetries = 0;
+    let successfulEdits = 0;
+    let saturationOverrideUsed = false;
+    let completionSignaled = false;
+    let completionSummary = '';
     const tools = getToolsForLlamaServer();
 
     while (!stopRequestedRef.current) {
@@ -1315,11 +1337,32 @@ export function AgentChatPanel({
 
           setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'executing' as const } : t));
 
+          // ─── attempt_completion: explicit done signal ──
+          if (call.function.name === 'attempt_completion') {
+            completionSignaled = true;
+            completionSummary = String(args.summary || args.result || 'Task complete');
+            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
+            return { toolCallId: call.id, content: `__COMPLETION__: ${completionSummary}` };
+          }
+
           // ─── Read-before-edit enforcement ───
           // Track files read via read_file or created via write_file; reject edit_file on unread files
           const filePath = String(args.path || '');
           if (call.function.name === 'read_file' && filePath) {
+            // ─── Re-read cooldown ──
+            // Block re-reading the same file within N steps unless it was edited since the last read.
+            const lastReadStep = recentReads.get(filePath);
+            const lastEditStep = recentEdits.get(filePath) || 0;
+            const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
+            if (lastReadStep && (step - lastReadStep) < REREAD_COOLDOWN_STEPS && !wasEditedSinceRead) {
+              setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+              return {
+                toolCallId: call.id,
+                content: `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know — call edit_file with the next change.`,
+              };
+            }
             filesRead.add(filePath);
+            recentReads.set(filePath, step);
           }
           if (call.function.name === 'write_file' && filePath) {
             filesRead.add(filePath); // newly created files are "known" — edit_file is allowed on them
@@ -1330,6 +1373,20 @@ export function AgentChatPanel({
               toolCallId: call.id,
               content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first. Call read_file, then retry edit_file.`,
             };
+          }
+
+          // ─── write_file overwrite fallback ──
+          // When edit_file has failed/dedup'd repeatedly on this file, the
+          // SYSTEM hint we inject tells the model to use write_file. Honor that
+          // by forcing overwrite=true so the executor's "already exists" guard
+          // doesn't reject the rescue write.
+          if (
+            call.function.name === 'write_file' &&
+            filePath &&
+            (failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD &&
+            args.overwrite !== true
+          ) {
+            args = { ...args, overwrite: true };
           }
 
           const { result: toolResult, pendingEdit, needsApproval, command: cmd } = await executor.executeTool(call.function.name, args);
@@ -1343,9 +1400,19 @@ export function AgentChatPanel({
             setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
             if (call.function.name === 'edit_file' && filePath) {
               filesRead.delete(filePath); // force re-read
+              recentReads.delete(filePath); // also clear cooldown so re-read is allowed
+              const failCount = (failedEditsPerFile.get(filePath) || 0) + 1;
+              failedEditsPerFile.set(filePath, failCount);
             }
             if (call.function.name === 'write_file' && filePath) {
               filesRead.add(filePath); // file exists, allow edit_file
+            }
+          } else {
+            // Successful tool — track edits for re-read invalidation + counters
+            if ((call.function.name === 'edit_file' || call.function.name === 'write_file') && filePath) {
+              recentEdits.set(filePath, step);
+              successfulEdits++;
+              failedEditsPerFile.set(filePath, 0); // reset on success
             }
           }
 
@@ -1471,9 +1538,18 @@ export function AgentChatPanel({
               sequentialCalls = sequentialCalls.filter(c => c.id !== call.id);
               toolResultMessages.push({
                 role: 'tool',
-                content: `Skipped: You already edited ${path} with the same search string in a previous step. Do not repeat the same edit. Move on to the next change or respond to the user if done.`,
+                content: `Skipped: You already edited ${path} with the same search string in a previous step. Try a different search string or use write_file to replace the whole file. If the task is complete, call attempt_completion.`,
                 tool_call_id: call.id,
               });
+              // Count dedup-block toward the write_file fallback threshold
+              const failCount = (failedEditsPerFile.get(path) || 0) + 1;
+              failedEditsPerFile.set(path, failCount);
+              if (failCount >= FAILED_EDIT_THRESHOLD) {
+                chatMessages.push({
+                  role: 'system' as const,
+                  content: `[SYSTEM: edit_file has failed/dedup-blocked ${failCount} times on "${path}". Stop retrying edit_file. Use write_file to overwrite the entire file with the corrected content — overwrite is now permitted for this file.]`,
+                });
+              }
             }
           } catch { /* ignore parse errors */ }
         }
@@ -1559,8 +1635,29 @@ export function AgentChatPanel({
             agentLog(`Step ${step} | LOOP DETECTED: ${reason} Injecting nudge.`).catch(() => {});
             chatMessages.push({
               role: 'system' as const,
-              content: `Note: ${reason} Try a different approach — read the file again to see its current state, or ask the user for guidance. If the task is complete, summarize what was done.`,
+              content: `Note: ${reason} Try a different approach — read the file again to see its current state, or ask the user for guidance. If the task is complete, call attempt_completion.`,
             });
+          }
+
+          // ─── Guard-saturation override ──
+          // If recent tool results are dominated by "Skipped:" / re-read blocks
+          // and no successful edits have happened yet, the model is stuck in a
+          // read→blocked ping-pong. Force a one-shot pivot to edit_file before
+          // giving up. (Only triggers once per task.)
+          const last6Results = toolResultMessages.slice(-6);
+          if (!saturationOverrideUsed && successfulEdits === 0 && last6Results.length >= 6) {
+            const blockedCount = last6Results.filter(r =>
+              r.content.startsWith('Skipped:') || r.content.startsWith('Error: You must read_file')
+            ).length;
+            if (blockedCount >= 4) {
+              saturationOverrideUsed = true;
+              recentReads.clear();
+              agentLog(`Step ${step} | Guard-saturation override: forcing pivot (no edits yet)`).catch(() => {});
+              chatMessages.push({
+                role: 'system' as const,
+                content: `[SYSTEM: STOP calling read_file. The file content is already in your context above. Call edit_file NOW with one specific change. Do not read_file or list_directory again until at least one edit succeeds.]`,
+              });
+            }
           }
         }
 
@@ -1623,28 +1720,36 @@ export function AgentChatPanel({
         // Corrective re-prompt: if the model output text without calling any
         // tools, nudge it harder. This covers both code blocks AND the model
         // explaining what it will do instead of actually doing it.
-        // Threshold: 300 chars gives larger models room to reason before acting.
-        // Allow up to 4 corrective turns before giving up.
         if (toolCalls.length === 0 && result.content) {
+          // Completion heuristic: summary-style text after successful work = done
+          const looksComplete = COMPLETION_PATTERNS.some(re => re.test(result.content));
+          if (looksComplete) {
+            agentLog(`Step ${step} | Text signals completion — treating as done`).catch(() => {});
+            break;
+          }
           const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
           const isExplaining = result.content.length > 300 && !hasCodeBlock;
-          if ((hasCodeBlock || isExplaining) && step <= 4) {
-            agentLog(`Step ${step} | Corrective re-prompt: model output text without tools`).catch(() => {});
+          if ((hasCodeBlock || isExplaining) && textOnlyRetries < MAX_TEXT_RETRIES) {
+            textOnlyRetries++;
+            agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${MAX_TEXT_RETRIES}: model output text without tools`).catch(() => {});
             chatMessages.push(
               { role: 'assistant' as const, content: result.content },
               {
                 role: 'system' as const,
                 content: hasCodeBlock
                   ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
-                  : ACTION_HINT_PROMPT,
+                  : DONE_HINT_PROMPT,
               },
             );
             continue;
           }
+        } else if (toolCalls.length > 0) {
+          // Reset text-only retry counter on any successful tool turn
+          textOnlyRetries = 0;
         }
 
-        // If no tool calls were made, the agent is done — exit loop
-        if (toolCalls.length === 0) break;
+        // attempt_completion or no tool calls — agent is done
+        if (completionSignaled || toolCalls.length === 0) break;
 
         // Feed tool results back as proper role: "tool" messages
         // When tool calls were recovered from text (not native API tool_calls),

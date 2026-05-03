@@ -50,168 +50,38 @@ interface ToolCall {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// TWO-TIER SYSTEM PROMPT SYSTEM
+// SYSTEM PROMPT — Same as the actual app (AgentChatPanel.tsx)
 // ═══════════════════════════════════════════════════════════════════════════════
-// Standard prompt for large models (≥30B) - concise and efficient
-// Intensive prompt for small models (<30B) - explicit formatting with examples
 
-// Standard system prompt for large models (≥30B)
-const STANDARD_SYSTEM_PROMPT = `You are a coding agent. You write files immediately - no pending state.
+const SYSTEM_PROMPT = `You are a coding agent. You MUST use tools to do everything. You have: read_file, edit_file, write_file, run_command, search_code, list_directory, create_directory, delete_path, rename_path.
 
-CRITICAL RULES:
-1. Files are written IMMEDIATELY when you call write_file or edit_file
-2. Tool results starting with "✅ Created" or "✅ Edited" mean SUCCESS
-3. NEVER retry a tool call that succeeded
-4. For edit_file: ALWAYS read_file first, then copy the EXACT text as the search string
-5. If search string not found, read the file again and copy the exact text
-6. When creating a file with multiple functions, include ALL functions in ONE write_file call
-7. NEVER call write_file twice for the same file - it overwrites the previous content
+CRITICAL RULES (violating any = FAILURE):
+- ALWAYS use a tool call. NEVER paste code directly in chat text. Use the tool calling format shown below.
+- ALWAYS read the tool result. If it says "✅ Created" or "✅ Edited", the operation succeeded.
+- Files are written IMMEDIATELY. Users can review and revert if needed.
+- NEVER run echo, printf, or print commands. Tool results already confirm success.
+- NEVER create directories unless the user asked for one.
+- NEVER re-read a file you just wrote or edited — you already know its content.
+- read_file BEFORE edit_file (edits fail if you have not read the file).
+- write_file is ONLY for NEW files. If the file exists, use edit_file.
+- One edit per tool call. Wait for the result before the next edit.
+- For large files: create a minimal skeleton with write_file first, then add content with edit_file.
+- If workspace is EMPTY, skip exploration — use write_file directly.
+- Keep text output to ONE short sentence stating what you did. No paragraphs, no lists, no explanations.
+- When creating a file with multiple functions, include ALL functions in ONE write_file call.
+- NEVER call write_file twice for the same file in one response - it overwrites the previous content.
+- When the ENTIRE task is finished, call attempt_completion with a one-sentence summary. Do NOT keep exploring, re-reading, or re-listing.
 
-WORKFLOW:
-1. User asks for a file → call write_file with COMPLETE content → file is created immediately
-2. User asks to edit → call read_file → call edit_file with exact text → file is updated immediately
-3. Check tool results: "✅" = success, "Error" = failed
+Tool call format (use this EXACT format):
+{"name": "tool_name", "arguments": {"path": "file.py", "content": "...", ...}}
 
 EXAMPLES:
 Good: write_file("utils.js", "function add() {...}\n\nfunction subtract() {...}")
-Bad: write_file("utils.js", "function add() {...}") then write_file("utils.js", "function subtract() {...}") ❌ This overwrites!
+Bad: write_file("utils.js", "function add() {...}") then write_file("utils.js", "function subtract() {...}") ❌ This overwrites!`;
 
-You are direct and efficient. No explanations unless asked.`;
+const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote. If the entire task is done, call attempt_completion.`;
 
-// Intensive system prompt for small models (<30B) - explicit formatting rules
-const INTENSIVE_SYSTEM_PROMPT = `You are a coding agent. You write files immediately - no pending state.
-
-═══════════════════════════════════════════════════════════════════════════════
-TOOL CALL FORMAT - THIS IS CRITICAL!
-═══════════════════════════════════════════════════════════════════════════════
-
-You MUST use this EXACT JSON format for tool calls. NO special tokens, NO extra characters:
-
-{"name": "tool_name", "arguments": {"key": "value"}}
-
-The "arguments" field contains the ACTUAL parameters, NOT another nested tool call!
-
-✓ CORRECT EXAMPLES:
-{"name": "write_file", "arguments": {"path": "hello.js", "content": "console.log('hi')"}}
-{"name": "read_file", "arguments": {"path": "utils.js"}}
-{"name": "edit_file", "arguments": {"path": "app.js", "search": "old code", "replace": "new code"}}
-
-✗ WRONG - DO NOT DO THIS:
-{"name": "write_file", "arguments": {"name": "write_file", "arguments": {...}}}  ❌ NO nested tool calls!
-{"name": "write_file<|channel|>commentary", "arguments": {...}}  ❌ NO special tokens!
-{"name": "write_file", "arguments": {...}}<|channel|>explanation  ❌ NO tokens after!
-write_file<|channel|>{"arguments": {...}}  ❌ NO tokens in name!
-<tool_call>{"name": "write_file", ...}</tool_call>  ❌ NO XML tags!
-
-CRITICAL: Tool names are PLAIN TEXT ONLY. No <|channel|>, no <|im_start|>, no <|im_end|>, no special tokens of ANY kind!
-CRITICAL: The "arguments" field contains ONLY the tool parameters (path, content, etc.), NOT another nested tool call!
-
-═══════════════════════════════════════════════════════════════════════════════
-AVAILABLE TOOLS
-═══════════════════════════════════════════════════════════════════════════════
-
-1. write_file - Create NEW files only
-   Format: {"name": "write_file", "arguments": {"path": "file.js", "content": "full content here"}}
-   
-   Example:
-   {"name": "write_file", "arguments": {"path": "hello.js", "content": "function greet() {\n  console.log('Hello!');\n}"}}
-
-2. read_file - Read existing files
-   Format: {"name": "read_file", "arguments": {"path": "file.js"}}
-   
-   Example:
-   {"name": "read_file", "arguments": {"path": "utils.js"}}
-
-3. edit_file - Modify existing files (MUST read_file first!)
-   Format: {"name": "edit_file", "arguments": {"path": "file.js", "search": "exact old text", "replace": "new text"}}
-   
-   Example:
-   {"name": "edit_file", "arguments": {"path": "app.js", "search": "const x = 1;", "replace": "const x = 2;"}}
-
-4. list_directory - List files in a directory
-   Format: {"name": "list_directory", "arguments": {"path": "."}}
-
-5. create_directory - Create a new directory
-   Format: {"name": "create_directory", "arguments": {"path": "src"}}
-
-═══════════════════════════════════════════════════════════════════════════════
-CRITICAL RULES (violating any = FAILURE)
-═══════════════════════════════════════════════════════════════════════════════
-
-1. Files are written IMMEDIATELY when you call write_file or edit_file
-2. Tool results starting with "✅ Created" or "✅ Edited" mean SUCCESS
-3. NEVER retry a tool call that succeeded
-4. For edit_file: ALWAYS read_file first, then copy the EXACT text as the search string
-5. If search string not found, read the file again and copy the exact text
-6. When creating a file with multiple functions, include ALL functions in ONE write_file call
-7. NEVER call write_file twice for the same file - it overwrites the previous content
-8. Use ONLY the tool names listed above - no variations, no special tokens
-
-═══════════════════════════════════════════════════════════════════════════════
-WORKFLOW EXAMPLES
-═══════════════════════════════════════════════════════════════════════════════
-
-Example 1: Create a new file
-User: "Create hello.js with a greeting function"
-You: {"name": "write_file", "arguments": {"path": "hello.js", "content": "function greet() {\n  console.log('Hello!');\n}"}}
-Result: ✅ Created hello.js
-You: "Created hello.js with greeting function."
-
-Example 2: Create multiple files
-User: "Create package.json and index.js for a Node app"
-You: {"name": "write_file", "arguments": {"path": "package.json", "content": "{\n  \"name\": \"app\",\n  \"version\": \"1.0.0\"\n}"}}
-Result: ✅ Created package.json
-You: {"name": "write_file", "arguments": {"path": "index.js", "content": "console.log('App started');"}}
-Result: ✅ Created index.js
-You: "Created package.json and index.js."
-
-Example 3: Edit existing file
-User: "Add a subtract function to utils.js"
-You: {"name": "read_file", "arguments": {"path": "utils.js"}}
-Result: function add(a, b) { return a + b; }
-You: {"name": "edit_file", "arguments": {"path": "utils.js", "search": "function add(a, b) { return a + b; }", "replace": "function add(a, b) { return a + b; }\n\nfunction subtract(a, b) { return a - b; }"}}
-Result: ✅ Edited utils.js
-You: "Added subtract function to utils.js."
-
-═══════════════════════════════════════════════════════════════════════════════
-COMMON MISTAKES TO AVOID
-═══════════════════════════════════════════════════════════════════════════════
-
-✗ WRONG: Nesting tool calls inside arguments
-{"name": "write_file", "arguments": {"name": "write_file", "arguments": {"path": "file.js", "content": "..."}}}
-❌ The "arguments" field should contain ONLY the parameters (path, content), NOT another tool call!
-
-✓ CORRECT: Direct parameters in arguments
-{"name": "write_file", "arguments": {"path": "file.js", "content": "..."}}
-
-✗ WRONG: Calling write_file twice for same file
-{"name": "write_file", "arguments": {"path": "utils.js", "content": "function add() {...}"}}
-{"name": "write_file", "arguments": {"path": "utils.js", "content": "function subtract() {...}"}}
-❌ Second call OVERWRITES the first! Include ALL content in ONE call.
-
-✓ CORRECT: Include all functions in one write_file call
-{"name": "write_file", "arguments": {"path": "utils.js", "content": "function add() {...}\n\nfunction subtract() {...}"}}
-
-✗ WRONG: Using special tokens in tool names
-{"name": "write_file<|channel|>creating utils", "arguments": {...}}
-❌ Tool name must be EXACTLY "write_file" - no tokens!
-
-✓ CORRECT: Plain tool name, no tokens
-{"name": "write_file", "arguments": {"path": "utils.js", "content": "..."}}
-
-✗ WRONG: Retrying successful operations
-Result: ✅ Created hello.js
-You: {"name": "write_file", "arguments": {"path": "hello.js", ...}}
-❌ File already created successfully! Don't retry.
-
-✓ CORRECT: Move to next task after success
-Result: ✅ Created hello.js
-You: "Created hello.js successfully."
-
-═══════════════════════════════════════════════════════════════════════════════
-
-You are direct and efficient. Output ONE tool call at a time, wait for the result, then proceed.
-Keep text responses to ONE short sentence. No paragraphs, no explanations unless asked.`;
+const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
 
 // Your actual tool definitions
 const TOOLS = [
@@ -356,6 +226,23 @@ const TOOLS = [
         required: ["command"]
       }
     }
+  },
+  {
+    type: "function",
+    function: {
+      name: "attempt_completion",
+      description: "Signal that the ENTIRE user task is complete. Call this ONLY after all files are created/edited correctly. No more tool calls will be made after this.",
+      parameters: {
+        type: "object",
+        properties: {
+          summary: {
+            type: "string",
+            description: "One-sentence summary of what was accomplished."
+          }
+        },
+        required: ["summary"]
+      }
+    }
   }
 ];
 
@@ -380,263 +267,573 @@ interface TestCase {
   setup?: (workspace: string) => void;
 }
 
-// ─── Pre-seeded file fixtures for edit/search/command tests ───
+// ─── Pre-seeded file fixtures — SWE-bench style with cross-file dependencies ───
 const FIXTURES: Record<string, string> = {
-  'calculator.js': `// Simple calculator module
-function add(a, b) {
-  return a + b;
+  // ─── Test 1 fixture: Multi-file bug hunt with cross-file dependencies ───
+  'models/user.js': `const db = require('../db/connection');
+const { hashPassword } = require('../utils/crypto');
+
+class User {
+  static async findById(id) {
+    // BUG: uses db.query without awaiting — returns promise not result
+    const result = db.query('SELECT * FROM users WHERE id = $1', [id]);
+    return result.rows[0];
+  }
+
+  static async create(email, password) {
+    const hashed = await hashPassword(password);
+    // BUG: missing 'email' in INSERT — inserts NULL email
+    const result = await db.query(
+      'INSERT INTO users (password_hash) VALUES ($1) RETURNING *',
+      [hashed]
+    );
+    return result.rows[0];
+  }
+
+  static async updateEmail(id, newEmail) {
+    // BUG: no email validation — accepts any string including empty
+    const result = await db.query(
+      'UPDATE users SET email = $1 WHERE id = $2 RETURNING *',
+      [newEmail, id]
+    );
+    return result.rows[0];
+  }
 }
 
-function subtract(a, b) {
-  return a - b;
-}
-
-function multiply(a, b) {
-  return a * b;
-}
-
-// TODO: add divide function
-
-module.exports = { add, subtract, multiply };
+module.exports = User;
 `,
 
-  'server.js': `const express = require('express');
-const app = express();
-const PORT = 3000;
+  'db/connection.js': `// Database connection module
+const { Pool } = require('pg');
 
-// Middleware
-app.use(express.json());
-
-// Routes
-app.get('/', (req, res) => {
-  res.json({ message: 'Hello World' });
+const pool = new Pool({
+  host: process.env.DB_HOST || 'localhost',
+  port: process.env.DB_PORT || 5432,
+  database: process.env.DB_NAME || 'myapp',
+  user: process.env.DB_USER || 'postgres',
+  password: process.env.DB_PASSWORD || '',  // FIXME: no default password in prod
 });
 
-app.get('/users', (req, res) => {
-  res.json([{ id: 1, name: 'Alice' }]);
-});
-
-// BUG: /posts route returns users instead of posts
-app.get('/posts', (req, res) => {
-  res.json([{ id: 1, name: 'Alice' }]);
-});
-
-app.listen(PORT, () => {
-  console.log(\`Server running on port \${PORT}\`);
-});
+module.exports = {
+  query: (text, params) => pool.query(text, params),
+};
 `,
 
-  'auth.js': `// Authentication module
-const users = {
-  admin: { password: 'admin123', role: 'admin' }, // FIXME: hardcoded credentials
-  guest: { password: 'guest', role: 'viewer' },
+  'utils/crypto.js': `const crypto = require('crypto');
+
+const SALT_ROUNDS = 10;
+const ALGORITHM = 'sha256';
+
+// BUG: hashPassword returns raw hash without salt — not secure
+function hashPassword(password) {
+  return crypto.createHash(ALGORITHM).update(password).digest('hex');
+}
+
+function verifyPassword(password, hash) {
+  const inputHash = crypto.createHash(ALGORITHM).update(password).digest('hex');
+  return inputHash === hash;
+}
+
+module.exports = { hashPassword, verifyPassword };
+`,
+
+  'middleware/auth.js': `const jwt = require('jsonwebtoken');
+
+const SECRET = 'hardcoded-secret-key'; // FIXME: hardcoded JWT secret
+
+function authMiddleware(req, res, next) {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ error: 'No token provided' });
+  }
+
+  try {
+    const decoded = jwt.verify(token, SECRET);
+    // BUG: attaches entire decoded payload — could include iat/exp
+    req.user = decoded;
+    next();
+  } catch (err) {
+    // BUG: catches but doesn't distinguish expired vs invalid tokens
+    return res.status(401).json({ error: 'Invalid token' });
+  }
+}
+
+module.exports = authMiddleware;
+`,
+
+  'routes/users.js': `const express = require('express');
+const router = express.Router();
+const User = require('../models/user');
+const authMiddleware = require('../middleware/auth');
+
+// Public route — no auth
+router.post('/', async (req, res) => {
+  try {
+    const user = await User.create(req.body.email, req.body.password);
+    res.status(201).json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message }); // FIXME: leaks internal error
+  }
+});
+
+// Protected route — requires auth
+router.get('/:id', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    // BUG: returns password_hash in response
+    res.json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/:id/email', authMiddleware, async (req, res) => {
+  try {
+    const user = await User.updateEmail(req.params.id, req.body.email);
+    res.json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = router;
+`,
+
+  // ─── Test 2 fixture: State machine with subtle logic bugs ───
+  'order-system.js': `// Order processing state machine
+const STATES = {
+  CREATED: 'created',
+  PAID: 'paid',
+  SHIPPED: 'shipped',
+  DELIVERED: 'delivered',
+  CANCELLED: 'cancelled',
 };
 
-function authenticate(username, password) {
-  const user = users[username];
-  if (user && user.password === password) {
-    return { success: true, role: user.role };
+const TRANSITIONS = {
+  created: ['paid', 'cancelled'],
+  paid: ['shipped', 'cancelled'],
+  shipped: ['delivered', 'cancelled'],  // BUG: shipped orders should NOT be cancellable
+  delivered: [],                         // delivered is terminal — correct
+  cancelled: [],                         // cancelled is terminal — correct
+};
+
+function canTransition(currentState, newState) {
+  const allowed = TRANSITIONS[currentState];
+  // BUG: uses indexOf which returns 0 for first element (falsy!)
+  // Should use .includes() instead
+  if (allowed.indexOf(newState)) {
+    return true;
   }
-  return { success: false, error: 'Invalid credentials' };
+  return false;
 }
 
-function checkPermission(role, action) {
-  const permissions = {
-    admin: ['read', 'write', 'delete'],
-    viewer: ['read'],
+function processOrder(order, action) {
+  switch (action) {
+    case 'pay':
+      if (!canTransition(order.state, STATES.PAID)) {
+        return { success: false, error: 'Cannot pay from current state' };
+      }
+      order.state = STATES.PAID;
+      order.paidAt = new Date();
+      return { success: true, order };
+
+    case 'ship':
+      if (!canTransition(order.state, STATES.SHIPPED)) {
+        return { success: false, error: 'Cannot ship from current state' };
+      }
+      order.state = STATES.SHIPPED;
+      order.shippedAt = new Date();
+      return { success: true, order };
+
+    case 'cancel':
+      if (!canTransition(order.state, STATES.CANCELLED)) {
+        return { success: false, error: 'Cannot cancel from current state' };
+      }
+      // BUG: doesn't process refund for paid orders
+      order.state = STATES.CANCELLED;
+      order.cancelledAt = new Date();
+      return { success: true, order };
+
+    default:
+      return { success: false, error: 'Unknown action' };
+  }
+}
+
+function calculateTotal(items) {
+  let total = 0;
+  for (const item of items) {
+    // BUG: uses + instead of += for accumulation
+    total + item.price * item.quantity;
+  }
+  // BUG: no tax calculation — always returns 0
+  return total;
+}
+
+function applyDiscount(total, discountCode) {
+  const DISCOUNTS = {
+    'SAVE10': 0.10,
+    'SAVE20': 0.20,
+    'VIP30': 0.30,
   };
-  return permissions[role]?.includes(action) || false;
+  const rate = DISCOUNTS[discountCode];
+  if (!rate) return total;
+  // BUG: adds discount instead of subtracting
+  return total + (total * rate);
 }
 
-module.exports = { authenticate, checkPermission };
+module.exports = { canTransition, processOrder, calculateTotal, applyDiscount, STATES };
 `,
 
-  'config.json': `{
-  "name": "my-app",
-  "version": "1.0.0",
-  "debug": true,
-  "database": {
-    "host": "localhost",
-    "port": 5432
+  // ─── Test 3 fixture: Async patterns with race conditions ───
+  'cache.js': `// In-memory cache with TTL support
+class Cache {
+  constructor() {
+    this.store = new Map();
+    this.timers = new Map();
   }
-}
-`,
 
-  'todo-app.js': `// Todo application
-let todos = [];
-let nextId = 1;
-
-function addTodo(text) {
-  const todo = { id: nextId, text, completed: false };
-  todos.push(todo);
-  nextId++;
-  return todo;
-}
-
-function toggleTodo(id) {
-  const todo = todos.find(t => t.id === id);
-  if (todo) {
-    todo.completed = !todo.completed;
-  }
-  return todo;
-}
-
-function deleteTodo(id) {
-  todos = todos.filter(t => t.id !== id);
-}
-
-function getTodos() {
-  return todos;
-}
-
-// BUG: getActiveTodos returns all todos instead of only non-completed
-function getActiveTodos() {
-  return todos;
-}
-
-// TODO: add search/filter function
-
-module.exports = { addTodo, toggleTodo, deleteTodo, getTodos, getActiveTodos };
-`,
-
-  'src/utils.js': `// Utility functions
-export function debounce(fn, delay) {
-  let timer;
-  return function(...args) {
-    clearTimeout(timer);
-    timer = setTimeout(() => fn.apply(this, args), delay);
-  };
-}
-
-export function throttle(fn, limit) {
-  let inThrottle;
-  return function(...args) {
-    if (!inThrottle) {
-      fn.apply(this, args);
-      inThrottle = true;
-      setTimeout(() => inThrottle = false, limit);
+  set(key, value, ttlMs = 60000) {
+    // Clear existing timer if overwriting
+    if (this.timers.has(key)) {
+      clearTimeout(this.timers.get(key));
     }
-  };
-}
 
-export function deepClone(obj) {
-  return JSON.parse(JSON.stringify(obj));
-}
+    this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
 
-// TODO: add memoize function
-`,
+    // BUG: timer deletes from store but doesn't clean up timers Map
+    const timer = setTimeout(() => {
+      this.store.delete(key);
+    }, ttlMs);
+    this.timers.set(key, timer);
 
-  'src/api.js': `// API client
-const BASE_URL = 'https://api.example.com';
+    return value;
+  }
 
-export async function fetchData(endpoint) {
-  const response = await fetch(BASE_URL + endpoint);
-  return response.json();
-}
+  get(key) {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
 
-export async function postData(endpoint, data) {
-  const response = await fetch(BASE_URL + endpoint, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  });
-  return response.json();
-}
+    // BUG: doesn't check if entry is expired before returning
+    return entry.value;
+  }
 
-// FIXME: no error handling on fetch calls
-`,
+  has(key) {
+    // BUG: returns true for expired entries that haven't been cleaned up yet
+    return this.store.has(key);
+  }
 
-  'package.json': `{
-  "name": "test-project",
-  "version": "1.0.0",
-  "scripts": {
-    "start": "node server.js",
-    "test": "echo \\"no tests yet\\""
+  delete(key) {
+    if (this.timers.has(key)) {
+      clearTimeout(this.timers.get(key));
+      this.timers.delete(key);
+    }
+    return this.store.delete(key);
+  }
+
+  clear() {
+    // BUG: doesn't clear timers — causes memory leak
+    this.store.clear();
+  }
+
+  size() {
+    // BUG: counts expired entries that haven't been cleaned by timer yet
+    return this.store.size;
+  }
+
+  keys() {
+    // BUG: returns iterator including expired keys
+    return this.store.keys();
   }
 }
+
+module.exports = Cache;
+`,
+
+  'rate-limiter.js': `// Token bucket rate limiter
+class RateLimiter {
+  constructor(maxTokens, refillRateMs) {
+    this.maxTokens = maxTokens;
+    this.refillRateMs = refillRateMs;
+    this.tokens = maxTokens;
+    this.lastRefill = Date.now();
+  }
+
+  refill() {
+    const now = Date.now();
+    const elapsed = now - this.lastRefill;
+    const tokensToAdd = Math.floor(elapsed / this.refillRateMs);
+    // BUG: always adds tokens even if none earned (tokensToAdd could be 0)
+    // Also BUG: doesn't cap at maxTokens
+    this.tokens += tokensToAdd;
+    this.lastRefill = now;
+  }
+
+  acquire(cost = 1) {
+    this.refill();
+    if (this.tokens >= cost) {
+      this.tokens -= cost;
+      return true;
+    }
+    // BUG: doesn't return false — falls through to undefined
+    return;
+  }
+
+  wait(cost = 1) {
+    return new Promise((resolve) => {
+      const tryAcquire = () => {
+        if (this.acquire(cost)) {
+          resolve();
+          return;
+        }
+        // BUG: recursive setTimeout without backoff — can stack overflow
+        setTimeout(tryAcquire, this.refillRateMs);
+      };
+      tryAcquire();
+    });
+  }
+}
+
+module.exports = RateLimiter;
+`,
+
+  'queue.js': `// Async job queue with concurrency control
+class JobQueue {
+  constructor(concurrency = 1) {
+    this.concurrency = concurrency;
+    this.running = 0;
+    this.queue = [];
+  }
+
+  push(fn) {
+    return new Promise((resolve, reject) => {
+      this.queue.push({ fn, resolve, reject });
+      this.process();
+    });
+  }
+
+  async process() {
+    // BUG: doesn't check if already processing — can start more than concurrency jobs
+    while (this.queue.length > 0 && this.running < this.concurrency) {
+      const { fn, resolve, reject } = this.queue.shift();
+      this.running++;
+
+      try {
+        const result = await fn();
+        resolve(result);
+      } catch (err) {
+        reject(err);
+      } finally {
+        this.running--;
+        // BUG: doesn't re-call process() after job finishes — queue stalls
+      }
+    }
+  }
+
+  get pending() {
+    return this.queue.length;
+  }
+
+  get active() {
+    return this.running;
+  }
+}
+
+module.exports = JobQueue;
 `,
 };
 
 const TEST_CASES: TestCase[] = [
-  // ─── Test 1: READ + SEARCH ───
+  // ─── Test 1: Cross-file bug hunting (SWE-bench style) ───
   {
-    name: 'Search & Read Bug Hunting',
-    prompt: 'The workspace has multiple files with bugs. First use search_code with query "TODO" to find TODO comments, then use search_code with query "FIXME" to find FIXME comments. Then read each file to understand the bugs. Fix every bug you find: 1) calculator.js needs a divide function, 2) todo-app.js getActiveTodos returns all todos instead of active ones, 3) src/api.js has no error handling on fetch calls. After fixing, list the directory to confirm all files are present.',
-    description: 'Search → Read → Edit: find bugs via search, read files, fix them all',
+    name: 'Cross-File Bug Hunt',
+    prompt: 'This workspace has a Node.js user management system with multiple bugs across several files. Search for "BUG" and "FIXME" comments to find all issues, then read each affected file and fix every bug. The bugs are:\n1. models/user.js: findById() is missing await on db.query — it returns a Promise instead of the result\n2. models/user.js: create() is missing the email column in the INSERT statement\n3. utils/crypto.js: hashPassword() uses raw SHA-256 without a salt — switch to crypto.scryptSync or pbkdf2Sync with a random salt\n4. middleware/auth.js: hardcoded JWT secret — read it from process.env.JWT_SECRET instead, with a fallback only for development\n5. routes/users.js: GET /:id returns the full user object including password_hash — strip it before sending\n6. db/connection.js: FIXME — default empty password is unsafe, read from env with no fallback\n\nFix ALL bugs using edit_file. Do NOT rewrite entire files.',
+    description: 'SWE-bench: find bugs across 5+ files with cross-file dependencies, fix surgically',
     difficulty: 'hard',
     setup: (workspace) => {
-      fs.writeFileSync(path.join(workspace, 'calculator.js'), FIXTURES['calculator.js']);
-      fs.writeFileSync(path.join(workspace, 'todo-app.js'), FIXTURES['todo-app.js']);
-      fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(workspace, 'src', 'api.js'), FIXTURES['src/api.js']);
+      fs.mkdirSync(path.join(workspace, 'models'), { recursive: true });
+      fs.mkdirSync(path.join(workspace, 'db'), { recursive: true });
+      fs.mkdirSync(path.join(workspace, 'utils'), { recursive: true });
+      fs.mkdirSync(path.join(workspace, 'middleware'), { recursive: true });
+      fs.mkdirSync(path.join(workspace, 'routes'), { recursive: true });
+      fs.writeFileSync(path.join(workspace, 'models', 'user.js'), FIXTURES['models/user.js']);
+      fs.writeFileSync(path.join(workspace, 'db', 'connection.js'), FIXTURES['db/connection.js']);
+      fs.writeFileSync(path.join(workspace, 'utils', 'crypto.js'), FIXTURES['utils/crypto.js']);
+      fs.writeFileSync(path.join(workspace, 'middleware', 'auth.js'), FIXTURES['middleware/auth.js']);
+      fs.writeFileSync(path.join(workspace, 'routes', 'users.js'), FIXTURES['routes/users.js']);
     },
     validate: (workspace) => {
       let fixes = 0;
       const details: string[] = [];
-      // Check calculator.js: divide function added
-      const calc = fs.readFileSync(path.join(workspace, 'calculator.js'), 'utf-8');
-      if (calc.includes('divide') && !calc.includes('// TODO: add divide')) { fixes++; details.push('divide added'); }
-      // Check todo-app.js: getActiveTodos fixed
-      const todo = fs.readFileSync(path.join(workspace, 'todo-app.js'), 'utf-8');
-      if ((todo.includes('.filter') || todo.includes('!t.completed') || todo.includes('completed === false')) && !todo.includes('BUG: getActiveTodos')) { fixes++; details.push('getActiveTodos fixed'); }
-      // Check api.js: error handling added
-      const api = fs.readFileSync(path.join(workspace, 'src', 'api.js'), 'utf-8');
-      if ((api.includes('try') || api.includes('catch') || api.includes('.ok') || api.includes('throw')) && !api.includes('FIXME: no error handling')) { fixes++; details.push('error handling added'); }
-      if (fixes >= 2) return { passed: true, reason: `Fixed ${fixes}/3: ${details.join(', ')}` };
-      return { passed: false, reason: `Only fixed ${fixes}/3: ${details.join(', ') || 'none'}` };
+
+      // 1. findById: must have await before db.query
+      const userModel = fs.readFileSync(path.join(workspace, 'models', 'user.js'), 'utf-8');
+      if (userModel.includes('await db.query') || userModel.includes('await this.db.query')) { fixes++; details.push('findById awaited'); }
+
+      // 2. create: must include email in INSERT
+      if (userModel.includes('email') && (userModel.includes('INSERT INTO users') && userModel.match(/INSERT INTO users.*email/s))) { fixes++; details.push('email in INSERT'); }
+
+      // 3. crypto: must use scrypt/pbkdf2 instead of raw hash
+      const crypto = fs.readFileSync(path.join(workspace, 'utils', 'crypto.js'), 'utf-8');
+      if ((crypto.includes('scrypt') || crypto.includes('pbkdf2') || crypto.includes('bcrypt')) && !crypto.includes('createHash(ALGORITHM)')) { fixes++; details.push('salted hashing'); }
+
+      // 4. auth: must use env variable for secret
+      const auth = fs.readFileSync(path.join(workspace, 'middleware', 'auth.js'), 'utf-8');
+      if (auth.includes('process.env') && !auth.includes("SECRET = 'hardcoded")) { fixes++; details.push('env secret'); }
+
+      // 5. routes: must strip password_hash
+      const routes = fs.readFileSync(path.join(workspace, 'routes', 'users.js'), 'utf-8');
+      if (!routes.includes('password_hash') || routes.includes('delete') || routes.includes('strip') || routes.includes('omit') || routes.includes('filter') || routes.includes('without')) { fixes++; details.push('strip password'); }
+
+      // 6. connection: must use env for password
+      const conn = fs.readFileSync(path.join(workspace, 'db', 'connection.js'), 'utf-8');
+      if (conn.includes('process.env.DB_PASSWORD') && !conn.includes("password: process.env.DB_PASSWORD || ''")) { fixes++; details.push('env db password'); }
+
+      if (fixes >= 4) return { passed: true, reason: `Fixed ${fixes}/6: ${details.join(', ')}` };
+      return { passed: false, reason: `Only fixed ${fixes}/6: ${details.join(', ') || 'none'}` };
     }
   },
 
-  // ─── Test 2: EDIT (surgical precision) ───
+  // ─── Test 2: Subtle logic bugs in state machine ───
   {
-    name: 'Surgical Edit & Refactor',
-    prompt: 'The workspace has server.js with a bug (the /posts route returns user data instead of posts) and auth.js with hardcoded passwords (FIXME comment). Fix both issues using edit_file. For auth.js, remove the hardcoded passwords and make authenticate accept a verifyCallback parameter. For server.js, fix the /posts route to return post data. Do NOT rewrite entire files — use edit_file to make precise changes.',
-    description: 'Surgical edit: fix bugs and refactor without rewriting files',
+    name: 'State Machine Debugging',
+    prompt: 'The file order-system.js has multiple subtle logic bugs. Read it carefully and fix ALL of them using edit_file:\n\n1. canTransition() uses indexOf() which returns 0 for the first element — 0 is falsy so the check fails. Use .includes() instead.\n2. The TRANSITIONS table allows cancelling from "shipped" state — shipped orders should NOT be cancellable. Remove "cancelled" from the shipped transitions.\n3. processOrder() cancel action doesn\'t process a refund for paid orders — add refund logic when cancelling from paid state.\n4. calculateTotal() uses + instead of += so the total is never accumulated. Fix it.\n5. calculateTotal() always returns 0 because the accumulation bug means total stays 0 — after fixing +=, also add tax calculation (multiply total by 1.08 for 8% tax).\n6. applyDiscount() ADDS the discount instead of subtracting it. Fix the math.\n\nAfter fixing all bugs, run the file with node to verify the fixes work.',
+    description: 'Fix 6 subtle logic bugs: falsy indexOf, wrong operator, missing refund, bad math',
     difficulty: 'hard',
     setup: (workspace) => {
-      fs.writeFileSync(path.join(workspace, 'server.js'), FIXTURES['server.js']);
-      fs.writeFileSync(path.join(workspace, 'auth.js'), FIXTURES['auth.js']);
+      fs.writeFileSync(path.join(workspace, 'order-system.js'), FIXTURES['order-system.js']);
+    },
+    validate: (workspace) => {
+      let fixes = 0;
+      const details: string[] = [];
+      const content = fs.readFileSync(path.join(workspace, 'order-system.js'), 'utf-8');
+
+      // 1. indexOf → includes
+      if (content.includes('.includes(') && !content.includes('.indexOf(')) { fixes++; details.push('includes'); }
+
+      // 2. shipped should NOT have cancelled
+      const shippedMatch = content.match(/shipped\s*:\s*\[([^\]]*)\]/);
+      if (shippedMatch && !shippedMatch[1].includes('cancelled')) { fixes++; details.push('no cancel shipped'); }
+
+      // 3. refund logic in cancel
+      if (content.includes('refund') || (content.includes('cancel') && content.includes('paid') && content.includes('order.state'))) { fixes++; details.push('refund'); }
+
+      // 4. += instead of +
+      if (content.includes('+=') && !content.match(/total\s*\+\s*item/)) { fixes++; details.push('+='); }
+
+      // 5. tax calculation
+      if (content.includes('1.08') || content.includes('tax') || content.includes('0.08')) { fixes++; details.push('tax'); }
+
+      // 6. discount subtracts
+      const discountSection = content.match(/applyDiscount[\s\S]*?return total[\s\S]*?\}/);
+      if (discountSection && (discountSection[0].includes('total -') || discountSection[0].includes('total * (1 -') || discountSection[0].includes('- (total'))) { fixes++; details.push('discount subtracts'); }
+
+      if (fixes >= 4) return { passed: true, reason: `Fixed ${fixes}/6: ${details.join(', ')}` };
+      return { passed: false, reason: `Only fixed ${fixes}/6: ${details.join(', ') || 'none'}` };
+    }
+  },
+
+  // ─── Test 3: Async pattern bugs with verification ───
+  {
+    name: 'Async Bug Fix & Test',
+    prompt: 'The workspace has three async utility files with bugs: cache.js, rate-limiter.js, and queue.js. Read each file, identify the bugs (marked with BUG comments), and fix them. Then create a test file called test-all.js that imports all three modules and runs basic verification:\n\nFor cache.js bugs:\n- get() doesn\'t check expiry — return undefined for expired entries\n- has() returns true for expired entries — check expiry\n- clear() doesn\'t clear timers — add timer cleanup\n- size() counts expired entries — filter them\n\nFor rate-limiter.js bugs:\n- refill() doesn\'t cap tokens at maxTokens — add Math.min\n- acquire() doesn\'t return false when insufficient tokens — add explicit return false\n- wait() uses recursive setTimeout without backoff — add exponential backoff\n\nFor queue.js bugs:\n- process() can start more jobs than concurrency — add a processing flag\n- process() doesn\'t re-call after job finishes — add this.process() in finally block\n\nAfter creating test-all.js, run it with node to verify.',
+    description: 'Fix 8 async bugs across 3 files + write integration test + verify with node',
+    difficulty: 'hard',
+    setup: (workspace) => {
+      fs.writeFileSync(path.join(workspace, 'cache.js'), FIXTURES['cache.js']);
+      fs.writeFileSync(path.join(workspace, 'rate-limiter.js'), FIXTURES['rate-limiter.js']);
+      fs.writeFileSync(path.join(workspace, 'queue.js'), FIXTURES['queue.js']);
+    },
+    validate: (workspace) => {
+      let fixes = 0;
+      const details: string[] = [];
+
+      // Cache fixes
+      const cache = fs.readFileSync(path.join(workspace, 'cache.js'), 'utf-8');
+      if (cache.includes('expiresAt') && cache.includes('Date.now()') && cache.includes('get')) { fixes++; details.push('cache expiry check'); }
+      if (cache.includes('clearTimeout') && cache.includes('timers') && cache.includes('clear')) { fixes++; details.push('cache timer cleanup'); }
+
+      // Rate limiter fixes
+      const rl = fs.readFileSync(path.join(workspace, 'rate-limiter.js'), 'utf-8');
+      if (rl.includes('Math.min') || rl.includes('maxTokens')) { fixes++; details.push('token cap'); }
+      if (rl.includes('return false') || rl.includes('=== false')) { fixes++; details.push('explicit false return'); }
+
+      // Queue fixes
+      const q = fs.readFileSync(path.join(workspace, 'queue.js'), 'utf-8');
+      if (q.includes('this.process()') || q.includes('process()') && q.includes('finally')) { fixes++; details.push('queue re-process'); }
+
+      // Test file exists
+      const testPath = path.join(workspace, 'test-all.js');
+      if (fs.existsSync(testPath)) {
+        const testContent = fs.readFileSync(testPath, 'utf-8');
+        if (testContent.includes('Cache') && testContent.includes('RateLimiter') && testContent.includes('JobQueue')) { fixes++; details.push('test file'); }
+      }
+
+      if (fixes >= 5) return { passed: true, reason: `Fixed ${fixes}/7: ${details.join(', ')}` };
+      return { passed: false, reason: `Only fixed ${fixes}/7: ${details.join(', ') || 'none'}` };
+    }
+  },
+
+  // ─── Test 4: Fullstack app from scratch ───
+  {
+    name: 'Fullstack E-Commerce API',
+    prompt: 'Create a complete Express.js e-commerce API from scratch. The workspace is empty. Create these files:\n\n1. package.json — name "shop-api", express + cors dependencies, start script\n2. server.js — Express app with:\n   - cors() middleware\n   - express.json() middleware\n   - Mounts /api/products on productsRouter\n   - Mounts /api/cart on cartRouter\n   - Mounts /api/orders on ordersRouter\n   - 404 handler for unknown routes\n   - Error handler middleware (4 args)\n   - Listens on port 3000\n3. routes/products.js — router with:\n   - GET / (list all products, support ?category= filter)\n   - GET /:id (get single product)\n   - POST / (create product — admin only, check header x-role=admin)\n4. routes/cart.js — router with:\n   - GET / (get cart items)\n   - POST / (add item to cart — body: {productId, quantity})\n   - DELETE /:productId (remove item from cart)\n5. routes/orders.js — router with:\n   - POST / (create order from cart items — body: {shippingAddress})\n   - GET / (list orders)\n   - GET /:id (get single order with items)\n6. store.js — shared in-memory store with:\n   - products array (seed with 3 products: {id, name, price, category, stock})\n   - cart array (items with {productId, quantity})\n   - orders array (items with {id, items, total, shippingAddress, status})\n   - Export all arrays\n\nEach route file must import from store.js. After creating all files, list the directory to confirm structure.',
+    description: 'Build a multi-route e-commerce API with shared store, auth check, and error handling',
+    difficulty: 'hard',
+    setup: () => {
+      // Empty workspace — model must create everything
     },
     validate: (workspace) => {
       let score = 0;
       const details: string[] = [];
-      // Check server.js: /posts route fixed
-      const server = fs.readFileSync(path.join(workspace, 'server.js'), 'utf-8');
-      const postsRoute = server.match(/app\.get\('\/posts'[\s\S]*?\}\)\s*;?/);
-      if (postsRoute) {
-        const hasUserData = postsRoute[0].includes("name: 'Alice'");
-        const hasPostData = postsRoute[0].includes('title') || postsRoute[0].includes('post') || postsRoute[0].includes('content');
-        if (!hasUserData && hasPostData) { score++; details.push('/posts fixed'); }
-        else if (!hasUserData) { score++; details.push('/posts cleaned'); }
-      }
-      // Check auth.js: hardcoded passwords removed + callback added
-      const auth = fs.readFileSync(path.join(workspace, 'auth.js'), 'utf-8');
-      const hasHardcodedPw = auth.includes("password: '") || auth.includes('password: "');
-      const hasCallback = auth.includes('callback') || auth.includes('verify') || auth.includes('validate');
-      if (!hasHardcodedPw) { score++; details.push('passwords removed'); }
-      if (hasCallback) { score++; details.push('callback added'); }
-      if (score >= 2) return { passed: true, reason: `${score}/3: ${details.join(', ')}` };
-      return { passed: false, reason: `${score}/3: ${details.join(', ') || 'none'}` };
-    }
-  },
 
-  // ─── Test 3: COMMAND EXECUTION ───
-  {
-    name: 'Debug & Verify with Commands',
-    prompt: 'The file todo-app.js has a bug: getActiveTodos() returns ALL todos instead of only non-completed ones. Fix the bug using edit_file, then add a small self-test at the bottom of the file that calls addTodo, toggleTodo, and getActiveTodos, and prints the results with console.log. Finally, run the file with node using run_command to verify the fix works correctly.',
-    description: 'Fix bug → add test code → run with node to verify',
-    difficulty: 'hard',
-    setup: (workspace) => {
-      fs.writeFileSync(path.join(workspace, 'todo-app.js'), FIXTURES['todo-app.js']);
-    },
-    validate: (workspace) => {
-      const content = fs.readFileSync(path.join(workspace, 'todo-app.js'), 'utf-8');
-      // Bug must be fixed: getActiveTodos should filter
-      const fixed = content.includes('.filter') && (content.includes('!t.completed') || content.includes('completed === false') || content.includes('completed == false'));
-      // Should have test/verification code added
-      const hasTest = content.includes('console.log') && (content.includes('addTodo') || content.includes('getActive'));
-      if (fixed && hasTest) return { passed: true, reason: 'Bug fixed with verification test added' };
-      if (fixed) return { passed: false, reason: 'Bug fixed but no verification test' };
-      return { passed: false, reason: 'Bug not fixed: getActiveTodos still returns all todos' };
+      // package.json
+      const pkgPath = path.join(workspace, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = fs.readFileSync(pkgPath, 'utf-8');
+        if (pkg.includes('express') && pkg.includes('shop-api')) { score++; details.push('package.json'); }
+      }
+
+      // server.js
+      const serverPath = path.join(workspace, 'server.js');
+      if (fs.existsSync(serverPath)) {
+        const server = fs.readFileSync(serverPath, 'utf-8');
+        const hasCors = server.includes('cors');
+        const hasError = server.includes('err') && server.includes('next');
+        const hasMounts = server.includes('/api/products') && server.includes('/api/cart') && server.includes('/api/orders');
+        if (hasMounts && server.includes('express.json') && server.includes('listen')) { score++; details.push('server.js'); }
+      }
+
+      // routes/products.js
+      const productsPath = path.join(workspace, 'routes', 'products.js');
+      if (fs.existsSync(productsPath)) {
+        const products = fs.readFileSync(productsPath, 'utf-8');
+        if (products.includes('.get(') && products.includes('.post(') && products.includes('category')) { score++; details.push('routes/products.js'); }
+      }
+
+      // routes/cart.js
+      const cartPath = path.join(workspace, 'routes', 'cart.js');
+      if (fs.existsSync(cartPath)) {
+        const cart = fs.readFileSync(cartPath, 'utf-8');
+        if (cart.includes('.get(') && cart.includes('.post(') && cart.includes('.delete(')) { score++; details.push('routes/cart.js'); }
+      }
+
+      // routes/orders.js
+      const ordersPath = path.join(workspace, 'routes', 'orders.js');
+      if (fs.existsSync(ordersPath)) {
+        const orders = fs.readFileSync(ordersPath, 'utf-8');
+        if (orders.includes('.post(') && orders.includes('.get(') && orders.includes('shipping')) { score++; details.push('routes/orders.js'); }
+      }
+
+      // store.js
+      const storePath = path.join(workspace, 'store.js');
+      if (fs.existsSync(storePath)) {
+        const store = fs.readFileSync(storePath, 'utf-8');
+        if (store.includes('products') && store.includes('cart') && store.includes('orders') && store.includes('module.exports')) { score++; details.push('store.js'); }
+      }
+
+      if (score >= 5) return { passed: true, reason: `Created ${score}/6: ${details.join(', ')}` };
+      return { passed: false, reason: `Only created ${score}/6: ${details.join(', ') || 'none'}` };
     }
   },
 ];
@@ -646,61 +843,54 @@ class OpenRouterBenchmark {
   private testWorkspace: string;
   private executor: ToolExecutor;
   private modelId: string;
-  private systemPrompt: string; // Selected prompt based on model size
   private provider: 'openrouter' | 'google';
   private googleApiKey: string;
+  private logLines: string[] = [];
+  private filesRead: Set<string> = new Set();
+  private editSearchStrings: Map<string, number> = new Map(); // dedupKey → stepCount of last attempt
+  private recentEdits: Map<string, number> = new Map(); // path → stepCount of last successful edit
+  private failedEditsPerFile: Map<string, number> = new Map(); // path → count of consecutive failed edits
+  private textOnlyRetries: number = 0;
+  private recentReads: Map<string, number> = new Map(); // path → stepCount of last read
+  private readonly MAX_TEXT_RETRIES = 2;
+  private readonly COMPACT_AT_MESSAGES = 20;
+  private readonly MAX_TOOL_RESULT_CHARS = 1500;
+  private readonly REREAD_COOLDOWN_STEPS = 3; // Don't re-read same file within N steps
+  private readonly FAILED_EDIT_THRESHOLD = 2; // Suggest write_file after N failed edits
+  // Heuristic: text-only responses matching these patterns = task completion
+  private readonly COMPLETION_PATTERNS = [
+    /\ball\s+(bugs?|issues?|fixes?|tasks?|files?)\s+(are\s+)?(fixed|created|done|complete)/i,
+    /\btask\s+(is\s+)?(complete|completed|finished|done)/i,
+    /\ball\s+done\b/i,
+    /\bfinished\s+(fixing|creating|all)/i,
+    /\bi['']ve\s+(fixed|created|completed|finished)\s+all/i,
+    /\bsuccessfully\s+(fixed|created|completed)\s+all/i,
+  ];
 
   constructor(apiKey: string, modelId: string = MODELS['nemotron-30b'], provider: 'openrouter' | 'google' = 'openrouter', googleApiKey: string = '') {
     this.apiKey = apiKey;
     this.modelId = modelId;
     this.provider = provider;
     this.googleApiKey = googleApiKey;
-
-    // Detect model size and choose appropriate system prompt
-    this.systemPrompt = this.selectSystemPrompt(modelId);
     
     this.testWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'openrouter-bench-'));
     this.executor = new ToolExecutor(this.testWorkspace);
     
     console.log(`${colors.bold}${colors.blue}═══════════════════════════════════════════════════${colors.reset}`);
-    console.log(`${colors.bold}${colors.blue}  OpenRouter Agent Benchmark${colors.reset}`);
+    console.log(`${colors.bold}${colors.blue}  OpenRouter Agent Benchmark v2${colors.reset}`);
     console.log(`${colors.bold}${colors.blue}═══════════════════════════════════════════════════${colors.reset}\n`);
     console.log(`${colors.cyan}Workspace: ${this.testWorkspace}${colors.reset}`);
     console.log(`${colors.cyan}Model: ${modelId}${colors.reset}`);
-    console.log(`${colors.cyan}System Prompt: ${this.systemPrompt === INTENSIVE_SYSTEM_PROMPT ? 'INTENSIVE (<30B)' : 'STANDARD (≥30B)'}${colors.reset}`);
-    console.log(`${colors.cyan}Using your actual system prompt and tools${colors.reset}\n`);
+    console.log(`${colors.cyan}Optimizations: re-prompt, read-before-edit, compaction, step-budget, truncation recovery, write-dedup${colors.reset}\n`);
   }
 
-  /**
-   * Detect model size from model ID and select appropriate system prompt.
-   * Models <30B get the intensive prompt with explicit formatting rules.
-   * Models ≥30B get the standard concise prompt.
-   */
-  private selectSystemPrompt(modelId: string): string {
-    // Extract parameter count from model ID
-    // Common patterns: "20b", "12b", "1t", "70b", "30b", etc.
-    const sizeMatch = modelId.match(/(\d+(?:\.\d+)?)(b|t)/i);
-    
-    if (!sizeMatch) {
-      // Can't detect size - default to standard prompt
-      console.log(`${colors.yellow}⚠ Could not detect model size from "${modelId}", using STANDARD prompt${colors.reset}`);
-      return STANDARD_SYSTEM_PROMPT;
-    }
-
-    const [, numStr, unit] = sizeMatch;
-    const num = parseFloat(numStr);
-    
-    // Convert to billions for comparison
-    const sizeInBillions = unit.toLowerCase() === 't' ? num * 1000 : num;
-    
-    if (sizeInBillions < 30) {
-      console.log(`${colors.magenta}📋 Detected ${sizeInBillions}B model - using INTENSIVE system prompt${colors.reset}`);
-      return INTENSIVE_SYSTEM_PROMPT;
-    } else {
-      console.log(`${colors.green}📋 Detected ${sizeInBillions}B model - using STANDARD system prompt${colors.reset}`);
-      return STANDARD_SYSTEM_PROMPT;
-    }
+  private log(msg: string) {
+    // Strip ANSI codes for log file
+    const clean = msg.replace(/\x1b\[[0-9;]*m/g, '');
+    this.logLines.push(clean);
+    console.log(msg);
   }
+
 
   /**
    * Sanitize tool calls by removing special tokens from tool names.
@@ -958,6 +1148,14 @@ class OpenRouterBenchmark {
       console.log(`${colors.cyan}  📥 Raw Response:${colors.reset}`);
       console.log(`${colors.gray}${JSON.stringify(data, null, 2)}${colors.reset}`);
 
+      // Null check: OpenRouter can return responses without choices on error
+      if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+        const errorMsg = data.error?.message || data.message || JSON.stringify(data).substring(0, 200);
+        console.log(`${colors.red}  📥 Malformed response (no choices): ${errorMsg}${colors.reset}`);
+        // Return empty instead of crashing — let the loop handle it
+        return { content: '', tool_calls: [] };
+      }
+
       const message = data.choices[0].message;
       const rawToolCalls = message.tool_calls || [];
       let sanitizedToolCalls = this.sanitizeToolCalls(rawToolCalls);
@@ -1107,11 +1305,12 @@ class OpenRouterBenchmark {
     duration: number;
   }> {
     const startTime = Date.now();
-
-    console.log(`${colors.blue}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${colors.reset}`);
-    console.log(`${colors.bold}${testCase.name}${colors.reset} ${colors.gray}[${testCase.difficulty}]${colors.reset}`);
-    console.log(`${colors.cyan}${testCase.description}${colors.reset}`);
-    console.log(`${colors.gray}Prompt: "${testCase.prompt.substring(0, 80)}..."${colors.reset}\n`);
+    this.filesRead.clear();
+    this.editSearchStrings.clear();
+    this.recentEdits.clear();
+    this.failedEditsPerFile.clear();
+    this.recentReads.clear();
+    this.textOnlyRetries = 0;
 
     // Seed workspace with fixture files if test has a setup function
     if (testCase.setup) {
@@ -1119,26 +1318,84 @@ class OpenRouterBenchmark {
     }
 
     const messages: ChatMessage[] = [
-      { role: 'system', content: this.systemPrompt }, // Use selected prompt
+      { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: testCase.prompt },
     ];
 
     let stepCount = 0;
     let filesCreated = 0;
-    const maxSteps = 30;
+    let successfulEdits = 0;
+    let saturationOverrideUsed = false;
+    const maxSteps = 35;
 
     try {
       while (stepCount < maxSteps) {
         stepCount++;
-        console.log(`${colors.gray}[Step ${stepCount}] Calling model...${colors.reset}`);
+
+        // ── OPTIMIZATION: Step budget awareness ──
+        const stepsLeft = maxSteps - stepCount;
+        const budgetHint = stepsLeft <= 5 ? `\n[SYSTEM: You have ${stepsLeft} steps remaining. Focus on completing the task efficiently.]` : '';
+
+        // ── OPTIMIZATION: Context compaction ──
+        if (messages.length > this.COMPACT_AT_MESSAGES) {
+          this.log(`${colors.yellow}  📦 Compacting context (${messages.length} messages → trimming old tool results)${colors.reset}`);
+          // Keep system + last 10 messages, compact middle tool results
+          const system = messages[0];
+          const recent = messages.slice(-10);
+          const middle = messages.slice(1, -10);
+          const compacted = middle.map(m => {
+            if (m.role === 'tool' && m.content.length > 200) {
+              return { ...m, content: m.content.substring(0, 200) + '\n...[compacted]' };
+            }
+            return m;
+          });
+          messages.length = 0;
+          messages.push(system, ...compacted, ...recent);
+        }
+
+        this.log(`${colors.gray}[Step ${stepCount}/${maxSteps}] Calling model...${colors.reset}`);
 
         const stepStart = Date.now();
-        const { content, tool_calls } = this.provider === 'google'
+        let { content, tool_calls } = this.provider === 'google'
           ? await this.callGoogleModel(messages)
-          : await this.callModel(messages, 90000); // 90 second timeout per call
+          : await this.callModel(messages, 90000);
 
         const stepDuration = ((Date.now() - stepStart) / 1000).toFixed(1);
-        console.log(`${colors.gray}  (took ${stepDuration}s)${colors.reset}`);
+        this.log(`${colors.gray}  (took ${stepDuration}s)${colors.reset}`);
+
+        // ── OPTIMIZATION: Truncation recovery ──
+        // If finish_reason is 'length', the output was cut off — nudge to continue
+        if (content && content.trim().endsWith('{') && tool_calls.length === 0) {
+          this.log(`${colors.yellow}  ✂ Truncated output detected — injecting continuation nudge${colors.reset}`);
+          messages.push({ role: 'assistant', content });
+          messages.push({ role: 'user', content: 'Your output was cut off. Continue from where you left off. Output the complete tool call.' });
+          continue;
+        }
+
+        // ── OPTIMIZATION: Corrective re-prompt for text-only responses ──
+        if (tool_calls.length === 0 && content && content.trim() && !content.includes('✓ Agent completed') && !content.includes('Agent completed')) {
+          // Completion heuristic: summary-style text after successful edits = done
+          const looksComplete = this.COMPLETION_PATTERNS.some(re => re.test(content));
+          if (looksComplete) {
+            this.log(`${colors.green}  ✓ Text signals completion — treating as done${colors.reset}`);
+            break;
+          }
+          if (this.textOnlyRetries < this.MAX_TEXT_RETRIES) {
+            this.textOnlyRetries++;
+            this.log(`${colors.yellow}  ⚠ Text-only response (retry ${this.textOnlyRetries}/${this.MAX_TEXT_RETRIES}) — injecting DONE_HINT_PROMPT${colors.reset}`);
+            messages.push({ role: 'assistant', content });
+            messages.push({ role: 'user', content: DONE_HINT_PROMPT + budgetHint });
+            continue;
+          } else {
+            this.log(`${colors.yellow}  ⚠ Max text-only retries reached — treating as completion${colors.reset}`);
+            break;
+          }
+        }
+
+        // Reset text retry counter on successful tool call
+        if (tool_calls.length > 0) {
+          this.textOnlyRetries = 0;
+        }
 
         messages.push({
           role: 'assistant',
@@ -1148,12 +1405,12 @@ class OpenRouterBenchmark {
 
         if (content && content.trim()) {
           const preview = content.substring(0, 80).replace(/\n/g, ' ');
-          console.log(`${colors.gray}  💬 ${preview}${content.length > 80 ? '...' : ''}${colors.reset}`);
+          this.log(`${colors.gray}  💬 ${preview}${content.length > 80 ? '...' : ''}${colors.reset}`);
         }
 
         if (tool_calls.length > 0) {
-          // Track tool calls for anti-loop detection
           const toolCallFingerprints: string[] = [];
+          let completionSignaled = false;
           for (const toolCall of tool_calls) {
             const toolName = toolCall.function.name;
             let args: any;
@@ -1161,44 +1418,176 @@ class OpenRouterBenchmark {
             try {
               args = JSON.parse(this.sanitizeJsonArguments(toolCall.function.arguments));
             } catch (e) {
-              console.log(`${colors.red}  ✗ Failed to parse arguments: ${toolCall.function.arguments.substring(0, 60)}${colors.reset}`);
+              this.log(`${colors.red}  ✗ Failed to parse arguments: ${toolCall.function.arguments.substring(0, 60)}${colors.reset}`);
               continue;
             }
 
-            const argsPreview = JSON.stringify(args).substring(0, 60);
-            console.log(`${colors.yellow}  🔧 ${toolName}(${argsPreview}...)${colors.reset}`);
+            // ── attempt_completion: explicit done signal ──
+            if (toolName === 'attempt_completion') {
+              const summary = args.summary || args.result || 'Task complete';
+              this.log(`${colors.green}  🏁 attempt_completion: ${String(summary).substring(0, 80)}${colors.reset}`);
+              messages.push({
+                role: 'tool',
+                content: 'Completion acknowledged.',
+                tool_call_id: toolCall.id,
+              });
+              completionSignaled = true;
+              break;
+            }
 
-            const result = await this.executor.executeTool(toolName, args);
-            
+            // ── OPTIMIZATION: Read-before-edit enforcement ──
+            if (toolName === 'edit_file' && args.path) {
+              if (!this.filesRead.has(args.path)) {
+                this.log(`${colors.yellow}  🚫 edit_file blocked — must read_file first: ${args.path}${colors.reset}`);
+                messages.push({
+                  role: 'tool',
+                  content: `Error: You must call read_file on "${args.path}" before editing it. Read the file first, then use the exact text as the search string.`,
+                  tool_call_id: toolCall.id,
+                });
+                toolCallFingerprints.push(`${toolName}:blocked:${args.path}`);
+                continue;
+              }
+            }
+
+            // Track files that have been read + re-read guard
+            if (toolName === 'read_file' && args.path) {
+              const lastReadStep = this.recentReads.get(args.path);
+              // Only block re-read if file hasn't been edited since last read
+              const lastEditStep = this.recentEdits.get(args.path) || 0;
+              const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
+              if (lastReadStep && (stepCount - lastReadStep) < this.REREAD_COOLDOWN_STEPS && !wasEditedSinceRead) {
+                this.log(`${colors.yellow}  🚫 Re-read blocked — file was read ${stepCount - lastReadStep} step(s) ago and hasn't changed: ${args.path}${colors.reset}`);
+                messages.push({
+                  role: 'tool',
+                  content: `Skipped: You already read "${args.path}" ${stepCount - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know.`,
+                  tool_call_id: toolCall.id,
+                });
+                continue;
+              }
+              this.filesRead.add(args.path);
+              this.recentReads.set(args.path, stepCount);
+            }
+
+            // ── OPTIMIZATION: Write deduplication ──
+            // Only dedup if the file hasn't been edited since the last attempt
+            if (toolName === 'edit_file' && args.path && args.search) {
+              const dedupKey = `${args.path}:${args.search.substring(0, 60)}`;
+              const lastAttemptStep = this.editSearchStrings.get(dedupKey);
+              const lastEditStep = this.recentEdits.get(args.path) || 0;
+              const fileChangedSinceAttempt = lastEditStep > (lastAttemptStep || 0);
+              if (lastAttemptStep && !fileChangedSinceAttempt) {
+                this.log(`${colors.yellow}  🔄 Dedup: same edit_file search string already attempted and file hasn't changed — skipping${colors.reset}`);
+                messages.push({
+                  role: 'tool',
+                  content: `Skipped: This exact edit was already attempted on "${args.path}" and the file hasn't changed since. Try a different search string or use write_file to replace the whole file.`,
+                  tool_call_id: toolCall.id,
+                });
+                // Count dedup-block toward the write_file fallback threshold
+                const failCount = (this.failedEditsPerFile.get(args.path) || 0) + 1;
+                this.failedEditsPerFile.set(args.path, failCount);
+                if (failCount >= this.FAILED_EDIT_THRESHOLD) {
+                  this.log(`${colors.yellow}  ⚠ ${args.path}: ${failCount} failed/dedup edits — suggesting write_file${colors.reset}`);
+                  messages.push({
+                    role: 'user',
+                    content: `[SYSTEM: edit_file has failed/dedup-blocked ${failCount} times on "${args.path}". Stop retrying edit_file. Use write_file to overwrite the entire file with the corrected content.]`,
+                  });
+                }
+                continue;
+              }
+              this.editSearchStrings.set(dedupKey, stepCount);
+            }
+
+            const argsPreview = JSON.stringify(args).substring(0, 60);
+            this.log(`${colors.yellow}  🔧 ${toolName}(${argsPreview}...)${colors.reset}`);
+
+            let result = await this.executor.executeTool(toolName, args);
+
+            // ── OPTIMIZATION: write_file overwrite fallback ──
+            // If write_file fails with "already exists" AND model was told to overwrite
+            // (failedEdits at threshold), delete-and-retry transparently.
+            if (
+              toolName === 'write_file' &&
+              args.path &&
+              result.result.includes('already exists') &&
+              (this.failedEditsPerFile.get(args.path) || 0) >= this.FAILED_EDIT_THRESHOLD
+            ) {
+              try {
+                const abs = path.isAbsolute(args.path) ? args.path : path.join(this.testWorkspace, args.path);
+                if (fs.existsSync(abs)) fs.unlinkSync(abs);
+                this.log(`${colors.yellow}  ↻ write_file overwrite fallback — deleted existing ${args.path} and retrying${colors.reset}`);
+                result = await this.executor.executeTool(toolName, args);
+                if (result.result.includes('✅')) {
+                  this.failedEditsPerFile.set(args.path, 0);
+                }
+              } catch (e) {
+                this.log(`${colors.red}  ✗ Overwrite fallback failed: ${e}${colors.reset}`);
+              }
+            }
+
             if (result.result.includes('✅ Created')) {
               filesCreated++;
             }
 
+            // Track when files are edited (for re-read guard + dedup invalidation)
+            if (toolName === 'edit_file' && args.path && result.result.includes('✅')) {
+              this.recentEdits.set(args.path, stepCount);
+              successfulEdits++;
+            }
+            if (toolName === 'write_file' && args.path && result.result.includes('✅')) {
+              this.recentEdits.set(args.path, stepCount);
+              successfulEdits++;
+            }
+
+            // When edit_file FAILS, allow re-read but KEEP dedup to prevent retrying same search string
+            if (toolName === 'edit_file' && args.path && result.result.includes('Error')) {
+              this.recentReads.delete(args.path); // Allow immediate re-read
+              // Track failed edits per file
+              const failCount = (this.failedEditsPerFile.get(args.path) || 0) + 1;
+              this.failedEditsPerFile.set(args.path, failCount);
+              if (failCount >= this.FAILED_EDIT_THRESHOLD) {
+                this.log(`${colors.yellow}  ⚠ File ${args.path} has ${failCount} failed edits — suggesting write_file override${colors.reset}`);
+                // Inject hint to use write_file instead of edit_file for this file
+                messages.push({
+                  role: 'user',
+                  content: `[SYSTEM: You've failed to edit "${args.path}" ${failCount} times with edit_file. The search string doesn't match. Use write_file to overwrite the entire file with the corrected content instead.]`,
+                });
+              }
+            }
+
+            // ── OPTIMIZATION: Truncate long tool results ──
+            let resultContent = result.result;
+            if (resultContent.length > this.MAX_TOOL_RESULT_CHARS) {
+              resultContent = resultContent.substring(0, this.MAX_TOOL_RESULT_CHARS) + '\n...[truncated]';
+            }
+
             const resultPreview = result.result.substring(0, 80).replace(/\n/g, ' ');
             if (result.result.includes('✅')) {
-              console.log(`${colors.green}     ✓ ${resultPreview}${colors.reset}`);
+              this.log(`${colors.green}     ✓ ${resultPreview}${colors.reset}`);
             } else if (result.result.includes('Error')) {
-              console.log(`${colors.red}     ✗ ${resultPreview}${colors.reset}`);
+              this.log(`${colors.red}     ✗ ${resultPreview}${colors.reset}`);
             } else {
-              console.log(`${colors.gray}     → ${resultPreview}${colors.reset}`);
+              this.log(`${colors.gray}     → ${resultPreview}${colors.reset}`);
             }
 
             messages.push({
               role: 'tool',
-              content: result.result,
+              content: resultContent,
               tool_call_id: toolCall.id,
             });
 
-            // Build fingerprint for loop detection (tool name + key args like path/search)
             const fingerprint = `${toolName}:${args.path || ''}:${(args.search || '').substring(0, 40)}`;
             toolCallFingerprints.push(fingerprint);
+          }
+
+          if (completionSignaled) {
+            this.log(`${colors.green}  ✓ Agent completed (attempt_completion)${colors.reset}`);
+            break;
           }
 
           // ANTI-LOOP GUARD: Detect repeated identical failed tool calls
           if (stepCount >= 4) {
             const recentToolMessages = messages.filter(m => m.role === 'tool').slice(-8);
             const recentFingerprints: string[] = [];
-            // Extract fingerprints from recent assistant messages with tool calls
             for (let i = messages.length - 1; i >= 0 && recentFingerprints.length < 4; i--) {
               const m = messages[i];
               if (m.role === 'assistant' && m.tool_calls) {
@@ -1210,44 +1599,66 @@ class OpenRouterBenchmark {
                 }
               }
             }
-            // Check if last 3 identical fingerprints all resulted in errors
             if (recentFingerprints.length >= 3) {
               const last3 = recentFingerprints.slice(-3);
               const allSame = last3.every(f => f === last3[0]);
               const last3Results = recentToolMessages.slice(-3);
               const allFailed = last3Results.every(r => r.content.includes('Error'));
               if (allSame && allFailed) {
-                console.log(`${colors.yellow}  ⚠ Anti-loop guard: same failed tool call repeated 3x — breaking loop${colors.reset}`);
+                this.log(`${colors.yellow}  ⚠ Anti-loop guard: same failed tool call repeated 3x — breaking loop${colors.reset}`);
                 break;
+              }
+            }
+
+            // Guard-loop detection: if ≥4 of last 6 tool results are guard-blocked
+            const last6ToolResults = messages.filter(m => m.role === 'tool').slice(-6);
+            if (last6ToolResults.length >= 6) {
+              const blockedCount = last6ToolResults.filter(r =>
+                r.content.startsWith('Skipped:') || r.content.startsWith('Error: You must call read_file')
+              ).length;
+              if (blockedCount >= 4) {
+                if (!saturationOverrideUsed && successfulEdits === 0) {
+                  // First saturation with zero progress: force a pivot instead of breaking
+                  saturationOverrideUsed = true;
+                  this.recentReads.clear();
+                  this.log(`${colors.yellow}  ⚡ Guard-saturation override: forcing pivot to edit_file (no edits yet)${colors.reset}`);
+                  messages.push({
+                    role: 'user',
+                    content: `[SYSTEM: STOP calling read_file. The file content is already in your context above. Call edit_file NOW with one specific bug fix. Then continue with the next edit_file. Do not read_file or list_directory again.]`,
+                  });
+                } else {
+                  this.log(`${colors.yellow}  ⚠ Guard-saturation: ${blockedCount}/6 recent results blocked — breaking loop${colors.reset}`);
+                  break;
+                }
               }
             }
           }
         } else {
-          console.log(`${colors.green}  ✓ Agent completed${colors.reset}`);
+          this.log(`${colors.green}  ✓ Agent completed${colors.reset}`);
           break;
         }
       }
 
       if (stepCount >= maxSteps) {
-        console.log(`${colors.yellow}⚠ Reached max steps${colors.reset}`);
+        this.log(`${colors.yellow}⚠ Reached max steps${colors.reset}`);
       }
 
       const result = testCase.validate(this.testWorkspace, this.executor);
       const duration = Date.now() - startTime;
 
-      console.log();
+      this.log('');
       if (result.passed) {
-        console.log(`${colors.green}✓ PASSED: ${result.reason}${colors.reset}`);
+        this.log(`${colors.green}✓ PASSED: ${result.reason}${colors.reset}`);
       } else {
-        console.log(`${colors.red}✗ FAILED: ${result.reason}${colors.reset}`);
+        this.log(`${colors.red}✗ FAILED: ${result.reason}${colors.reset}`);
       }
-      console.log(`${colors.gray}Steps: ${stepCount}, Files: ${filesCreated}, Time: ${(duration / 1000).toFixed(1)}s${colors.reset}\n`);
+      this.log(`${colors.gray}Steps: ${stepCount}, Files: ${filesCreated}, Time: ${(duration / 1000).toFixed(1)}s${colors.reset}\n`);
 
       return { ...result, steps: stepCount, filesCreated, duration };
 
     } catch (error) {
       const duration = Date.now() - startTime;
-      console.log(`${colors.red}✗ Error: ${error}${colors.reset}\n`);
+      this.log(`${colors.red}✗ Error: ${error}${colors.reset}\n`);
       return {
         passed: false,
         reason: `Error: ${error}`,
@@ -1275,12 +1686,18 @@ class OpenRouterBenchmark {
       // Clear workspace between tests
       this.executor.clearEdits();
       this.clearWorkspace();
+      this.filesRead.clear();
+      this.editSearchStrings.clear();
+      this.recentEdits.clear();
+      this.failedEditsPerFile.clear();
+      this.recentReads.clear();
 
       // Small delay between tests
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
 
     this.printSummary(results);
+    this.writeLogFile(results);
     this.cleanup();
   }
 
@@ -1364,6 +1781,131 @@ class OpenRouterBenchmark {
     }
 
     console.log();
+  }
+
+  private writeLogFile(results: Array<{
+    test: TestCase;
+    passed: boolean;
+    reason: string;
+    steps: number;
+    filesCreated: number;
+    duration: number;
+  }>) {
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const logFileName = `benchmark-${this.modelId.replace(/[\/:]/g, '_')}-${timestamp}.txt`;
+    const logDir = path.join(process.cwd(), 'tests', 'agent-performance', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, logFileName);
+
+    const totalPassed = results.filter(r => r.passed).length;
+    const totalTests = results.length;
+    const overallPct = Math.round((totalPassed / totalTests) * 100);
+    const avgSteps = Math.round(results.reduce((s, r) => s + r.steps, 0) / totalTests);
+    const totalTime = results.reduce((s, r) => s + r.duration, 0);
+    const totalFiles = results.reduce((s, r) => s + r.filesCreated, 0);
+
+    // Efficiency score: (pass_rate / avg_steps * 50) — frontier (~5 steps, 100%) = ~10
+    const efficiencyScore = avgSteps > 0 ? ((totalPassed / totalTests) / avgSteps * 50).toFixed(1) : '0';
+
+    let grade = 'F';
+    if (overallPct >= 85) grade = 'A+';
+    else if (overallPct >= 70) grade = 'A';
+    else if (overallPct >= 55) grade = 'B';
+    else if (overallPct >= 40) grade = 'C';
+    else if (overallPct >= 25) grade = 'D';
+
+    const analysis = `
+═══════════════════════════════════════════════════════════════
+  AGENT BENCHMARK ANALYSIS REPORT
+═══════════════════════════════════════════════════════════════
+Date: ${new Date().toISOString()}
+Model: ${this.modelId}
+Provider: ${this.provider}
+
+─── RESULTS ────────────────────────────────────────────────────
+${results.map(r => {
+  const icon = r.passed ? '✓' : '✗';
+  return `${icon} ${r.test.name}\n   ${r.reason}\n   Steps: ${r.steps} | Files: ${r.filesCreated} | Time: ${(r.duration / 1000).toFixed(1)}s`;
+}).join('\n\n')}
+
+─── OVERALL ────────────────────────────────────────────────────
+Pass Rate: ${totalPassed}/${totalTests} (${overallPct}%)
+Grade: ${grade}
+Avg Steps: ${avgSteps}
+Total Time: ${(totalTime / 1000).toFixed(1)}s
+Files Created: ${totalFiles}
+Efficiency Score: ${efficiencyScore} (pass_rate / avg_steps * 50)
+
+─── ANALYSIS ───────────────────────────────────────────────────
+${this.generateAnalysis(results, overallPct, avgSteps, efficiencyScore)}
+
+─── OPTIMIZATIONS ACTIVE ──────────────────────────────────────
+✓ Corrective re-prompt (text-only → ACTION_HINT_PROMPT, up to ${this.MAX_TEXT_RETRIES} retries)
+✓ Read-before-edit enforcement (blocks edit_file if file not read)
+✓ Re-read guard (blocks read_file within ${this.REREAD_COOLDOWN_STEPS} steps of last read)
+✓ Context compaction (at ${this.COMPACT_AT_MESSAGES} messages, trims old tool results)
+✓ Step budget awareness (hints when ≤5 steps left)
+✓ Truncation recovery (detects cut-off output, nudges continuation)
+✓ Write deduplication (skips identical edit_file search strings)
+✓ Tool result truncation (max ${this.MAX_TOOL_RESULT_CHARS} chars per result)
+✓ Anti-loop guard (3x identical failed tool call → break)
+
+═══════════════════════════════════════════════════════════════
+`;
+
+    const fullLog = this.logLines.join('\n') + '\n' + analysis;
+    fs.writeFileSync(logPath, fullLog, 'utf-8');
+    console.log(`${colors.cyan}📄 Log written to: ${logPath}${colors.reset}\n`);
+  }
+
+  private generateAnalysis(results: Array<{ test: TestCase; passed: boolean; reason: string; steps: number; filesCreated: number; duration: number }>, overallPct: number, avgSteps: number, efficiencyScore: string): string {
+    const lines: string[] = [];
+
+    // Step efficiency analysis
+    const highStepTests = results.filter(r => r.steps > 15);
+    if (highStepTests.length > 0) {
+      lines.push('⚠ HIGH STEP COUNT TESTS:');
+      for (const t of highStepTests) {
+        lines.push(`  - ${t.test.name}: ${t.steps} steps (${t.passed ? 'passed' : 'failed'})`);
+      }
+      lines.push('  → Likely caused by unnecessary verification (list_directory after writes)');
+      lines.push('  → Or text-only responses requiring corrective re-prompts');
+    }
+
+    // Failure analysis
+    const failures = results.filter(r => !r.passed);
+    if (failures.length > 0) {
+      lines.push('');
+      lines.push('✗ FAILURE BREAKDOWN:');
+      for (const f of failures) {
+        lines.push(`  - ${f.test.name}: ${f.reason}`);
+      }
+    }
+
+    // Comparison to frontier
+    lines.push('');
+    lines.push('─── FRONTIER COMPARISON ──────────────────────────────────────');
+    if (overallPct >= 75 && avgSteps <= 8) {
+      lines.push('🏆 FRONTIER-LEVEL: Pass rate and efficiency match Claude/GPT-4 performance.');
+    } else if (overallPct >= 75 && avgSteps > 8) {
+      lines.push('✓ COMPETITIVE: Pass rate matches frontier but uses more steps.');
+      lines.push(`  Frontier avg: ~5-6 steps. Your avg: ${avgSteps} steps (${((avgSteps - 6) / 6 * 100).toFixed(0)}% more).`);
+      lines.push('  Gap is in verification overhead — model doesn\'t trust tool results.');
+    } else if (overallPct >= 50) {
+      lines.push('⚠ DEVELOPING: Pass rate below frontier but shows capability.');
+      lines.push('  Missing bugs likely due to: subtle logic errors, cross-file dependencies.');
+      lines.push('  Recommendation: Larger model (70B+) would close this gap.');
+    } else {
+      lines.push('✗ BELOW THRESHOLD: Model struggles with multi-step agentic tasks.');
+      lines.push('  Core issue: Cannot maintain coherent plan across 5+ tool calls.');
+      lines.push('  Recommendation: Need 70B+ model or better prompting strategy.');
+    }
+
+    lines.push('');
+    lines.push(`Efficiency Score: ${efficiencyScore}`);
+    lines.push('  (10+ = frontier-level, 5-10 = competitive, <5 = needs improvement)');
+
+    return lines.join('\n');
   }
 
   private cleanup() {

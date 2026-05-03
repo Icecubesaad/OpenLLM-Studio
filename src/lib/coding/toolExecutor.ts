@@ -87,8 +87,14 @@ export class ToolExecutor {
         return this.writeFile(
           resolvedPath!,
           writeContent,
-          (args.description as string) || 'No description provided'
+          (args.description as string) || 'No description provided',
+          args.overwrite === true
         );
+      }
+
+      case 'attempt_completion': {
+        const summary = (args.summary as string) || (args.result as string) || 'Task complete';
+        return { result: `__COMPLETION__: ${summary}` };
       }
 
       case 'search_code':
@@ -290,7 +296,8 @@ export class ToolExecutor {
   private async writeFile(
     path: string,
     content: string,
-    description: string
+    description: string,
+    overwrite: boolean = false
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       let original = '';
@@ -305,7 +312,9 @@ export class ToolExecutor {
       // Refuse to overwrite existing files — force the model to use edit_file instead
       // Note: fileExists check (not just `if (original)`) because empty files
       // have original="" which is falsy, but they still exist on disk.
-      if (fileExists) {
+      // If overwrite=true (forced by agent loop fallback after failed edits),
+      // proceed with the write and treat it as a replacement.
+      if (fileExists && !overwrite) {
         // Include the full file content so the model can immediately use
         // edit_file without needing a separate read_file call. Small models
         // (3B) often loop by retrying write_file when they get this error,

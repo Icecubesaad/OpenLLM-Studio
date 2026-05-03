@@ -207,6 +207,22 @@ export const CODING_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'attempt_completion',
+    description:
+      'Signal that the ENTIRE user task is complete. Call this ONLY after all required files are created/edited correctly. The agent loop ends after this call — no more tools will run.',
+    systemMessageDescription: {
+      prefix: 'When the entire task is finished, call attempt_completion with a one-sentence summary. Do NOT keep exploring or re-listing files after the work is done.',
+      exampleArgs: [['summary', 'Fixed the bug in models/user.js by adding the missing await on db.query.']],
+    },
+    parameters: {
+      summary: {
+        type: 'string',
+        required: true,
+        description: 'One-sentence summary of what was accomplished.',
+      },
+    },
+  },
 ];
 
 export function getToolDefinitionsForPrompt(): string {
