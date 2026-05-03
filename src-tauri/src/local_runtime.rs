@@ -36,6 +36,9 @@ pub struct RuntimeManager {
     client: reqwest::Client,
     state: Arc<Mutex<Option<ActiveRuntime>>>,
     active_chat_cancel: Arc<Mutex<Option<CancellationToken>>>,
+    /// Serializes ensure_model_loaded calls to prevent two concurrent
+    /// callers from both kill+respawn-ing the runtime simultaneously.
+    runtime_lock: Arc<Mutex<()>>,
 }
 
 impl RuntimeManager {
@@ -46,6 +49,7 @@ impl RuntimeManager {
             client: reqwest::Client::new(),
             state: Arc::new(Mutex::new(None)),
             active_chat_cancel: Arc::new(Mutex::new(None)),
+            runtime_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -77,6 +81,10 @@ impl RuntimeManager {
         model_name: &str,
         options: Option<&ChatOptions>,
     ) -> Result<String, AppError> {
+        // Serialize model load/unload to prevent two concurrent callers from
+        // both killing and respawning the runtime simultaneously.
+        let _lock = self.runtime_lock.lock().await;
+
         let manifest = model_store::get_manifest(&self.model_root, model_name)?
             .ok_or_else(|| AppError::RuntimeError(format!("Model '{}' is not installed", model_name)))?;
         let model_path = PathBuf::from(&manifest.file_path);
@@ -139,6 +147,8 @@ impl RuntimeManager {
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        force_grammar: bool,
+        is_local: bool,
         cancel_token: &CancellationToken,
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
         mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
@@ -159,6 +169,31 @@ impl RuntimeManager {
         if let Some(tools_value) = tools {
             body["tools"] = tools_value.clone();
             body["tool_choice"] = serde_json::json!("auto");
+        }
+        // For local llama.cpp: neutralize template stop tokens that can fire
+        // mid-JSON-string (e.g. Qwen3's EOS inside long content values).
+        // OpenRouter ignores this field. Only set for local requests.
+        if is_local {
+            body["stop"] = serde_json::json!([]);
+        }
+        // Grammar-constrained mode: force the output to be a valid JSON tool
+        // call object. Used as a last-resort retry when Layers A+B both fail.
+        if force_grammar && is_local {
+            body["grammar"] = serde_json::json!(
+                r#"root ::= "{" ws "\"name\"" ws ":" ws "\"" tool-name "\"" ws "," ws "\"arguments\"" ws ":" ws "{" args "}" ws "}"
+tool-name ::= "read_file" | "write_file" | "edit_file" | "search_code" | "list_directory" | "run_command" | "create_directory" | "delete_path" | "rename_path" | "attempt_completion"
+args ::= (arg ("," ws arg)*)?
+arg ::= "\"" [a-zA-Z_]+ "\"" ws ":" ws value
+value ::= string | number | "true" | "false" | "null" | object | array
+string ::= "\"" ([^"\\] | "\\" .)* "\""
+number ::= "-"? [0-9]+ ("." [0-9]+)?
+object ::= "{" ws (arg ("," ws arg)*)? "}"
+array ::= "[" ws (value ("," ws value)*)? "]"
+ws ::= [ \t\n]*"#
+            );
+            // Grammar mode works best without tools metadata
+            body.as_object_mut().map(|o| o.remove("tools"));
+            body.as_object_mut().map(|o| o.remove("tool_choice"));
         }
 
         let mut request_builder = self
@@ -318,6 +353,7 @@ impl RuntimeManager {
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        force_grammar: bool,
         on_token: impl FnMut(String) -> Result<(), AppError>,
         on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
@@ -352,6 +388,8 @@ impl RuntimeManager {
             effective_messages,
             options,
             tools,
+            force_grammar,
+            true,  // is_local
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -384,6 +422,8 @@ impl RuntimeManager {
             messages,
             options,
             tools,
+            false, // force_grammar — not used for OpenRouter
+            false, // is_local
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -460,6 +500,10 @@ impl RuntimeManager {
             .arg(num_threads.to_string())
             .arg("--jinja")
             .arg("--no-warmup")
+            .arg("--reasoning-format")
+            .arg("none")
+            .arg("--chat-template-kwargs")
+            .arg("{\"enable_thinking\": false}")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
@@ -480,6 +524,10 @@ impl RuntimeManager {
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
+                    // Surface the Chat format line at info level for diagnostics
+                    if line.contains("Chat format:") {
+                        println!("[llama-server] [INFO] {}", line);
+                    }
                     eprintln!("[llama-server] {}", line);
                 }
             });

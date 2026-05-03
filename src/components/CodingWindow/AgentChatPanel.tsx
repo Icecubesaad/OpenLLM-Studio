@@ -56,10 +56,11 @@ CRITICAL RULES (violating any = FAILURE):
 - read_file BEFORE edit_file (edits fail if you have not read the file).
 - write_file is ONLY for NEW files. If the file exists, use edit_file.
 - One edit per tool call. Wait for the result before the next edit.
-- For large files: create a minimal skeleton with write_file first, then add content with edit_file.
+- For files longer than ~100 lines, DO NOT use one write_file. Create the file first with a minimal skeleton, then append sections one at a time via edit_file.
+- Never place more than ~3000 characters of content in a single tool call.
 - If workspace is EMPTY, skip exploration — use write_file directly.
 - Keep text output to ONE short sentence stating what you did. No paragraphs, no lists, no explanations.
-- When creating a file with multiple functions, include ALL functions in ONE write_file call.
+- When creating a file with multiple functions, include ALL functions in ONE write_file call (if under 100 lines).
 - NEVER call write_file twice for the same file in one response - it overwrites the previous content.
 - When the ENTIRE task is finished, call attempt_completion with a one-sentence summary. Do NOT keep exploring, re-reading, or re-listing.
 
@@ -721,6 +722,8 @@ export function AgentChatPanel({
   const stopRequestedRef = useRef(false);
   const isStreamingRef = useRef(false);
   const streamingContentRef = useRef('');
+  // Phase 2: Prevent concurrent agent loops
+  const runLockRef = useRef<Promise<void> | null>(null);
 
   // ─── File tree cache ───
   // Built once per workspace open and invalidated when the file explorer
@@ -1088,6 +1091,9 @@ export function AgentChatPanel({
     let completionSignaled = false;
     let completionSummary = '';
     const tools = getToolsForLlamaServer();
+    // Phase 1C: Grammar retry flag — set to true after a step with zero tool
+    // calls despite non-empty content, forcing the next retry into grammar mode.
+    let forceGrammarNextStep = false;
 
     while (!stopRequestedRef.current) {
       step++;
@@ -1189,7 +1195,11 @@ export function AgentChatPanel({
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             const apiKey = selectedModel.includes('/') ? openRouterApiKey : undefined;
-            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey);
+            // Phase 2: Check stop before each API call (not just after)
+            if (stopRequestedRef.current) break;
+            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, forceGrammarNextStep);
+            // Reset grammar flag after use
+            forceGrammarNextStep = false;
             // ─── Raw LLM output logging for debugging (visible in terminal) ───
             const logData = {
               content: result.content?.slice(0, 500),
@@ -1723,6 +1733,11 @@ export function AgentChatPanel({
           const isExplaining = result.content.length > 300 && !hasCodeBlock;
           if ((hasCodeBlock || isExplaining) && textOnlyRetries < MAX_TEXT_RETRIES) {
             textOnlyRetries++;
+            // Phase 1C: On the second retry, also enable grammar-constrained mode
+            if (textOnlyRetries >= MAX_TEXT_RETRIES && !selectedModel.includes('/')) {
+              forceGrammarNextStep = true;
+              agentLog(`Step ${step} | Enabling grammar-constrained mode for next retry`).catch(() => {});
+            }
             agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${MAX_TEXT_RETRIES}: model output text without tools`).catch(() => {});
             chatMessages.push(
               { role: 'assistant' as const, content: result.content },
@@ -1808,6 +1823,8 @@ export function AgentChatPanel({
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
     if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
+    // Phase 2: Prevent concurrent agent loops via run lock
+    if (runLockRef.current) return;
 
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
@@ -1884,13 +1901,23 @@ export function AgentChatPanel({
       { role: 'user' as const, content: currentInput },
     ];
 
-    await runAgentLoop(activeSessionId, chatMessages, activeMessages);
+    const loopPromise = runAgentLoop(activeSessionId, chatMessages, activeMessages);
+    runLockRef.current = loopPromise;
+    try {
+      await loopPromise;
+    } finally {
+      runLockRef.current = null;
+    }
   }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, updateSessionMessages, renameSession, runAgentLoop, dbSaveMessage]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
     try { await stopChatGeneration(); } catch { /* ignore */ }
+    // Phase 2: Wait for the in-flight run loop to actually exit
+    if (runLockRef.current) {
+      try { await runLockRef.current; } catch { /* ignore */ }
+    }
     if (activeSessionId) {
       persistStoppedPartial(activeSessionId);
     }

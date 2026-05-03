@@ -602,6 +602,7 @@ pub async fn send_chat_message(
             &messages,
             options.as_ref(),
             None,
+            false, // force_grammar — not used for regular chat
             |token| {
                 token_count += 1;
 
@@ -1160,6 +1161,7 @@ pub async fn ollama_chat(
             &messages,
             Some(&options),
             None,
+            false, // force_grammar — not used for regular chat
             |token| {
                 let token_event = serde_json::json!({
                     "content": token,

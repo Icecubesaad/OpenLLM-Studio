@@ -57,12 +57,14 @@ export async function codingAgentChat(
   messages: { role: string; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
   tools?: unknown[],
   apiKey?: string | null,
+  forceGrammar?: boolean,
 ): Promise<ChatCompletionResult> {
   return await invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,
     tools: tools ?? null,
     apiKey: apiKey ?? null,
+    forceGrammar: forceGrammar ?? false,
   });
 }
 

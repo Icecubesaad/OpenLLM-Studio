@@ -318,6 +318,7 @@ pub async fn coding_agent_chat(
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
     api_key: Option<String>,
+    force_grammar: Option<bool>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
     let is_openrouter = model_name.contains('/');
 
@@ -348,7 +349,7 @@ pub async fn coding_agent_chat(
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768)),
-            num_predict: Some(8192),
+            num_predict: Some(16384),
             num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
             num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
             num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
@@ -392,6 +393,7 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
+                force_grammar.unwrap_or(false),
                 |token| {
                     token_count += 1;
                     let token_event = serde_json::json!({

@@ -1,3 +1,23 @@
+/**
+ * Universal tool-call parser — extracts tool calls from any LLM output format.
+ *
+ * Runs multiple extractors in priority order and returns the first match.
+ * Covers: structured API tool_calls, XML tags, Mistral/Mixtral brackets,
+ * Llama-3 python_tag, DeepSeek markers, fenced JSON, and bare JSON.
+ */
+
+// ─── Known tool names (for validation) ───
+const KNOWN_TOOLS = new Set([
+  'read_file', 'write_file', 'edit_file', 'search_code',
+  'list_directory', 'run_command', 'create_directory',
+  'delete_path', 'rename_path', 'attempt_completion',
+]);
+
+export interface ParsedToolCall {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
 /** Try to parse JSON, with fallback for unescaped newlines in string values */
 export function tryParseJSON(raw: string): Record<string, unknown> | null {
   // Try direct parse first
@@ -10,7 +30,7 @@ export function tryParseJSON(raw: string): Record<string, unknown> | null {
   // Fix common issue: unescaped newlines inside JSON string values
   try {
     let fixed = raw;
-    fixed = fixed.replace(/(["'])([\s\S]*?)\1/g, (match) => {
+    fixed = fixed.replace(/(['"])([\\s\\S]*?)\\1/g, (match) => {
       return match
         .replace(/(?<!\\)\n/g, '\\n')
         .replace(/(?<!\\)\r/g, '\\r')
@@ -38,7 +58,7 @@ export function tryParseJSON(raw: string): Record<string, unknown> | null {
   }
 }
 
-/** Unescape JSON string escape sequences (\\n → \n, \\\" → ", etc.) */
+/** Unescape JSON string escape sequences (\\n → \n, \\" → ", etc.) */
 function unescapeJsonString(s: string): string {
   return s
     .replace(/\\n/g, '\n')
@@ -48,123 +68,327 @@ function unescapeJsonString(s: string): string {
     .replace(/\\\\/g, '\\');
 }
 
-export function parseToolCallsFromResponse(content: string): Array<{
-  tool: string;
-  args: Record<string, unknown>;
-}> {
-  const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+/** Normalize a parsed object into our standard {tool, args} shape */
+function normalizeParsed(parsed: Record<string, unknown>): ParsedToolCall | null {
+  const tool = (parsed.name || parsed.tool || parsed.function) as string | undefined;
+  if (!tool || typeof tool !== 'string') return null;
 
-  function pushParsed(raw: string) {
-    const parsed = tryParseJSON(raw.trim());
-    if (parsed) {
-      calls.push({
-        tool: (parsed.name || parsed.tool) as string,
-        args: (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, unknown>,
-      });
-    }
+  let args = (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, unknown>;
+  // Some models wrap arguments as a JSON string inside the object
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { return null; }
   }
 
-  // Match patterns like: <tool_call>{...}</tool_call>
-  const toolCallRegex = /<tool_call>([\s\S]*?)<\/tool_call>/g;
+  return { tool, args };
+}
+
+/** Balance-find the closing brace of a JSON object starting at `start` */
+function findBalancedEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) { escape = false; continue; }
+    if (ch === '\\' && inString) { escape = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) return i + 1; }
+  }
+  return -1; // unbalanced
+}
+
+// ─── Extractors (each returns ParsedToolCall[] or empty array) ───
+
+/** 1. XML-wrapped: <tool_call>{...}</tool_call> (Qwen3, Qwen3-Coder, many fine-tunes) */
+function extractXmlToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  const regex = /<tool_call>([\s\S]*?)<\/tool_call>/g;
   let match;
-  while ((match = toolCallRegex.exec(content)) !== null) {
-    pushParsed(match[1]);
-  }
-
-  // Also match Ollama-style function calls: ```tool_call\n{...}\n```
-  const funcCallRegex = /```tool_call\n([\s\S]*?)\n```/g;
-  while ((match = funcCallRegex.exec(content)) !== null) {
-    pushParsed(match[1]);
-  }
-
-  // Also match JSON code blocks that look like tool calls: ```json\n{"name":...}\n```
-  const jsonBlockRegex = /```json\n([\s\S]*?)\n```/g;
-  while ((match = jsonBlockRegex.exec(content)) !== null) {
-    const raw = match[1].trim();
-    if (raw.includes('"name"') && (raw.includes('"arguments"') || raw.includes('"args"'))) {
-      pushParsed(raw);
+  while ((match = regex.exec(content)) !== null) {
+    const parsed = tryParseJSON(match[1].trim());
+    if (parsed) {
+      const call = normalizeParsed(parsed);
+      if (call) calls.push(call);
     }
   }
+  return calls;
+}
 
-  // ─── Raw (unfenced) JSON tool call recovery ───
-  // After being told "NEVER write fenced code blocks", small models obey
-  // and output bare JSON like: {"name": "write_file", "arguments": {...}}
-  // Without this fallback, the parser finds nothing and the corrective
-  // re-prompt fires, causing an infinite loop.
-  if (calls.length === 0) {
-    // Look for a JSON object that has "name" and "arguments" keys
-    const rawJsonRegex = /\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{/g;
-    let rawMatch;
-    while ((rawMatch = rawJsonRegex.exec(content)) !== null) {
-      // Find the matching closing braces for the entire object
-      const startIdx = rawMatch.index;
-      // Try to parse from the opening { — find the balanced closing }
-      let depth = 0;
-      let endIdx = startIdx;
-      for (let i = startIdx; i < content.length; i++) {
-        if (content[i] === '{') depth++;
-        else if (content[i] === '}') depth--;
-        if (depth === 0) { endIdx = i + 1; break; }
-      }
-      const candidate = content.slice(startIdx, endIdx);
-      const parsed = tryParseJSON(candidate.trim());
-      if (parsed && parsed.name && (parsed.arguments || parsed.args)) {
-        calls.push({
-          tool: parsed.name as string,
-          args: (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, unknown>,
-        });
-      }
+/** 2. Bracketed list: [TOOL_CALLS][{"name":"...","arguments":{...}}] (Mistral/Mixtral, Nemotron) */
+function extractBracketedToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  // Match [TOOL_CALLS] followed by a JSON array
+  const regex = /\[TOOL_CALLS\]\s*\[/gi;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    // Find the array starting at the [ after [TOOL_CALLS]
+    const arrayStart = content.indexOf('[', match.index + match[0].length - 1);
+    if (arrayStart === -1) continue;
+    // Find balanced closing ]
+    let depth = 0;
+    let end = -1;
+    for (let i = arrayStart; i < content.length; i++) {
+      if (content[i] === '[') depth++;
+      else if (content[i] === ']') { depth--; if (depth === 0) { end = i + 1; break; } }
     }
-  }
-
-  // ─── Truncated/incomplete JSON block recovery ───
-  // Small models often get cut off mid-generation. If a ```json block was
-  // started but never closed (no trailing ```), the regex above won't match.
-  // Instead of trying to repair the JSON (which is fragile), extract the tool
-  // name and arguments directly using regex from the truncated string.
-  if (calls.length === 0) {
-    const truncatedJsonMatch = content.match(/```json\n([\s\S]*)$/);
-    if (truncatedJsonMatch) {
-      const raw = truncatedJsonMatch[1].trim();
-      // Must have tool call structure
-      if (raw.includes('"name"') && (raw.includes('"arguments"') || raw.includes('"args"'))) {
-        // Extract tool name
-        const nameMatch = raw.match(/"name"\s*:\s*"([^"]+)"/);
-        if (nameMatch) {
-          const toolName = nameMatch[1];
-          const args: Record<string, unknown> = {};
-
-          // Extract "path" argument (common to write_file, edit_file, read_file)
-          const pathMatch = raw.match(/"path"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-          if (pathMatch) args.path = unescapeJsonString(pathMatch[1]);
-
-          // Extract "search" argument (edit_file)
-          const searchMatch = raw.match(/"search"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-          if (searchMatch) args.search = unescapeJsonString(searchMatch[1]);
-
-          // Extract "replace" argument (edit_file)
-          const replaceMatch = raw.match(/"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-          if (replaceMatch) args.replace = unescapeJsonString(replaceMatch[1]);
-
-          // Extract "description" argument
-          const descMatch = raw.match(/"description"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-          if (descMatch) args.description = unescapeJsonString(descMatch[1]);
-
-          // Extract "content" argument (write_file) — this is the one that
-          // gets truncated most often. Grab everything we can.
-          const contentMatch = raw.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)/);
-          if (contentMatch) {
-            args.content = unescapeJsonString(contentMatch[1]);
-          }
-
-          // Only add if we got at least a path
-          if (args.path) {
-            calls.push({ tool: toolName, args });
-          }
+    if (end === -1) end = content.length;
+    const arrayStr = content.slice(arrayStart, end);
+    try {
+      const arr = JSON.parse(arrayStr);
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          const call = normalizeParsed(item);
+          if (call) calls.push(call);
+        }
+      }
+    } catch {
+      // Try parsing individual objects from the array text
+      const objRegex = /\{/g;
+      let objMatch;
+      while ((objMatch = objRegex.exec(arrayStr)) !== null) {
+        const objEnd = findBalancedEnd(arrayStr, objMatch.index);
+        if (objEnd === -1) continue;
+        const parsed = tryParseJSON(arrayStr.slice(objMatch.index, objEnd));
+        if (parsed) {
+          const call = normalizeParsed(parsed);
+          if (call) calls.push(call);
         }
       }
     }
   }
+  return calls;
+}
+
+/** 3. Python-tag: <|python_tag|>{...}<|eom_id|> (Llama-3.1/3.2/3.3) */
+function extractPythonTagToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  const regex = /<\|python_tag\|>([\s\S]*?)(?:<\|eom_id\|>|<\|eot_id\|>|$)/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const inner = match[1].trim();
+    // May contain function call like: {"name": "...", "parameters": {...}}
+    // or a Python-style function call — try JSON first
+    const parsed = tryParseJSON(inner);
+    if (parsed) {
+      const call = normalizeParsed(parsed);
+      if (call) calls.push(call);
+    }
+  }
+  return calls;
+}
+
+/** 4. DeepSeek markers: <｜tool▁calls▁begin｜>...<｜tool▁calls▁end｜> */
+function extractDeepSeekToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  // DeepSeek uses fullwidth ｜ (U+FF5C) and ▁ (U+2581)
+  const regex = /<(?:\uff5c|\|)tool\u2581calls\u2581begin(?:\uff5c|\|)>([\s\S]*?)<(?:\uff5c|\|)tool\u2581calls\u2581end(?:\uff5c|\|)>/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const inner = match[1].trim();
+    // DeepSeek format: <｜tool▁call▁begin｜>function<｜tool▁sep｜>name\n{"arg": "val"}<｜tool▁call▁end｜>
+    const callRegex = /<(?:\uff5c|\|)tool\u2581call\u2581begin(?:\uff5c|\|)>[\s\S]*?<(?:\uff5c|\|)tool\u2581sep(?:\uff5c|\|)>(\w+)\n([\s\S]*?)<(?:\uff5c|\|)tool\u2581call\u2581end(?:\uff5c|\|)>/g;
+    let callMatch;
+    while ((callMatch = callRegex.exec(inner)) !== null) {
+      const toolName = callMatch[1];
+      const argsStr = callMatch[2].trim();
+      try {
+        const args = JSON.parse(argsStr);
+        calls.push({ tool: toolName, args });
+      } catch { /* skip malformed */ }
+    }
+    // Fallback: just try to find JSON objects
+    if (calls.length === 0) {
+      const objRegex = /\{/g;
+      let objMatch;
+      while ((objMatch = objRegex.exec(inner)) !== null) {
+        const objEnd = findBalancedEnd(inner, objMatch.index);
+        if (objEnd === -1) continue;
+        const parsed = tryParseJSON(inner.slice(objMatch.index, objEnd));
+        if (parsed) {
+          const call = normalizeParsed(parsed);
+          if (call) calls.push(call);
+        }
+      }
+    }
+  }
+  return calls;
+}
+
+/** 5. Fenced code block: ```json\n{"name":"...","arguments":{...}}\n``` or ```tool_call\n...\n``` */
+function extractFencedToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  const regex = /```(?:json|tool_call)\n([\s\S]*?)\n```/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const raw = match[1].trim();
+    if (!raw.includes('"name"') && !raw.includes('"tool"')) continue;
+    const parsed = tryParseJSON(raw);
+    if (parsed) {
+      const call = normalizeParsed(parsed);
+      if (call) calls.push(call);
+    }
+  }
+  return calls;
+}
+
+/** 6. Bare JSON object matching {"name": "<known_tool>", ...} */
+function extractBareJsonToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  const regex = /\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const end = findBalancedEnd(content, match.index);
+    if (end === -1) continue;
+    const candidate = content.slice(match.index, end);
+    const parsed = tryParseJSON(candidate);
+    if (parsed) {
+      const call = normalizeParsed(parsed);
+      if (call) calls.push(call);
+    }
+  }
+  return calls;
+}
+
+/**
+ * 7. Truncated/incomplete JSON block recovery — for when the model's output
+ *    is cut off mid-generation. Extracts tool name and args via regex.
+ */
+function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+
+  // Match truncated ```json block (opened but never closed)
+  const truncatedJsonMatch = content.match(/```json\n([\s\S]*)$/);
+  // Also match truncated <tool_call> without closing tag
+  const truncatedXmlMatch = content.match(/<tool_call>([\s\S]*)$/);
+  // Also match truncated bare JSON
+  const truncatedBareMatch = content.match(/\{\s*"name"\s*:\s*"(\w+)"[\s\S]*$/);
+
+  const raw = truncatedJsonMatch?.[1]?.trim() || truncatedXmlMatch?.[1]?.trim() || truncatedBareMatch?.[0]?.trim();
+  if (!raw) return calls;
+
+  if (!raw.includes('"name"') && !raw.includes('"tool"')) return calls;
+
+  const nameMatch = raw.match(/"name"\s*:\s*"([^"]+)"/);
+  if (!nameMatch) return calls;
+  const toolName = nameMatch[1];
+
+  const args: Record<string, unknown> = {};
+
+  // Extract common argument fields via regex
+  const fieldPatterns: [string, RegExp][] = [
+    ['path', /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['search', /"search"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['replace', /"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['description', /"description"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['content', /"content"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['command', /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['query', /"query"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['summary', /"summary"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['old_path', /"old_path"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['new_path', /"new_path"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['file_pattern', /"file_pattern"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+  ];
+
+  for (const [key, pattern] of fieldPatterns) {
+    const match = raw.match(pattern);
+    if (match) args[key] = unescapeJsonString(match[1]);
+  }
+
+  // For content field that may be truncated (no closing quote)
+  if (!args.content && toolName === 'write_file') {
+    const contentMatch = raw.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)/);
+    if (contentMatch) {
+      args.content = unescapeJsonString(contentMatch[1]);
+      args.__truncated = true;
+    }
+  }
+
+  // Only add if we got at least a meaningful argument
+  if (args.path || args.command || args.query || args.summary || args.content) {
+    calls.push({ tool: toolName, args });
+  }
 
   return calls;
+}
+
+// ─── Main entry point ───
+
+/**
+ * Extract tool calls from raw LLM text output. Runs extractors in priority
+ * order and returns the first non-empty result.
+ *
+ * Extractor order:
+ *   1. XML-wrapped <tool_call>...</tool_call>
+ *   2. Bracketed [TOOL_CALLS][...]
+ *   3. Python-tag <|python_tag|>...<|eom_id|>
+ *   4. DeepSeek markers <｜tool▁calls▁begin｜>...<｜tool▁calls▁end｜>
+ *   5. Fenced code block ```json ... ```
+ *   6. Bare JSON {"name": "...", "arguments": {...}}
+ *   7. Truncated / incomplete fallback (regex-based)
+ */
+export function parseToolCallsFromResponse(content: string): ParsedToolCall[] {
+  if (!content || content.trim().length === 0) return [];
+
+  // Run extractors in order; return first non-empty result
+  const extractors = [
+    extractXmlToolCalls,
+    extractBracketedToolCalls,
+    extractPythonTagToolCalls,
+    extractDeepSeekToolCalls,
+    extractFencedToolCalls,
+    extractBareJsonToolCalls,
+    extractTruncatedToolCalls,
+  ];
+
+  for (const extractor of extractors) {
+    const calls = extractor(content);
+    if (calls.length > 0) return calls;
+  }
+
+  return [];
+}
+
+/**
+ * Attempt to repair a truncated JSON tool call string.
+ * When we see "content":"..." that's missing a closing quote at end-of-stream,
+ * attempt to close the JSON and retry parse.
+ *
+ * Returns TRUNCATED_ARGS if repair fails but we detected truncation.
+ */
+export function repairTruncatedToolCallJson(raw: string): {
+  parsed: Record<string, unknown> | null;
+  wasTruncated: boolean;
+} {
+  // First try direct parse
+  const direct = tryParseJSON(raw);
+  if (direct) return { parsed: direct, wasTruncated: false };
+
+  // Detect truncation: incomplete JSON that starts with { but doesn't end with }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return { parsed: null, wasTruncated: false };
+
+  // Count unbalanced braces
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (const ch of trimmed) {
+    if (esc) { esc = false; continue; }
+    if (ch === '\\' && inStr) { esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (ch === '{') depth++;
+    if (ch === '}') depth--;
+  }
+
+  if (depth <= 0) return { parsed: null, wasTruncated: false };
+
+  // Try closing: append closing quote if we're inside a string, then close braces
+  let repaired = trimmed;
+  if (inStr) repaired += '"';
+  for (let i = 0; i < depth; i++) repaired += '}';
+
+  const parsed = tryParseJSON(repaired);
+  return { parsed, wasTruncated: true };
 }

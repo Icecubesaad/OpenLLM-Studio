@@ -68,8 +68,21 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       setIsLoading(true);
       try {
         const nodes = await listWorkspaceFiles(dirPath, workspaceRoot);
-        if (dirPath === workspaceRoot) {
-          setTree(nodes);
+        
+        // Normalize paths to ignore Windows UNC prefix (\\?\) and unify slashes for robust comparison
+        const normDir = dirPath.replace(/^\\\\\\?\\\\/, '').replace(/\\/g, '/').toLowerCase();
+        const normRoot = workspaceRoot.replace(/^\\\\\\?\\\\/, '').replace(/\\/g, '/').toLowerCase();
+
+        if (normDir === normRoot) {
+          setTree((prev) => {
+            return nodes.map(newNode => {
+              const existing = prev.find(p => p.path === newNode.path);
+              if (existing && existing.children) {
+                return { ...newNode, children: existing.children };
+              }
+              return newNode;
+            });
+          });
         } else {
           setTree((prev) => insertChildren(prev, dirPath, nodes));
         }
@@ -614,7 +627,14 @@ function insertChildren(
 ): FileNode[] {
   return tree.map((node) => {
     if (node.path === dirPath && node.type === 'directory') {
-      return { ...node, children };
+      const mergedChildren = children.map(newChild => {
+        const existingChild = (node.children || []).find(c => c.path === newChild.path);
+        if (existingChild && existingChild.children) {
+          return { ...newChild, children: existingChild.children };
+        }
+        return newChild;
+      });
+      return { ...node, children: mergedChildren };
     }
     if (node.children) {
       return { ...node, children: insertChildren(node.children, dirPath, children) };

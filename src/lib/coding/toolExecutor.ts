@@ -1,7 +1,7 @@
 import * as codingTauri from './tauri';
 import { terminalRunCommand } from './terminal';
 import type { PendingEdit } from './types';
-export { parseToolCallsFromResponse, tryParseJSON } from './toolCallParser';
+export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 export class ToolExecutor {
   private workspaceRoot: string;
@@ -391,8 +391,11 @@ export class ToolExecutor {
 
   private async createDirectory(path: string): Promise<{ result: string }> {
     try {
-      await codingTauri.createWorkspaceDirectory(path, this.workspaceRoot);
-      return { result: `Directory created: ${path}` };
+      const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
+      await codingTauri.createWorkspaceDirectory(absolutePath, this.workspaceRoot);
+      return { result: `Directory created: ${absolutePath}` };
     } catch (err) {
       return { result: `Error creating directory: ${err}` };
     }
@@ -400,11 +403,15 @@ export class ToolExecutor {
 
   private async deletePath(path: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     try {
+      const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
+      
       // Safety: all deletions require user approval
-      const isDir = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot)
+      const isDir = await codingTauri.listWorkspaceFiles(absolutePath, this.workspaceRoot)
         .then(() => true).catch(() => false);
-      const desc = isDir ? `Delete directory: ${path}` : `Delete file: ${path}`;
-      return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${path}` };
+      const desc = isDir ? `Delete directory: ${absolutePath}` : `Delete file: ${absolutePath}`;
+      return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${absolutePath}` };
     } catch (err) {
       return { result: `Error checking path for deletion: ${err}` };
     }
@@ -415,12 +422,18 @@ export class ToolExecutor {
     newPath: string
   ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     try {
-      const oldName = oldPath.split(/[\\/]/).pop() || oldPath;
-      const newName = newPath.split(/[\\/]/).pop() || newPath;
+      const isOldAbsolute = oldPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(oldPath);
+      const isNewAbsolute = newPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(newPath);
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const absoluteOldPath = isOldAbsolute ? oldPath : `${this.workspaceRoot}${sep}${oldPath}`;
+      const absoluteNewPath = isNewAbsolute ? newPath : `${this.workspaceRoot}${sep}${newPath}`;
+      
+      const oldName = absoluteOldPath.split(/[\\/]/).pop() || absoluteOldPath;
+      const newName = absoluteNewPath.split(/[\\/]/).pop() || absoluteNewPath;
       return {
         result: `Rename requires user approval: ${oldName} -> ${newName}`,
         needsApproval: true,
-        command: `__RENAME__${oldPath}::${newPath}`,
+        command: `__RENAME__${absoluteOldPath}::${absoluteNewPath}`,
       };
     } catch (err) {
       return { result: `Error checking path for rename: ${err}` };
