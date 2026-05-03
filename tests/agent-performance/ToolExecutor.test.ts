@@ -5,6 +5,7 @@
 import * as mockTauri from './mock-tauri';
 import { terminalRunCommand } from '../../src/lib/coding/terminal';
 import type { PendingEdit } from '../../src/lib/coding/types';
+import { execSync } from 'child_process';
 
 export class ToolExecutor {
   private workspaceRoot: string;
@@ -447,12 +448,23 @@ export class ToolExecutor {
         }
       }
 
-      const output = await Promise.race([
-        terminalRunCommand(command, this.workspaceRoot),
-        new Promise<string>((_, reject) =>
-          setTimeout(() => reject(new Error('Command timed out after 30 seconds')), 30000)
-        ),
-      ]);
+      let output: string;
+      try {
+        output = await Promise.race([
+          terminalRunCommand(command, this.workspaceRoot),
+          new Promise<string>((_, reject) =>
+            setTimeout(() => reject(new Error('Command timed out after 30 seconds')), 30000)
+          ),
+        ]);
+      } catch (err: any) {
+        // Fallback: if Tauri is not available (window not defined), use Node child_process
+        if (err?.message?.includes('window is not defined') || err?.toString?.().includes('window is not defined')) {
+          output = execSync(command, { cwd: this.workspaceRoot, encoding: 'utf-8', timeout: 30000 });
+        } else {
+          throw err;
+        }
+      }
+
       return { result: `Command: ${command}\n${output}` };
     } catch (err) {
       if (err instanceof Error && err.message.includes('timed out')) {
@@ -466,7 +478,11 @@ export class ToolExecutor {
     try {
       const output = await terminalRunCommand(command, this.workspaceRoot);
       return output;
-    } catch (err) {
+    } catch (err: any) {
+      // Fallback: if Tauri is not available, use Node child_process
+      if (err?.message?.includes('window is not defined') || err?.toString?.().includes('window is not defined')) {
+        return execSync(command, { cwd: this.workspaceRoot, encoding: 'utf-8', timeout: 30000 });
+      }
       return `Error running command: ${err}`;
     }
   }

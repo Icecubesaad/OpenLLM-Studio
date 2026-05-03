@@ -548,6 +548,96 @@ class LocalBenchmark {
     return toolCalls;
   }
 
+  /**
+   * Sanitize JSON arguments for <20B models.
+   * Handles: unescaped newlines, &quot; entities, unescaped quotes in content fields.
+   */
+  private sanitizeJsonArguments(argsStr: string): string {
+    if (!argsStr) return '{}';
+    
+    // Try parsing as-is first
+    try { JSON.parse(argsStr); return argsStr; } catch {}
+
+    // Fix &quot; HTML entities
+    let fixed = argsStr.replace(/&quot;/g, '\\"');
+    try { JSON.parse(fixed); return fixed; } catch {}
+
+    // Fix unescaped newlines inside JSON string values
+    fixed = this.fixUnescapedChars(argsStr);
+    try { JSON.parse(fixed); return fixed; } catch {}
+
+    // Last resort: manually extract path and content for write_file calls
+    const manualFix = this.manualExtractWriteFileArgs(argsStr);
+    if (manualFix) {
+      try { JSON.parse(manualFix); return manualFix; } catch {}
+    }
+
+    return argsStr;
+  }
+
+  private fixUnescapedChars(argsStr: string): string {
+    let result = '';
+    let inString = false;
+    let escapeNext = false;
+    
+    for (let i = 0; i < argsStr.length; i++) {
+      const ch = argsStr[i];
+      if (escapeNext) { result += ch; escapeNext = false; continue; }
+      if (ch === '\\') { result += ch; escapeNext = true; continue; }
+      if (ch === '"') { inString = !inString; result += ch; continue; }
+      if (inString) {
+        if (ch === '\n') { result += '\\n'; continue; }
+        if (ch === '\r') { result += '\\r'; continue; }
+        if (ch === '\t') { result += '\\t'; continue; }
+      }
+      result += ch;
+    }
+    return result;
+  }
+
+  private manualExtractWriteFileArgs(argsStr: string): string | null {
+    if (!argsStr.includes('"content"')) return null;
+
+    const pathMatch = argsStr.match(/"path"\s*:\s*"([^"]+)"/);
+    if (!pathMatch) return null;
+    const filePath = pathMatch[1];
+
+    const contentKeyIdx = argsStr.indexOf('"content"');
+    const colonIdx = argsStr.indexOf(':', contentKeyIdx);
+    const quoteStartIdx = argsStr.indexOf('"', colonIdx);
+    if (quoteStartIdx === -1) return null;
+
+    const descIdx = argsStr.indexOf('"description"', quoteStartIdx + 1);
+    let contentEndIdx = -1;
+
+    if (descIdx !== -1) {
+      for (let i = descIdx - 1; i > quoteStartIdx; i--) {
+        if (argsStr[i] === '"') { contentEndIdx = i; break; }
+      }
+    }
+
+    if (contentEndIdx === -1) {
+      for (let i = argsStr.length - 1; i > quoteStartIdx; i--) {
+        if (argsStr[i] === '"' && (i + 2 >= argsStr.length || argsStr[i + 1] === '}')) {
+          contentEndIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (contentEndIdx === -1) return null;
+
+    const rawContent = argsStr.substring(quoteStartIdx + 1, contentEndIdx);
+    const actualContent = rawContent
+      .replace(/\\n/g, '\n')
+      .replace(/\\t/g, '\t')
+      .replace(/\\r/g, '\r')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+
+    return JSON.stringify({ path: filePath, content: actualContent });
+  }
+
   async runTest(testCase: TestCase): Promise<{
     passed: boolean;
     reason: string;
@@ -598,10 +688,23 @@ class LocalBenchmark {
             let args: any;
             
             try {
-              args = JSON.parse(toolCall.function.arguments);
+              const argsStr = this.modelSizeBillions < 20
+                ? this.sanitizeJsonArguments(toolCall.function.arguments)
+                : toolCall.function.arguments;
+              args = JSON.parse(argsStr);
             } catch (e) {
               console.log(`${colors.red}  Failed to parse arguments: ${toolCall.function.arguments.substring(0, 60)}${colors.reset}`);
               continue;
+            }
+
+            // For <20B models: sanitize args before passing to executor
+            // Small models sometimes pass objects as content instead of strings
+            if (this.modelSizeBillions < 20 && toolName === 'write_file' && args.content !== undefined && typeof args.content !== 'string') {
+              try {
+                args = { ...args, content: JSON.stringify(args.content, null, 2) };
+              } catch {
+                args = { ...args, content: String(args.content) };
+              }
             }
 
             const argsPreview = JSON.stringify(args).substring(0, 60);

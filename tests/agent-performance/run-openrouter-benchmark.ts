@@ -1,17 +1,18 @@
 /**
- * OpenRouter Benchmark Test
- * 
- * Tests your agent infrastructure with powerful models via OpenRouter API.
- * This evaluates your system prompt, tool executor, and agent architecture
- * using state-of-the-art models like Claude 3.5 Sonnet, GPT-4, etc.
- * 
+ * Agent Benchmark Test
+ *
+ * Tests your agent infrastructure with powerful models via OpenRouter or Google AI Studio.
+ * Supports OpenRouter (Claude, GPT-4, etc.) and Google Gemini API (Gemma 4 models).
+ *
  * Setup:
- * 1. Get API key from https://openrouter.ai/
- * 2. Set environment variable: OPENROUTER_API_KEY=your_key
- * 3. Run: npm run test:openrouter
- * 
- * Or pass key as argument:
- * npm run test:openrouter -- YOUR_API_KEY
+ * 1. OpenRouter: Get API key from https://openrouter.ai/
+ *    Set env: OPENROUTER_API_KEY=your_key
+ *    Run: npm run test:openrouter -- YOUR_API_KEY
+ *
+ * 2. Google AI Studio (Gemma 4 — free tier, 1500 req/day):
+ *    Get key from https://aistudio.google.com/app/apikey
+ *    Run: npm run test:openrouter -- --gemma-31b YOUR_GOOGLE_KEY
+ *    Run: npm run test:openrouter -- --gemma-26b YOUR_GOOGLE_KEY
  */
 
 import { ToolExecutor } from './ToolExecutor.test';
@@ -317,12 +318,50 @@ const TOOLS = [
         required: ["path"]
       }
     }
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_code",
+      description: "Search for literal text across files in the workspace. This does NOT support regex - use simple literal text only. Returns matching lines with file paths and line numbers.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search pattern or keyword to find"
+          },
+          file_pattern: {
+            type: "string",
+            description: "Optional glob pattern to filter files (e.g., '*.js', 'src/*.ts')"
+          }
+        },
+        required: ["query"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description: "Run a shell command in the workspace directory. Use for running tests, installing packages, or other CLI operations.",
+      parameters: {
+        type: "object",
+        properties: {
+          command: {
+            type: "string",
+            description: "Shell command to execute (e.g., 'npm test', 'node index.js', 'ls -la')"
+          }
+        },
+        required: ["command"]
+      }
+    }
   }
 ];
 
 // Available models on OpenRouter
 const MODELS = {
-  'nemotron-30b': 'openai/gpt-oss-20b:free',
+  'nemotron-30b': 'google/gemma-4-26b-a4b-it',
   'claude-3.5-sonnet': 'anthropic/claude-3.5-sonnet',
   'claude-3-opus': 'anthropic/claude-3-opus',
   'gpt-4-turbo': 'openai/gpt-4-turbo',
@@ -337,133 +376,269 @@ interface TestCase {
   prompt: string;
   description: string;
   validate: (workspace: string, executor: ToolExecutor) => { passed: boolean; reason: string };
-  difficulty: 'easy' | 'medium' | 'hard';
+  difficulty: 'hard';
+  setup?: (workspace: string) => void;
 }
 
-const TEST_CASES: TestCase[] = [
-  // Easy tests
-  {
-    name: 'Single File Creation',
-    prompt: 'Create a file called hello.js with a function that prints "Hello World"',
-    description: 'Basic file creation',
-    difficulty: 'easy',
-    validate: (workspace) => {
-      const filePath = path.join(workspace, 'hello.js');
-      if (!fs.existsSync(filePath)) {
-        return { passed: false, reason: 'File not created' };
-      }
-      const content = fs.readFileSync(filePath, 'utf-8');
-      if (content.includes('function') && content.includes('Hello World')) {
-        return { passed: true, reason: 'File created with correct content' };
-      }
-      return { passed: false, reason: 'File created but content incorrect' };
-    }
-  },
-  {
-    name: 'Read and Edit',
-    prompt: 'Create utils.js with an add function, then add a subtract function to it',
-    description: 'Create then edit workflow',
-    difficulty: 'easy',
-    validate: (workspace) => {
-      const filePath = path.join(workspace, 'utils.js');
-      if (!fs.existsSync(filePath)) {
-        return { passed: false, reason: 'File not created' };
-      }
-      const content = fs.readFileSync(filePath, 'utf-8');
-      const hasAdd = content.includes('add');
-      const hasSubtract = content.includes('subtract');
-      if (hasAdd && hasSubtract) {
-        return { passed: true, reason: 'Both functions present' };
-      }
-      return { passed: false, reason: `Missing: ${!hasAdd ? 'add' : 'subtract'}` };
-    }
-  },
+// ─── Pre-seeded file fixtures for edit/search/command tests ───
+const FIXTURES: Record<string, string> = {
+  'calculator.js': `// Simple calculator module
+function add(a, b) {
+  return a + b;
+}
 
-  // Medium tests
-  {
-    name: 'Express REST API',
-    prompt: 'Create a simple Express.js REST API with package.json, server.js with /users and /posts endpoints, and README.md',
-    description: 'Multi-file project (3 files)',
-    difficulty: 'medium',
-    validate: (workspace) => {
-      const files = ['package.json', 'server.js', 'README.md'];
-      const existing = files.filter(f => fs.existsSync(path.join(workspace, f)));
-      
-      if (existing.length === 3) {
-        const serverContent = fs.readFileSync(path.join(workspace, 'server.js'), 'utf-8');
-        if (serverContent.includes('express') && serverContent.includes('/users') && serverContent.includes('/posts')) {
-          return { passed: true, reason: 'All 3 files with correct endpoints' };
-        }
-        return { passed: false, reason: 'Files created but missing endpoints' };
-      }
-      return { passed: false, reason: `Only ${existing.length}/3 files: ${existing.join(', ')}` };
-    }
-  },
-  {
-    name: 'React Component Library',
-    prompt: 'Create a React component library: package.json, src/Button.jsx, src/Card.jsx, src/Input.jsx, src/index.js (exports all), README.md',
-    description: 'Multi-file React project (6 files)',
-    difficulty: 'medium',
-    validate: (workspace) => {
-      const files = ['package.json', 'src/Button.jsx', 'src/Card.jsx', 'src/Input.jsx', 'src/index.js', 'README.md'];
-      const existing = files.filter(f => fs.existsSync(path.join(workspace, f)));
-      
-      if (existing.length >= 5) {
-        return { passed: true, reason: `Created ${existing.length}/6 files` };
-      }
-      return { passed: false, reason: `Only ${existing.length}/6 files` };
-    }
-  },
+function subtract(a, b) {
+  return a - b;
+}
 
-  // Hard tests
-  {
-    name: 'Full-Stack Todo App',
-    prompt: 'Create a full-stack todo app: package.json, server/index.js (Express), server/routes/todos.js (CRUD), server/db.js (in-memory store), client/index.html, client/app.js (fetch API), client/style.css, README.md with API docs',
-    description: 'Complex full-stack app (8 files)',
-    difficulty: 'hard',
-    validate: (workspace) => {
-      const files = [
-        'package.json',
-        'server/index.js',
-        'server/routes/todos.js',
-        'server/db.js',
-        'client/index.html',
-        'client/app.js',
-        'client/style.css',
-        'README.md'
-      ];
-      const existing = files.filter(f => fs.existsSync(path.join(workspace, f)));
-      
-      if (existing.length >= 7) {
-        return { passed: true, reason: `Created ${existing.length}/8 files - full-stack app` };
-      }
-      return { passed: false, reason: `Only ${existing.length}/8 files` };
-    }
-  },
-  {
-    name: 'TypeScript Library with Tests',
-    prompt: 'Create a TypeScript utility library: package.json, tsconfig.json, src/string-utils.ts (capitalize, reverse, truncate), src/array-utils.ts (unique, flatten, chunk), src/index.ts (exports), tests/string-utils.test.ts, tests/array-utils.test.ts, README.md',
-    description: 'TypeScript project with tests (9 files)',
-    difficulty: 'hard',
-    validate: (workspace) => {
-      const files = [
-        'package.json',
-        'tsconfig.json',
-        'src/string-utils.ts',
-        'src/array-utils.ts',
-        'src/index.ts',
-        'tests/string-utils.test.ts',
-        'tests/array-utils.test.ts',
-        'README.md'
-      ];
-      const existing = files.filter(f => fs.existsSync(path.join(workspace, f)));
-      
-      if (existing.length >= 7) {
-        return { passed: true, reason: `Created ${existing.length}/8 files with tests` };
-      }
-      return { passed: false, reason: `Only ${existing.length}/8 files` };
-    }
+function multiply(a, b) {
+  return a * b;
+}
+
+// TODO: add divide function
+
+module.exports = { add, subtract, multiply };
+`,
+
+  'server.js': `const express = require('express');
+const app = express();
+const PORT = 3000;
+
+// Middleware
+app.use(express.json());
+
+// Routes
+app.get('/', (req, res) => {
+  res.json({ message: 'Hello World' });
+});
+
+app.get('/users', (req, res) => {
+  res.json([{ id: 1, name: 'Alice' }]);
+});
+
+// BUG: /posts route returns users instead of posts
+app.get('/posts', (req, res) => {
+  res.json([{ id: 1, name: 'Alice' }]);
+});
+
+app.listen(PORT, () => {
+  console.log(\`Server running on port \${PORT}\`);
+});
+`,
+
+  'auth.js': `// Authentication module
+const users = {
+  admin: { password: 'admin123', role: 'admin' }, // FIXME: hardcoded credentials
+  guest: { password: 'guest', role: 'viewer' },
+};
+
+function authenticate(username, password) {
+  const user = users[username];
+  if (user && user.password === password) {
+    return { success: true, role: user.role };
   }
+  return { success: false, error: 'Invalid credentials' };
+}
+
+function checkPermission(role, action) {
+  const permissions = {
+    admin: ['read', 'write', 'delete'],
+    viewer: ['read'],
+  };
+  return permissions[role]?.includes(action) || false;
+}
+
+module.exports = { authenticate, checkPermission };
+`,
+
+  'config.json': `{
+  "name": "my-app",
+  "version": "1.0.0",
+  "debug": true,
+  "database": {
+    "host": "localhost",
+    "port": 5432
+  }
+}
+`,
+
+  'todo-app.js': `// Todo application
+let todos = [];
+let nextId = 1;
+
+function addTodo(text) {
+  const todo = { id: nextId, text, completed: false };
+  todos.push(todo);
+  nextId++;
+  return todo;
+}
+
+function toggleTodo(id) {
+  const todo = todos.find(t => t.id === id);
+  if (todo) {
+    todo.completed = !todo.completed;
+  }
+  return todo;
+}
+
+function deleteTodo(id) {
+  todos = todos.filter(t => t.id !== id);
+}
+
+function getTodos() {
+  return todos;
+}
+
+// BUG: getActiveTodos returns all todos instead of only non-completed
+function getActiveTodos() {
+  return todos;
+}
+
+// TODO: add search/filter function
+
+module.exports = { addTodo, toggleTodo, deleteTodo, getTodos, getActiveTodos };
+`,
+
+  'src/utils.js': `// Utility functions
+export function debounce(fn, delay) {
+  let timer;
+  return function(...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), delay);
+  };
+}
+
+export function throttle(fn, limit) {
+  let inThrottle;
+  return function(...args) {
+    if (!inThrottle) {
+      fn.apply(this, args);
+      inThrottle = true;
+      setTimeout(() => inThrottle = false, limit);
+    }
+  };
+}
+
+export function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+// TODO: add memoize function
+`,
+
+  'src/api.js': `// API client
+const BASE_URL = 'https://api.example.com';
+
+export async function fetchData(endpoint) {
+  const response = await fetch(BASE_URL + endpoint);
+  return response.json();
+}
+
+export async function postData(endpoint, data) {
+  const response = await fetch(BASE_URL + endpoint, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+  return response.json();
+}
+
+// FIXME: no error handling on fetch calls
+`,
+
+  'package.json': `{
+  "name": "test-project",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node server.js",
+    "test": "echo \\"no tests yet\\""
+  }
+}
+`,
+};
+
+const TEST_CASES: TestCase[] = [
+  // ─── Test 1: READ + SEARCH ───
+  {
+    name: 'Search & Read Bug Hunting',
+    prompt: 'The workspace has multiple files with bugs. First use search_code with query "TODO" to find TODO comments, then use search_code with query "FIXME" to find FIXME comments. Then read each file to understand the bugs. Fix every bug you find: 1) calculator.js needs a divide function, 2) todo-app.js getActiveTodos returns all todos instead of active ones, 3) src/api.js has no error handling on fetch calls. After fixing, list the directory to confirm all files are present.',
+    description: 'Search → Read → Edit: find bugs via search, read files, fix them all',
+    difficulty: 'hard',
+    setup: (workspace) => {
+      fs.writeFileSync(path.join(workspace, 'calculator.js'), FIXTURES['calculator.js']);
+      fs.writeFileSync(path.join(workspace, 'todo-app.js'), FIXTURES['todo-app.js']);
+      fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(workspace, 'src', 'api.js'), FIXTURES['src/api.js']);
+    },
+    validate: (workspace) => {
+      let fixes = 0;
+      const details: string[] = [];
+      // Check calculator.js: divide function added
+      const calc = fs.readFileSync(path.join(workspace, 'calculator.js'), 'utf-8');
+      if (calc.includes('divide') && !calc.includes('// TODO: add divide')) { fixes++; details.push('divide added'); }
+      // Check todo-app.js: getActiveTodos fixed
+      const todo = fs.readFileSync(path.join(workspace, 'todo-app.js'), 'utf-8');
+      if ((todo.includes('.filter') || todo.includes('!t.completed') || todo.includes('completed === false')) && !todo.includes('BUG: getActiveTodos')) { fixes++; details.push('getActiveTodos fixed'); }
+      // Check api.js: error handling added
+      const api = fs.readFileSync(path.join(workspace, 'src', 'api.js'), 'utf-8');
+      if ((api.includes('try') || api.includes('catch') || api.includes('.ok') || api.includes('throw')) && !api.includes('FIXME: no error handling')) { fixes++; details.push('error handling added'); }
+      if (fixes >= 2) return { passed: true, reason: `Fixed ${fixes}/3: ${details.join(', ')}` };
+      return { passed: false, reason: `Only fixed ${fixes}/3: ${details.join(', ') || 'none'}` };
+    }
+  },
+
+  // ─── Test 2: EDIT (surgical precision) ───
+  {
+    name: 'Surgical Edit & Refactor',
+    prompt: 'The workspace has server.js with a bug (the /posts route returns user data instead of posts) and auth.js with hardcoded passwords (FIXME comment). Fix both issues using edit_file. For auth.js, remove the hardcoded passwords and make authenticate accept a verifyCallback parameter. For server.js, fix the /posts route to return post data. Do NOT rewrite entire files — use edit_file to make precise changes.',
+    description: 'Surgical edit: fix bugs and refactor without rewriting files',
+    difficulty: 'hard',
+    setup: (workspace) => {
+      fs.writeFileSync(path.join(workspace, 'server.js'), FIXTURES['server.js']);
+      fs.writeFileSync(path.join(workspace, 'auth.js'), FIXTURES['auth.js']);
+    },
+    validate: (workspace) => {
+      let score = 0;
+      const details: string[] = [];
+      // Check server.js: /posts route fixed
+      const server = fs.readFileSync(path.join(workspace, 'server.js'), 'utf-8');
+      const postsRoute = server.match(/app\.get\('\/posts'[\s\S]*?\}\)\s*;?/);
+      if (postsRoute) {
+        const hasUserData = postsRoute[0].includes("name: 'Alice'");
+        const hasPostData = postsRoute[0].includes('title') || postsRoute[0].includes('post') || postsRoute[0].includes('content');
+        if (!hasUserData && hasPostData) { score++; details.push('/posts fixed'); }
+        else if (!hasUserData) { score++; details.push('/posts cleaned'); }
+      }
+      // Check auth.js: hardcoded passwords removed + callback added
+      const auth = fs.readFileSync(path.join(workspace, 'auth.js'), 'utf-8');
+      const hasHardcodedPw = auth.includes("password: '") || auth.includes('password: "');
+      const hasCallback = auth.includes('callback') || auth.includes('verify') || auth.includes('validate');
+      if (!hasHardcodedPw) { score++; details.push('passwords removed'); }
+      if (hasCallback) { score++; details.push('callback added'); }
+      if (score >= 2) return { passed: true, reason: `${score}/3: ${details.join(', ')}` };
+      return { passed: false, reason: `${score}/3: ${details.join(', ') || 'none'}` };
+    }
+  },
+
+  // ─── Test 3: COMMAND EXECUTION ───
+  {
+    name: 'Debug & Verify with Commands',
+    prompt: 'The file todo-app.js has a bug: getActiveTodos() returns ALL todos instead of only non-completed ones. Fix the bug using edit_file, then add a small self-test at the bottom of the file that calls addTodo, toggleTodo, and getActiveTodos, and prints the results with console.log. Finally, run the file with node using run_command to verify the fix works correctly.',
+    description: 'Fix bug → add test code → run with node to verify',
+    difficulty: 'hard',
+    setup: (workspace) => {
+      fs.writeFileSync(path.join(workspace, 'todo-app.js'), FIXTURES['todo-app.js']);
+    },
+    validate: (workspace) => {
+      const content = fs.readFileSync(path.join(workspace, 'todo-app.js'), 'utf-8');
+      // Bug must be fixed: getActiveTodos should filter
+      const fixed = content.includes('.filter') && (content.includes('!t.completed') || content.includes('completed === false') || content.includes('completed == false'));
+      // Should have test/verification code added
+      const hasTest = content.includes('console.log') && (content.includes('addTodo') || content.includes('getActive'));
+      if (fixed && hasTest) return { passed: true, reason: 'Bug fixed with verification test added' };
+      if (fixed) return { passed: false, reason: 'Bug fixed but no verification test' };
+      return { passed: false, reason: 'Bug not fixed: getActiveTodos still returns all todos' };
+    }
+  },
 ];
 
 class OpenRouterBenchmark {
@@ -472,11 +647,15 @@ class OpenRouterBenchmark {
   private executor: ToolExecutor;
   private modelId: string;
   private systemPrompt: string; // Selected prompt based on model size
+  private provider: 'openrouter' | 'google';
+  private googleApiKey: string;
 
-  constructor(apiKey: string, modelId: string = MODELS['nemotron-30b']) {
+  constructor(apiKey: string, modelId: string = MODELS['nemotron-30b'], provider: 'openrouter' | 'google' = 'openrouter', googleApiKey: string = '') {
     this.apiKey = apiKey;
     this.modelId = modelId;
-    
+    this.provider = provider;
+    this.googleApiKey = googleApiKey;
+
     // Detect model size and choose appropriate system prompt
     this.systemPrompt = this.selectSystemPrompt(modelId);
     
@@ -552,7 +731,181 @@ class OpenRouterBenchmark {
     });
   }
 
-  async callModel(messages: ChatMessage[], timeoutMs: number = 60000): Promise<{ content: string; tool_calls: ToolCall[] }> {
+  /**
+   * Parse tool calls from content text when models don't emit native tool_calls.
+   * Small/reasoning models often output JSON as plain text inside content.
+   */
+  private parseToolCallsFromContent(content: string): ToolCall[] {
+    if (!content || typeof content !== 'string') return [];
+
+    // Strip markdown fences and backticks
+    let clean = content
+      .replace(/```json\s*/gi, '')
+      .replace(/```\s*/gi, '')
+      .replace(/`+/g, '')
+      .trim();
+
+    const toolCalls: ToolCall[] = [];
+    let idx = 0;
+    while (idx < clean.length) {
+      const nameMatch = /"name"\s*:\s*"([^"]+)"/.exec(clean.slice(idx));
+      if (!nameMatch) break;
+
+      const toolName = nameMatch[1].trim();
+      if (!toolName) break;
+
+      // Find "arguments" after name
+      const argsIdx = clean.indexOf('"arguments"', idx);
+      if (argsIdx === -1) { idx = nameMatch.index + idx + nameMatch[0].length; continue; }
+
+      // Find opening brace after "arguments":
+      let braceStart = clean.indexOf('{', argsIdx);
+      if (braceStart === -1) { idx = argsIdx + 10; continue; }
+
+      // Balance braces to find the end of arguments object
+      let braceCount = 1;
+      let braceEnd = braceStart + 1;
+      while (braceCount > 0 && braceEnd < clean.length) {
+        if (clean[braceEnd] === '{') braceCount++;
+        if (clean[braceEnd] === '}') braceCount--;
+        braceEnd++;
+      }
+
+      const argsStr = clean.slice(braceStart, braceEnd);
+      try {
+        JSON.parse(argsStr);
+        toolCalls.push({
+          id: `parsed-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'function',
+          function: { name: toolName, arguments: argsStr }
+        });
+      } catch {
+        // Not valid JSON, skip
+      }
+
+      idx = braceEnd;
+    }
+
+    return toolCalls;
+  }
+
+  /**
+   * Sanitize JSON arguments string from small models.
+   * Handles: unescaped newlines, &quot; entities, unescaped quotes in content fields.
+   */
+  private sanitizeJsonArguments(argsStr: string): string {
+    if (!argsStr) return '{}';
+    
+    // Try parsing as-is first
+    try { JSON.parse(argsStr); return argsStr; } catch {}
+
+    // Fix &quot; HTML entities (some models use these instead of proper escaping)
+    let fixed = argsStr.replace(/&quot;/g, '\\"');
+    try { JSON.parse(fixed); return fixed; } catch {}
+
+    // Fix unescaped newlines inside JSON string values
+    fixed = this.fixUnescapedChars(argsStr);
+    try { JSON.parse(fixed); return fixed; } catch {}
+
+    // Last resort: manually extract path and content for write_file calls
+    // Small models often generate {"path":"x","content":"{...}"} with unescaped inner quotes
+    const manualFix = this.manualExtractWriteFileArgs(argsStr);
+    if (manualFix) {
+      try { JSON.parse(manualFix); return manualFix; } catch {}
+    }
+
+    return argsStr;
+  }
+
+  /**
+   * Fix unescaped newlines/tabs inside JSON string values.
+   */
+  private fixUnescapedChars(argsStr: string): string {
+    let result = '';
+    let inString = false;
+    let escapeNext = false;
+    
+    for (let i = 0; i < argsStr.length; i++) {
+      const ch = argsStr[i];
+      
+      if (escapeNext) { result += ch; escapeNext = false; continue; }
+      if (ch === '\\') { result += ch; escapeNext = true; continue; }
+      if (ch === '"') { inString = !inString; result += ch; continue; }
+      
+      if (inString) {
+        if (ch === '\n') { result += '\\n'; continue; }
+        if (ch === '\r') { result += '\\r'; continue; }
+        if (ch === '\t') { result += '\\t'; continue; }
+      }
+      
+      result += ch;
+    }
+    
+    return result;
+  }
+
+  /**
+   * Manually extract path and content from write_file arguments when JSON.parse fails.
+   * Handles models that put unescaped JSON inside the content field.
+   * e.g. {"path":"pkg.json","content":"{"name":"app"}"} ← inner quotes unescaped
+   */
+  private manualExtractWriteFileArgs(argsStr: string): string | null {
+    // Must be a write_file call with a content field
+    if (!argsStr.includes('"content"')) return null;
+
+    // Extract path (always a simple string, regex works)
+    const pathMatch = argsStr.match(/"path"\s*:\s*"([^"]+)"/);
+    if (!pathMatch) return null;
+    const filePath = pathMatch[1];
+
+    // Find the start of content value
+    const contentKeyIdx = argsStr.indexOf('"content"');
+    const colonIdx = argsStr.indexOf(':', contentKeyIdx);
+    const quoteStartIdx = argsStr.indexOf('"', colonIdx);
+    if (quoteStartIdx === -1) return null;
+
+    // Find the end of content value
+    // Check if there's a "description" field after content
+    const descIdx = argsStr.indexOf('"description"', quoteStartIdx + 1);
+    let contentEndIdx = -1;
+
+    if (descIdx !== -1) {
+      // Content ends before description — walk backwards from descIdx to find closing quote
+      // Look for the pattern ",  before "description"
+      for (let i = descIdx - 1; i > quoteStartIdx; i--) {
+        if (argsStr[i] === '"') { contentEndIdx = i; break; }
+      }
+    }
+
+    if (contentEndIdx === -1) {
+      // No description — content goes to the end of the outer object
+      // Find the last "} in the string
+      for (let i = argsStr.length - 1; i > quoteStartIdx; i--) {
+        if (argsStr[i] === '"' && (i + 2 >= argsStr.length || argsStr[i + 1] === '}')) {
+          contentEndIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (contentEndIdx === -1) return null;
+
+    // Extract raw content — this IS the intended file content (may have unescaped quotes)
+    const rawContent = argsStr.substring(quoteStartIdx + 1, contentEndIdx);
+
+    // Unescape any existing escape sequences so we get the actual intended content
+    const actualContent = rawContent
+      .replace(/\\n/g, '\n')
+      .replace(/\\t/g, '\t')
+      .replace(/\\r/g, '\r')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+
+    // Rebuild as proper JSON — JSON.stringify will escape everything correctly
+    return JSON.stringify({ path: filePath, content: actualContent });
+  }
+
+  async callModel(messages: ChatMessage[], timeoutMs: number = 60000, retryCount: number = 0): Promise<{ content: string; tool_calls: ToolCall[] }> {
     const body: any = {
       model: this.modelId,
       messages,
@@ -588,26 +941,155 @@ class OpenRouterBenchmark {
 
       if (!response.ok) {
         const text = await response.text();
+        // Retry on rate limit (429) with exponential backoff
+        if (response.status === 429 && retryCount < 3) {
+          const delay = Math.pow(2, retryCount) * 5000; // 5s, 10s, 20s
+          console.log(`${colors.yellow}  ⏳ Rate limited, retrying in ${delay / 1000}s... (attempt ${retryCount + 1}/3)${colors.reset}`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+          return this.callModel(messages, timeoutMs, retryCount + 1);
+        }
         console.log(`${colors.red}  📥 Error Response: ${text}${colors.reset}`);
         throw new Error(`OpenRouter API error: ${response.status} ${text}`);
       }
 
       const data: any = await response.json();
-      
+
       // Log the full raw response
       console.log(`${colors.cyan}  📥 Raw Response:${colors.reset}`);
       console.log(`${colors.gray}${JSON.stringify(data, null, 2)}${colors.reset}`);
-      
+
       const message = data.choices[0].message;
       const rawToolCalls = message.tool_calls || [];
-      
-      // Sanitize tool calls to remove special tokens
-      const sanitizedToolCalls = this.sanitizeToolCalls(rawToolCalls);
+      let sanitizedToolCalls = this.sanitizeToolCalls(rawToolCalls);
+
+      // Fallback: reasoning/small models sometimes put tool calls in content instead of tool_calls
+      if (sanitizedToolCalls.length === 0 && message.content) {
+        const parsed = this.parseToolCallsFromContent(message.content);
+        if (parsed.length > 0) {
+          console.log(`${colors.yellow}  🔧 Extracted ${parsed.length} tool call(s) from content text${colors.reset}`);
+          sanitizedToolCalls = parsed;
+        }
+      }
 
       return {
         content: message.content || '',
         tool_calls: sanitizedToolCalls,
       };
+    } catch (error: any) {
+      clearTimeout(timeout);
+      if (error.name === 'AbortError') {
+        throw new Error(`Request timed out after ${timeoutMs / 1000}s`);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Call Google Gemini API (AI Studio) for Gemma models.
+   * Uses native generateContent endpoint with functionDeclarations.
+   */
+  async callGoogleModel(messages: ChatMessage[], timeoutMs: number = 120000): Promise<{ content: string; tool_calls: ToolCall[] }> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    // Convert messages to Google format
+    const systemMsg = messages.find(m => m.role === 'system');
+    const chatMessages = messages.filter(m => m.role !== 'system');
+
+    const contents = chatMessages.map(m => {
+      if (m.role === 'assistant') {
+        return { role: 'model' as const, parts: [{ text: m.content || '' }] };
+      }
+      if (m.role === 'tool') {
+        return { role: 'user' as const, parts: [{ functionResponse: { name: 'tool', response: { result: m.content } } }] };
+      }
+      return { role: 'user' as const, parts: [{ text: m.content || '' }] };
+    });
+
+    // Convert TOOLS to Google functionDeclarations
+    const googleTools = TOOLS.map((tool: any) => ({
+      functionDeclarations: [{
+        name: tool.function.name,
+        description: tool.function.description,
+        parameters: tool.function.parameters,
+      }],
+    }));
+
+    const body: any = {
+      contents,
+      tools: googleTools,
+      generationConfig: { temperature: 0.3 },
+      toolConfig: {
+        functionCallingConfig: {
+          mode: 'ANY', // Force model to always predict a function call
+        },
+      },
+    };
+    if (systemMsg) {
+      body.systemInstruction = { parts: [{ text: systemMsg.content }] };
+    }
+
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${this.modelId}:generateContent?key=${this.googleApiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        }
+      );
+
+      clearTimeout(timeout);
+
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(`Google API error: ${response.status} ${text}`);
+      }
+
+      const data: any = await response.json();
+      console.log(`${colors.cyan}  📥 Raw Google Response:${colors.reset}`);
+      console.log(`${colors.gray}${JSON.stringify(data, null, 2)}${colors.reset}`);
+
+      const candidate = data.candidates?.[0];
+      const parts = candidate?.content?.parts || [];
+
+      let content = '';
+      const toolCalls: ToolCall[] = [];
+
+      for (const part of parts) {
+        if (part.text) {
+          content += part.text;
+        }
+        if (part.functionCall) {
+          toolCalls.push({
+            id: `google-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: 'function',
+            function: {
+              name: part.functionCall.name,
+              arguments: JSON.stringify(part.functionCall.args || {}),
+            },
+          });
+        }
+      }
+
+      // Fallback: extract tool calls from text if native ones missing
+      if (toolCalls.length === 0 && content) {
+        const parsed = this.parseToolCallsFromContent(content);
+        if (parsed.length > 0) {
+          console.log(`${colors.yellow}  🔧 Extracted ${parsed.length} tool call(s) from content text${colors.reset}`);
+          return { content, tool_calls: parsed };
+        }
+      }
+
+      // Safety net: if Google API returns text-only (shouldn't happen with mode:ANY), re-prompt once
+      if (toolCalls.length === 0 && !content.includes('✓ Agent completed')) {
+        console.log(`${colors.yellow}  ⚠ Model returned text without tool call — re-prompting${colors.reset}`);
+        const rePromptMsg: ChatMessage = { role: 'user', content: 'You MUST call a tool to continue. Do not output text without a tool call.' };
+        return this.callGoogleModel([...messages, { role: 'assistant', content }, rePromptMsg], timeoutMs);
+      }
+
+      return { content, tool_calls: toolCalls };
     } catch (error: any) {
       clearTimeout(timeout);
       if (error.name === 'AbortError') {
@@ -625,11 +1107,16 @@ class OpenRouterBenchmark {
     duration: number;
   }> {
     const startTime = Date.now();
-    
+
     console.log(`${colors.blue}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${colors.reset}`);
     console.log(`${colors.bold}${testCase.name}${colors.reset} ${colors.gray}[${testCase.difficulty}]${colors.reset}`);
     console.log(`${colors.cyan}${testCase.description}${colors.reset}`);
     console.log(`${colors.gray}Prompt: "${testCase.prompt.substring(0, 80)}..."${colors.reset}\n`);
+
+    // Seed workspace with fixture files if test has a setup function
+    if (testCase.setup) {
+      testCase.setup(this.testWorkspace);
+    }
 
     const messages: ChatMessage[] = [
       { role: 'system', content: this.systemPrompt }, // Use selected prompt
@@ -643,11 +1130,13 @@ class OpenRouterBenchmark {
     try {
       while (stepCount < maxSteps) {
         stepCount++;
-        const stepStart = Date.now();
         console.log(`${colors.gray}[Step ${stepCount}] Calling model...${colors.reset}`);
 
-        const { content, tool_calls } = await this.callModel(messages, 90000); // 90 second timeout per call
-        
+        const stepStart = Date.now();
+        const { content, tool_calls } = this.provider === 'google'
+          ? await this.callGoogleModel(messages)
+          : await this.callModel(messages, 90000); // 90 second timeout per call
+
         const stepDuration = ((Date.now() - stepStart) / 1000).toFixed(1);
         console.log(`${colors.gray}  (took ${stepDuration}s)${colors.reset}`);
 
@@ -663,14 +1152,16 @@ class OpenRouterBenchmark {
         }
 
         if (tool_calls.length > 0) {
+          // Track tool calls for anti-loop detection
+          const toolCallFingerprints: string[] = [];
           for (const toolCall of tool_calls) {
             const toolName = toolCall.function.name;
             let args: any;
             
             try {
-              args = JSON.parse(toolCall.function.arguments);
+              args = JSON.parse(this.sanitizeJsonArguments(toolCall.function.arguments));
             } catch (e) {
-              console.log(`${colors.red}  ✗ Failed to parse arguments${colors.reset}`);
+              console.log(`${colors.red}  ✗ Failed to parse arguments: ${toolCall.function.arguments.substring(0, 60)}${colors.reset}`);
               continue;
             }
 
@@ -697,6 +1188,39 @@ class OpenRouterBenchmark {
               content: result.result,
               tool_call_id: toolCall.id,
             });
+
+            // Build fingerprint for loop detection (tool name + key args like path/search)
+            const fingerprint = `${toolName}:${args.path || ''}:${(args.search || '').substring(0, 40)}`;
+            toolCallFingerprints.push(fingerprint);
+          }
+
+          // ANTI-LOOP GUARD: Detect repeated identical failed tool calls
+          if (stepCount >= 4) {
+            const recentToolMessages = messages.filter(m => m.role === 'tool').slice(-8);
+            const recentFingerprints: string[] = [];
+            // Extract fingerprints from recent assistant messages with tool calls
+            for (let i = messages.length - 1; i >= 0 && recentFingerprints.length < 4; i--) {
+              const m = messages[i];
+              if (m.role === 'assistant' && m.tool_calls) {
+                for (const tc of m.tool_calls) {
+                  try {
+                    const a = JSON.parse(this.sanitizeJsonArguments(tc.function.arguments));
+                    recentFingerprints.unshift(`${tc.function.name}:${a.path || ''}:${(a.search || '').substring(0, 40)}`);
+                  } catch { /* skip */ }
+                }
+              }
+            }
+            // Check if last 3 identical fingerprints all resulted in errors
+            if (recentFingerprints.length >= 3) {
+              const last3 = recentFingerprints.slice(-3);
+              const allSame = last3.every(f => f === last3[0]);
+              const last3Results = recentToolMessages.slice(-3);
+              const allFailed = last3Results.every(r => r.content.includes('Error'));
+              if (allSame && allFailed) {
+                console.log(`${colors.yellow}  ⚠ Anti-loop guard: same failed tool call repeated 3x — breaking loop${colors.reset}`);
+                break;
+              }
+            }
           }
         } else {
           console.log(`${colors.green}  ✓ Agent completed${colors.reset}`);
@@ -780,11 +1304,9 @@ class OpenRouterBenchmark {
     console.log(`${colors.bold}${colors.blue}  Benchmark Results${colors.reset}`);
     console.log(`${colors.bold}${colors.blue}═══════════════════════════════════════════════════${colors.reset}\n`);
 
-    // Group by difficulty
+    // All tests are 'hard' difficulty — just list them
     const byDifficulty = {
-      easy: results.filter(r => r.test.difficulty === 'easy'),
-      medium: results.filter(r => r.test.difficulty === 'medium'),
-      hard: results.filter(r => r.test.difficulty === 'hard'),
+      hard: results,
     };
 
     for (const [difficulty, tests] of Object.entries(byDifficulty)) {
@@ -819,25 +1341,26 @@ class OpenRouterBenchmark {
     console.log(`  Total time: ${(totalTime / 1000).toFixed(1)}s`);
     console.log(`  Avg steps per test: ${avgSteps}`);
 
-    // Grade
+    // Grade (adjusted for harder test suite: medium/hard/elite)
     let grade = 'F';
     let gradeColor = colors.red;
-    if (overallPercentage >= 90) { grade = 'A+'; gradeColor = colors.green; }
-    else if (overallPercentage >= 80) { grade = 'A'; gradeColor = colors.green; }
-    else if (overallPercentage >= 70) { grade = 'B'; gradeColor = colors.yellow; }
-    else if (overallPercentage >= 60) { grade = 'C'; gradeColor = colors.yellow; }
+    if (overallPercentage >= 85) { grade = 'A+'; gradeColor = colors.green; }
+    else if (overallPercentage >= 70) { grade = 'A'; gradeColor = colors.green; }
+    else if (overallPercentage >= 55) { grade = 'B'; gradeColor = colors.yellow; }
+    else if (overallPercentage >= 40) { grade = 'C'; gradeColor = colors.yellow; }
+    else if (overallPercentage >= 25) { grade = 'D'; gradeColor = colors.magenta; }
 
     console.log(`\n${colors.bold}${gradeColor}Final Grade: ${grade}${colors.reset}\n`);
 
     // Verdict
-    if (overallPercentage >= 90) {
-      console.log(`${colors.green}🎉 EXCELLENT! Your agent infrastructure is production-ready!${colors.reset}`);
-    } else if (overallPercentage >= 70) {
-      console.log(`${colors.green}✓ GOOD! Your agent works well with powerful models.${colors.reset}`);
-    } else if (overallPercentage >= 50) {
-      console.log(`${colors.yellow}⚠ FAIR. Some improvements needed in system prompt or tools.${colors.reset}`);
+    if (overallPercentage >= 85) {
+      console.log(`${colors.green}🎉 ELITE! Model can search, edit, debug, and execute commands at production level.${colors.reset}`);
+    } else if (overallPercentage >= 55) {
+      console.log(`${colors.green}✓ SOLID! Model handles edit and search tasks reliably.${colors.reset}`);
+    } else if (overallPercentage >= 25) {
+      console.log(`${colors.yellow}⚠ DEVELOPING. Model can do basic edits but struggles with multi-step tasks.${colors.reset}`);
     } else {
-      console.log(`${colors.red}✗ NEEDS WORK. Review system prompt and tool definitions.${colors.reset}`);
+      console.log(`${colors.red}✗ NOT READY. Model cannot reliably edit, search, or execute commands.${colors.reset}`);
     }
 
     console.log();
@@ -856,27 +1379,53 @@ class OpenRouterBenchmark {
 // Main execution
 async function main() {
   const args = process.argv.slice(2);
-  const apiKey = args[0] || process.env.OPENROUTER_API_KEY;
-  const modelName = args[1] || 'nemotron-30b';
 
-  if (!apiKey) {
-    console.error(`${colors.red}Error: No API key provided${colors.reset}\n`);
-    console.log('Usage:');
-    console.log('  npm run test:openrouter -- YOUR_API_KEY');
-    console.log('  npm run test:openrouter -- YOUR_API_KEY gpt-4o');
-    console.log('\nOr set environment variable:');
-    console.log('  export OPENROUTER_API_KEY=your_key');
-    console.log('  npm run test:openrouter');
-    console.log('\nAvailable models:');
-    for (const [name, id] of Object.entries(MODELS)) {
-      console.log(`  ${name}: ${id}`);
+  // Check for Google Gemma flags
+  const gemma31bFlag = args.includes('--gemma-31b');
+  const gemma26bFlag = args.includes('--gemma-26b');
+
+  let apiKey: string | undefined;
+  let modelName = 'nemotron-30b';
+  let provider: 'openrouter' | 'google' = 'openrouter';
+  let googleApiKey = '';
+  let modelId = '';
+
+  if (gemma31bFlag || gemma26bFlag) {
+    // Google AI Studio mode
+    provider = 'google';
+    const flagIndex = args.findIndex(a => a === '--gemma-31b' || a === '--gemma-26b');
+    googleApiKey = args[flagIndex + 1] || '';
+    if (!googleApiKey) {
+      console.error(`${colors.red}Error: No Google API key provided after ${args[flagIndex]}${colors.reset}\n`);
+      console.log('Usage:');
+      console.log('  npm run test:openrouter -- --gemma-31b YOUR_GOOGLE_KEY');
+      console.log('  npm run test:openrouter -- --gemma-26b YOUR_GOOGLE_KEY');
+      process.exit(1);
     }
-    process.exit(1);
+    modelId = gemma31bFlag ? 'gemma-4-31b-it' : 'gemma-4-26b-a4b-it';
+    apiKey = googleApiKey; // reuse field
+  } else {
+    // OpenRouter mode
+    apiKey = args[0] || process.env.OPENROUTER_API_KEY;
+    modelName = args[1] || 'nemotron-30b';
+    if (!apiKey) {
+      console.error(`${colors.red}Error: No API key provided${colors.reset}\n`);
+      console.log('Usage:');
+      console.log('  OpenRouter:  npm run test:openrouter -- YOUR_API_KEY');
+      console.log('  Google:      npm run test:openrouter -- --gemma-31b YOUR_GOOGLE_KEY');
+      console.log('  Google:      npm run test:openrouter -- --gemma-26b YOUR_GOOGLE_KEY');
+      console.log('\nOr set environment variable:');
+      console.log('  export OPENROUTER_API_KEY=your_key');
+      console.log('\nAvailable OpenRouter models:');
+      for (const [name, id] of Object.entries(MODELS)) {
+        console.log(`  ${name}: ${id}`);
+      }
+      process.exit(1);
+    }
+    modelId = MODELS[modelName as keyof typeof MODELS] || modelName;
   }
 
-  const modelId = MODELS[modelName as keyof typeof MODELS] || modelName;
-
-  const benchmark = new OpenRouterBenchmark(apiKey, modelId);
+  const benchmark = new OpenRouterBenchmark(apiKey, modelId, provider, googleApiKey);
   await benchmark.runAllTests();
 }
 
