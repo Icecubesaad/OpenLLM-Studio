@@ -6,13 +6,6 @@
  * Llama-3 python_tag, DeepSeek markers, fenced JSON, and bare JSON.
  */
 
-// ─── Known tool names (for validation) ───
-const KNOWN_TOOLS = new Set([
-  'read_file', 'write_file', 'edit_file', 'search_code',
-  'list_directory', 'run_command', 'create_directory',
-  'delete_path', 'rename_path', 'attempt_completion',
-]);
-
 export interface ParsedToolCall {
   tool: string;
   args: Record<string, unknown>;

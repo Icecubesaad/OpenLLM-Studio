@@ -314,15 +314,7 @@ function UnifiedToolCard({
 
   const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : isAwaitingApproval ? 'text-[#D4A843]' : 'text-[#B1ADA1]';
 
-  // Build line range info for read_file
-  let lineInfo = '';
-  if (toolName === 'read_file') {
-    const offset = args.offset as number | undefined;
-    const limit = args.limit as number | undefined;
-    if (offset && limit) {
-      lineInfo = `L${offset}–${offset + limit - 1}`;
-    }
-  }
+
 
   return (
     <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 w-fit">
@@ -339,10 +331,15 @@ function UnifiedToolCard({
           <FileIcon name={fileName} size={14} />
         )}
       </span>
-      <span className="text-[12px] text-[#A3B3C9] flex-1 font-mono whitespace-nowrap overflow-hidden text-ellipsis max-w-[400px]">
-        {toolName === 'search_code' ? `Searched for regex ${query}` : actionInfo.active + ' ' + fileName}
+      <span className={`text-[12px] flex-1 font-mono whitespace-nowrap overflow-hidden text-ellipsis max-w-[400px] ${statusColor}`}>
+        {toolName === 'search_code' 
+          ? `Searched for regex ${query}` 
+          : (isDone || isFailed || isAwaitingApproval ? actionInfo.past : actionInfo.active) + ' ' + fileName}
       </span>
       {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
+      {isDone && <svg className="w-3 h-3 text-[#7AC090] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
+      {isFailed && <svg className="w-3 h-3 text-[#E07070] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
+      {isAwaitingApproval && <svg className="w-3 h-3 text-[#D4A843] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>}
     </div>
   );
 }
@@ -737,7 +734,7 @@ export function AgentChatPanel({
   }, [onFileExplorerRefreshProp]);
 
   // ─── Live tool execution display ───
-  const [executingTools, setExecutingTools] = useState<Array<{ id: string; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed' }>>([]);
+  const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed' }>>([]);
 
   // ─── Command approval ───
   const [pendingApproval, setPendingApproval] = useState<{ command: string; toolCallId: string } | null>(null);
@@ -883,7 +880,7 @@ export function AgentChatPanel({
         const { index, id, name, arguments_delta } = event.payload;
         const slotId = id || `tool-stream-${index}`;
         setExecutingTools((prev) => {
-          const existing = prev.find((t) => t.id === slotId || (!id && t.id === `tool-stream-${index}`));
+          const existing = prev.find((t) => t.id === id || t.streamIndex === index || (!id && t.id === `tool-stream-${index}`));
           if (existing) {
             // Accumulate streamed argument fragments and try to parse JSON
             const prevArgsRaw = (existing.args.__raw as string | undefined) || '';
@@ -894,10 +891,20 @@ export function AgentChatPanel({
               if (parsed && typeof parsed === 'object') {
                 parsedArgs = { ...parsed, __raw: newArgsRaw };
               }
-            } catch { /* incomplete JSON — keep raw only */ }
+            } catch {
+              // Try to extract path with regex for nicer UI while streaming
+              const partialArgs: Record<string, unknown> = { __raw: newArgsRaw };
+              const pathMatch = newArgsRaw.match(/"path"\s*:\s*"([^"\\]*)/);
+              if (pathMatch) partialArgs.path = pathMatch[1];
+              const cmdMatch = newArgsRaw.match(/"command"\s*:\s*"([^"\\]*)/);
+              if (cmdMatch) partialArgs.command = cmdMatch[1];
+              const queryMatch = newArgsRaw.match(/"query"\s*:\s*"([^"\\]*)/);
+              if (queryMatch) partialArgs.query = queryMatch[1];
+              parsedArgs = partialArgs;
+            }
             return prev.map((t) =>
               t === existing
-                ? { ...t, name: name || t.name, args: parsedArgs }
+                ? { ...t, id: id || t.id, name: name || t.name, args: parsedArgs }
                 : t,
             );
           }
@@ -905,6 +912,7 @@ export function AgentChatPanel({
             ...prev,
             {
               id: slotId,
+              streamIndex: index,
               name: name || 'tool',
               args: { __raw: arguments_delta || '' },
               status: 'pending' as const,
@@ -2157,9 +2165,7 @@ export function AgentChatPanel({
             {/* Live executing tool cards */}
             {/* Filter out stale placeholder entries that haven't received a real tool name yet */}
             {(() => {
-              const realTools = executingTools.filter(
-                (t) => t.name !== 'tool' || Object.keys(t.args).length > 1 || (t.args.__raw as string || '').length > 0
-              );
+              const realTools = executingTools.filter((t) => t.name !== 'tool');
               return realTools.length > 0 ? (
                 <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
                   {realTools.map((tool) => (

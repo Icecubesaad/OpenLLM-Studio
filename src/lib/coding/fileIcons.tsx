@@ -177,15 +177,3 @@ export function FolderIcon({ open = false, size = 16, className = '' }: { open?:
     </svg>
   );
 }
-
-function getContrastColor(hex: string): string {
-  // Given a hex color, return black or white based on perceived luminance.
-  const h = hex.replace('#', '');
-  if (h.length !== 6) return '#fff';
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  // Rec. 709 luma
-  const y = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  return y > 0.6 ? '#1A1A1A' : '#FFFFFF';
-}
