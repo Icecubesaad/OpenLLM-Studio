@@ -15,6 +15,7 @@ import {
   deleteAgentSession,
   type ChatCompletionResult,
 } from '../../lib/coding/tauri';
+import { useAppStore } from '../../store/appStore';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse } from '../../lib/coding/toolCallParser';
 import { getToolsForLlamaServer, buildToolsSystemMessage } from '../../lib/coding/tools';
@@ -37,6 +38,8 @@ interface AgentChatPanelProps {
   onStreamingWrite?: (path: string, content: string) => void;
   /** Called when the write_file tool call finishes executing */
   onStreamingWriteDone?: () => void;
+  /** Called when a tool writes or edits a file so the editor can refresh */
+  onFileModified?: (path: string) => void;
 }
 
 const MAX_AGENT_STEPS = 50;
@@ -89,13 +92,9 @@ function stripFencedCodeBlocks(content: string): string {
 
 function ThinkingIndicator() {
   return (
-    <div className="flex items-center gap-2.5 px-3 py-2">
-      <div className="flex items-center gap-1">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] typing-dot" />
-        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] typing-dot" />
-        <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] typing-dot" />
-      </div>
-      <span className="text-[11px] text-[#888] font-medium tracking-wide">Thinking…</span>
+    <div className="flex items-center gap-2 px-1 py-1.5">
+      <Spinner className="w-3.5 h-3.5 text-[#5B6D86]" />
+      <span className="text-[13px] text-[#5B6D86] font-medium">Thinking...</span>
     </div>
   );
 }
@@ -301,19 +300,18 @@ function UnifiedToolCard({
       resultContent.includes('Error:')
     ));
   
-  const isPending = status === 'pending' || 
-    (status === 'completed' && resultContent && (
-      resultContent.includes('PENDING') ||
-      resultContent.includes('⚠️') ||
-      resultContent.includes('awaiting approval') ||
-      resultContent.includes('NOT YET WRITTEN')
-    ));
-  
-  const isDone = status === 'completed' && !effectiveFailed && !isPending;
-  const isFailed = effectiveFailed;
-  const isInProgress = status === 'pending' || status === 'executing' || isPending;
+  const isAwaitingApproval = status === 'completed' && resultContent && (
+    resultContent.includes('PENDING') ||
+    resultContent.includes('⚠️') ||
+    resultContent.includes('awaiting approval') ||
+    resultContent.includes('NOT YET WRITTEN')
+  );
 
-  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : isPending ? 'text-[#D4A843]' : 'text-[#B1ADA1]';
+  const isDone = status === 'completed' && !effectiveFailed && !isAwaitingApproval;
+  const isFailed = effectiveFailed;
+  const isInProgress = status === 'pending' || status === 'executing';
+
+  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : isAwaitingApproval ? 'text-[#D4A843]' : 'text-[#B1ADA1]';
 
   // Build line range info for read_file
   let lineInfo = '';
@@ -326,41 +324,24 @@ function UnifiedToolCard({
   }
 
   return (
-    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md border bg-[#111111] border-[#2A2A2A] transition-all">
+    <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 w-fit">
       <span className="flex-shrink-0">
         {toolName === 'run_command' ? (
           <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
         ) : toolName === 'search_code' ? (
-          <svg className="w-3.5 h-3.5 text-[#C07AB0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
-          <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        ) : toolName === 'read_file' ? (
+          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
         ) : (
           <FileIcon name={fileName} size={14} />
         )}
       </span>
-      <span className="text-[11px] text-[#D4D4D4] truncate flex-1 font-mono">{fileName}</span>
-      {lineInfo && (
-        <span className="text-[10px] text-[#888] font-mono">{lineInfo}</span>
-      )}
-      <span className={`text-[10px] font-medium uppercase tracking-wider ${statusColor} flex items-center gap-1 flex-shrink-0`}>
-        {isInProgress && !isPending && <Spinner className="w-2.5 h-2.5" />}
-        {isPending && (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        )}
-        {isDone && (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-        {isFailed && (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        )}
-        {isDone ? actionInfo.past : isFailed ? 'Failed' : isPending ? 'Pending' : actionInfo.active}
+      <span className="text-[12px] text-[#A3B3C9] flex-1 font-mono whitespace-nowrap overflow-hidden text-ellipsis max-w-[400px]">
+        {toolName === 'search_code' ? `Searched for regex ${query}` : actionInfo.active + ' ' + fileName}
       </span>
+      {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
     </div>
   );
 }
@@ -468,7 +449,7 @@ function SmartContent({ text }: { text: string }) {
       {segments.map((seg, i) => {
         if (seg.type === 'text') {
           return (
-            <div key={i} className="rounded-xl px-3.5 py-2.5 bg-[#1C1C1C] border border-[#2A2A2A]">
+            <div key={i} className="text-[#A3B3C9] text-[13px] leading-relaxed">
               <MarkdownContent content={seg.content} />
             </div>
           );
@@ -547,7 +528,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 
 function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert text-xs leading-relaxed break-words select-text [&_code]:text-[#C15F3C] [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:my-0.5 [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs [&_strong]:text-white [&_a]:text-[#C15F3C] [&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#999] [&_table]:text-[11px] [&_th]:bg-[#1C1C1C] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#333] [&_th]:border [&_th]:border-[#333]">
+    <div className="prose-invert break-words select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -586,6 +567,7 @@ export function AgentChatPanel({
   onFileExplorerRefresh: onFileExplorerRefreshProp,
   onStreamingWrite,
   onStreamingWriteDone,
+  onFileModified,
 }: AgentChatPanelProps) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -614,6 +596,10 @@ export function AgentChatPanel({
     allowBtn: 'agent-allow-btn',
     skipBtn: 'agent-skip-btn',
   } as const;
+
+  // ─── External AI keys ───
+  const { openRouterApiKey } = useAppStore();
+
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
@@ -1202,7 +1188,8 @@ export function AgentChatPanel({
         let lastErr: unknown;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            result = await codingAgentChat(selectedModel, chatMessages, tools);
+            const apiKey = selectedModel.includes('/') ? openRouterApiKey : undefined;
+            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey);
             // ─── Raw LLM output logging for debugging (visible in terminal) ───
             const logData = {
               content: result.content?.slice(0, 500),
@@ -1413,6 +1400,7 @@ export function AgentChatPanel({
               recentEdits.set(filePath, step);
               successfulEdits++;
               failedEditsPerFile.set(filePath, 0); // reset on success
+              onFileModified?.(filePath);
             }
           }
 
@@ -1437,6 +1425,9 @@ export function AgentChatPanel({
               setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 onFileExplorerRefresh();
+                // Extract path from the encoded command and notify editor
+                const encodedPath = cmd.replace(/^__(DELETE|RENAME)__/, '');
+                if (encodedPath) onFileModified?.(encodedPath);
               }
             } else {
               resultContent = cmd.startsWith('__DELETE__')
@@ -1461,6 +1452,7 @@ export function AgentChatPanel({
               if (success) {
                 onFileExplorerRefresh();
                 onStreamingWriteDone?.();
+                onFileModified?.(String(args.path || ''));
                 // Replace the "PENDING" result with a confirmed result
                 // Explicitly tell the model the file now EXISTS so it uses
                 // edit_file for additional content (not write_file again).
@@ -1811,7 +1803,7 @@ export function AgentChatPanel({
     setAgentStep(0);
     setExecutingTools([]);
     stopRequestedRef.current = false;
-  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone]);
+  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
@@ -2004,7 +1996,7 @@ export function AgentChatPanel({
   }, [pendingEditsList.length]);
 
   return (
-    <div className="flex flex-col h-full bg-[#0B0B0B]">
+    <div className="flex flex-col h-full bg-[#0B0B0B] relative">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
           <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
@@ -2092,8 +2084,8 @@ export function AgentChatPanel({
         {activeMessages.map((msg) => (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant}>
             {msg.role === 'user' ? (
-              <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-xs leading-relaxed select-text whitespace-pre-wrap break-words">
+              <div className="flex justify-end mb-2">
+                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words">
                   {msg.content}
                 </div>
               </div>
@@ -2136,15 +2128,21 @@ export function AgentChatPanel({
               </div>
             ) : null}
             {/* Live executing tool cards */}
-            {executingTools.length > 0 && (
-              <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
-                {executingTools.map((tool) => (
-                  <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
-                    <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} />
-                  </div>
-                ))}
-              </div>
-            )}
+            {/* Filter out stale placeholder entries that haven't received a real tool name yet */}
+            {(() => {
+              const realTools = executingTools.filter(
+                (t) => t.name !== 'tool' || Object.keys(t.args).length > 1 || (t.args.__raw as string || '').length > 0
+              );
+              return realTools.length > 0 ? (
+                <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
+                  {realTools.map((tool) => (
+                    <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
+                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} />
+                    </div>
+                  ))}
+                </div>
+              ) : null;
+            })()}
           </div>
         )}
 
@@ -2309,7 +2307,7 @@ export function AgentChatPanel({
             placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (Shift+Enter for new line)'}
             disabled={isStreaming || !!pendingApproval || availableModels.length === 0}
             rows={1}
-            className="w-full bg-[#181818] border border-[#333333] text-white text-sm rounded-xl pl-3 pr-10 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-hidden min-h-[48px] max-h-[140px] shadow-inner"
+            className="w-full bg-[#181818] border border-[#333333] text-white text-[13px] rounded-xl pl-3 pr-10 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-hidden min-h-[44px] max-h-[140px] shadow-inner"
             onInput={(e) => {
               const target = e.target as HTMLTextAreaElement;
               target.style.height = 'auto';

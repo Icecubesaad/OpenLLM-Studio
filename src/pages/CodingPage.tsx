@@ -3,8 +3,11 @@ import { CodingWindow } from '../components/CodingWindow';
 import { useAppStore } from '../store/appStore';
 
 export function CodingPage() {
-  const { installedModels } = useAppStore();
-  const availableModels = installedModels.map((m) => m.name);
+  const { installedModels, openRouterApiKey, openRouterModel } = useAppStore();
+  const localModels = installedModels.map((m) => m.name);
+  const availableModels = openRouterApiKey && openRouterModel
+    ? [...localModels, openRouterModel]
+    : localModels;
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">

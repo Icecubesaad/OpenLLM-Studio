@@ -317,61 +317,100 @@ pub async fn coding_agent_chat(
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
+    api_key: Option<String>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
-    // Read the user's optimization settings from the DB so GPU layers,
-    // thread count, batch size, etc. are honoured. Fall back to sensible
-    // defaults if the DB read fails (first-run, corrupt DB, etc.).
-    let db_settings = Connection::open(db_path.as_path())
-        .ok()
-        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+    let is_openrouter = model_name.contains('/');
 
-    // Both modes use num_gpu=-1 (auto-detect) so llama-server's VRAM fitter
-    // can adjust layer offload to what actually fits. Hardcoding 999 bypasses
-    // the fitter and causes OOM on small-VRAM GPUs.
-    //
-    // GPU Intensive mode: auto-detect + larger batch + flash_attention forced on
-    // Balanced mode: auto-detect + user-configured batch & flash_attention
-    let is_gpu_intensive = db_settings
-        .as_ref()
-        .map(|s| s.gpu_mode.as_str())
-        .unwrap_or("balanced")
-        == "gpu_intensive";
+    let options = if is_openrouter {
+        // OpenRouter doesn't need local GPU / batch settings.
+        crate::models::ChatOptions {
+            temperature: Some(0.1),
+            num_ctx: Some(32768),
+            num_predict: Some(8192),
+            num_gpu: None,
+            num_batch: None,
+            num_thread: None,
+        }
+    } else {
+        // Read the user's optimization settings from the DB so GPU layers,
+        // thread count, batch size, etc. are honoured. Fall back to sensible
+        // defaults if the DB read fails (first-run, corrupt DB, etc.).
+        let db_settings = Connection::open(db_path.as_path())
+            .ok()
+            .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
 
-    let options = crate::models::ChatOptions {
-        temperature: Some(0.1),
-        num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768)),
-        num_predict: Some(8192),
-        num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
-        num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
-        num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
+        let is_gpu_intensive = db_settings
+            .as_ref()
+            .map(|s| s.gpu_mode.as_str())
+            .unwrap_or("balanced")
+            == "gpu_intensive";
+
+        crate::models::ChatOptions {
+            temperature: Some(0.1),
+            num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768)),
+            num_predict: Some(8192),
+            num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
+            num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
+            num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
+        }
     };
 
     let mut token_count = 0;
     let app_handle_tc = app_handle.clone();
-    let result = runtime_manager
-        .stream_chat_completion(
-            &model_name,
-            &messages,
-            Some(&options),
-            tools.as_ref(),
-            |token| {
-                token_count += 1;
-                let token_event = serde_json::json!({
-                    "content": token,
-                    "seq": token_count,
-                });
-                app_handle
-                    .emit("chat-token", &token_event)
-                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
-            },
-            |delta| {
-                app_handle_tc
-                    .emit("chat-tool-delta", &delta)
-                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
-            },
-        )
-        .await
-        .map_err(|e| format!("Chat failed: {}", e))?;
+
+    let result = if is_openrouter {
+        let key = api_key.ok_or_else(|| "OpenRouter API key is required for cloud models. Set it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_openrouter_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else {
+        runtime_manager
+            .stream_chat_completion(
+                &model_name,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    };
 
     Ok(result)
 }

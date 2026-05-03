@@ -129,46 +129,25 @@ impl RuntimeManager {
         Ok(format!("http://127.0.0.1:{}", port))
     }
 
-    pub async fn stream_chat_completion(
+    /// Stream a chat completion from an OpenAI-compatible endpoint.
+    /// This is the core reusable logic used by both local llama.cpp and OpenRouter.
+    async fn stream_openai_compatible(
         &self,
+        base_url: &str,
+        api_key: Option<&str>,
         model_name: &str,
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        cancel_token: &CancellationToken,
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
         mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
-        let cancel_token = CancellationToken::new();
-        {
-            let mut active_cancel = self.active_chat_cancel.lock().await;
-            *active_cancel = Some(cancel_token.clone());
-        }
-
-        let base_url = self.ensure_model_loaded(model_name, options).await?;
-
-        // Prepend a system prompt if one isn't already present
-        let messages_with_system: Vec<ChatMessage>;
-        let effective_messages: &[ChatMessage] = if messages.first().map(|m| m.role.as_str()) == Some("system") {
-            messages
-        } else {
-            messages_with_system = std::iter::once(ChatMessage {
-                role: "system".to_string(),
-                content: "You are a helpful assistant. Format your responses using proper Markdown:\n- Use **bold** and *italic* for emphasis\n- Use # ## ### for headings, always preceded and followed by a blank line\n- Use fenced code blocks with a language tag on their own line, e.g.:\n  ```python\n  code here\n  ```\n- Use - or 1. for lists\n- Separate paragraphs with a blank line\n- Never run headings, code fences, or list items together on the same line as other text".to_string(),
-                tool_call_id: None,
-                tool_calls: None,
-            })
-            .chain(messages.iter().cloned())
-            .collect();
-            &messages_with_system
-        };
-
         // Build the request body, conditionally including tools.
-        // Honor caller-supplied temperature and num_predict (max_tokens). num_ctx is set
-        // when the runtime spawns the model (see ensure_model_loaded), not per-request.
         let temperature = options.and_then(|o| o.temperature).unwrap_or(0.7);
         let mut body = serde_json::json!({
             "model": model_name,
-            "messages": effective_messages,
+            "messages": messages,
             "stream": true,
             "temperature": temperature,
         });
@@ -179,24 +158,27 @@ impl RuntimeManager {
         }
         if let Some(tools_value) = tools {
             body["tools"] = tools_value.clone();
-            // Explicitly request tool use — without this, small models often
-            // output tool calls as ```json text blocks instead of using the
-            // native function-calling format that the chat template supports.
             body["tool_choice"] = serde_json::json!("auto");
         }
 
-        let response = self
+        let mut request_builder = self
             .client
             .post(format!("{}/v1/chat/completions", base_url))
-            .json(&body)
-            .send()
-            .await?;
+            .json(&body);
+
+        if let Some(key) = api_key {
+            request_builder = request_builder.header("Authorization", format!("Bearer {}", key));
+            request_builder = request_builder.header("HTTP-Referer", "https://openllm.studio");
+            request_builder = request_builder.header("X-Title", "OpenLLM Studio");
+        }
+
+        let response = request_builder.send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(AppError::RuntimeError(format!(
-                "Local runtime rejected the chat request: {} {}",
+                "API request failed: {} {}",
                 status, body
             )));
         }
@@ -328,6 +310,85 @@ impl RuntimeManager {
             tool_calls,
             finish_reason,
         })
+    }
+
+    pub async fn stream_chat_completion(
+        &self,
+        model_name: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        let base_url = self.ensure_model_loaded(model_name, options).await?;
+
+        // Prepend a system prompt if one isn't already present
+        let messages_with_system: Vec<ChatMessage>;
+        let effective_messages: &[ChatMessage] = if messages.first().map(|m| m.role.as_str()) == Some("system") {
+            messages
+        } else {
+            messages_with_system = std::iter::once(ChatMessage {
+                role: "system".to_string(),
+                content: "You are a helpful assistant. Format your responses using proper Markdown:\n- Use **bold** and *italic* for emphasis\n- Use # ## ### for headings, always preceded and followed by a blank line\n- Use fenced code blocks with a language tag on their own line, e.g.:\n  ```python\n  code here\n  ```\n- Use - or 1. for lists\n- Separate paragraphs with a blank line\n- Never run headings, code fences, or list items together on the same line as other text".to_string(),
+                tool_call_id: None,
+                tool_calls: None,
+            })
+            .chain(messages.iter().cloned())
+            .collect();
+            &messages_with_system
+        };
+
+        self.stream_openai_compatible(
+            &base_url,
+            None,
+            model_name,
+            effective_messages,
+            options,
+            tools,
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
+    }
+
+    /// Stream a chat completion from the OpenRouter API.
+    /// OpenRouter model IDs always contain a `/` (e.g. `google/gemma-3-27b-it:free`).
+    pub async fn stream_openrouter_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        self.stream_openai_compatible(
+            "https://openrouter.ai/api",
+            Some(api_key),
+            model_name,
+            messages,
+            options,
+            tools,
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
     }
 
     pub async fn stop_generation(&self) -> Result<(), AppError> {

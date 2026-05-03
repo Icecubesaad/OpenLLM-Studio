@@ -55,12 +55,14 @@ export interface ChatCompletionResult {
 export async function codingAgentChat(
   modelName: string,
   messages: { role: string; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
-  tools?: unknown[]
+  tools?: unknown[],
+  apiKey?: string | null,
 ): Promise<ChatCompletionResult> {
   return await invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,
     tools: tools ?? null,
+    apiKey: apiKey ?? null,
   });
 }
 

@@ -57,7 +57,7 @@ export function ChatSessionTabs({
       {/* Scrollable tabs */}
       <div
         ref={tabsContainerRef}
-        className="flex items-center gap-0.5 overflow-x-auto scrollbar-none flex-1"
+        className="flex items-center overflow-x-auto scrollbar-none flex-1 h-full"
       >
         {sessions.map((session) => {
           const isActive = session.id === activeSessionId;
@@ -66,10 +66,10 @@ export function ChatSessionTabs({
           return (
             <div
               key={session.id}
-              className={`group flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-t cursor-pointer transition-all flex-shrink-0 max-w-[160px] ${
+              className={`group flex items-center gap-2 px-4 py-2 text-[12px] font-medium cursor-pointer transition-colors relative border-r border-[#242424] min-w-[120px] max-w-[200px] h-full ${
                 isActive
-                  ? 'bg-[#181818] text-[#F2F2F2] border border-[#333]'
-                  : 'text-[#888] hover:text-[#D4D4D4] hover:bg-[#151515]'
+                  ? 'bg-[#1C1C1C] text-[#E0E0E0] border-t-2 border-t-[#C15F3C]'
+                  : 'bg-[#0F0F0F] text-[#777] hover:bg-[#151515] hover:text-[#D4D4D4] border-t-2 border-t-transparent'
               }`}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
@@ -78,11 +78,6 @@ export function ChatSessionTabs({
                 setEditTitle(session.title);
               }}
             >
-              {/* Chat icon */}
-              <svg className="w-3 h-3 text-[#C15F3C] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-              </svg>
-
               {isEditing ? (
                 <input
                   ref={editInputRef}
@@ -122,10 +117,10 @@ export function ChatSessionTabs({
       {/* New session button */}
       <button
         onClick={onCreateSession}
-        className="p-1 text-[#888] hover:text-white hover:bg-[#2A2A2A] rounded transition-all ml-0.5 flex-shrink-0"
+        className="p-1.5 text-[#888] hover:text-white hover:bg-[#2A2A2A] rounded transition-all ml-1 flex-shrink-0"
         title="New Chat (Ctrl+Shift+N)"
       >
-        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
         </svg>
       </button>

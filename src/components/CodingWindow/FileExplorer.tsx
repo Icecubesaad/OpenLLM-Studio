@@ -278,64 +278,29 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
   const workspaceName = workspaceRoot.split(/[\\/]/).pop() || workspaceRoot;
 
   return (
-    <div className="flex flex-col h-full bg-[#0D0D0D] border-r border-[#242424]">
+    <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
-      <div className="px-3 py-3 border-b border-[#242424]">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-[#777]">Workspace</p>
-            <h2 className="text-sm font-semibold text-white truncate" title={workspaceRoot}>
-              {workspaceName}
-            </h2>
+      <div className="px-4 py-3 flex items-center justify-between">
+        <div className="flex items-center justify-between w-full">
+          <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">
+            Explorer
+          </h2>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => handleCreateFile(workspaceRoot)}
+              className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
+              title="New File"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button
+              onClick={handleRefresh}
+              className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
+              title="More"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
           </div>
-        <div className="flex items-center gap-0.5">
-          <button
-            onClick={() => handleCreateFile(workspaceRoot)}
-            className="p-1.5 rounded-lg text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
-            title="New File"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-          </button>
-          <button
-            onClick={() => handleCreateFolder(workspaceRoot)}
-            className="p-1.5 rounded-lg text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
-            title="New Folder"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 13h6m-3-3v6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-          </button>
-          <button
-            onClick={handleRefresh}
-            className="p-1.5 rounded-lg text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
-            title="Refresh"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-              />
-            </svg>
-          </button>
-          <button
-            onClick={handleOpenFolder}
-            className="p-1.5 rounded-lg text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
-            title="Open Different Folder"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"
-              />
-            </svg>
-          </button>
-        </div>
         </div>
       </div>
 
@@ -347,7 +312,14 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
           </div>
         ) : (
           <FileTree
-            nodes={tree}
+            nodes={[
+              {
+                name: workspaceName,
+                path: workspaceRoot,
+                type: 'directory',
+                children: tree,
+              }
+            ]}
             expandedDirs={expandedDirs}
             activeFile={activeFile}
             onFileSelect={onFileSelect}
@@ -521,24 +493,28 @@ function FileTree({
                   />
                 </div>
               ) : (
-                <button
-                  onClick={() => onToggleDir(node.path)}
-                  onContextMenu={(e) => onContextMenu(e, node.path, 'directory')}
-                  className="w-full text-left px-2 py-1 text-[13px] hover:bg-[#181818] transition-colors flex items-center gap-1 group"
-                  style={{ paddingLeft }}
-                >
-                  <svg
-                    className={`w-3 h-3 text-[#707070] group-hover:text-[#B1ADA1] transition-transform flex-shrink-0 ${
-                      isExpanded ? 'rotate-90' : ''
-                    }`}
-                    fill="currentColor"
-                    viewBox="0 0 24 24"
+                <div className="px-2">
+                  <button
+                    onClick={() => onToggleDir(node.path)}
+                    onContextMenu={(e) => onContextMenu(e, node.path, 'directory')}
+                    className="w-full text-left px-2 py-[6px] text-[14px] hover:bg-[#2A2A30] rounded-[10px] transition-colors flex items-center gap-2 group"
+                    style={{ paddingLeft }}
                   >
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
-                  <FolderIcon open={isExpanded} size={14} className="mr-1" />
-                  <span className="text-[#CCCCCC] truncate">{node.name}</span>
-                </button>
+                    <svg
+                      className={`w-[14px] h-[14px] text-[#707070] group-hover:text-[#B1ADA1] transition-transform flex-shrink-0 ${
+                        isExpanded ? '' : '-rotate-90'
+                      }`}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      viewBox="0 0 24 24"
+                    >
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                    <FolderIcon open={isExpanded} size={16} className="mr-1" />
+                    <span className="text-[#E0E0E0] truncate tracking-wide">{node.name}</span>
+                  </button>
+                </div>
               )}
               {isExpanded && node.children && (
                 <FileTree
@@ -607,20 +583,22 @@ function FileTree({
                 />
               </div>
             ) : (
-              <button
-                onClick={() => onFileSelect(node.path)}
-                onContextMenu={(e) => onContextMenu(e, node.path, 'file')}
-                className={`w-full text-left px-2 py-[3px] text-[13px] transition-colors flex items-center gap-2 group ${
-                  isActive
-                    ? 'bg-[#232323] text-white border-l-2 border-[#C15F3C]'
-                    : 'hover:bg-[#181818] text-[#CCCCCC] border-l-2 border-transparent'
-                }`}
-                style={{ paddingLeft: paddingLeft + 16 }}
-                title={node.name}
-              >
-                <FileIcon name={node.name} size={14} />
-                <span className="truncate">{node.name}</span>
-              </button>
+              <div className="px-2">
+                <button
+                  onClick={() => onFileSelect(node.path)}
+                  onContextMenu={(e) => onContextMenu(e, node.path, 'file')}
+                  className={`w-full text-left px-2 py-[6px] text-[14px] transition-colors flex items-center gap-3 group rounded-[10px] ${
+                    isActive
+                      ? 'bg-[#2A2A30] text-white font-medium'
+                      : 'hover:bg-[#222226] text-[#A0A0A0] hover:text-[#E0E0E0]'
+                  }`}
+                  style={{ paddingLeft: paddingLeft + 24 }}
+                  title={node.name}
+                >
+                  <FileIcon name={node.name} size={16} />
+                  <span className="truncate tracking-wide">{node.name}</span>
+                </button>
+              </div>
             )}
           </div>
         );

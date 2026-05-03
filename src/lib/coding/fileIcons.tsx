@@ -116,86 +116,64 @@ interface FileIconProps {
   style?: CSSProperties;
 }
 
-/** Document-shaped file icon with folded corner + colored accent stripe + tiny label. */
 export function FileIcon({ name, size = 16, className = '', style }: FileIconProps) {
   const { color, label } = getMeta(name);
-  const w = size;
-  const h = Math.round(size * 1.2);
+  const lower = name.toLowerCase();
+  let finalLabel = label;
+  let finalColor = color;
+  let fontSize = size * 0.6;
+  
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+    finalLabel = '</>';
+    finalColor = '#E34C26';
+    fontSize = size * 0.65;
+  } else if (lower.endsWith('.css')) {
+    finalLabel = '#';
+    finalColor = '#00E5FF';
+    fontSize = size * 0.8;
+  } else if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
+    finalLabel = 'JS';
+    finalColor = '#F7DF1E';
+    fontSize = size * 0.65;
+  } else if (lower.endsWith('.ts') || lower.endsWith('.tsx')) {
+    finalLabel = 'TS';
+    finalColor = '#3178C6';
+    fontSize = size * 0.65;
+  }
+
   return (
-    <svg
-      width={w}
-      height={h}
-      viewBox="0 0 16 20"
-      className={`flex-shrink-0 ${className}`}
-      style={style}
+    <div 
+      className={`flex-shrink-0 flex items-center justify-center font-bold ${className}`}
+      style={{ 
+        width: size, 
+        height: size, 
+        color: finalColor,
+        fontSize: `${fontSize}px`,
+        fontFamily: "'JetBrains Mono', monospace",
+        lineHeight: 1,
+        ...style 
+      }}
       aria-hidden="true"
     >
-      {/* Page body */}
-      <path
-        d="M2 1h8l4 4v13a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"
-        fill="#1F1F1F"
-        stroke="#3A3A3A"
-        strokeWidth="0.8"
-      />
-      {/* Folded corner */}
-      <path d="M10 1v4h4" fill="none" stroke="#3A3A3A" strokeWidth="0.8" />
-      <path d="M10 1l4 4h-4z" fill="#2A2A2A" />
-      {/* Colored accent band */}
-      <rect x="1.5" y="13" width="13" height="5" rx="0.5" fill={color} />
-      {/* Type label */}
-      {label && (
-        <text
-          x="8"
-          y="17.2"
-          textAnchor="middle"
-          fontFamily="'JetBrains Mono', 'Cascadia Code', monospace"
-          fontSize={label.length > 3 ? 3.5 : 4.2}
-          fontWeight="700"
-          fill={getContrastColor(color)}
-          letterSpacing="0.02em"
-        >
-          {label}
-        </text>
-      )}
-    </svg>
+      {finalLabel}
+    </div>
   );
 }
 
 /** Folder icon — open or closed state. */
 export function FolderIcon({ open = false, size = 16, className = '' }: { open?: boolean; size?: number; className?: string }) {
-  const w = size;
-  const h = size;
   return (
     <svg
-      width={w}
-      height={h}
-      viewBox="0 0 16 16"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
       className={`flex-shrink-0 ${className}`}
       aria-hidden="true"
     >
-      {open ? (
-        <>
-          <path
-            d="M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.4h6a1 1 0 0 1 1 1v.6H1.5V4.5z"
-            fill="#C89B5C"
-          />
-          <path
-            d="M1.5 6.5h13l-1.4 6.2a1 1 0 0 1-1 .8H2.5a1 1 0 0 1-1-.8l-1-5.4a1 1 0 0 1 1-1.2z"
-            fill="#E5B673"
-          />
-        </>
-      ) : (
-        <>
-          <path
-            d="M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.4h6a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.5a1 1 0 0 1-1-1v-7z"
-            fill="#D9A25B"
-          />
-          <path
-            d="M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.4h6a1 1 0 0 1 1 1v.6H1.5V4.5z"
-            fill="#C89B5C"
-          />
-        </>
-      )}
+      <path 
+        d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" 
+        fill={open ? "#E0E0E0" : "#888888"} 
+      />
     </svg>
   );
 }

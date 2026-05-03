@@ -17,35 +17,18 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
   const handleMount: OnMount = useCallback((editor, monaco) => {
     editorRef.current = editor;
 
-    // Configure dark theme to match app
+    // Configure dark theme to match app but retain standard vs-dark syntax colors
     monaco.editor.defineTheme('openllm-dark', {
       base: 'vs-dark',
       inherit: true,
-      rules: [
-        { token: 'comment', foreground: '6A9955' },
-        { token: 'keyword', foreground: 'C586C0' },
-        { token: 'string', foreground: 'CE9178' },
-        { token: 'number', foreground: 'B5CEA8' },
-        { token: 'type', foreground: '4EC9B0' },
-        { token: 'function', foreground: 'DCDCAA' },
-        { token: 'variable', foreground: '9CDCFE' },
-      ],
+      rules: [],
       colors: {
-        'editor.background': '#0A0A0A',
-        'editor.foreground': '#D4D4D4',
-        'editor.lineHighlightBackground': '#1C1C1C',
-        'editor.selectionBackground': '#264F78',
-        'editorLineNumber.foreground': '#858585',
-        'editorLineNumber.activeForeground': '#C6C6C6',
-        'editor.inactiveSelectionBackground': '#3A3D41',
-        'editorIndentGuide.background': '#404040',
-        'editorIndentGuide.activeBackground': '#707070',
-        'editorBracketMatch.background': '#0064001A',
-        'editorBracketMatch.border': '#888888',
-        'scrollbar.shadow': '#000000',
-        'scrollbarSlider.background': '#79797966',
-        'scrollbarSlider.hoverBackground': '#646464B3',
-        'scrollbarSlider.activeBackground': '#BFBFBF66',
+        'editor.background': '#080808',
+        'editor.lineHighlightBackground': '#1A1A1A',
+        'editorLineNumber.foreground': '#555555',
+        'editorLineNumber.activeForeground': '#AAAAAA',
+        'editorIndentGuide.background': '#2A2A2A',
+        'editorIndentGuide.activeBackground': '#555555',
       },
     });
 
@@ -53,10 +36,10 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
 
     // Set editor options
     editor.updateOptions({
-      fontSize: 13,
-      fontFamily: "'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace",
-      fontLigatures: true,
-      minimap: { enabled: true, scale: 1 },
+      fontSize: 14,
+      fontFamily: "'Consolas', 'Courier New', monospace",
+      fontLigatures: false,
+      minimap: { enabled: true, scale: 0.75 },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
       cursorBlinking: 'smooth',
