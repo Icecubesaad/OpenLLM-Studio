@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
-import { listWorkspaceFiles, openFolderDialog, createWorkspaceDirectory, deleteWorkspacePath, renameWorkspacePath, writeWorkspaceFile } from '../../lib/coding/tauri';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { listWorkspaceFiles, openFolderDialog, createWorkspaceDirectory, deleteWorkspacePath, renameWorkspacePath, writeWorkspaceFile, startWorkspaceWatch, stopWorkspaceWatch } from '../../lib/coding/tauri';
 import { getRecentProjects, addRecentProject, removeRecentProject } from '../../lib/coding/workspace';
 import type { FileNode } from '../../lib/coding/types';
 import { FileIcon, FolderIcon } from '../../lib/coding/fileIcons';
@@ -43,6 +44,34 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
     } else {
       setTree([]);
     }
+  }, [workspaceRoot]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Start native file watcher when workspace opens; refresh instantly on changes
+  useEffect(() => {
+    if (!workspaceRoot) return;
+    let unlisten: UnlistenFn | undefined;
+
+    (async () => {
+      try {
+        await startWorkspaceWatch(workspaceRoot);
+        unlisten = await listen('workspace-changed', () => {
+          handleRefresh();
+        });
+      } catch (e) {
+        console.error('[FileExplorer] Failed to start file watcher:', e);
+      }
+    })();
+
+    return () => {
+      (async () => {
+        try {
+          if (unlisten) unlisten();
+          await stopWorkspaceWatch(workspaceRoot);
+        } catch {
+          // ignore
+        }
+      })();
+    };
   }, [workspaceRoot]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Focus rename/create input when active

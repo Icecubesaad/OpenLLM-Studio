@@ -45,6 +45,7 @@ zip = "2"
 portable-pty = "0.8"
 which = "6"
 arboard = "3"
+notify = "7"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

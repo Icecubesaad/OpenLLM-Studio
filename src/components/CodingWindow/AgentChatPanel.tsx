@@ -153,11 +153,22 @@ interface ContentSegment {
   toolCall?: ParsedToolCall;
 }
 
-/** Split raw streaming / message text into text segments and tool-call card segments */
+/** Split raw streaming / message text into text segments and tool-call card segments.
+ *  Covers: XML tags, fenced blocks, AND bare JSON objects that local models emit. */
 function splitContentSegments(text: string): ContentSegment[] {
   const segments: ContentSegment[] = [];
-  // Match complete tool calls (xml tags, ```tool_call fences, and ```json fences with tool-call-like content)
-  const regex = /(?:<tool_call>([\s\S]*?)<\/tool_call>|```(?:tool_call|json)\n([\s\S]*?)\n```)/g;
+
+  // Known tool names for bare JSON detection — if we see {"name":"write_file",...}
+  // without fences, treat it as a tool call so raw JSON doesn't leak into chat.
+  const KNOWN_TOOLS = 'write_file|edit_file|read_file|search_code|list_directory|run_command|delete_path|rename_path|create_directory';
+
+  // Combined regex: XML tags, fenced blocks, and bare JSON tool calls
+  // Bare JSON: {"name": "write_file", "arguments": {...}} or {"tool":"write_file",...}
+  const regex = new RegExp(
+    '(?:<tool_call>([\\s\\S]*?)<\\/tool_call>|```(?:tool_call|json)\\n([\\s\\S]*?)\\n```|' +
+    '(\\{\\s*"(?:name|tool)"\\s*:\\s*"(?:' + KNOWN_TOOLS + ')"[\\s\\S]*?\\}(?:\\s*\\})*))',
+    'g',
+  );
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -167,9 +178,8 @@ function splitContentSegments(text: string): ContentSegment[] {
       const before = text.slice(lastIndex, match.index).trim();
       if (before) segments.push({ type: 'text', content: before });
     }
-    const raw = match[1] || match[2];
+    const raw = match[1] || match[2] || match[3];
     const info = parseToolCallInfo(raw);
-    // Always show a card — even if parsing fails, show a generic one
     segments.push({
       type: 'tool_call',
       content: raw,
@@ -184,6 +194,7 @@ function splitContentSegments(text: string): ContentSegment[] {
   // Check for a partial / in-progress tool call at the end
   const partialXmlMatch = remaining.match(/<tool_call>[\s\S]*$/);
   const partialFenceMatch = remaining.match(/```(?:tool_call|json)\n[\s\S]*$/);
+  const partialBareMatch = remaining.match(new RegExp('\\{\\s*"(?:name|tool)"\\s*:\\s*"(?:' + KNOWN_TOOLS + ')",[\\s\\S]*$'));
 
   if (partialXmlMatch) {
     const before = remaining.slice(0, partialXmlMatch.index).trim();
@@ -199,6 +210,16 @@ function splitContentSegments(text: string): ContentSegment[] {
     const before = remaining.slice(0, partialFenceMatch.index).trim();
     if (before) segments.push({ type: 'text', content: before });
     const partialContent = partialFenceMatch[0].replace(/```(?:tool_call|json)\n/, '').trim();
+    const info = parseToolCallInfo(partialContent);
+    segments.push({
+      type: 'partial_tool_call',
+      content: partialContent,
+      toolCall: info || { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' },
+    });
+  } else if (partialBareMatch) {
+    const before = remaining.slice(0, partialBareMatch.index).trim();
+    if (before) segments.push({ type: 'text', content: before });
+    const partialContent = partialBareMatch[0].trim();
     const info = parseToolCallInfo(partialContent);
     segments.push({
       type: 'partial_tool_call',
@@ -737,6 +758,13 @@ export function AgentChatPanel({
     inContentValue: boolean; // true once we've passed `"content":"`
   }>({ active: false, path: '', rawContent: '', inContentValue: false });
 
+  // ─── Streaming tool-call detection for local text-based models ───
+  // Local models that don't emit structured tool_calls via SSE still output
+  // raw JSON like {"name":"write_file","arguments":{...}}. We detect these
+  // as tokens arrive so the UI shows "Creating..." cards DURING streaming
+  // (matching OpenRouter's chat-tool-delta behavior) instead of only after.
+  const streamingToolsRef = useRef<Array<{ id: string; name: string; args: string }>>([]);
+
   // ─── Streaming listener (always active, uses ref to gate) ───
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -752,11 +780,29 @@ export function AgentChatPanel({
         streamingContentRef.current += content;
         setStreamingContent(streamingContentRef.current);
 
+        // ─── Live streaming tool-call detection (text-based local models) ───
+        // Detect bare JSON tool calls as they stream in so we can show cards
+        // immediately instead of waiting for the full response to finish.
+        // Uses the same parser as post-stream recovery so it handles nested
+        // braces and escaped characters correctly.
+        const fullText = streamingContentRef.current;
+        const detectedCalls = parseToolCallsFromResponse(fullText);
+        for (const call of detectedCalls) {
+          const rawJson = JSON.stringify(call);
+          const already = streamingToolsRef.current.find((t) => t.args === rawJson);
+          if (!already) {
+            streamingToolsRef.current.push({ id: `stream-tool-${Date.now()}`, name: call.tool, args: rawJson });
+            setExecutingTools((prev) => {
+              if (prev.some((t) => t.name === call.tool && (t.args.__raw as string | undefined) === rawJson)) return prev;
+              return [...prev, { id: `stream-tool-${Date.now()}-${call.tool}`, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
+            });
+          }
+        }
+
         // ─── Live streaming write detection ───
         // Parse write_file path + content incrementally from the token stream
         // so the editor shows the file being written in real-time.
         const ws = streamingWriteStateRef.current;
-        const fullText = streamingContentRef.current;
 
         if (!ws.active) {
           // Look for write_file tool call starting — detect the path first
@@ -889,25 +935,45 @@ export function AgentChatPanel({
     return () => { if (unlisten) unlisten(); };
   }, []);
 
+  // Flag to distinguish programmatic scroll from user scroll.
+  // Prevents the scroll listener from flipping isAtBottomRef while we
+  // auto-scroll, which causes the "acts up when I slide while generating" bug.
+  const isProgrammaticScroll = useRef(false);
+  const userScrollTimeRef = useRef(0);
+
   // Sticky-bottom auto-scroll: only auto-scroll if the user was already at
-  // the bottom of the chat. If they're scrolled up reading earlier content,
-  // leave their scroll position alone so streaming tokens don't yank them
-  // back down.
+  // the bottom of the chat and hasn't manually scrolled in the last 150ms.
+  // Uses direct scrollTop instead of scrollIntoView to avoid fighting the
+  // browser during active user scroll gestures (touchpad, mouse wheel).
   useEffect(() => {
     if (!isAtBottomRef.current) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+    // Respect recent user scroll to prevent fighting their gesture
+    if (Date.now() - userScrollTimeRef.current < 150) return;
+
+    const container = messagesContainerRef.current;
+    if (!container) return;
+
+    isProgrammaticScroll.current = true;
+    container.scrollTop = container.scrollHeight - container.clientHeight;
+    // Clear flag after the browser has processed the scroll
+    requestAnimationFrame(() => {
+      isProgrammaticScroll.current = false;
+    });
   }, [activeMessages, streamingContent]);
 
   // Track whether the user is at/near the bottom of the message list.
   // Threshold: within 80px of the bottom counts as "at bottom".
+  // Ignores scroll events triggered by the auto-scroll effect above.
   useEffect(() => {
     const container = messagesContainerRef.current;
     if (!container) return;
     const onScroll = () => {
+      if (isProgrammaticScroll.current) return;
       const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
       const atBottom = distanceFromBottom < 80;
       isAtBottomRef.current = atBottom;
       setIsAtBottom(atBottom);
+      userScrollTimeRef.current = Date.now();
     };
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => container.removeEventListener('scroll', onScroll);
@@ -916,7 +982,14 @@ export function AgentChatPanel({
   const jumpToLatest = useCallback(() => {
     isAtBottomRef.current = true;
     setIsAtBottom(true);
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const container = messagesContainerRef.current;
+    if (container) {
+      isProgrammaticScroll.current = true;
+      container.scrollTop = container.scrollHeight - container.clientHeight;
+      requestAnimationFrame(() => {
+        isProgrammaticScroll.current = false;
+      });
+    }
   }, []);
 
   // Update model when available models change
@@ -1078,6 +1151,7 @@ export function AgentChatPanel({
       setExecutingTools([]);
       // Reset streaming write state for each new step
       streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
+      streamingToolsRef.current = [];
 
       // Step cap: prevent infinite loops
       if (step > MAX_AGENT_STEPS) {
@@ -1268,13 +1342,13 @@ export function AgentChatPanel({
         const newEdits: PendingEdit[] = [];
         const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
 
-        // Populate live tool execution display — only for structured tool_calls
-        // from the API. Text-recovered calls are already shown via SmartContent
-        // parsing the streaming text, so skip them to avoid duplicate cards.
-        const structuredToolCalls = result.tool_calls;
-        if (structuredToolCalls.length > 0) {
-          setExecutingTools(structuredToolCalls.map((call) => ({
-            id: call.id,
+        // Populate live tool execution display — for both structured API tool_calls
+        // and text-recovered calls from local models. Cards transition from
+        // "pending" → "executing" → "completed" so the user sees what's happening.
+        const allToolCalls = toolCalls.length > 0 ? toolCalls : result.tool_calls;
+        if (allToolCalls.length > 0) {
+          setExecutingTools(allToolCalls.map((call) => ({
+            id: call.id || `text-tool-${Date.now()}-${call.function.name}`,
             name: call.function.name,
             args: (() => { try { return JSON.parse(call.function.arguments); } catch { return {}; } })(),
             status: 'pending' as const,

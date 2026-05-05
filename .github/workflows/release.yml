@@ -40,6 +40,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}-${{ matrix.args }}
 
       - name: Install frontend dependencies
         run: npm install
@@ -48,8 +54,6 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'OpenLLM Studio ${{ github.ref_name }}'
@@ -57,3 +61,15 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Verify artifacts exist
+        shell: bash
+        run: |
+          if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
+            ls -la src-tauri/target/release/bundle/msi/*.msi || echo "WARNING: No MSI artifact found"
+          elif [[ "${{ matrix.platform }}" == "macos-latest" ]]; then
+            ls -la src-tauri/target/release/bundle/dmg/*.dmg || echo "WARNING: No DMG artifact found"
+          elif [[ "${{ matrix.platform }}" == "ubuntu-22.04" ]]; then
+            ls -la src-tauri/target/release/bundle/appimage/*.AppImage || echo "WARNING: No AppImage found"
+            ls -la src-tauri/target/release/bundle/deb/*.deb || echo "WARNING: No DEB found"
+          fi

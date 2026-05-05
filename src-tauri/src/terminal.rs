@@ -22,23 +22,42 @@ struct PtySession {
 /// Shell types the user can choose from
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ShellType {
+    #[cfg(target_os = "windows")]
     PowerShell,
+    #[cfg(target_os = "windows")]
     Cmd,
+    #[cfg(target_os = "windows")]
     GitBash,
+    Bash,
+    Zsh,
+    Sh,
 }
 
 impl Default for ShellType {
     fn default() -> Self {
-        ShellType::PowerShell
+        #[cfg(target_os = "windows")]
+        { ShellType::PowerShell }
+        #[cfg(target_os = "macos")]
+        { ShellType::Zsh }
+        #[cfg(target_os = "linux")]
+        { ShellType::Bash }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        { ShellType::Sh }
     }
 }
 
 impl std::fmt::Display for ShellType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(target_os = "windows")]
             ShellType::PowerShell => write!(f, "PowerShell"),
+            #[cfg(target_os = "windows")]
             ShellType::Cmd => write!(f, "CMD"),
+            #[cfg(target_os = "windows")]
             ShellType::GitBash => write!(f, "Git Bash"),
+            ShellType::Bash => write!(f, "Bash"),
+            ShellType::Zsh => write!(f, "Zsh"),
+            ShellType::Sh => write!(f, "sh"),
         }
     }
 }
@@ -46,20 +65,45 @@ impl std::fmt::Display for ShellType {
 /// Resolve a ShellType to the actual executable path and args prefix
 fn resolve_shell(shell_type: &ShellType) -> (String, Vec<String>) {
     match shell_type {
+        #[cfg(target_os = "windows")]
         ShellType::PowerShell => {
             let exe = which_powershell();
             (exe, vec![])
         }
+        #[cfg(target_os = "windows")]
         ShellType::Cmd => {
             ("cmd.exe".to_string(), vec![])
         }
+        #[cfg(target_os = "windows")]
         ShellType::GitBash => {
             let exe = find_git_bash();
             (exe, vec!["--login".to_string(), "-i".to_string()])
         }
+        ShellType::Bash => {
+            if let Ok(path) = which::which("bash") {
+                (path.to_string_lossy().to_string(), vec!["-l".to_string()])
+            } else {
+                ("/bin/bash".to_string(), vec!["-l".to_string()])
+            }
+        }
+        ShellType::Zsh => {
+            if let Ok(path) = which::which("zsh") {
+                (path.to_string_lossy().to_string(), vec!["-l".to_string()])
+            } else {
+                ("/bin/zsh".to_string(), vec!["-l".to_string()])
+            }
+        }
+        ShellType::Sh => {
+            if let Ok(path) = which::which("sh") {
+                (path.to_string_lossy().to_string(), vec![])
+            } else {
+                ("/bin/sh".to_string(), vec![])
+            }
+        }
     }
 }
 
+#[cfg(target_os = "windows")]
 fn which_powershell() -> String {
     // Prefer pwsh (PowerShell 7+) over Windows PowerShell
     if let Ok(path) = which::which("pwsh") {
@@ -85,6 +129,7 @@ fn which_powershell() -> String {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn find_git_bash() -> String {
     // Common Git Bash locations on Windows
     let candidates = [
@@ -312,23 +357,34 @@ pub async fn terminal_run_command(
 ) -> Result<String, String> {
     let cwd_path = std::path::PathBuf::from(&cwd);
 
-    // Try PowerShell first, fall back to cmd.exe
-    let shell_exe = which_powershell();
-    let is_powershell = shell_exe.to_lowercase().contains("pwsh")
-        || shell_exe.to_lowercase().contains("powershell");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let shell_exe = which_powershell();
+        let is_powershell = shell_exe.to_lowercase().contains("pwsh")
+            || shell_exe.to_lowercase().contains("powershell");
+        let mut c = TokioCommand::new(&shell_exe);
+        if is_powershell {
+            c.arg("-NoProfile")
+                .arg("-NonInteractive")
+                .arg("-Command")
+                .arg(&command);
+        } else {
+            c.arg("/C").arg(&command);
+        }
+        c
+    };
 
-    let mut cmd = TokioCommand::new(&shell_exe);
-
-    if is_powershell {
-        // -NoProfile MUST come before -Command
-        cmd.arg("-NoProfile")
-            .arg("-NonInteractive")
-            .arg("-Command")
-            .arg(&command);
-    } else {
-        // cmd.exe /C <command>
-        cmd.arg("/C").arg(&command);
-    }
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let shell = if which::which("bash").is_ok() {
+            "bash"
+        } else {
+            "sh"
+        };
+        let mut c = TokioCommand::new(shell);
+        c.arg("-c").arg(&command);
+        c
+    };
 
     if cwd_path.is_dir() {
         cmd.current_dir(&cwd_path);

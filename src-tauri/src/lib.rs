@@ -11,6 +11,7 @@ pub mod d1_client;
 pub mod db;
 pub mod download_manager;
 pub mod error;
+pub mod file_watcher;
 pub mod gdpr_reporter;
 pub mod hardware;
 pub mod hipaa_reporter;
@@ -155,6 +156,9 @@ pub fn run() {
             // Create terminal manager
             app.manage(terminal::TerminalManager::new());
             
+            // Create file watcher manager for instant workspace sync
+            app.manage(file_watcher::FileWatcherManager::new());
+            
             // Setup system tray with the same icon as the titlebar
             let quit_item = MenuItem::with_id(app, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
             let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
@@ -252,6 +256,8 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_kill,
             terminal::terminal_run_command,
+            file_watcher::start_workspace_watch,
+            file_watcher::stop_workspace_watch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

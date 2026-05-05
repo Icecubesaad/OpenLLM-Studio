@@ -152,3 +152,11 @@ export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
 export async function agentLog(message: string): Promise<void> {
   return await invoke<void>('agent_log', { message });
 }
+
+export async function startWorkspaceWatch(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('start_workspace_watch', { workspaceRoot });
+}
+
+export async function stopWorkspaceWatch(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('stop_workspace_watch', { workspaceRoot });
+}
