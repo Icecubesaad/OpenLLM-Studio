@@ -5,8 +5,8 @@ import { useAppStore } from '../store/appStore';
 export function CodingPage() {
   const { installedModels, openRouterApiKey, openRouterModel } = useAppStore();
   const localModels = installedModels.map((m) => m.name);
-  const availableModels = openRouterApiKey && openRouterModel
-    ? [...localModels, openRouterModel]
+  const availableModels = openRouterApiKey
+    ? [...localModels, openRouterModel, 'qwen/qwen3-30b-a3b']
     : localModels;
 
   return (

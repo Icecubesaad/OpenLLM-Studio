@@ -23,7 +23,8 @@
     "test:agent": "tsx tests/agent-performance/run-automated-tests.ts",
     "test:real-agent": "tsx tests/agent-performance/run-real-model-test.ts",
     "test:advanced-agent": "tsx tests/agent-performance/run-advanced-tests.ts",
-    "test:openrouter": "tsx tests/agent-performance/run-openrouter-benchmark.ts"
+    "test:openrouter": "tsx tests/agent-performance/run-openrouter-benchmark.ts",
+    "test:app-benchmark": "tsx tests/agent-performance/run-app-benchmark.ts"
   },
   "dependencies": {
     "@codingame/monaco-vscode-api": "^31.0.0",

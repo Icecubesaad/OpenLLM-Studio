@@ -239,8 +239,9 @@ export function getToolDefinitionsForPrompt(): string {
 }
 
 export function formatToolsForOllama(): string {
+  const HIDDEN_TOOLS = new Set(['create_directory']);
   return JSON.stringify(
-    CODING_TOOLS.map((tool) => ({
+    CODING_TOOLS.filter((tool) => !HIDDEN_TOOLS.has(tool.name)).map((tool) => ({
       type: 'function',
       function: {
         name: tool.name,
@@ -263,7 +264,12 @@ export function formatToolsForOllama(): string {
 }
 
 export function getToolsForLlamaServer(): unknown[] {
-  return CODING_TOOLS.map((tool) => ({
+  // Hide create_directory — write_file creates parent dirs automatically,
+  // and small models waste steps calling it unnecessarily.
+  const HIDDEN_TOOLS = new Set(['create_directory']);
+  return CODING_TOOLS
+    .filter((tool) => !HIDDEN_TOOLS.has(tool.name))
+    .map((tool) => ({
     type: 'function',
     function: {
       name: tool.name,
@@ -295,7 +301,9 @@ export function buildToolsSystemMessage(): string {
     '',
   ];
 
+  const HIDDEN_TOOLS = new Set(['create_directory']);
   for (const tool of CODING_TOOLS) {
+    if (HIDDEN_TOOLS.has(tool.name)) continue;
     const desc = tool.systemMessageDescription;
     if (!desc) continue;
 

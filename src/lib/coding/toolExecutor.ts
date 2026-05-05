@@ -11,9 +11,21 @@ export class ToolExecutor {
     this.workspaceRoot = workspaceRoot;
   }
 
-  /** Resolve a potentially-relative path against the workspace root */
+  /** Resolve a potentially-relative path against the workspace root.
+   *  Strips workspace-root prefix if the model sent an absolute path. */
   private resolvePath(path: string): string {
-    // If already absolute (starts with drive letter on Windows or / on Unix), return as-is
+    // If the path starts with the workspace root, strip it to relative
+    const normalizedRoot = this.workspaceRoot.replace(/\\/g, '/').toLowerCase();
+    const normalizedPath = path.replace(/\\/g, '/');
+    if (normalizedPath.toLowerCase().startsWith(normalizedRoot)) {
+      const relative = normalizedPath.slice(normalizedRoot.length).replace(/^[/\\]+/, '');
+      if (!relative) return this.workspaceRoot; // path IS the root
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const root = this.workspaceRoot.endsWith(sep) ? this.workspaceRoot : this.workspaceRoot + sep;
+      return root + relative.replace(/\//g, sep);
+    }
+    // If already absolute (starts with drive letter on Windows or / on Unix),
+    // it's outside the workspace — still return as-is (will be validated downstream)
     if (/^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('/')) {
       return path;
     }
@@ -23,6 +35,17 @@ export class ToolExecutor {
       ? this.workspaceRoot
       : this.workspaceRoot + sep;
     return root + path.replace(/\//g, sep);
+  }
+
+  /** Strip workspace-root prefix from an absolute path, returning a relative path.
+   *  Used in result strings so the model never sees absolute paths in feedback. */
+  private relativizePath(absPath: string): string {
+    const normalizedRoot = this.workspaceRoot.replace(/\\/g, '/').toLowerCase();
+    const normalizedPath = absPath.replace(/\\/g, '/');
+    if (normalizedPath.toLowerCase().startsWith(normalizedRoot)) {
+      return normalizedPath.slice(normalizedRoot.length).replace(/^[/\\]+/, '') || absPath;
+    }
+    return absPath;
   }
 
   getPendingEdits(): PendingEdit[] {
@@ -56,10 +79,10 @@ export class ToolExecutor {
         const searchStr = args.search as string | undefined;
         const replaceStr = args.replace as string | undefined;
         if (!searchStr) {
-          return { result: `Error: edit_file called without a search string for ${resolvedPath}. You must provide the exact code to find. Read the file first, then copy the exact text.` };
+          return { result: `Error: edit_file called without a search string for ${this.relativizePath(resolvedPath!)}. You must provide the exact code to find. Read the file first, then copy the exact text.` };
         }
         if (replaceStr === undefined || replaceStr === null) {
-          return { result: `Error: edit_file called without a replace string for ${resolvedPath}. You must provide the replacement code.` };
+          return { result: `Error: edit_file called without a replace string for ${this.relativizePath(resolvedPath!)}. You must provide the replacement code.` };
         }
         return this.editFile(
           resolvedPath!,
@@ -72,16 +95,16 @@ export class ToolExecutor {
       case 'write_file': {
         const writeContent = args.content as string | undefined;
         if (!writeContent || writeContent.trim().length === 0) {
-          return { result: `Error: write_file called with empty or missing content for ${resolvedPath}. You must provide the full file content. Try again with the complete content.` };
+          return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(resolvedPath!)}. You must provide the full file content. Try again with the complete content.` };
         }
         // Hard cap: write_file is for skeletons and small files only.
         // Large files must be built incrementally with edit_file after the skeleton.
         // This prevents the model from generating a 500-line JSON blob in one shot,
         // which causes inference to hang and frequently truncates mid-file.
         const lineCount = writeContent.split('\n').length;
-        if (lineCount > 150) {
+        if (lineCount > 800) {
           return {
-            result: `Error: write_file content is ${lineCount} lines — too large (max 150). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+            result: `Error: write_file content is ${lineCount} lines — too large (max 800). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
           };
         }
         return this.writeFile(
@@ -138,7 +161,7 @@ export class ToolExecutor {
         const first50 = lines.slice(0, 50).map((line, i) => `${i + 1}: ${line}`).join('\n');
         const last20 = lines.slice(-20).map((line, i) => `${lines.length - 20 + i + 1}: ${line}`).join('\n');
         return {
-          result: `[read_file: ${path} (${lines.length} lines)] Showing outline + first 50 + last 20 lines. Specify a function name or line range for targeted reading.\n\n${outline}\n\n--- First 50 lines ---\n${first50}\n\n--- Last 20 lines ---\n${last20}`,
+          result: `[read_file: ${this.relativizePath(path)} (${lines.length} lines)] Showing outline + first 50 + last 20 lines. Specify a function name or line range for targeted reading.\n\n${outline}\n\n--- First 50 lines ---\n${first50}\n\n--- Last 20 lines ---\n${last20}`,
         };
       }
 
@@ -155,9 +178,9 @@ export class ToolExecutor {
           .join('\n');
       }
 
-      return { result: `[read_file: ${path} (${lines.length} lines)]\n${content}` };
+      return { result: `[read_file: ${this.relativizePath(path)} (${lines.length} lines)]\n${content}` };
     } catch (err) {
-      return { result: `[read_file: ERROR] ${path}: ${err}` };
+      return { result: `[read_file: ERROR] ${this.relativizePath(path)}: ${err}` };
     }
   }
 
@@ -185,7 +208,7 @@ export class ToolExecutor {
         }
       }
     }
-    return outline.length > 0 ? `Outline of ${path}:\n${outline.join('\n')}` : `No function/class signatures found in ${path}`;
+    return outline.length > 0 ? `Outline of ${this.relativizePath(path)}:\n${outline.join('\n')}` : `No function/class signatures found in ${this.relativizePath(path)}`;
   }
 
   private async listDirectory(path: string): Promise<{ result: string }> {
@@ -239,7 +262,7 @@ export class ToolExecutor {
           closestHint = `\n\nClosest match is around line ${bestLine + 1}:\n${lines.slice(contextStart, contextEnd).map((line, i) => `${contextStart + i + 1}: ${line}`).join('\n')}`;
         }
         return {
-          result: `Error: Search string not found in ${path}. Here is the FULL file content — copy the exact text you want to search for:\n\n${numberedContent}${closestHint}\n\nNow try edit_file again with the exact text from the file above.`,
+          result: `Error: Search string not found in ${this.relativizePath(path)}. Here is the FULL file content — copy the exact text you want to search for:\n\n${numberedContent}${closestHint}\n\nNow try edit_file again with the exact text from the file above.`,
         };
       }
 
@@ -251,7 +274,7 @@ export class ToolExecutor {
       // No-op edit: search and replace produce identical content
       if (proposed === original) {
         return {
-          result: `Error: The edit would not change anything in ${path}. The search and replace strings produce identical content. If you intended to make a change, read the file first to get the exact current content, then try again with a different replace string.`,
+          result: `Error: The edit would not change anything in ${this.relativizePath(path)}. The search and replace strings produce identical content. If you intended to make a change, read the file first to get the exact current content, then try again with a different replace string.`,
         };
       }
 
@@ -283,12 +306,12 @@ export class ToolExecutor {
       const addedCount = added > 0 ? added : 0;
 
       return {
-        result: `✅ Edited ${path} successfully.\nDescription: ${description}\nChanges: ${addedCount > 0 ? `+${addedCount}` : ''} ${removed > 0 ? `-${removed}` : ''} lines\n\nThe file has been updated. User can review and revert if needed.`,
+        result: `✅ Edited ${this.relativizePath(path)} successfully.\nDescription: ${description}\nChanges: ${addedCount > 0 ? `+${addedCount}` : ''} ${removed > 0 ? `-${removed}` : ''} lines\n\nThe file has been updated. User can review and revert if needed.`,
         pendingEdit: edit,
       };
     } catch (err) {
       return {
-        result: `Error editing ${path}: ${err}. Try read_file first to check if the file exists.`,
+        result: `Error editing ${this.relativizePath(path)}: ${err}. Try read_file first to check if the file exists.`,
       };
     }
   }
@@ -324,7 +347,7 @@ export class ToolExecutor {
           .map((line, i) => `${i + 1}: ${line}`)
           .join('\n');
         return {
-          result: `Error: File ${path} already exists — write_file is ONLY for NEW files. Use edit_file instead. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
+          result: `Error: File ${this.relativizePath(path)} already exists — write_file is ONLY for NEW files. Use edit_file instead. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
         };
       }
 
@@ -351,12 +374,12 @@ export class ToolExecutor {
       const lineCount = content.split('\n').length;
 
       return {
-        result: `✅ Created ${path} successfully.\nDescription: ${description}\nSize: ${lineCount} lines, ${content.length} characters\n\nThe file has been written. User can review and revert if needed.`,
+        result: `✅ Created ${this.relativizePath(path)} successfully.\nDescription: ${description}\nSize: ${lineCount} lines, ${content.length} characters\n\nThe file has been written. User can review and revert if needed.`,
         pendingEdit: edit,
       };
     } catch (err) {
       return {
-        result: `Error writing file ${path}: ${err}`,
+        result: `Error writing file ${this.relativizePath(path)}: ${err}`,
       };
     }
   }
@@ -395,7 +418,7 @@ export class ToolExecutor {
       const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
       const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
       await codingTauri.createWorkspaceDirectory(absolutePath, this.workspaceRoot);
-      return { result: `Directory created: ${absolutePath}` };
+      return { result: `Directory created: ${this.relativizePath(absolutePath)}` };
     } catch (err) {
       return { result: `Error creating directory: ${err}` };
     }
@@ -410,7 +433,7 @@ export class ToolExecutor {
       // Safety: all deletions require user approval
       const isDir = await codingTauri.listWorkspaceFiles(absolutePath, this.workspaceRoot)
         .then(() => true).catch(() => false);
-      const desc = isDir ? `Delete directory: ${absolutePath}` : `Delete file: ${absolutePath}`;
+      const desc = isDir ? `Delete directory: ${this.relativizePath(absolutePath)}` : `Delete file: ${this.relativizePath(absolutePath)}`;
       return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${absolutePath}` };
     } catch (err) {
       return { result: `Error checking path for deletion: ${err}` };

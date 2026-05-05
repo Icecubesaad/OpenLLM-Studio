@@ -42,48 +42,15 @@ interface AgentChatPanelProps {
   onFileModified?: (path: string) => void;
 }
 
-const MAX_AGENT_STEPS = 50;
-
-const SYSTEM_PROMPT = `You are a coding agent. You MUST use tools to do everything. You have: read_file, edit_file, write_file, run_command, search_code, list_directory, create_directory, delete_path, rename_path.
-
-CRITICAL RULES (violating any = FAILURE):
-- ALWAYS use a tool call. NEVER paste code directly in chat text. Use the tool calling format shown below.
-- ALWAYS read the tool result. If it says "✅ Created" or "✅ Edited", the operation succeeded.
-- Files are written IMMEDIATELY. Users can review and revert if needed.
-- NEVER run echo, printf, or print commands. Tool results already confirm success.
-- NEVER create directories unless the user asked for one.
-- NEVER re-read a file you just wrote or edited — you already know its content.
-- read_file BEFORE edit_file (edits fail if you have not read the file).
-- write_file is ONLY for NEW files. If the file exists, use edit_file.
-- One edit per tool call. Wait for the result before the next edit.
-- For files longer than ~100 lines, DO NOT use one write_file. Create the file first with a minimal skeleton, then append sections one at a time via edit_file.
-- Never place more than ~3000 characters of content in a single tool call.
-- If workspace is EMPTY, skip exploration — use write_file directly.
-- Keep text output to ONE short sentence stating what you did. No paragraphs, no lists, no explanations.
-- When creating a file with multiple functions, include ALL functions in ONE write_file call (if under 100 lines).
-- NEVER call write_file twice for the same file in one response - it overwrites the previous content.
-- When the ENTIRE task is finished, call attempt_completion with a one-sentence summary. Do NOT keep exploring, re-reading, or re-listing.
-
-Tool call format (use this EXACT format):
-{"name": "tool_name", "arguments": {"path": "file.py", "content": "...", ...}}
-
-EXAMPLES:
-Good: write_file("utils.js", "function add() {...}\n\nfunction subtract() {...}")
-Bad: write_file("utils.js", "function add() {...}") then write_file("utils.js", "function subtract() {...}") ❌ This overwrites!`;
-const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote. If the entire task is done, call attempt_completion.`;
-const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
-const MAX_TEXT_RETRIES = 2;
-const REREAD_COOLDOWN_STEPS = 3;
-const FAILED_EDIT_THRESHOLD = 2;
-// Heuristic: text-only summaries that signal task completion
-const COMPLETION_PATTERNS = [
-  /\ball\s+(bugs?|issues?|fixes?|tasks?|files?)\s+(are\s+)?(fixed|created|done|complete)/i,
-  /\btask\s+(is\s+)?(complete|completed|finished|done)/i,
-  /\ball\s+done\b/i,
-  /\bfinished\s+(fixing|creating|all)/i,
-  /\bi['']ve\s+(fixed|created|completed|finished)\s+all/i,
-  /\bsuccessfully\s+(fixed|created|completed)\s+all/i,
-];
+import {
+  MAX_AGENT_STEPS,
+  SYSTEM_PROMPT,
+  ACTION_HINT_PROMPT,
+  MAX_TEXT_RETRIES,
+  REREAD_COOLDOWN_STEPS,
+  FAILED_EDIT_THRESHOLD,
+  COMPLETION_PATTERNS,
+} from '../../lib/coding/agentConstants';
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {
@@ -292,7 +259,7 @@ function UnifiedToolCard({
   const query = (args.query as string) || extractFromRaw('query') || '';
   const fileName = path
     ? (path.split(/[\\/]/).pop() || path)
-    : command || query || toolName;
+    : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
 
   // Auto-detect error/pending from result content
   const effectiveFailed = status === 'failed' || 
@@ -302,10 +269,7 @@ function UnifiedToolCard({
     ));
   
   const isAwaitingApproval = status === 'completed' && resultContent && (
-    resultContent.includes('PENDING') ||
-    resultContent.includes('⚠️') ||
-    resultContent.includes('awaiting approval') ||
-    resultContent.includes('NOT YET WRITTEN')
+    resultContent.includes('requires user approval')
   );
 
   const isDone = status === 'completed' && !effectiveFailed && !isAwaitingApproval;
@@ -1099,9 +1063,9 @@ export function AgentChatPanel({
     let completionSignaled = false;
     let completionSummary = '';
     const tools = getToolsForLlamaServer();
-    // Phase 1C: Grammar retry flag — set to true after a step with zero tool
-    // calls despite non-empty content, forcing the next retry into grammar mode.
-    let forceGrammarNextStep = false;
+    // Grammar is always-on for local models (enforced in Rust side).
+    // OpenRouter handles tool parsing server-side, so grammar is off.
+    const grammarAlwaysOn = !selectedModel.includes('/');
 
     while (!stopRequestedRef.current) {
       step++;
@@ -1205,9 +1169,7 @@ export function AgentChatPanel({
             const apiKey = selectedModel.includes('/') ? openRouterApiKey : undefined;
             // Phase 2: Check stop before each API call (not just after)
             if (stopRequestedRef.current) break;
-            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, forceGrammarNextStep);
-            // Reset grammar flag after use
-            forceGrammarNextStep = false;
+            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, grammarAlwaysOn);
             // ─── Raw LLM output logging for debugging (visible in terminal) ───
             const logData = {
               content: result.content?.slice(0, 500),
@@ -1267,6 +1229,18 @@ export function AgentChatPanel({
             }));
           }
         }
+
+        // Sanitize tool call names: small models (especially Gemma) sometimes
+        // leak chat-template special tokens like <|channel|>commentary into
+        // the function name during streaming. Strip them so the tool executor
+        // recognizes the call.
+        toolCalls = toolCalls.map((tc) => ({
+          ...tc,
+          function: {
+            ...tc.function,
+            name: tc.function.name.replace(/<\|[^>]*\|>[^<]*/g, '').trim(),
+          },
+        }));
 
         // ─── Truncation detection (AFTER recovery attempt) ───
         // If the model was truncated AND we couldn't recover any tool calls,
@@ -1491,8 +1465,10 @@ export function AgentChatPanel({
             onStreamingWriteDone?.();
           }
           setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
-          const needsRefresh = call.function.name === 'create_directory';
+          const needsRefresh = ['create_directory', 'write_file', 'edit_file'].includes(call.function.name);
           if (needsRefresh) onFileExplorerRefresh();
+          const resultPreview = toolResult.startsWith('Error') ? `ERROR: ${toolResult.slice(0, 200)}` : `OK: ${toolResult.slice(0, 120)}`;
+          agentLog(`Step ${step} | ${call.function.name} result → ${resultPreview}${toolResult.length > 200 ? '...' : ''}`).catch(() => {});
           return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
         }
 
@@ -1500,33 +1476,7 @@ export function AgentChatPanel({
         const parallelCalls = toolCalls.filter(c => READ_ONLY_TOOLS.has(c.function.name));
         let sequentialCalls = toolCalls.filter(c => !READ_ONLY_TOOLS.has(c.function.name));
 
-        // Enforce one write tool per step — if the model requests multiple edits,
-        // only execute the first and tell it to proceed one at a time.
         const WRITE_TOOLS = new Set(['edit_file', 'write_file', 'create_directory']);
-        const writeCalls = sequentialCalls.filter(c => WRITE_TOOLS.has(c.function.name));
-        if (writeCalls.length > 1) {
-          // Keep the first write call + any non-write sequential calls (delete, rename, etc.)
-          let firstWriteSeen = false;
-          const kept: typeof sequentialCalls = [];
-          const deferred: typeof sequentialCalls = [];
-          for (const call of sequentialCalls) {
-            if (WRITE_TOOLS.has(call.function.name)) {
-              if (!firstWriteSeen) { kept.push(call); firstWriteSeen = true; }
-              else deferred.push(call);
-            } else {
-              kept.push(call);
-            }
-          }
-          sequentialCalls = kept;
-          // Add a tool result for each deferred call telling the model to do one at a time
-          for (const call of deferred) {
-            toolResultMessages.push({
-              role: 'tool',
-              content: `Skipped: You requested multiple edits in one step. Make one edit at a time — after this edit is reviewed, you can proceed with the next change.`,
-              tool_call_id: call.id,
-            });
-          }
-        }
 
         // ─── Deduplicate write tools across steps ───
         // If the model tries to edit the same file with the same search string
@@ -1630,10 +1580,13 @@ export function AgentChatPanel({
             }
           }
 
-          // Detect: 3+ consecutive errors at the end of history
+          // Detect: 3+ consecutive errors on WRITE tools at the end of history.
+          // Read-only tools (read_file, list_directory, search_code) don't count
+          // — they're exploratory, not signs of a stuck loop.
+          const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'delete_path', 'rename_path', 'run_command']);
           let consecutiveErrors = 0;
           for (let i = loopHistory.length - 1; i >= 0; i--) {
-            if (loopHistory[i].wasError) consecutiveErrors++;
+            if (loopHistory[i].wasError && WRITE_TOOLS.has(loopHistory[i].toolName)) consecutiveErrors++;
             else break;
           }
 
@@ -1673,19 +1626,25 @@ export function AgentChatPanel({
 
         // Build display content from the text portion of the response
         // Build structured tool results for display (match by tool_call_id, not index)
-        const toolResultItems = toolResultMessages.map((r) => {
-          const call = toolCalls.find(c => c.id === r.tool_call_id);
-          let parsedArgs: Record<string, unknown> | undefined;
-          if (call) {
-            try { parsedArgs = JSON.parse(call.function.arguments); } catch { /* keep undefined */ }
-          }
-          return {
-            toolName: call?.function.name || 'unknown',
-            content: r.content,
-            toolCallId: r.tool_call_id,
-            args: parsedArgs,
-          };
-        });
+        // Filter out attempt_completion — its summary is shown as plain text, not a tool card.
+        const toolResultItems = toolResultMessages
+          .filter((r) => {
+            const call = toolCalls.find(c => c.id === r.tool_call_id);
+            return call?.function.name !== 'attempt_completion';
+          })
+          .map((r) => {
+            const call = toolCalls.find(c => c.id === r.tool_call_id);
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (call) {
+              try { parsedArgs = JSON.parse(call.function.arguments); } catch { /* keep undefined */ }
+            }
+            return {
+              toolName: call?.function.name || 'unknown',
+              content: r.content,
+              toolCallId: r.tool_call_id,
+              args: parsedArgs,
+            };
+          });
 
         // If edits were proposed, strip fenced code blocks from the summary text —
         // the diff viewer already shows the code. This prevents duplication.
@@ -1707,12 +1666,13 @@ export function AgentChatPanel({
             .replace(/\n{3,}/g, '\n\n')
             .trim();
         }
-        const assistantContent = cleanedContent || (newEdits.length > 0 ? 'Proposed the changes above.' : '');
+        // Prefer: completion summary > cleaned LLM text > empty (tool cards speak for themselves)
+        const assistantContent = completionSummary || cleanedContent;
 
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
           role: 'assistant',
-          content: assistantContent || (newEdits.length > 0 ? 'Proposed the changes above.' : 'Done.'),
+          content: assistantContent || '',
           toolResults: toolResultItems.length > 0 ? toolResultItems : undefined,
           pendingEdits: newEdits.length > 0 ? newEdits : undefined,
           createdAt: new Date().toISOString(),
@@ -1738,14 +1698,8 @@ export function AgentChatPanel({
             break;
           }
           const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
-          const isExplaining = result.content.length > 300 && !hasCodeBlock;
-          if ((hasCodeBlock || isExplaining) && textOnlyRetries < MAX_TEXT_RETRIES) {
+          if (textOnlyRetries < MAX_TEXT_RETRIES) {
             textOnlyRetries++;
-            // Phase 1C: On the second retry, also enable grammar-constrained mode
-            if (textOnlyRetries >= MAX_TEXT_RETRIES && !selectedModel.includes('/')) {
-              forceGrammarNextStep = true;
-              agentLog(`Step ${step} | Enabling grammar-constrained mode for next retry`).catch(() => {});
-            }
             agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${MAX_TEXT_RETRIES}: model output text without tools`).catch(() => {});
             chatMessages.push(
               { role: 'assistant' as const, content: result.content },
@@ -1753,7 +1707,7 @@ export function AgentChatPanel({
                 role: 'system' as const,
                 content: hasCodeBlock
                   ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
-                  : DONE_HINT_PROMPT,
+                  : `${ACTION_HINT_PROMPT} Stop explaining and USE A TOOL NOW. Call the next tool you need.`,
               },
             );
             continue;
@@ -1763,8 +1717,23 @@ export function AgentChatPanel({
           textOnlyRetries = 0;
         }
 
-        // attempt_completion or no tool calls — agent is done
-        if (completionSignaled || toolCalls.length === 0) break;
+        // attempt_completion — agent is done
+        if (completionSignaled) break;
+
+        // No tool calls: if we've already written files, nudge the model to
+        // continue instead of exiting — the empty turn is likely a glitch,
+        // not a signal that the task is complete.
+        if (toolCalls.length === 0) {
+          if (successfulEdits > 0 && !result.content?.trim()) {
+            agentLog(`Step ${step} | Empty response with prior writes — injecting continuation prompt`).catch(() => {});
+            chatMessages.push({
+              role: 'system' as const,
+              content: 'Continue with the next step or call attempt_completion.',
+            });
+            continue;
+          }
+          break;
+        }
 
         // Feed tool results back as proper role: "tool" messages
         // When tool calls were recovered from text (not native API tool_calls),
@@ -2165,7 +2134,7 @@ export function AgentChatPanel({
             {/* Live executing tool cards */}
             {/* Filter out stale placeholder entries that haven't received a real tool name yet */}
             {(() => {
-              const realTools = executingTools.filter((t) => t.name !== 'tool');
+              const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
               return realTools.length > 0 ? (
                 <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
                   {realTools.map((tool) => (

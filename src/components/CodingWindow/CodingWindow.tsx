@@ -308,9 +308,6 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
           <button className={`p-3.5 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] ${activeActivity === 'explorer' ? 'bg-[#1A1A21] text-[#E0E0E0] border border-[#2D2D36] shadow-sm' : 'text-[#666] hover:text-[#AAA]'}`} onClick={() => setActiveActivity('explorer')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </button>
-          <button className={`p-3.5 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] ${activeActivity === 'search' ? 'bg-[#1A1A21] text-[#E0E0E0] border border-[#2D2D36] shadow-sm' : 'text-[#666] hover:text-[#AAA]'}`} onClick={() => setActiveActivity('search')}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          </button>
         </div>
       )}
 

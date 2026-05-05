@@ -327,7 +327,7 @@ pub async fn coding_agent_chat(
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_ctx: Some(32768),
-            num_predict: Some(8192),
+            num_predict: Some(16384),
             num_gpu: None,
             num_batch: None,
             num_thread: None,
@@ -393,7 +393,7 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                force_grammar.unwrap_or(false),
+                force_grammar.unwrap_or(true),
                 |token| {
                     token_count += 1;
                     let token_event = serde_json::json!({

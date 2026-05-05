@@ -177,13 +177,14 @@ impl RuntimeManager {
             body["stop"] = serde_json::json!([]);
         }
         // Grammar-constrained mode: force the output to be a valid JSON tool
-        // call object. Used as a last-resort retry when Layers A+B both fail.
+        // call object. Always-on for local models to ensure structured output
+        // (matches OpenRouter's server-side tool parsing behavior).
         if force_grammar && is_local {
             body["grammar"] = serde_json::json!(
                 r#"root ::= "{" ws "\"name\"" ws ":" ws "\"" tool-name "\"" ws "," ws "\"arguments\"" ws ":" ws "{" args "}" ws "}"
-tool-name ::= "read_file" | "write_file" | "edit_file" | "search_code" | "list_directory" | "run_command" | "create_directory" | "delete_path" | "rename_path" | "attempt_completion"
+tool-name ::= "read_file" | "write_file" | "edit_file" | "search_code" | "list_directory" | "run_command" | "delete_path" | "rename_path" | "attempt_completion"
 args ::= (arg ("," ws arg)*)?
-arg ::= "\"" [a-zA-Z_]+ "\"" ws ":" ws value
+arg ::= "\"" [a-zA-Z_][a-zA-Z0-9_]* "\"" ws ":" ws value
 value ::= string | number | "true" | "false" | "null" | object | array
 string ::= "\"" ([^"\\] | "\\" .)* "\""
 number ::= "-"? [0-9]+ ("." [0-9]+)?

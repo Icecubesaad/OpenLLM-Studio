@@ -298,20 +298,27 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
           <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">
             Explorer
           </h2>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             <button
               onClick={() => handleCreateFile(workspaceRoot)}
               className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="New File"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+            </button>
+            <button
+              onClick={() => handleCreateFolder(workspaceRoot)}
+              className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
+              title="New Folder"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
             </button>
             <button
               onClick={handleRefresh}
               className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
-              title="More"
+              title="Refresh"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             </button>
           </div>
         </div>
@@ -319,6 +326,28 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
       {/* File Tree */}
       <div className="flex-1 overflow-y-auto py-2">
+        {/* Inline create input at root level (triggered by header + buttons) */}
+        {creating?.parentPath === workspaceRoot && (
+          <div className="flex items-center gap-1.5 px-3 py-[2px] mb-0.5">
+            {creating.type === 'directory' ? (
+              <FolderIcon open={false} size={14} />
+            ) : (
+              <FileIcon name={createValue || 'untitled'} size={14} />
+            )}
+            <input
+              ref={createInputRef}
+              value={createValue}
+              onChange={(e) => setCreateValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCreateSubmit();
+                if (e.key === 'Escape') { setCreating(null); setCreateValue(''); }
+              }}
+              onBlur={handleCreateSubmit}
+              placeholder={creating.type === 'file' ? 'filename.ts' : 'folder name'}
+              className="flex-1 bg-[#181818] border border-[#C15F3C] text-[12px] text-white rounded px-1.5 py-0.5 focus:outline-none placeholder-[#555]"
+            />
+          </div>
+        )}
         {isLoading && tree.length === 0 ? (
           <div className="text-center py-8">
             <p className="text-[#B1ADA1] text-xs">Loading...</p>
@@ -351,6 +380,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
             onCreateSubmit={handleCreateSubmit}
             onCreateCancel={() => setCreating(null)}
             depth={0}
+            rootPath={workspaceRoot}
           />
         )}
       </div>
@@ -456,6 +486,8 @@ interface FileTreeProps {
   onCreateSubmit: () => void;
   onCreateCancel: () => void;
   depth: number;
+  /** Root workspace path — inline create input is suppressed for this node (shown at container level instead) */
+  rootPath?: string;
 }
 
 function FileTree({
@@ -478,6 +510,7 @@ function FileTree({
   onCreateSubmit,
   onCreateCancel,
   depth,
+  rootPath,
 }: FileTreeProps) {
   return (
     <div>
@@ -510,11 +543,11 @@ function FileTree({
                   <button
                     onClick={() => onToggleDir(node.path)}
                     onContextMenu={(e) => onContextMenu(e, node.path, 'directory')}
-                    className="w-full text-left px-2 py-[6px] text-[14px] hover:bg-[#2A2A30] rounded-[10px] transition-colors flex items-center gap-2 group"
+                    className="w-full text-left px-2 py-[2px] text-[12px] hover:bg-[#2A2A30] rounded-[6px] transition-colors flex items-center gap-1.5 group"
                     style={{ paddingLeft }}
                   >
                     <svg
-                      className={`w-[14px] h-[14px] text-[#707070] group-hover:text-[#B1ADA1] transition-transform flex-shrink-0 ${
+                      className={`w-[12px] h-[12px] text-[#606060] group-hover:text-[#999] transition-transform flex-shrink-0 ${
                         isExpanded ? '' : '-rotate-90'
                       }`}
                       fill="none"
@@ -524,8 +557,8 @@ function FileTree({
                     >
                       <polyline points="6 9 12 15 18 9"></polyline>
                     </svg>
-                    <FolderIcon open={isExpanded} size={16} className="mr-1" />
-                    <span className="text-[#E0E0E0] truncate tracking-wide">{node.name}</span>
+                    <FolderIcon open={isExpanded} size={14} />
+                    <span className="text-[#C8C8C8] truncate">{node.name}</span>
                   </button>
                 </div>
               )}
@@ -550,10 +583,11 @@ function FileTree({
                   onCreateSubmit={onCreateSubmit}
                   onCreateCancel={onCreateCancel}
                   depth={depth + 1}
+                  rootPath={rootPath}
                 />
               )}
-              {/* Inline create input at the top of an expanded directory */}
-              {isExpanded && creating?.parentPath === node.path && (
+              {/* Inline create input at the top of an expanded directory (suppressed for root — shown at container level) */}
+              {isExpanded && creating?.parentPath === node.path && node.path !== rootPath && (
                 <div style={{ paddingLeft: paddingLeft + 16 }} className="flex items-center gap-1 px-2 py-[3px]">
                   {creating.type === 'directory' ? (
                     <FolderIcon open={false} size={14} className="mr-1" />
@@ -600,7 +634,7 @@ function FileTree({
                 <button
                   onClick={() => onFileSelect(node.path)}
                   onContextMenu={(e) => onContextMenu(e, node.path, 'file')}
-                  className={`w-full text-left px-2 py-[6px] text-[14px] transition-colors flex items-center gap-3 group rounded-[10px] ${
+                  className={`w-full text-left px-2 py-[2px] text-[12px] transition-colors flex items-center gap-1.5 group rounded-[6px] ${
                     isActive
                       ? 'bg-[#2A2A30] text-white font-medium'
                       : 'hover:bg-[#222226] text-[#A0A0A0] hover:text-[#E0E0E0]'
@@ -608,8 +642,8 @@ function FileTree({
                   style={{ paddingLeft: paddingLeft + 24 }}
                   title={node.name}
                 >
-                  <FileIcon name={node.name} size={16} />
-                  <span className="truncate tracking-wide">{node.name}</span>
+                  <FileIcon name={node.name} size={14} />
+                  <span className="truncate">{node.name}</span>
                 </button>
               </div>
             )}
