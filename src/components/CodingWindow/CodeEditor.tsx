@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect } from 'react';
-import Editor, { OnMount } from '@monaco-editor/react';
+import Editor from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
 
@@ -14,11 +14,11 @@ interface CodeEditorProps {
 export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange }: CodeEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
 
-  const handleMount: OnMount = useCallback((editor, monaco) => {
-    editorRef.current = editor;
+  const handleMount = useCallback((editorInstance: editor.IStandaloneCodeEditor, monacoInstance: any) => {
+    editorRef.current = editorInstance;
 
     // Configure dark theme to match app but retain standard vs-dark syntax colors
-    monaco.editor.defineTheme('openllm-dark', {
+    monacoInstance.editor.defineTheme('openllm-dark', {
       base: 'vs-dark',
       inherit: true,
       rules: [],
@@ -32,10 +32,10 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       },
     });
 
-    monaco.editor.setTheme('openllm-dark');
+    monacoInstance.editor.setTheme('openllm-dark');
 
     // Set editor options
-    editor.updateOptions({
+    editorInstance.updateOptions({
       fontSize: 14,
       fontFamily: "'Consolas', 'Courier New', monospace",
       fontLigatures: false,

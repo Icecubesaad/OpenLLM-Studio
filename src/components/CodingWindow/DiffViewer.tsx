@@ -1,5 +1,5 @@
 import { useRef, useCallback } from 'react';
-import { DiffEditor, DiffOnMount } from '@monaco-editor/react';
+import { DiffEditor } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
 import type { PendingEdit } from '../../lib/coding/types';
@@ -13,10 +13,10 @@ interface DiffViewerProps {
 export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
   const editorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
 
-  const handleMount: DiffOnMount = useCallback((diffEditor, monaco) => {
-    editorRef.current = diffEditor;
+  const handleMount = useCallback((diffEditorInstance: editor.IStandaloneDiffEditor, monacoInstance: any) => {
+    editorRef.current = diffEditorInstance;
 
-    monaco.editor.defineTheme('openllm-diff-dark', {
+    monacoInstance.editor.defineTheme('openllm-diff-dark', {
       base: 'vs-dark',
       inherit: true,
       rules: [],
@@ -28,9 +28,9 @@ export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
       },
     });
 
-    monaco.editor.setTheme('openllm-diff-dark');
+    monacoInstance.editor.setTheme('openllm-diff-dark');
 
-    diffEditor.updateOptions({
+    diffEditorInstance.updateOptions({
       readOnly: true,
       fontSize: 13,
       fontFamily: "'Cascadia Code', 'Fira Code', monospace",
