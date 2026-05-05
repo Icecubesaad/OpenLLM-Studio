@@ -7,7 +7,6 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "postinstall": "monaco-treemending",
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
