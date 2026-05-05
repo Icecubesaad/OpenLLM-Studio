@@ -1,9 +1,10 @@
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::Manager;
+use tauri::Emitter;
 
 /// Debounced file watcher that emits a single Tauri event per burst of changes.
 /// Uses platform-native APIs (ReadDirectoryChangesW on Windows, FSEvents on macOS,
@@ -45,7 +46,7 @@ impl FileWatcherManager {
                         let is_content_change = event.kind.is_create()
                             || event.kind.is_modify()
                             || event.kind.is_remove()
-                            || event.kind.is_rename();
+                            || matches!(event.kind, notify::EventKind::Modify(ModifyKind::Name(_)));
 
                         if !is_content_change {
                             return;
