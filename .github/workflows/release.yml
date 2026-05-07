@@ -51,6 +51,7 @@ jobs:
         run: npm ci
 
       - name: Verify release token
+        shell: bash
         run: |
           if [ -z "${{ secrets.RELEASE_TOKEN }}" ]; then
             echo "ERROR: RELEASE_TOKEN secret is not set!"

@@ -1,6 +1,7 @@
 import * as codingTauri from './tauri';
 import { terminalRunCommand } from './terminal';
 import type { PendingEdit } from './types';
+import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 export class ToolExecutor {
@@ -58,6 +59,29 @@ export class ToolExecutor {
 
   clearEdits(): void {
     this.pendingEdits = [];
+  }
+
+  private upsertPendingEdit(nextEdit: Omit<PendingEdit, 'editCount'>): PendingEdit {
+    const existing = this.pendingEdits.find(
+      (edit) => edit.path === nextEdit.path && edit.status === 'pending'
+    );
+
+    if (existing) {
+      existing.proposed = nextEdit.proposed;
+      existing.description = nextEdit.description;
+      existing.kind = nextEdit.kind;
+      existing.addedLines = nextEdit.addedLines;
+      existing.removedLines = nextEdit.removedLines;
+      existing.editCount += 1;
+      return existing;
+    }
+
+    const created: PendingEdit = {
+      ...nextEdit,
+      editCount: 1,
+    };
+    this.pendingEdits.push(created);
+    return created;
   }
 
   async executeTool(
@@ -230,7 +254,7 @@ export class ToolExecutor {
     description: string
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
-      const original = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
+      const original = normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot));
 
       // Try exact match first; fall back to indentation-tolerant match for
       // small models that frequently get leading whitespace wrong.
@@ -266,10 +290,11 @@ export class ToolExecutor {
         };
       }
 
-      const proposed =
+      const proposed = normalizeLineEndings(
         original.slice(0, matched.start) +
         this.reindentReplacement(replace, matched.indent) +
-        original.slice(matched.end);
+        original.slice(matched.end)
+      );
 
       // No-op edit: search and replace produce identical content
       if (proposed === original) {
@@ -283,30 +308,26 @@ export class ToolExecutor {
         await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent edit');
       } catch { /* not a git repo or git not available — skip */ }
 
-      // WRITE IMMEDIATELY - no pending state
+      const { added, removed } = calculateLineDiffStats(original, proposed);
+
+      // Apply immediately so subsequent model steps see the updated file state.
       await codingTauri.writeWorkspaceFile(path, proposed, this.workspaceRoot);
 
-      // Track the edit for potential revert
-      const edit: PendingEdit = {
+      // Track the edit as pending user review so it can still be reverted.
+      const edit = this.upsertPendingEdit({
         id: `edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
         original,
         proposed,
         description,
-        status: 'accepted', // Already applied
-      };
-
-      this.pendingEdits.push(edit);
-
-      // Count lines changed for summary
-      const originalLines = original.split('\n');
-      const proposedLines = proposed.split('\n');
-      const added = proposedLines.length - originalLines.length;
-      const removed = added < 0 ? Math.abs(added) : 0;
-      const addedCount = added > 0 ? added : 0;
+        kind: 'edit',
+        addedLines: added,
+        removedLines: removed,
+        status: 'pending',
+      });
 
       return {
-        result: `✅ Edited ${this.relativizePath(path)} successfully.\nDescription: ${description}\nChanges: ${addedCount > 0 ? `+${addedCount}` : ''} ${removed > 0 ? `-${removed}` : ''} lines\n\nThe file has been updated. User can review and revert if needed.`,
+        result: `Updated ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -326,7 +347,7 @@ export class ToolExecutor {
       let original = '';
       let fileExists = false;
       try {
-        original = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
+        original = normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot));
         fileExists = true; // read succeeded — file exists (even if empty)
       } catch {
         // File doesn't exist yet - that's fine for new files
@@ -356,26 +377,32 @@ export class ToolExecutor {
         await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent write');
       } catch { /* not a git repo or git not available — skip */ }
 
-      // WRITE IMMEDIATELY - no pending state
-      await codingTauri.writeWorkspaceFile(path, content, this.workspaceRoot);
+      const normalizedContent = normalizeLineEndings(content);
+      await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
 
-      // Track the edit for potential revert
-      const edit: PendingEdit = {
-        id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        path,
-        original,
-        proposed: content,
-        description,
-        status: 'accepted', // Already applied
-      };
+      const lineCount = normalizedContent.split('\n').length;
 
-      this.pendingEdits.push(edit);
-
-      const lineCount = content.split('\n').length;
+      if (fileExists) {
+        const { added, removed } = calculateLineDiffStats(original, normalizedContent);
+        const edit = this.upsertPendingEdit({
+          id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          path,
+          original,
+          proposed: normalizedContent,
+          description,
+          kind: 'edit',
+          addedLines: added,
+          removedLines: removed,
+          status: 'pending',
+        });
+        return {
+          result: `Updated ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines`,
+          pendingEdit: edit,
+        };
+      }
 
       return {
-        result: `✅ Created ${this.relativizePath(path)} successfully.\nDescription: ${description}\nSize: ${lineCount} lines, ${content.length} characters\n\nThe file has been written. User can review and revert if needed.`,
-        pendingEdit: edit,
+        result: `Created ${this.relativizePath(path)}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters`,
       };
     } catch (err) {
       return {
@@ -555,67 +582,35 @@ export class ToolExecutor {
   }
 
   async acceptEdit(editId: string): Promise<{ success: boolean; lintIssues?: codingTauri.LintIssue[] }> {
-    const edit = this.pendingEdits.find((e) => e.id === editId);
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
     if (!edit) return { success: false };
 
-    // If already accepted (file already written), just mark as confirmed
-    if (edit.status === 'accepted') {
-      // Run linter on the file for feedback
-      let lintIssues: codingTauri.LintIssue[] | undefined;
-      try {
-        lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
-        if (lintIssues.length > 0) {
-          console.log(`[lint] ${lintIssues.length} issue(s) in ${edit.path}`);
-        }
-      } catch {
-        // Linter not available or failed — non-blocking
-      }
-
-      return { success: true, lintIssues };
-    }
-
-    // Old pending flow (shouldn't happen anymore, but keep for safety)
+    let lintIssues: codingTauri.LintIssue[] | undefined;
     try {
-      await codingTauri.writeWorkspaceFile(
-        edit.path,
-        edit.proposed,
-        this.workspaceRoot
-      );
-      edit.status = 'accepted';
-
-      let lintIssues: codingTauri.LintIssue[] | undefined;
-      try {
-        lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
-      } catch { /* non-blocking */ }
-
-      return { success: true, lintIssues };
-    } catch (err) {
-      console.error(`Failed to apply edit for "${edit.path}":`, err);
-      return { success: false };
+      lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
+    } catch {
+      // non-blocking
     }
+
+    this.pendingEdits.splice(editIndex, 1);
+    return { success: true, lintIssues };
   }
 
-  rejectEdit(editId: string): boolean {
-    const edit = this.pendingEdits.find((e) => e.id === editId);
+  async rejectEdit(editId: string): Promise<boolean> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
     if (!edit) return false;
 
-    // If already accepted (file was written), REVERT the change
-    if (edit.status === 'accepted') {
-      try {
-        // Write back the original content
-        codingTauri.writeWorkspaceFile(edit.path, edit.original, this.workspaceRoot);
-        edit.status = 'rejected';
-        console.log(`[revert] Reverted ${edit.path} to original state`);
-        return true;
-      } catch (err) {
-        console.error(`Failed to revert ${edit.path}:`, err);
-        return false;
-      }
+    try {
+      await codingTauri.writeWorkspaceFile(edit.path, edit.original, this.workspaceRoot);
+      this.pendingEdits.splice(editIndex, 1);
+      console.log(`[revert] Reverted ${edit.path} to original state`);
+      return true;
+    } catch (err) {
+      console.error(`Failed to revert ${edit.path}:`, err);
+      return false;
     }
-
-    // Old pending flow
-    edit.status = 'rejected';
-    return true;
   }
 
   async acceptAllPending(): Promise<number> {
@@ -632,14 +627,13 @@ export class ToolExecutor {
     return accepted;
   }
 
-  rejectAllPending(): number {
-    let rejected = 0;
-    for (const edit of this.pendingEdits) {
-      if (edit.status === 'accepted' || edit.status === 'pending') {
-        if (this.rejectEdit(edit.id)) rejected++;
-      }
-    }
-    return rejected;
+  async rejectAllPending(): Promise<number> {
+    const results = await Promise.all(
+      this.pendingEdits
+        .filter((edit) => edit.status === 'pending')
+        .map((edit) => this.rejectEdit(edit.id))
+    );
+    return results.filter(Boolean).length;
   }
 
   /**

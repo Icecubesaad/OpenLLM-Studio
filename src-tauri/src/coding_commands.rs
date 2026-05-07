@@ -1,7 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use tauri::Emitter;
 use rusqlite::Connection;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileNode {
@@ -458,10 +463,12 @@ pub async fn run_linter(
 
     match ext.as_str() {
         "ts" | "tsx" | "js" | "jsx" => {
-            let output = std::process::Command::new("npx")
-                .args(["tsc", "--noEmit", "--pretty", "false"])
-                .current_dir(&workspace_root)
-                .output()
+            let mut cmd = std::process::Command::new("npx");
+            cmd.args(["tsc", "--noEmit", "--pretty", "false"])
+                .current_dir(&workspace_root);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd.output()
                 .map_err(|e| format!("Failed to run tsc: {}", e))?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -484,10 +491,12 @@ pub async fn run_linter(
             }
         }
         "py" => {
-            let output = std::process::Command::new("python")
-                .args(["-m", "py_compile", abs_path.to_str().unwrap_or("")])
-                .current_dir(&workspace_root)
-                .output()
+            let mut cmd = std::process::Command::new("python");
+            cmd.args(["-m", "py_compile", abs_path.to_str().unwrap_or("")])
+                .current_dir(&workspace_root);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd.output()
                 .map_err(|e| format!("Failed to run py_compile: {}", e))?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -503,10 +512,12 @@ pub async fn run_linter(
             }
         }
         "rs" => {
-            let output = std::process::Command::new("cargo")
-                .args(["check", "--message-format=short"])
-                .current_dir(&workspace_root)
-                .output()
+            let mut cmd = std::process::Command::new("cargo");
+            cmd.args(["check", "--message-format=short"])
+                .current_dir(&workspace_root);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd.output()
                 .map_err(|e| format!("Failed to run cargo check: {}", e))?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -683,6 +694,23 @@ pub async fn save_agent_message(
 }
 
 #[tauri::command]
+pub async fn rename_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    title: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE agent_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        rusqlite::params![title, now, session_id],
+    ).map_err(|e| format!("Update title error: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn delete_agent_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
     session_id: String,
@@ -704,20 +732,24 @@ pub async fn git_checkpoint(
     workspace_root: String,
     message: String,
 ) -> Result<(), String> {
-    let output = std::process::Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(&workspace_root)
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["add", "-A"])
+        .current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd.output()
         .map_err(|e| format!("Failed to run git add: {}", e))?;
 
     if !output.status.success() {
         return Err(format!("git add failed: {}", String::from_utf8_lossy(&output.stderr)));
     }
 
-    let output = std::process::Command::new("git")
-        .args(["commit", "-m", &format!("checkpoint: {}", message), "--allow-empty"])
-        .current_dir(&workspace_root)
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["commit", "-m", &format!("checkpoint: {}", message), "--allow-empty"])
+        .current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd.output()
         .map_err(|e| format!("Failed to run git commit: {}", e))?;
 
     if !output.status.success() {
@@ -731,10 +763,12 @@ pub async fn git_checkpoint(
 pub async fn git_undo_checkpoint(
     workspace_root: String,
 ) -> Result<(), String> {
-    let output = std::process::Command::new("git")
-        .args(["reset", "--hard", "HEAD~1"])
-        .current_dir(&workspace_root)
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["reset", "--hard", "HEAD~1"])
+        .current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd.output()
         .map_err(|e| format!("Failed to run git reset: {}", e))?;
 
     if !output.status.success() {

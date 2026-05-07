@@ -3,6 +3,7 @@ import { DiffEditor } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
 import type { PendingEdit } from '../../lib/coding/types';
+import { normalizeLineEndings } from '../../lib/coding/diffStats';
 
 interface DiffViewerProps {
   edit: PendingEdit;
@@ -42,6 +43,8 @@ export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
 
   const language = getLanguageFromPath(edit.path);
   const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
+  const original = normalizeLineEndings(edit.original);
+  const proposed = normalizeLineEndings(edit.proposed);
 
   return (
     <div className="flex flex-col h-full">
@@ -87,8 +90,8 @@ export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
         <DiffEditor
           height="100%"
           language={language}
-          original={edit.original}
-          modified={edit.proposed}
+          original={original}
+          modified={proposed}
           onMount={handleMount}
           loading={
             <div className="flex items-center justify-center h-full bg-[#0A0A0A]">

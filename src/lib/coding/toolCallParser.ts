@@ -76,7 +76,7 @@ function normalizeParsed(parsed: Record<string, unknown>): ParsedToolCall | null
 }
 
 /** Balance-find the closing brace of a JSON object starting at `start` */
-function findBalancedEnd(text: string, start: number): number {
+export function findBalancedEnd(text: string, start: number): number {
   let depth = 0;
   let inString = false;
   let escape = false;
@@ -226,10 +226,12 @@ function extractFencedToolCalls(content: string): ParsedToolCall[] {
   return calls;
 }
 
-/** 6. Bare JSON object matching {"name": "<known_tool>", ...} */
+/** 6. Bare JSON object matching {"name":"..."} or {"tool":"..."} with
+ *  "arguments" / "args" / "parameters" keys.  Handles the variety of keys
+ *  different local models emit (Qwen, Llama, DeepSeek, etc.). */
 function extractBareJsonToolCalls(content: string): ParsedToolCall[] {
   const calls: ParsedToolCall[] = [];
-  const regex = /\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*\{/g;
+  const regex = /\{\s*"(?:name|tool)"\s*:\s*"([^"]+)"\s*,\s*"(?:arguments|args|parameters)"\s*:\s*\{/g;
   let match;
   while ((match = regex.exec(content)) !== null) {
     const end = findBalancedEnd(content, match.index);
@@ -238,7 +240,12 @@ function extractBareJsonToolCalls(content: string): ParsedToolCall[] {
     const parsed = tryParseJSON(candidate);
     if (parsed) {
       const call = normalizeParsed(parsed);
-      if (call) calls.push(call);
+      if (call) {
+        calls.push(call);
+        // Skip past this JSON object so we don't find nested/false matches
+        // inside its string values on subsequent .exec() iterations.
+        regex.lastIndex = end;
+      }
     }
   }
   return calls;
@@ -255,15 +262,15 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
   const truncatedJsonMatch = content.match(/```json\n([\s\S]*)$/);
   // Also match truncated <tool_call> without closing tag
   const truncatedXmlMatch = content.match(/<tool_call>([\s\S]*)$/);
-  // Also match truncated bare JSON
-  const truncatedBareMatch = content.match(/\{\s*"name"\s*:\s*"(\w+)"[\s\S]*$/);
+  // Also match truncated bare JSON (name or tool key)
+  const truncatedBareMatch = content.match(/\{\s*"(?:name|tool)"\s*:\s*"(\w+)"[\s\S]*$/);
 
   const raw = truncatedJsonMatch?.[1]?.trim() || truncatedXmlMatch?.[1]?.trim() || truncatedBareMatch?.[0]?.trim();
   if (!raw) return calls;
 
   if (!raw.includes('"name"') && !raw.includes('"tool"')) return calls;
 
-  const nameMatch = raw.match(/"name"\s*:\s*"([^"]+)"/);
+  const nameMatch = raw.match(/"(?:name|tool)"\s*:\s*"([^"]+)"/);
   if (!nameMatch) return calls;
   const toolName = nameMatch[1];
 

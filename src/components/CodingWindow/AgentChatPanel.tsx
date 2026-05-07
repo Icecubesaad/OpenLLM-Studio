@@ -12,12 +12,13 @@ import {
   listAgentSessions,
   getAgentMessages,
   saveAgentMessage,
+  renameAgentSession,
   deleteAgentSession,
   type ChatCompletionResult,
 } from '../../lib/coding/tauri';
 import { useAppStore } from '../../store/appStore';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
-import { parseToolCallsFromResponse } from '../../lib/coding/toolCallParser';
+import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
 import { getToolsForLlamaServer, buildToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
@@ -86,6 +87,26 @@ interface ParsedToolCall {
   fileName: string;
   action: string;
   description: string;
+}
+
+/** Stable key for deduplicating tool calls while streaming.
+ *  write_file content grows token-by-token, so JSON.stringify changes every
+ *  time and causes duplicate "Creating..." cards. We key by path/command/query
+ *  instead so the SAME file operation maps to ONE card during streaming. */
+function getToolDedupKey(call: { tool: string; args: Record<string, unknown> }): string {
+  const { tool, args } = call;
+  const path = (args.path as string) || (args.file as string) || (args.old_path as string) || '';
+  const command = (args.command as string) || '';
+  const query = (args.query as string) || '';
+  const newPath = (args.new_path as string) || '';
+
+  if (path) {
+    if (newPath) return `${tool}:${path}\u2192${newPath}`;
+    return `${tool}:${path}`;
+  }
+  if (command) return `${tool}:${command}`;
+  if (query) return `${tool}:${query}`;
+  return `${tool}:${JSON.stringify(args)}`;
 }
 
 /** Extract tool call info from a raw tool_call JSON block */
@@ -160,7 +181,7 @@ function splitContentSegments(text: string): ContentSegment[] {
 
   // Known tool names for bare JSON detection — if we see {"name":"write_file",...}
   // without fences, treat it as a tool call so raw JSON doesn't leak into chat.
-  const KNOWN_TOOLS = 'write_file|edit_file|read_file|search_code|list_directory|run_command|delete_path|rename_path|create_directory';
+  const KNOWN_TOOLS = 'write_file|edit_file|read_file|search_code|list_directory|run_command|delete_path|rename_path|create_directory|attempt_completion';
 
   // Combined regex: XML tags, fenced blocks, and bare JSON tool calls
   // Bare JSON: {"name": "write_file", "arguments": {...}} or {"tool":"write_file",...}
@@ -242,11 +263,13 @@ function UnifiedToolCard({
   args,
   status,
   resultContent,
+  onOpenFile,
 }: {
   toolName: string;
   args: Record<string, unknown>;
   status: 'pending' | 'executing' | 'completed' | 'failed';
   resultContent?: string;
+  onOpenFile?: (path: string, args: Record<string, unknown>) => void;
 }) {
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
@@ -278,9 +301,12 @@ function UnifiedToolCard({
     '';
   const command = (args.command as string) || extractFromRaw('command') || '';
   const query = (args.query as string) || extractFromRaw('query') || '';
-  const fileName = path
-    ? (path.split(/[\\/]/).pop() || path)
-    : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
+  const cleanedPath = typeof path === 'string' ? path.replace(/^[{[\s"'`]+|[}\]\s"'`]+$/g, '') : '';
+  const fileName = cleanedPath
+    ? (cleanedPath.split(/[\\/]/).pop() || cleanedPath)
+    : ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path'].includes(toolName)
+      ? 'file'
+      : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
 
   // Auto-detect error/pending from result content
   const effectiveFailed = status === 'failed' || 
@@ -288,18 +314,50 @@ function UnifiedToolCard({
       resultContent.trimStart().startsWith('Error') ||
       resultContent.includes('Error:')
     ));
-  
-  const isAwaitingApproval = status === 'completed' && resultContent && (
-    resultContent.includes('requires user approval')
-  );
 
-  const isDone = status === 'completed' && !effectiveFailed && !isAwaitingApproval;
+  const isDone = status === 'completed' && !effectiveFailed;
   const isFailed = effectiveFailed;
   const isInProgress = status === 'pending' || status === 'executing';
 
-  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : isAwaitingApproval ? 'text-[#D4A843]' : 'text-[#B1ADA1]';
+  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
 
+  // Prefer exact diff stats captured by the executor once the edit is computed.
+  let lineBadge: string | null = null;
+  const diffAdded = typeof args.__diffAdded === 'number' ? (args.__diffAdded as number) : null;
+  const diffRemoved = typeof args.__diffRemoved === 'number' ? (args.__diffRemoved as number) : null;
+  const editKind = typeof args.__editKind === 'string' ? String(args.__editKind) : null;
+  if (diffAdded !== null && diffRemoved !== null && editKind === 'edit') {
+    lineBadge = `+${diffAdded} -${diffRemoved}`;
+  } else if (toolName === 'write_file') {
+    const content = (args.content as string) || extractFromRaw('content') || '';
+    const lines = content.split('\n').length;
+    lineBadge = `+${lines} -0`;
+  } else if (toolName === 'edit_file') {
+    const newStr = (args.replace as string) || extractFromRaw('replace') || '';
+    const oldStr = (args.search as string) || extractFromRaw('search') || '';
+    const added = newStr.split('\n').length;
+    const removed = oldStr.split('\n').length;
+    lineBadge = `+${added} -${removed}`;
+  }
 
+  const displayAction = typeof args.__displayAction === 'string'
+    ? String(args.__displayAction)
+    : (isDone || isFailed ? actionInfo.past : actionInfo.active);
+  const reviewCount = typeof args.__reviewCount === 'number' ? (args.__reviewCount as number) : null;
+  const readOffset = typeof args.offset === 'number' ? (args.offset as number) : 1;
+  const readLimit = typeof args.limit === 'number' ? (args.limit as number) : null;
+  const totalLineMatch = resultContent?.match(/\((\d+)\s+lines\)/i);
+  const totalLines = totalLineMatch ? Number(totalLineMatch[1]) : null;
+  const readStart = readOffset > 0 ? readOffset : 1;
+  const readEnd = readLimit !== null
+    ? readStart + Math.max(readLimit, 1) - 1
+    : totalLines;
+
+  const label = toolName === 'search_code'
+    ? `Searched for regex ${query}`
+    : `${displayAction} ${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`;
+
+  const handleOpen = cleanedPath && onOpenFile ? () => onOpenFile(cleanedPath, args) : undefined;
 
   return (
     <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 w-fit">
@@ -316,38 +374,49 @@ function UnifiedToolCard({
           <FileIcon name={fileName} size={14} />
         )}
       </span>
-      <span className={`text-[12px] flex-1 font-mono whitespace-nowrap overflow-hidden text-ellipsis max-w-[400px] ${statusColor}`}>
-        {toolName === 'search_code' 
-          ? `Searched for regex ${query}` 
-          : (isDone || isFailed || isAwaitingApproval ? actionInfo.past : actionInfo.active) + ' ' + fileName}
-      </span>
+      {handleOpen ? (
+        <button
+          onClick={handleOpen}
+          className={`text-[12px] flex-1 font-mono whitespace-nowrap overflow-hidden text-ellipsis max-w-[400px] text-left hover:underline ${statusColor}`}
+          title={cleanedPath}
+        >
+          {label}
+        </button>
+      ) : (
+        <span className={`text-[12px] flex-1 font-mono whitespace-nowrap overflow-hidden text-ellipsis max-w-[400px] ${statusColor}`}>
+          {label}
+        </span>
+      )}
+      {lineBadge && (
+        <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap flex items-center gap-1">
+          {lineBadge.split(' ').map((part, i) => (
+            <span
+              key={i}
+              className={
+                part.startsWith('+')
+                  ? 'text-[#7AC090]'
+                  : part.startsWith('-')
+                  ? 'text-[#E07070]'
+                  : 'text-[#5B6D86]'
+              }
+            >
+              {part}
+            </span>
+          ))}
+        </span>
+      )}
+      {toolName === 'read_file' && readEnd !== null && (
+        <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap text-[#8FA1B8]">
+          L{readStart}-L{readEnd}
+        </span>
+      )}
       {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
       {isDone && <svg className="w-3 h-3 text-[#7AC090] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
       {isFailed && <svg className="w-3 h-3 text-[#E07070] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
-      {isAwaitingApproval && <svg className="w-3 h-3 text-[#D4A843] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>}
     </div>
   );
 }
 
-// ToolResultCard removed — replaced by UnifiedToolCard for consistent display
-
-/** Inline edit summary card — "Edited style.css +447 -36" */
-function EditSummaryCard({ editSummary }: { editSummary: { path: string; added: number; removed: number } }) {
-  const fileName = editSummary.path.split(/[\\/]/).pop() || editSummary.path;
-  return (
-    <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md border bg-[#111111] border-[#2A2A2A]">
-      <span className="flex-shrink-0">
-        <svg className="w-3.5 h-3.5 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-        </svg>
-      </span>
-      <span className="text-[11px] text-[#D4D4D4] font-medium">Edited</span>
-      <span className="text-[11px] text-[#D4D4D4] truncate flex-1 font-mono">{fileName}</span>
-      <span className="text-[10px] font-mono text-[#7AC090]">+{editSummary.added}</span>
-      <span className="text-[10px] font-mono text-[#E07070]">-{editSummary.removed}</span>
-    </div>
-  );
-}
 
 /** Command/file-op approval card with Allow / Skip buttons */
 function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; onAllow: () => void; onSkip: () => void }) {
@@ -419,6 +488,44 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
   );
 }
 
+/** Strip bare tool-call JSON blocks from plain text.  Uses brace-balancing
+ *  (not regex) so it correctly handles nested objects / braces inside file
+ *  content strings that local models frequently emit unescaped. */
+function stripToolCallsFromText(text: string): string {
+  const KNOWN_TOOLS =
+    'write_file|edit_file|read_file|search_code|list_directory|run_command|delete_path|rename_path|create_directory|attempt_completion';
+  const startRegex = new RegExp('\\{\\s*"(?:name|tool)"\\s*:\\s*"(?:' + KNOWN_TOOLS + ')"');
+
+  const ranges: Array<[number, number]> = [];
+  let searchFrom = 0;
+
+  while (true) {
+    const slice = text.slice(searchFrom);
+    const match = slice.match(startRegex);
+    if (!match || match.index === undefined) break;
+
+    const start = searchFrom + match.index;
+    const end = findBalancedEnd(text, start);
+    if (end !== -1) {
+      ranges.push([start, end]);
+      searchFrom = end;
+    } else {
+      searchFrom = start + 1;
+    }
+  }
+
+  if (ranges.length === 0) return text;
+
+  const pieces: string[] = [];
+  let lastEnd = 0;
+  for (const [start, end] of ranges) {
+    pieces.push(text.slice(lastEnd, start));
+    lastEnd = end;
+  }
+  pieces.push(text.slice(lastEnd));
+  return pieces.join('').trim();
+}
+
 /** Renders streaming/message content — text as markdown, tool_call segments
  *  as UnifiedToolCard. Since the model outputs tool calls as text JSON
  *  (not structured tool_calls), this is the primary way tool cards appear. */
@@ -431,9 +538,11 @@ function SmartContent({ text }: { text: string }) {
     <div className="space-y-2">
       {segments.map((seg, i) => {
         if (seg.type === 'text') {
+          const cleaned = stripToolCallsFromText(seg.content);
+          if (!cleaned) return null;
           return (
             <div key={i} className="text-[#A3B3C9] text-[13px] leading-relaxed">
-              <MarkdownContent content={seg.content} />
+              <MarkdownContent content={cleaned} />
             </div>
           );
         }
@@ -551,6 +660,7 @@ export function AgentChatPanel({
   onStreamingWrite,
   onStreamingWriteDone,
   onFileModified,
+  pendingEdits,
 }: AgentChatPanelProps) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -689,8 +799,8 @@ export function AgentChatPanel({
   const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
-  const [autoMode, setAutoMode] = useState(false);
   const [showPendingBar, setShowPendingBar] = useState(false);
+  const [showAcceptMenu, setShowAcceptMenu] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   // Sticky-bottom scrolling: only auto-scroll while the user is at/near the
@@ -706,6 +816,65 @@ export function AgentChatPanel({
   const streamingContentRef = useRef('');
   // Phase 2: Prevent concurrent agent loops
   const runLockRef = useRef<Promise<void> | null>(null);
+
+  // Track which edits we've already processed via executor so we don't
+  // double-apply when CodingWindow fires accept/reject callbacks.
+  const processedEditIdsRef = useRef<Set<string>>(new Set());
+
+  // Clear processed edit IDs when switching sessions to avoid cross-session collisions
+  useEffect(() => {
+    processedEditIdsRef.current.clear();
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!showAcceptMenu) return;
+    const handleWindowClick = () => setShowAcceptMenu(false);
+    window.addEventListener('click', handleWindowClick);
+    return () => window.removeEventListener('click', handleWindowClick);
+  }, [showAcceptMenu]);
+
+  // Watch pendingEdits prop for status changes coming from CodingWindow's
+  // DiffViewer (main editor). When the user clicks Accept/Reject there,
+  // CodingWindow updates local state — this effect sees the change and
+  // calls the executor to actually write/revert the file.
+  useEffect(() => {
+    const executor = getToolExecutor(activeSessionId);
+    const currentIds = new Set(pendingEdits.map((e) => e.id));
+    // Clean up IDs for edits that have left the pending list
+    for (const id of processedEditIdsRef.current) {
+      if (!currentIds.has(id)) processedEditIdsRef.current.delete(id);
+    }
+    for (const edit of pendingEdits) {
+      if (edit.status === 'accepted' && !processedEditIdsRef.current.has(edit.id)) {
+        processedEditIdsRef.current.add(edit.id);
+        executor.acceptEdit(edit.id).then(({ lintIssues }) => {
+          onEditsUpdate(executor.getPendingEdits());
+          onFileModified?.(edit.path);
+          if (lintIssues && lintIssues.length > 0) {
+            const lintMsg = lintIssues
+              .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
+              .join('\n');
+            const lintNotif: AgentMessage = {
+              id: `lint-${Date.now()}`,
+              role: 'assistant',
+              content: `Lint issues detected after accepting edit:\n${lintMsg}\n\nYou can ask me to fix these issues.`,
+              createdAt: new Date().toISOString(),
+            };
+            updateSessionMessages(activeSessionId, (prev) => [...prev, lintNotif]);
+            dbSaveMessage(activeSessionId, lintNotif);
+          }
+        });
+      } else if (edit.status === 'rejected' && !processedEditIdsRef.current.has(edit.id)) {
+        processedEditIdsRef.current.add(edit.id);
+        executor.rejectEdit(edit.id).then((success) => {
+          if (success) {
+            onEditsUpdate(executor.getPendingEdits());
+            onFileModified?.(edit.path);
+          }
+        });
+      }
+    }
+  }, [pendingEdits, activeSessionId, onEditsUpdate, onFileModified]);
 
   // ─── File tree cache ───
   // Built once per workspace open and invalidated when the file explorer
@@ -743,10 +912,6 @@ export function AgentChatPanel({
 
   const toolExecutor = getToolExecutor(activeSessionId);
 
-  // ─── Sync edits ───
-  const syncEdits = useCallback(() => {
-    onEditsUpdate(toolExecutor.getPendingEdits());
-  }, [onEditsUpdate, toolExecutor]);
 
   // ─── Streaming write tracking ───
   // As tokens arrive, we scan for a write_file tool call and extract the
@@ -789,11 +954,12 @@ export function AgentChatPanel({
         const detectedCalls = parseToolCallsFromResponse(fullText);
         for (const call of detectedCalls) {
           const rawJson = JSON.stringify(call);
-          const already = streamingToolsRef.current.find((t) => t.args === rawJson);
+          const dedupKey = getToolDedupKey(call);
+          const already = streamingToolsRef.current.find((t) => t.args === dedupKey);
           if (!already) {
-            streamingToolsRef.current.push({ id: `stream-tool-${Date.now()}`, name: call.tool, args: rawJson });
+            streamingToolsRef.current.push({ id: `stream-tool-${Date.now()}`, name: call.tool, args: dedupKey });
             setExecutingTools((prev) => {
-              if (prev.some((t) => t.name === call.tool && (t.args.__raw as string | undefined) === rawJson)) return prev;
+              if (prev.some((t) => getToolDedupKey({ tool: t.name, args: t.args }) === dedupKey)) return prev;
               return [...prev, { id: `stream-tool-${Date.now()}-${call.tool}`, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
             });
           }
@@ -1112,8 +1278,13 @@ export function AgentChatPanel({
     delete toolExecutorsRef.current[id];
   }, [activeSessionId, selectedModel]);
 
-  const renameSession = useCallback((id: string, title: string) => {
+  const renameSession = useCallback(async (id: string, title: string) => {
     setSessions((prev) => prev.map((s) => s.id === id ? { ...s, title } : s));
+    try {
+      await renameAgentSession(id, title);
+    } catch {
+      // Best-effort: UI already updated, DB may retry next time
+    }
   }, []);
 
   // ─── Core agent loop ───
@@ -1340,6 +1511,7 @@ export function AgentChatPanel({
         // If no tool calls and the model gave a text-only response, check for
         // corrective re-prompt below (after display message is persisted)
         const newEdits: PendingEdit[] = [];
+        const pendingEditByToolCallId = new Map<string, PendingEdit>();
         const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
 
         // Populate live tool execution display — for both structured API tool_calls
@@ -1350,7 +1522,7 @@ export function AgentChatPanel({
           setExecutingTools(allToolCalls.map((call) => ({
             id: call.id || `text-tool-${Date.now()}-${call.function.name}`,
             name: call.function.name,
-            args: (() => { try { return JSON.parse(call.function.arguments); } catch { return {}; } })(),
+            args: (() => { try { return JSON.parse(call.function.arguments || '{}'); } catch { return {}; } })(),
             status: 'pending' as const,
           })));
         } else {
@@ -1369,11 +1541,26 @@ export function AgentChatPanel({
           pendingEdit?: PendingEdit;
           needsRefresh?: boolean;
         }> {
+          // Robust card matching: backend local-runtime sometimes sends empty call.id,
+          // so fallback to tool name + path when exact ID doesn't match.
+          const matchesCard = (t: typeof executingTools[0]): boolean => {
+            if (t.id === call.id) return true;
+            if (!call.id && t.name === call.function.name) {
+              try {
+                const callArgs = JSON.parse(call.function.arguments || '{}');
+                const callPath = String(callArgs.path || callArgs.file || callArgs.old_path || '');
+                const tPath = String(t.args.path || t.args.file || t.args.old_path || '');
+                if (callPath && tPath === callPath) return true;
+              } catch { /* ignore */ }
+            }
+            return false;
+          };
+
           let args: Record<string, unknown> = {};
           try {
             args = JSON.parse(call.function.arguments);
           } catch {
-            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
             // Detect truncation: if the JSON looks incomplete (doesn't end with }),
             // the model's output was likely cut off by num_predict limit.
             const rawArgs = call.function.arguments;
@@ -1388,13 +1575,13 @@ export function AgentChatPanel({
             };
           }
 
-          setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'executing' as const } : t));
+          setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'executing' as const } : t));
 
           // ─── attempt_completion: explicit done signal ──
           if (call.function.name === 'attempt_completion') {
             completionSignaled = true;
             completionSummary = String(args.summary || args.result || 'Task complete');
-            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'completed' as const } : t));
             return { toolCallId: call.id, content: `__COMPLETION__: ${completionSummary}` };
           }
 
@@ -1408,7 +1595,7 @@ export function AgentChatPanel({
             const lastEditStep = recentEdits.get(filePath) || 0;
             const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
             if (lastReadStep && (step - lastReadStep) < REREAD_COOLDOWN_STEPS && !wasEditedSinceRead) {
-              setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
               return {
                 toolCallId: call.id,
                 content: `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know — call edit_file with the next change.`,
@@ -1421,7 +1608,7 @@ export function AgentChatPanel({
             filesRead.add(filePath); // newly created files are "known" — edit_file is allowed on them
           }
           if (call.function.name === 'edit_file' && filePath && !filesRead.has(filePath)) {
-            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
             return {
               toolCallId: call.id,
               content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first. Call read_file, then retry edit_file.`,
@@ -1450,7 +1637,7 @@ export function AgentChatPanel({
           // If write_file failed because file exists, mark it as read so
           // edit_file is allowed on the next attempt.
           if (toolResult.trimStart().startsWith('Error')) {
-            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
             if (call.function.name === 'edit_file' && filePath) {
               filesRead.delete(filePath); // force re-read
               recentReads.delete(filePath); // also clear cooldown so re-read is allowed
@@ -1472,7 +1659,7 @@ export function AgentChatPanel({
 
           // ─── Command/file-op approval pause ───
           if (needsApproval && cmd) {
-            setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'pending' as const } : t));
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'pending' as const } : t));
             setPendingApproval({ command: cmd, toolCallId: call.id });
             const approved = await new Promise<boolean>((resolve) => {
               approvalResolveRef.current = resolve;
@@ -1488,7 +1675,7 @@ export function AgentChatPanel({
               resultContent = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
                 ? output
                 : `Command: ${cmd}\n${output}`;
-              setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'completed' as const } : t));
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 onFileExplorerRefresh();
                 // Extract path from the encoded command and notify editor
@@ -1501,44 +1688,30 @@ export function AgentChatPanel({
                 : cmd.startsWith('__RENAME__')
                 ? `Rename skipped by user`
                 : `Command skipped by user: ${cmd}`;
-              setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'failed' as const } : t));
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
             }
             return { toolCallId: call.id, content: resultContent };
           }
 
           if (pendingEdit) {
             newEdits.push(pendingEdit);
-            // Auto-approve inside the agent loop when autoMode is on.
-            // The React useEffect approach was too late — the loop continued
-            // before the edit was approved, causing the model to see "PENDING"
-            // and get stuck. Approve immediately so the file is on disk
-            // before the next LLM step.
-            if (autoMode) {
-              const { success } = await toolExecutor.acceptEdit(pendingEdit.id);
-              if (success) {
-                onFileExplorerRefresh();
-                onStreamingWriteDone?.();
-                onFileModified?.(String(args.path || ''));
-                // Replace the "PENDING" result with a confirmed result
-                // Explicitly tell the model the file now EXISTS so it uses
-                // edit_file for additional content (not write_file again).
-                return {
-                  toolCallId: call.id,
-                  content: `File ${String(args.path || '')} created successfully (${String(args.content || '').length} chars). The file now EXISTS — if you need to add more content, use edit_file (NOT write_file).`,
-                  needsRefresh: true,
-                };
-              } else {
-                onStreamingWriteDone?.();
-                return {
-                  toolCallId: call.id,
-                  content: `Error: Auto-approve failed for ${String(args.path || '')}. The edit was rejected.`,
-                };
-              }
-            }
-            // Manual mode: streaming write is done (pending edit created), clear live preview
+            pendingEditByToolCallId.set(call.id, pendingEdit);
             onStreamingWriteDone?.();
           }
-          setExecutingTools((prev) => prev.map((t) => t.id === call.id ? { ...t, status: 'completed' as const } : t));
+          setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? {
+            ...t,
+            status: 'completed' as const,
+            args: pendingEdit
+                ? {
+                  ...t.args,
+                  __editKind: pendingEdit.kind,
+                  __diffAdded: pendingEdit.addedLines,
+                  __diffRemoved: pendingEdit.removedLines,
+                  __pendingEditId: pendingEdit.id,
+                  __reviewCount: pendingEdit.editCount,
+                }
+              : t.args,
+          } : t));
           const needsRefresh = ['create_directory', 'write_file', 'edit_file'].includes(call.function.name);
           if (needsRefresh) onFileExplorerRefresh();
           const resultPreview = toolResult.startsWith('Error') ? `ERROR: ${toolResult.slice(0, 200)}` : `OK: ${toolResult.slice(0, 120)}`;
@@ -1712,13 +1885,54 @@ export function AgentChatPanel({
             if (call) {
               try { parsedArgs = JSON.parse(call.function.arguments); } catch { /* keep undefined */ }
             }
+            const pendingEdit = pendingEditByToolCallId.get(r.tool_call_id);
             return {
               toolName: call?.function.name || 'unknown',
               content: r.content,
               toolCallId: r.tool_call_id,
-              args: parsedArgs,
+              args: pendingEdit
+                ? {
+                    ...(parsedArgs || {}),
+                    __editKind: pendingEdit.kind,
+                    __diffAdded: pendingEdit.addedLines,
+                    __diffRemoved: pendingEdit.removedLines,
+                    __pendingEditId: pendingEdit.id,
+                    __reviewCount: pendingEdit.editCount,
+                  }
+                : parsedArgs,
             };
           });
+
+        const groupedToolResultItems = toolResultItems.reduce<typeof toolResultItems>((acc, item) => {
+          const path = typeof item.args?.path === 'string' ? item.args.path : '';
+          if (item.toolName !== 'edit_file' || !path) {
+            acc.push(item);
+            return acc;
+          }
+
+          const existing = acc.find((candidate) => candidate.toolName === 'edit_file' && candidate.args?.path === path);
+          if (!existing) {
+            acc.push({
+              ...item,
+              args: {
+                ...(item.args || {}),
+                __displayAction: 'Edited',
+                __reviewCount: typeof item.args?.__reviewCount === 'number' ? item.args.__reviewCount : 1,
+              },
+            });
+            return acc;
+          }
+
+          const existingCount = typeof existing.args?.__reviewCount === 'number' ? existing.args.__reviewCount : 1;
+          const incomingCount = typeof item.args?.__reviewCount === 'number' ? item.args.__reviewCount : 1;
+          existing.content = item.content;
+          existing.args = {
+            ...(item.args || {}),
+            __displayAction: 'Edited',
+            __reviewCount: Math.max(existingCount, incomingCount),
+          };
+          return acc;
+        }, []);
 
         // If edits were proposed, strip fenced code blocks from the summary text —
         // the diff viewer already shows the code. This prevents duplication.
@@ -1743,18 +1957,20 @@ export function AgentChatPanel({
         // Prefer: completion summary > cleaned LLM text > empty (tool cards speak for themselves)
         const assistantContent = completionSummary || cleanedContent;
 
+        const uniqueNewEdits = Array.from(new Map(newEdits.map((edit) => [edit.id, edit])).values());
+
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
           role: 'assistant',
           content: assistantContent || '',
-          toolResults: toolResultItems.length > 0 ? toolResultItems : undefined,
-          pendingEdits: newEdits.length > 0 ? newEdits : undefined,
+          toolResults: groupedToolResultItems.length > 0 ? groupedToolResultItems : undefined,
+          pendingEdits: uniqueNewEdits.length > 0 ? uniqueNewEdits : undefined,
           createdAt: new Date().toISOString(),
         };
 
         updateSessionMessages(sessionId, (prev) => [...prev, assistantMessage]);
         dbSaveMessage(sessionId, assistantMessage);
-        syncEdits();
+        onEditsUpdate(toolExecutor.getPendingEdits());
 
         // Step complete — clear streaming UI now that the message is in chat
         setIsStreaming(false);
@@ -1869,7 +2085,7 @@ export function AgentChatPanel({
     setAgentStep(0);
     setExecutingTools([]);
     stopRequestedRef.current = false;
-  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
+  }, [selectedModel, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
@@ -1893,7 +2109,7 @@ export function AgentChatPanel({
     // Auto-title from first message
     if (activeMessages.length === 0) {
       const title = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
-      renameSession(activeSessionId, title);
+      await renameSession(activeSessionId, title);
     }
 
     // Detect project context for system prompt
@@ -1987,61 +2203,21 @@ export function AgentChatPanel({
   }, [activeSessionId, persistStoppedPartial]);
 
   const handleAcceptEdit = useCallback(
-    async (id: string) => {
-      const { success, lintIssues } = await toolExecutor.acceptEdit(id);
-      if (success) {
-        syncEdits();
-        onAcceptEdit(id);
-        onFileExplorerRefresh();
-        setShowDiff(null);
-
-        // Add inline edit summary card to chat
-        const edit = toolExecutor.getAllEdits().find((e) => e.id === id);
-        if (edit) {
-          const originalLines = edit.original.split('\n').length;
-          const proposedLines = edit.proposed.split('\n').length;
-          const added = Math.max(0, proposedLines - originalLines);
-          const removed = Math.max(0, originalLines - proposedLines);
-          const editNotif: AgentMessage = {
-            id: `edit-notif-${Date.now()}`,
-            role: 'assistant',
-            content: '',
-            editSummary: { path: edit.path, added, removed },
-            createdAt: new Date().toISOString(),
-          };
-          updateSessionMessages(activeSessionId, (prev) => [...prev, editNotif]);
-        }
-
-        // Feed lint issues back to the agent as a tool result so the model
-        // can self-correct on the next user message or continuation
-        if (lintIssues && lintIssues.length > 0) {
-          const lintMsg = lintIssues
-            .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
-            .join('\n');
-          const lintNotif: AgentMessage = {
-            id: `lint-${Date.now()}`,
-            role: 'assistant',
-            content: `⚠️ Lint issues detected after accepting edit:\n${lintMsg}\n\nYou can ask me to fix these issues.`,
-            createdAt: new Date().toISOString(),
-          };
-          updateSessionMessages(activeSessionId, (prev) => [...prev, lintNotif]);
-          dbSaveMessage(activeSessionId, lintNotif);
-        }
-      } else {
-        console.error(`Accept failed for edit ${id}`);
-      }
+    (id: string) => {
+      onAcceptEdit(id);
+      setShowDiff(null);
+      setShowAcceptMenu(false);
     },
-    [toolExecutor, syncEdits, onAcceptEdit, onFileExplorerRefresh, activeSessionId, updateSessionMessages]
+    [onAcceptEdit]
   );
 
   const handleRejectEdit = useCallback(
     (id: string) => {
-      toolExecutor.rejectEdit(id);
-      syncEdits();
       onRejectEdit(id);
       setShowDiff(null);
+      setShowAcceptMenu(false);
     },
-    [toolExecutor, syncEdits, onRejectEdit]
+    [onRejectEdit]
   );
 
   const activeDiffEdit = useMemo(() => {
@@ -2049,17 +2225,40 @@ export function AgentChatPanel({
     return toolExecutor.getAllEdits().find((e) => e.id === showDiff);
   }, [showDiff, toolExecutor]);
 
-  // Auto-approve: when autoMode is on, accept all pending edits automatically
   const pendingEditsList = toolExecutor.getPendingEdits();
-  useEffect(() => {
-    if (!autoMode || pendingEditsList.length === 0) return;
-    const timer = setTimeout(() => {
-      for (const edit of pendingEditsList) {
-        handleAcceptEdit(edit.id);
-      }
-    }, 300); // small delay so user can see the edit appear briefly
-    return () => clearTimeout(timer);
-  }, [autoMode, pendingEditsList.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activePendingIndex = pendingEditsList.findIndex((edit) => edit.id === showDiff);
+
+  const handleAcceptAllEdits = useCallback(async () => {
+    const acceptedPaths = pendingEditsList.map((edit) => edit.path);
+    await toolExecutor.acceptAllPending();
+    onEditsUpdate(toolExecutor.getPendingEdits());
+    for (const path of acceptedPaths) {
+      onFileModified?.(path);
+    }
+    onFileExplorerRefresh();
+    setShowAcceptMenu(false);
+    setShowDiff(null);
+  }, [pendingEditsList, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
+
+  const handleRejectAllEdits = useCallback(async () => {
+    const rejectedPaths = pendingEditsList.map((edit) => edit.path);
+    await toolExecutor.rejectAllPending();
+    onEditsUpdate(toolExecutor.getPendingEdits());
+    for (const path of rejectedPaths) {
+      onFileModified?.(path);
+    }
+    onFileExplorerRefresh();
+    setShowAcceptMenu(false);
+    setShowDiff(null);
+  }, [pendingEditsList, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
+
+  const handleOpenToolFile = useCallback((path: string, args: Record<string, unknown>) => {
+    onFileSelect(path);
+    const pendingEditId = typeof args.__pendingEditId === 'string' ? String(args.__pendingEditId) : null;
+    if (pendingEditId) {
+      setShowDiff(pendingEditId);
+    }
+  }, [onFileSelect]);
 
   // Auto-expand the pending changes bar the first time edits show up so the
   // user actually notices files require approval. The tester reported they
@@ -2069,6 +2268,9 @@ export function AgentChatPanel({
   useEffect(() => {
     if (pendingEditsList.length > prevPendingCountRef.current && pendingEditsList.length > 0) {
       setShowPendingBar(true);
+    }
+    if (pendingEditsList.length === 0) {
+      setShowAcceptMenu(false);
     }
     prevPendingCountRef.current = pendingEditsList.length;
   }, [pendingEditsList.length]);
@@ -2171,8 +2373,6 @@ export function AgentChatPanel({
               <div data-testid={TEST_IDS.toolResultCard} className="text-[11px] text-[#888] px-2 py-1 bg-[#111111] rounded-md border border-[#2A2A2A]">
                 <span className="font-medium text-[#B1ADA1]">Tool result:</span> {msg.content.slice(0, 200)}{msg.content.length > 200 ? '…' : ''}
               </div>
-            ) : msg.editSummary ? (
-              <EditSummaryCard editSummary={msg.editSummary} />
             ) : (
               <div className="space-y-2">
                 {msg.content && (
@@ -2181,7 +2381,14 @@ export function AgentChatPanel({
                 {msg.toolResults && msg.toolResults.length > 0 && (
                   <div className="space-y-1">
                     {msg.toolResults.map((tr) => (
-                      <UnifiedToolCard key={tr.toolCallId} toolName={tr.toolName} args={tr.args || {}} status="completed" resultContent={tr.content} />
+                      <UnifiedToolCard
+                        key={tr.toolCallId}
+                        toolName={tr.toolName}
+                        args={tr.args || {}}
+                        status="completed"
+                        resultContent={tr.content}
+                        onOpenFile={handleOpenToolFile}
+                      />
                     ))}
                   </div>
                 )}
@@ -2209,11 +2416,20 @@ export function AgentChatPanel({
             {/* Filter out stale placeholder entries that haven't received a real tool name yet */}
             {(() => {
               const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
-              return realTools.length > 0 ? (
+              // Deduplicate by stable key — prevents duplicate cards when the parser
+              // finds nested matches inside file content or both streaming listeners fire.
+              const seenKeys = new Set<string>();
+              const uniqueTools = realTools.filter((t) => {
+                const key = getToolDedupKey({ tool: t.name, args: t.args });
+                if (seenKeys.has(key)) return false;
+                seenKeys.add(key);
+                return true;
+              });
+              return uniqueTools.length > 0 ? (
                 <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
-                  {realTools.map((tool) => (
+                  {uniqueTools.map((tool) => (
                     <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
-                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} />
+                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
                     </div>
                   ))}
                 </div>
@@ -2254,10 +2470,9 @@ export function AgentChatPanel({
         )}
       </div>
 
-      {/* Pending changes bar (Windsurf-style) */}
+      {/* Pending edit review bar */}
       {pendingEditsList.length > 0 && (
         <div className="border-t border-[#2A2A2A] bg-[#111111]" data-testid={TEST_IDS.pendingBar}>
-          {/* Compact bar */}
           <div className="flex items-center gap-2 px-3 py-1.5">
             <button
               data-testid="agent-toggle-pending-bar"
@@ -2267,98 +2482,147 @@ export function AgentChatPanel({
               <svg className={`w-3 h-3 transition-transform ${showPendingBar ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
               </svg>
-              <span>{pendingEditsList.length} change{pendingEditsList.length !== 1 ? 's' : ''} pending</span>
+              <span>
+                {pendingEditsList.length} pending edit{pendingEditsList.length !== 1 ? 's' : ''}
+              </span>
             </button>
+            {pendingEditsList.length > 0 && (
+              <button
+                onClick={() => setShowDiff((current) => current || pendingEditsList[0].id)}
+                className="text-[11px] text-[#8FA1B8] hover:text-white transition-colors truncate max-w-[220px]"
+                title={pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0]?.path}
+              >
+                {(() => {
+                  const currentEdit = pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0];
+                  const fileName = currentEdit?.path.split(/[\\/]/).pop() || currentEdit?.path || '';
+                  return fileName ? `Reviewing ${fileName}` : '';
+                })()}
+              </button>
+            )}
             <div className="flex-1" />
-            {/* Auto mode toggle */}
-            <button
-              data-testid={TEST_IDS.autoModeToggle}
-              onClick={() => setAutoMode(!autoMode)}
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all ${
-                autoMode ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'text-[#888] hover:text-[#B1ADA1]'
-              }`}
-              title={autoMode ? 'Auto-approve ON — edits accepted automatically' : 'Auto-approve OFF — manual approval required'}
-            >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                {autoMode ? (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                ) : (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                )}
-              </svg>
-              Auto
-            </button>
-            {/* Keep all / Revert all */}
-            <button
-              data-testid={TEST_IDS.acceptAllBtn}
-              onClick={async () => {
-                const ids = pendingEditsList.map(e => e.id);
-                for (const id of ids) await handleAcceptEdit(id);
-              }}
-              className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#5a9a6e]/20 text-[#7AC090] hover:bg-[#5a9a6e]/40 transition-all"
-              title="Keep all changes (files already written)"
-            >
-              Keep All
-            </button>
+            {pendingEditsList.length > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => {
+                    const currentIndex = activePendingIndex >= 0 ? activePendingIndex : 0;
+                    const nextIndex = (currentIndex - 1 + pendingEditsList.length) % pendingEditsList.length;
+                    setShowDiff(pendingEditsList[nextIndex].id);
+                  }}
+                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
+                  title="Previous pending file"
+                >
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => {
+                    const currentIndex = activePendingIndex >= 0 ? activePendingIndex : -1;
+                    const nextIndex = (currentIndex + 1) % pendingEditsList.length;
+                    setShowDiff(pendingEditsList[nextIndex].id);
+                  }}
+                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
+                  title="Next pending file"
+                >
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </button>
+              </div>
+            )}
             <button
               data-testid={TEST_IDS.rejectAllBtn}
-              onClick={() => {
-                const ids = pendingEditsList.map(e => e.id);
-                for (const id of ids) handleRejectEdit(id);
-              }}
-              className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#E07070]/20 text-[#E07070] hover:bg-[#E07070]/40 transition-all"
-              title="Revert all changes to original state"
+              onClick={handleRejectAllEdits}
+              className="px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#2A2A2A] text-[#D4D4D4] hover:bg-[#383838] transition-all"
+              title="Reject all pending edits"
             >
-              Revert All
+              Reject all
             </button>
+            <div className="relative">
+              <div className="flex items-center overflow-hidden rounded-md">
+                <button
+                  data-testid={TEST_IDS.acceptAllBtn}
+                  onClick={handleAcceptAllEdits}
+                  className="px-3 py-1 text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all"
+                  title="Accept all pending edits"
+                >
+                  Accept all
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowAcceptMenu((prev) => !prev);
+                  }}
+                  className="px-2 py-1 bg-[#1976D2] hover:bg-[#1667b6] text-white border-l border-white/10 transition-all"
+                  title="More accept actions"
+                >
+                  <svg className={`w-3 h-3 transition-transform ${showAcceptMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+              </div>
+              {showAcceptMenu && (
+                <div className="absolute right-0 top-full mt-1 min-w-[160px] rounded-lg border border-[#2A2A2A] bg-[#151515] py-1 shadow-xl z-20">
+                  <button
+                    onClick={handleAcceptAllEdits}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#D4D4D4] hover:bg-[#222]"
+                  >
+                    <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                    Accept all edits
+                  </button>
+                  <button
+                    onClick={handleRejectAllEdits}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#D4D4D4] hover:bg-[#222]"
+                  >
+                    <svg className="w-3 h-3 text-[#E07070]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                    Reject all edits
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Expanded file list */}
           {showPendingBar && (
             <div className="px-3 pb-2 space-y-1 max-h-[200px] overflow-y-auto">
-              {toolExecutor.getAllEdits().map((edit) => {
+              {pendingEditsList.map((edit) => {
                 const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
-                const isNewFile = !edit.original;
-                const isPending = edit.status === 'pending';
-                const isAccepted = edit.status === 'accepted';
-                const isRejected = edit.status === 'rejected';
+                const addedLines = typeof edit.addedLines === 'number' ? edit.addedLines : 0;
+                const removedLines = typeof edit.removedLines === 'number' ? edit.removedLines : 0;
                 return (
                   <div
                     key={edit.id}
-                    className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-[11px] transition-all ${
-                      isAccepted
-                        ? 'border-[#5a9a6e]/30 bg-[#5a9a6e]/10'
-                        : isRejected
-                        ? 'border-[#666]/20 bg-[#1C1C1C]/50 opacity-50'
-                        : 'border-[#333] bg-[#1C1C1C] hover:border-[#C15F3C]/40'
-                    }`}
+                    className="flex items-center gap-2 px-2 py-1.5 rounded-lg border border-[#333] bg-[#1C1C1C] hover:border-[#C15F3C]/40 text-[11px] transition-all"
                   >
                     <span className="flex-shrink-0"><FileIcon name={fileName} size={14} /></span>
                     <span
-                      className={`truncate flex-1 cursor-pointer ${isAccepted ? 'text-[#7AC090]' : isRejected ? 'text-[#888] line-through' : 'text-[#D4D4D4]'}`}
-                      onClick={() => onFileSelect(edit.path)}
+                      className="truncate flex-1 cursor-pointer text-[#D4D4D4]"
+                      onClick={() => {
+                        onFileSelect(edit.path);
+                        setShowDiff(edit.id);
+                      }}
                     >
                       {fileName}
                     </span>
-                    <span className={`px-1 py-0.5 rounded text-[9px] font-medium uppercase tracking-wider flex items-center gap-0.5 ${
-                      isAccepted ? 'bg-[#5a9a6e]/20 text-[#7AC090]' :
-                      isRejected ? 'bg-[#666]/20 text-[#888]' :
-                      isNewFile ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'bg-[#D4A843]/20 text-[#D4A843]'
-                    }`}>
-                      {isPending && isStreaming && <Spinner className="w-2 h-2" />}
-                      {isAccepted ? (isNewFile ? 'Created' : 'Edited') : isRejected ? 'Rejected' : isNewFile ? 'Creating' : 'Editing'}
+                    <span className="px-1 py-0.5 rounded text-[9px] font-medium uppercase tracking-wider bg-[#D4A843]/20 text-[#D4A843]">
+                      {edit.editCount > 1 ? `${edit.editCount} edits` : 'Edited'}
                     </span>
-                    {isPending && (
-                      <button
-                        onClick={() => setShowDiff(edit.id)}
-                        className="p-0.5 text-[#888] hover:text-white transition-colors flex-shrink-0"
-                        title="View diff"
-                      >
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
-                        </svg>
-                      </button>
-                    )}
+                    <span className="text-[10px] font-mono bg-[#1A2536] px-1.5 py-0.5 rounded whitespace-nowrap">
+                      <span className="text-[#7AC090]">+{addedLines}</span>{' '}
+                      <span className="text-[#E07070]">-{removedLines}</span>
+                    </span>
+                    <button
+                      onClick={() => setShowDiff(edit.id)}
+                      className="p-0.5 text-[#888] hover:text-white transition-colors flex-shrink-0"
+                      title="View diff"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
+                      </svg>
+                    </button>
                   </div>
                 );
               })}

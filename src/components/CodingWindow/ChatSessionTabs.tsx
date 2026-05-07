@@ -10,6 +10,18 @@ interface ChatSessionTabsProps {
   onRenameSession: (id: string, title: string) => void;
 }
 
+function formatRelativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
 export function ChatSessionTabs({
   sessions,
   activeSessionId,
@@ -21,8 +33,10 @@ export function ChatSessionTabs({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [showAllDropdown, setShowAllDropdown] = useState(false);
   const editInputRef = useRef<HTMLInputElement>(null);
   const tabsContainerRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Focus input when editing starts
   useEffect(() => {
@@ -32,13 +46,18 @@ export function ChatSessionTabs({
     }
   }, [editingId]);
 
-  // Close context menu on click outside
+  // Close context menu & dropdown on click outside
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !showAllDropdown) return;
+    const close = (e: MouseEvent) => {
+      if (showAllDropdown && dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setShowAllDropdown(false);
+      }
+      if (contextMenu) setContextMenu(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [contextMenu]);
+  }, [contextMenu, showAllDropdown]);
 
   const handleRenameSubmit = (id: string) => {
     if (editTitle.trim()) {
@@ -112,6 +131,71 @@ export function ChatSessionTabs({
             </div>
           );
         })}
+      </div>
+
+      {/* All chats dropdown */}
+      <div className="relative flex-shrink-0" ref={dropdownRef}>
+        <button
+          onClick={(e) => { e.stopPropagation(); setShowAllDropdown((v) => !v); }}
+          className="p-1.5 text-[#888] hover:text-white hover:bg-[#2A2A2A] rounded transition-all ml-1"
+          title="All Chats"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+          </svg>
+        </button>
+
+        {showAllDropdown && (
+          <div className="absolute right-0 top-full mt-1 z-50 bg-[#151515] border border-[#333] rounded-lg shadow-xl py-1 min-w-[260px] max-h-[360px] overflow-y-auto">
+            <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#666] font-medium border-b border-[#2A2A2A]">
+              {sessions.length} chat{sessions.length !== 1 ? 's' : ''}
+            </div>
+            {sessions.map((session) => {
+              const isActive = session.id === activeSessionId;
+              return (
+                <div
+                  key={session.id}
+                  className={`flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
+                    isActive ? 'bg-[#2A2A2A]' : 'hover:bg-[#1F1F1F]'
+                  }`}
+                  onClick={() => {
+                    onSelectSession(session.id);
+                    setShowAllDropdown(false);
+                  }}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className={`text-[12px] truncate ${isActive ? 'text-[#E0E0E0] font-medium' : 'text-[#B1ADA1]'}`}>
+                      {session.title}
+                    </div>
+                    <div className="text-[10px] text-[#666]">
+                      {formatRelativeTime(session.lastActiveAt)}
+                    </div>
+                  </div>
+                  {isActive && (
+                    <svg className="w-3 h-3 text-[#C15F3C] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  )}
+                  {sessions.length > 1 && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteSession(session.id);
+                        if (activeSessionId === session.id) setShowAllDropdown(false);
+                      }}
+                      className="p-0.5 text-[#666] hover:text-[#E07070] transition-colors flex-shrink-0"
+                      title="Delete session"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* New session button */}

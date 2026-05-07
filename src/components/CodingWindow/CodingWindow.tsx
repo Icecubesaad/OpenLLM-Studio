@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { FileExplorer, FileExplorerHandle } from './FileExplorer';
 import { CodeEditor } from './CodeEditor';
+import { DiffViewer } from './DiffViewer';
 import { AgentChatPanel } from './AgentChatPanel';
 import { TerminalPanel } from './TerminalPanel';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
@@ -111,27 +112,18 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     [activeFile]
   );
 
-  const handleAcceptEdit = useCallback(
-    async (id: string) => {
-      setPendingEdits((prev) =>
-        prev.map((e) => (e.id === id ? { ...e, status: 'accepted' as const } : e))
-      );
-      if (activeFile && workspaceRoot) {
-        try {
-          const content = await readWorkspaceFile(activeFile, workspaceRoot);
-          setFileContent(content);
-          setUnsavedChanges((prev) => {
-            const next = { ...prev };
-            delete next[activeFile];
-            return next;
-          });
-        } catch {
-          // ignore
-        }
-      }
-    },
-    [activeFile, workspaceRoot]
-  );
+  const handleAcceptEdit = useCallback((id: string) => {
+    setPendingEdits((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, status: 'accepted' as const } : e))
+    );
+    if (activeFile) {
+      setUnsavedChanges((prev) => {
+        const next = { ...prev };
+        delete next[activeFile];
+        return next;
+      });
+    }
+  }, [activeFile]);
 
   const handleFileModified = useCallback(
     async (path: string) => {
@@ -163,7 +155,14 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     setPendingEdits((prev) =>
       prev.map((e) => (e.id === id ? { ...e, status: 'rejected' as const } : e))
     );
-  }, []);
+    if (activeFile) {
+      setUnsavedChanges((prev) => {
+        const next = { ...prev };
+        delete next[activeFile];
+        return next;
+      });
+    }
+  }, [activeFile]);
 
   const handleEditsUpdate = useCallback((edits: PendingEdit[]) => {
     setPendingEdits(edits);
@@ -285,7 +284,11 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     });
   }, [activeFile, workspaceRoot, unsavedChanges]);
 
-  const hasUnsaved = activeFile ? unsavedChanges[activeFile] !== undefined : false;
+  // If the active file has a pending edit, show the diff viewer in the main editor
+  const activePendingEdit = pendingEdits.find((e) => {
+    const normalize = (p: string) => p.replace(/\\/g, '/');
+    return normalize(e.path) === normalize(activeFile || '') && e.status === 'pending';
+  });
 
   // Add user-select: none during drag to prevent text selection
   useEffect(() => {
@@ -342,9 +345,14 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             {/* File tabs */}
             <div className="flex items-center flex-shrink-0">
               {openFiles.map((filePath) => {
-                const tabName = filePath.split(/[\\/]/).pop() || filePath;
+                const baseName = filePath.split(/[\\/]/).pop() || filePath;
                 const isActive = filePath === activeFile;
                 const isUnsaved = unsavedChanges[filePath] !== undefined;
+                const hasPendingDiff = pendingEdits.some((edit) => {
+                  const normalize = (p: string) => p.replace(/\\/g, '/');
+                  return normalize(edit.path) === normalize(filePath) && edit.status === 'pending';
+                });
+                const tabName = hasPendingDiff ? `Diff ${baseName}` : baseName;
                 return (
                   <div
                     key={filePath}
@@ -370,15 +378,6 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               })}
             </div>
             <div className="flex-1" />
-            {hasUnsaved && (
-              <button
-                onClick={handleSave}
-                className="px-2 py-1 mr-1 text-xs bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all"
-                title="Save (Ctrl+S)"
-              >
-                Save
-              </button>
-            )}
 
             {/* Terminal toggle */}
             {workspaceRoot && (
@@ -502,6 +501,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                     )}
                   </div>
                 </div>
+              ) : activePendingEdit ? (
+                <DiffViewer
+                  edit={activePendingEdit}
+                  onAccept={handleAcceptEdit}
+                  onReject={handleRejectEdit}
+                />
               ) : (
                 <CodeEditor
                   content={fileContent}

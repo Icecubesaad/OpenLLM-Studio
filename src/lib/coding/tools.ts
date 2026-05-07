@@ -63,7 +63,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'edit_file',
     description:
-      'Propose an edit to a file using search/replace. The search block must match existing code in the file. The replace block will replace the matched code. You MUST read_file before calling edit_file on any file you haven\'t read in this conversation, or the edit will fail. REQUIRES USER APPROVAL before applying.',
+      'Edit an existing file using search/replace. The search block must match existing code in the file. The replace block will replace the matched code. You MUST read_file before calling edit_file on any file you haven\'t read in this conversation, or the edit will fail.',
     systemMessageDescription: {
       prefix: 'To modify an existing file, use edit_file with the filepath, the exact code to find (search), and the replacement code (replace). Always read_file first!',
       exampleArgs: [['path', 'src/App.tsx'], ['search', 'const count = 0'], ['replace', 'const count = 1'], ['description', 'Initialize count to 1']],
@@ -94,7 +94,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      'Create a NEW file only. Do NOT use this for existing files — use edit_file instead to make surgical changes. Using write_file on an existing file will FAIL. REQUIRES USER APPROVAL before applying.',
+      'Create a NEW file only. Do NOT use this for existing files — use edit_file instead to make surgical changes. Using write_file on an existing file will FAIL.',
     systemMessageDescription: {
       prefix: 'To create a NEW file, use write_file with the filepath and the complete file contents.',
       exampleArgs: [['path', 'src/utils.ts'], ['content', 'export function add(a: number, b: number) { return a + b; }'], ['description', 'Create utility file with add function']],
@@ -173,7 +173,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'delete_path',
     description:
-      'Delete a file or directory in the workspace. Directories are deleted recursively. REQUIRES USER APPROVAL before applying.',
+      'Delete a file or directory in the workspace. Directories are deleted recursively.',
     systemMessageDescription: {
       prefix: 'To delete a file or directory, use delete_path with the path.',
       exampleArgs: [['path', 'src/old-file.ts']],
@@ -189,7 +189,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'rename_path',
     description:
-      'Rename or move a file or directory within the workspace. REQUIRES USER APPROVAL before applying.',
+      'Rename or move a file or directory within the workspace.',
     systemMessageDescription: {
       prefix: 'To rename or move a file, use rename_path with the old and new paths.',
       exampleArgs: [['old_path', 'src/old-name.ts'], ['new_path', 'src/new-name.ts']],

@@ -244,6 +244,7 @@ pub fn run() {
             coding_commands::list_agent_sessions,
             coding_commands::get_agent_messages,
             coding_commands::save_agent_message,
+            coding_commands::rename_agent_session,
             coding_commands::delete_agent_session,
             coding_commands::create_workspace_directory,
             coding_commands::delete_workspace_path,

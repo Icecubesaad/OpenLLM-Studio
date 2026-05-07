@@ -5,6 +5,8 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
@@ -722,9 +724,11 @@ fn default_thread_count() -> i32 {
 
 impl RuntimeManager {
     fn has_command(command: &str) -> bool {
-        StdCommand::new(command)
-            .arg("--version")
-            .output()
+        let mut cmd = StdCommand::new(command);
+        cmd.arg("--version");
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.output()
             .map(|output| output.status.success())
             .unwrap_or(false)
     }
@@ -734,9 +738,11 @@ impl RuntimeManager {
             return false;
         }
 
-        let output = StdCommand::new("wmic")
-            .args(["path", "win32_VideoController", "get", "name"])
-            .output();
+        let mut cmd = StdCommand::new("wmic");
+        cmd.args(["path", "win32_VideoController", "get", "name"]);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let output = cmd.output();
 
         match output {
             Ok(output) if output.status.success() => {

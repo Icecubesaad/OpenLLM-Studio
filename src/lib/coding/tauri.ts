@@ -125,6 +125,10 @@ export async function saveAgentMessage(sessionId: string, role: string, content:
   return await invoke<AgentMessageRow>('save_agent_message', { sessionId, role, content, toolCallsJson: toolCallsJson ?? null });
 }
 
+export async function renameAgentSession(sessionId: string, title: string): Promise<void> {
+  return await invoke<void>('rename_agent_session', { sessionId, title });
+}
+
 export async function deleteAgentSession(sessionId: string): Promise<void> {
   return await invoke<void>('delete_agent_session', { sessionId });
 }

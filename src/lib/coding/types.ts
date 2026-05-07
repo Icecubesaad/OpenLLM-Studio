@@ -20,6 +20,10 @@ export interface PendingEdit {
   original: string;
   proposed: string;
   description: string;
+  kind: 'edit' | 'create';
+  addedLines: number;
+  removedLines: number;
+  editCount: number;
   status: 'pending' | 'accepted' | 'rejected';
 }
 

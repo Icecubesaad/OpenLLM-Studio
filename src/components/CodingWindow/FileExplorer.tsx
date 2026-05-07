@@ -155,10 +155,14 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
   const handleRefresh = useCallback(() => {
     if (workspaceRoot) {
+      // Always reload root so root-level changes (agent deletions, etc.) are visible
+      loadDirectory(workspaceRoot);
       // Reload all currently expanded directories to pick up file system changes
       setExpandedDirs((prev) => {
         for (const dir of prev) {
-          loadDirectory(dir);
+          if (dir !== workspaceRoot) {
+            loadDirectory(dir);
+          }
         }
         return prev;
       });
@@ -227,10 +231,31 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
     try {
       await renameWorkspacePath(oldPath, newPath, workspaceRoot);
-      // Refresh parent
+      // Remove stale node so the old name doesn't linger, then reload parent
+      setTree((prev) => removeNode(prev, oldPath));
       await loadDirectory(parentDir);
-      // If the renamed file was active, update selection
-      if (activeFile === oldPath) onFileSelect(newPath);
+      // Update expanded directories: swap old path for new, drop stale descendants
+      setExpandedDirs((prev) => {
+        const next = new Set<string>();
+        const sep = oldPath.includes('\\') ? '\\' : '/';
+        for (const dir of prev) {
+          if (dir === oldPath) {
+            next.add(newPath);
+          } else if (dir.startsWith(oldPath + sep)) {
+            // skip: children under old path are no longer valid
+          } else {
+            next.add(dir);
+          }
+        }
+        return next;
+      });
+      // If the renamed file/folder was active, update selection
+      if (activeFile === oldPath) {
+        onFileSelect(newPath);
+      } else if (activeFile && activeFile.startsWith(oldPath + sep)) {
+        const suffix = activeFile.slice(oldPath.length);
+        onFileSelect(newPath + suffix);
+      }
     } catch (err) {
       console.error('Failed to rename:', err);
     }
@@ -243,8 +268,17 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
     try {
       await deleteWorkspacePath(path, workspaceRoot);
       // Refresh parent directory
-      const parentDir = path.split(/[\\/]/).slice(0, -1).join(path.includes('\\') ? '\\' : '/');
+      const parentDir = path.split(/[\/]/).slice(0, -1).join(path.includes('\\') ? '\\' : '/');
       await loadDirectory(parentDir || workspaceRoot);
+      // If a deleted directory was expanded, remove it so future refreshes don't fail
+      setExpandedDirs((prev) => {
+        if (prev.has(path)) {
+          const next = new Set(prev);
+          next.delete(path);
+          return next;
+        }
+        return prev;
+      });
     } catch (err) {
       console.error('Failed to delete:', err);
     }
@@ -704,4 +738,15 @@ function insertChildren(
     }
     return node;
   });
+}
+
+function removeNode(tree: FileNode[], path: string): FileNode[] {
+  return tree
+    .filter((node) => node.path !== path)
+    .map((node) => {
+      if (node.children) {
+        return { ...node, children: removeNode(node.children, path) };
+      }
+      return node;
+    });
 }
