@@ -368,7 +368,7 @@ export class ToolExecutor {
           .map((line, i) => `${i + 1}: ${line}`)
           .join('\n');
         return {
-          result: `Error: File ${this.relativizePath(path)} already exists — write_file is ONLY for NEW files. Use edit_file instead. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
+          result: `Error: File ${this.relativizePath(path)} already exists (you may have created it earlier in this task) — write_file is ONLY for NEW files. Use edit_file to modify it. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
         };
       }
 

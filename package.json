@@ -2,9 +2,25 @@
   "name": "openllm-studio",
   "private": true,
   "version": "0.1.0",
-  "description": "A beautiful desktop application for managing and interacting with local AI models",
-  "author": "Your Name",
+  "description": "A beautiful desktop application for managing and interacting with local AI models. Features an autonomous coding agent, model management, and integrated development environment.",
+  "author": "OpenLLM Studio Team",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yourusername/openllm-studio"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "local-ai",
+    "coding-agent",
+    "autonomous-agent",
+    "tauri",
+    "react",
+    "typescript",
+    "ollama",
+    "llama"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",

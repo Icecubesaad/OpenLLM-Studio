@@ -13,6 +13,7 @@ import {
   registerTerminalExit,
   unregisterTerminalExit,
   getAvailableShells,
+  getDefaultShell,
   type ShellType,
 } from '../../lib/coding/terminal';
 
@@ -32,7 +33,7 @@ interface TerminalPanelProps {
 
 let terminalCounter = 0;
 
-const SHELL_ICONS: Record<ShellType, string> = {
+const SHELL_ICONS: Partial<Record<ShellType, string>> = {
   PowerShell: '⚡',
   Cmd: '⚙️',
   GitBash: '🐙',
@@ -60,7 +61,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
   useEffect(() => {
     if (visible && !hasCreatedInitialRef.current && workspaceRoot) {
       hasCreatedInitialRef.current = true;
-      createNewTab('PowerShell');
+      createNewTab(getDefaultShell());
     }
   }, [visible, workspaceRoot]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -135,7 +136,15 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
     terminalCounter++;
     const id = `term-${Date.now()}-${terminalCounter}`;
-    const title = `${shellType === 'GitBash' ? 'Git Bash' : shellType === 'Cmd' ? 'CMD' : 'PS'}`;
+    const titleMap: Record<ShellType, string> = {
+      PowerShell: 'PS',
+      Cmd: 'CMD',
+      GitBash: 'Git Bash',
+      Bash: 'Bash',
+      Zsh: 'Zsh',
+      Sh: 'sh',
+    };
+    const title = titleMap[shellType];
 
     const terminal = new Terminal({
       cursorBlink: true,
@@ -260,7 +269,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
             }`}
             onClick={() => setActiveTabId(tab.id)}
           >
-            <span className="flex-shrink-0">{SHELL_ICONS[tab.shellType]}</span>
+            <span className="flex-shrink-0">{SHELL_ICONS[tab.shellType] || tab.shellType}</span>
             <span>{tab.title}</span>
             <button
               onClick={(e) => {
@@ -306,7 +315,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                   }}
                   className="w-full text-left px-3 py-1.5 text-xs text-[#B1ADA1] hover:bg-[#2A2A2A] hover:text-white transition-colors flex items-center gap-2"
                 >
-                  <span>{SHELL_ICONS[shell.id]}</span>
+                  <span>{SHELL_ICONS[shell.id] || shell.id}</span>
                   <span>{shell.label}</span>
                 </button>
               ))}
@@ -337,7 +346,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                   onClick={() => createNewTab(shell.id)}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1C1C1C] border border-[#333] rounded-lg text-xs text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
                 >
-                  <span>{SHELL_ICONS[shell.id]}</span>
+                  <span>{SHELL_ICONS[shell.id] || shell.id}</span>
                   <span>{shell.label}</span>
                 </button>
               ))}

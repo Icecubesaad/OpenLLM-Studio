@@ -32,6 +32,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const [isDraggingAgent, setIsDraggingAgent] = useState(false);
   const [isDraggingTerminal, setIsDraggingTerminal] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
@@ -185,7 +186,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     }
   }, [activeFile, workspaceRoot, unsavedChanges]);
 
-  // Keyboard shortcuts: Ctrl+S, Ctrl+`, Alt+Z word wrap
+  // Keyboard shortcuts: Ctrl+S, Ctrl+`, Alt+Z word wrap, Ctrl+/ shortcuts help
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
@@ -200,10 +201,18 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         e.preventDefault();
         setWordWrap((prev) => !prev);
       }
+      if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+        e.preventDefault();
+        setShowShortcuts((prev) => !prev);
+      }
+      if (e.key === 'Escape' && showShortcuts) {
+        e.preventDefault();
+        setShowShortcuts(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave]);
+  }, [handleSave, showShortcuts]);
 
   // Resize handlers
   const handleExplorerDragStart = useCallback((e: React.MouseEvent) => {
@@ -569,6 +578,56 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             )}
           </div>
         </div>
+
+      {/* Keyboard Shortcuts Modal */}
+      {showShortcuts && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowShortcuts(false)}>
+          <div className="bg-[#1C1C1C] border border-[#2A2A2A] rounded-xl p-6 max-w-md w-full mx-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold text-white">Keyboard Shortcuts</h2>
+              <button
+                onClick={() => setShowShortcuts(false)}
+                className="text-[#666] hover:text-white transition-colors"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between py-2 border-b border-[#2A2A2A]">
+                <span className="text-[#B1ADA1] text-sm">Save file</span>
+                <kbd className="px-2 py-1 bg-[#0A0A0A] border border-[#333] rounded text-xs font-mono text-[#D4D4D4]">
+                  Ctrl+S
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between py-2 border-b border-[#2A2A2A]">
+                <span className="text-[#B1ADA1] text-sm">Toggle terminal</span>
+                <kbd className="px-2 py-1 bg-[#0A0A0A] border border-[#333] rounded text-xs font-mono text-[#D4D4D4]">
+                  Ctrl+`
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between py-2 border-b border-[#2A2A2A]">
+                <span className="text-[#B1ADA1] text-sm">Toggle word wrap</span>
+                <kbd className="px-2 py-1 bg-[#0A0A0A] border border-[#333] rounded text-xs font-mono text-[#D4D4D4]">
+                  Alt+Z
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between py-2">
+                <span className="text-[#B1ADA1] text-sm">Show shortcuts</span>
+                <kbd className="px-2 py-1 bg-[#0A0A0A] border border-[#333] rounded text-xs font-mono text-[#D4D4D4]">
+                  Ctrl+/
+                </kbd>
+              </div>
+            </div>
+            <div className="mt-6 pt-4 border-t border-[#2A2A2A]">
+              <p className="text-xs text-[#666] text-center">
+                Press <kbd className="px-1.5 py-0.5 bg-[#0A0A0A] border border-[#333] rounded text-[10px] font-mono">Esc</kbd> or click outside to close
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
