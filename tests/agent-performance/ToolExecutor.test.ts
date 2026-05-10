@@ -79,9 +79,9 @@ export class ToolExecutor {
           return { result: `Error: write_file called with empty or missing content for ${resolvedPath}. You must provide the full file content. Try again with the complete content.` };
         }
         const lineCount = writeContent.split('\n').length;
-        if (lineCount > 150) {
+        if (lineCount > 800) {
           return {
-            result: `Error: write_file content is ${lineCount} lines — too large (max 150). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+            result: `Error: write_file content is ${lineCount} lines — too large (max 800). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
           };
         }
         return this.writeFile(

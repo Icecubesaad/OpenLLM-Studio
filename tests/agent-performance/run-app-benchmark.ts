@@ -290,7 +290,6 @@ class AppBenchmark {
   private filesRead = new Set<string>();
   private recentReads = new Map<string, number>();
   private recentEdits = new Map<string, number>();
-  private editSearchStrings = new Map<string, number>();
   private failedEditsPerFile = new Map<string, number>();
   private textOnlyRetries = 0;
   private successfulEdits = 0;
@@ -298,7 +297,6 @@ class AppBenchmark {
 
   // App constants (imported from agentConstants.ts)
   private readonly MAX_STEPS = 50;
-  private readonly COMPACT_AT = 20;
   private readonly MAX_TOOL_RESULT_CHARS = 1500;
 
   // The actual tool definitions the app sends to OpenRouter
@@ -328,7 +326,7 @@ class AppBenchmark {
   }
 
   // ── Call Model — OpenRouter or Local llama-server ──
-  private async callModel(messages: ChatMessage[], timeoutMs = 90000, retry = 0): Promise<{ content: string; tool_calls: ToolCall[]; finish_reason?: string; streamContent?: string }> {
+  private async callModel(messages: ChatMessage[], timeoutMs = 90000, retry = 0): Promise<{ content: string; tool_calls: ToolCall[]; finish_reason?: string; streamContent?: string; usedNativeToolCalls: boolean }> {
     // Same body as Rust's stream_openai_compatible for OpenRouter:
     // temperature 0.1 (from coding_commands.rs), tools + tool_choice auto
     const body: any = {
@@ -392,6 +390,7 @@ class AppBenchmark {
         let fullContent = '';
         let finishReason: string | undefined;
         let toolCalls: ToolCall[] = [];
+        let usedNativeToolCalls = false;
         
         this.log(`${c.gray}  ⏳ Streaming...${c.reset}`);
         
@@ -419,6 +418,7 @@ class AppBenchmark {
                 }
                 if (delta?.tool_calls) {
                   toolCalls = delta.tool_calls;
+                  usedNativeToolCalls = true;
                 }
                 if (parsed.choices?.[0]?.finish_reason) {
                   finishReason = parsed.choices[0].finish_reason;
@@ -443,20 +443,70 @@ class AppBenchmark {
               function: { name: call.tool, arguments: JSON.stringify(call.args) },
             }));
           }
+
+          // ── Last-resort fallback: simple regex extraction for malformed JSON ──
+          if (toolCalls.length === 0) {
+            const trimmed = fullContent.trim();
+            const nameMatch = trimmed.match(/^\{\s*"(?:name|tool)"\s*:\s*"(\w+)"/);
+            if (nameMatch) {
+              const toolName = nameMatch[1];
+              const fallbackArgs: Record<string, unknown> = {};
+              const pathMatch = trimmed.match(/"path"\s*:\s*"([^"]+)"/);
+              if (pathMatch) fallbackArgs.path = pathMatch[1];
+              const contentStart = trimmed.indexOf('"content"');
+              if (contentStart !== -1) {
+                const afterKey = trimmed.slice(contentStart);
+                const valStart = afterKey.indexOf(': "');
+                if (valStart !== -1) {
+                  let raw = afterKey.slice(valStart + 3);
+                  raw = raw.replace(/"\s*\}\s*\}\s*$/, '');
+                  fallbackArgs.content = raw
+                    .replace(/\\n/g, '\n').replace(/\\r/g, '\r')
+                    .replace(/\\t/g, '\t').replace(/\\"/g, '"')
+                    .replace(/\\\\/g, '\\');
+                  fallbackArgs.__truncated = true;
+                }
+              }
+              const searchMatch = trimmed.match(/"search"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (searchMatch) fallbackArgs.search = searchMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              const replaceMatch = trimmed.match(/"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (replaceMatch) fallbackArgs.replace = replaceMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              const cmdMatch = trimmed.match(/"command"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (cmdMatch) fallbackArgs.command = cmdMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+              if (Object.keys(fallbackArgs).length > 0) {
+                this.log(`${c.yellow}  🔧 Last-resort extraction: ${toolName}(${fallbackArgs.path || fallbackArgs.command || ''})${c.reset}`);
+                toolCalls = [{
+                  id: `fallback-tool-${Date.now()}`,
+                  type: 'function',
+                  function: { name: toolName, arguments: JSON.stringify(fallbackArgs) },
+                }];
+              }
+            }
+          }
         }
-        
-        return { content: fullContent, tool_calls: toolCalls, finish_reason: finishReason, streamContent: fullContent };
+
+        // Sanitize tool names: strip chat-template tokens leaked by small models
+        toolCalls = toolCalls.map((tc) => ({
+          ...tc,
+          function: {
+            ...tc.function,
+            name: tc.function.name.replace(/<\|[^>]*\|>[^<]*/g, '').trim(),
+          },
+        }));
+
+        return { content: fullContent, tool_calls: toolCalls, finish_reason: finishReason, streamContent: fullContent, usedNativeToolCalls };
       }
 
       // Non-streaming fallback
       const data: any = await response.json();
       if (!data.choices?.[0]?.message) {
-        return { content: '', tool_calls: [], finish_reason: data.choices?.[0]?.finish_reason };
+        return { content: '', tool_calls: [], finish_reason: data.choices?.[0]?.finish_reason, usedNativeToolCalls: false };
       }
 
       const message = data.choices[0].message;
       const finishReason = data.choices[0].finish_reason;
       let toolCalls: ToolCall[] = message.tool_calls || [];
+      let usedNativeToolCalls = !!(message.tool_calls && message.tool_calls.length > 0);
 
       // ── Same fallback as AgentChatPanel.tsx: use parseToolCallsFromResponse ──
       if (toolCalls.length === 0 && message.content) {
@@ -469,9 +519,58 @@ class AppBenchmark {
             function: { name: call.tool, arguments: JSON.stringify(call.args) },
           }));
         }
+
+        // ── Last-resort fallback: simple regex extraction for malformed JSON ──
+        if (toolCalls.length === 0) {
+          const trimmed = message.content.trim();
+          const nameMatch = trimmed.match(/^\{\s*"(?:name|tool)"\s*:\s*"(\w+)"/);
+          if (nameMatch) {
+            const toolName = nameMatch[1];
+            const fallbackArgs: Record<string, unknown> = {};
+            const pathMatch = trimmed.match(/"path"\s*:\s*"([^"]+)"/);
+            if (pathMatch) fallbackArgs.path = pathMatch[1];
+            const contentStart = trimmed.indexOf('"content"');
+            if (contentStart !== -1) {
+              const afterKey = trimmed.slice(contentStart);
+              const valStart = afterKey.indexOf(': "');
+              if (valStart !== -1) {
+                let raw = afterKey.slice(valStart + 3);
+                raw = raw.replace(/"\s*\}\s*\}\s*$/, '');
+                fallbackArgs.content = raw
+                  .replace(/\\n/g, '\n').replace(/\\r/g, '\r')
+                  .replace(/\\t/g, '\t').replace(/\\"/g, '"')
+                  .replace(/\\\\/g, '\\');
+                fallbackArgs.__truncated = true;
+              }
+            }
+            const searchMatch = trimmed.match(/"search"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+            if (searchMatch) fallbackArgs.search = searchMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+            const replaceMatch = trimmed.match(/"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+            if (replaceMatch) fallbackArgs.replace = replaceMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+            const cmdMatch = trimmed.match(/"command"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+            if (cmdMatch) fallbackArgs.command = cmdMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+            if (Object.keys(fallbackArgs).length > 0) {
+              this.log(`${c.yellow}  🔧 Last-resort extraction: ${toolName}(${fallbackArgs.path || fallbackArgs.command || ''})${c.reset}`);
+              toolCalls = [{
+                id: `fallback-tool-${Date.now()}`,
+                type: 'function',
+                function: { name: toolName, arguments: JSON.stringify(fallbackArgs) },
+              }];
+            }
+          }
+        }
       }
 
-      return { content: message.content || '', tool_calls: toolCalls, finish_reason: finishReason };
+      // Sanitize tool names: strip chat-template tokens leaked by small models
+      toolCalls = toolCalls.map((tc) => ({
+        ...tc,
+        function: {
+          ...tc.function,
+          name: tc.function.name.replace(/<\|[^>]*\|>[^<]*/g, '').trim(),
+        },
+      }));
+
+      return { content: message.content || '', tool_calls: toolCalls, finish_reason: finishReason, usedNativeToolCalls };
     } catch (error: any) {
       clearTimeout(timeout);
       if (error.name === 'AbortError') throw new Error(`Request timed out after ${timeoutMs / 1000}s`);
@@ -520,7 +619,6 @@ class AppBenchmark {
     const startTime = Date.now();
     this.resetState();
 
-    // Display test info
     console.log(`\n${c.bold}${c.magenta}═══════════════════════════════════════════════════${c.reset}`);
     console.log(`${c.bold}${c.magenta}  TEST: ${testCase.name}${c.reset}`);
     console.log(`${c.bold}${c.magenta}═══════════════════════════════════════════════════${c.reset}`);
@@ -532,44 +630,76 @@ class AppBenchmark {
     let step = 0;
     let filesCreated = 0;
     let completionSignaled = false;
+    let completionSummary = '';
+    const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
 
     try {
       while (step < this.MAX_STEPS) {
         step++;
 
-        // ── Step budget hint (same as app) ──
         const stepsLeft = this.MAX_STEPS - step;
         const budgetHint = stepsLeft <= 5 ? `\n[SYSTEM: You have ${stepsLeft} steps remaining. Focus on completing the task efficiently.]` : '';
 
-        // ── Context compaction (same as app) ──
-        if (messages.length > this.COMPACT_AT) {
-          this.log(`${c.yellow}  📦 Compacting context (${messages.length} messages)${c.reset}`);
-          const system = messages.slice(0, 3); // 3 system messages
-          const recent = messages.slice(-10);
-          const middle = messages.slice(3, -10);
-          const compacted = middle.map(m => {
-            if (m.role === 'tool' && m.content.length > 200) {
-              return { ...m, content: m.content.substring(0, 200) + '\n...[compacted]' };
+        // ── Context compaction (same as app: 500 / 400) ──
+        const MAX_MESSAGES = 500;
+        const KEEP_RECENT = 400;
+        if (messages.length > MAX_MESSAGES) {
+          const systemMsgs = messages.filter(m => m.role === 'system');
+          const nonSystemMsgs = messages.filter(m => m.role !== 'system');
+          const firstUserMsg = nonSystemMsgs.find(m => m.role === 'user');
+          const restNonSystem = firstUserMsg ? nonSystemMsgs.filter(m => m !== firstUserMsg) : nonSystemMsgs;
+          const recentMsgs = restNonSystem.slice(-KEEP_RECENT);
+          const truncatedRecent = recentMsgs.map(m => {
+            if (m.role === 'tool' && m.content.length > 1500) {
+              return { ...m, content: m.content.slice(0, 1500) + '\n...[truncated for context window]' };
             }
             return m;
           });
+          const omittedCount = restNonSystem.length - recentMsgs.length;
+          const omittedUserMsgs = restNonSystem.slice(0, omittedCount).filter(m => m.role === 'user');
+          const omittedSummary = omittedUserMsgs.length > 0
+            ? ` Earlier user messages: ${omittedUserMsgs.map(m => `"${m.content.slice(0, 80)}"`).join('; ')}`
+            : '';
+          if (omittedCount > 0) {
+            const summaryMsg = { role: 'system' as const, content: `[Context: ${omittedCount} earlier messages omitted to save context window.${omittedSummary}]` };
+            messages.length = 0;
+            messages.push(...systemMsgs, ...(firstUserMsg ? [firstUserMsg] : []), summaryMsg, ...truncatedRecent);
+          } else {
+            messages.length = 0;
+            messages.push(...systemMsgs, ...(firstUserMsg ? [firstUserMsg] : []), ...truncatedRecent);
+          }
+          const compacted: ChatMessage[] = [];
+          for (let i = 0; i < messages.length; i++) {
+            const msg = messages[i];
+            if (msg.role === 'tool') {
+              const prev = compacted[compacted.length - 1];
+              if (prev && prev.role === 'assistant' && prev.tool_calls && prev.tool_calls.length > 0) {
+                compacted.push(msg);
+              }
+            } else {
+              compacted.push(msg);
+            }
+          }
           messages.length = 0;
-          messages.push(...system, ...compacted, ...recent);
+          messages.push(...compacted);
+        }
+
+        if (messages.length === 0 || messages[0].role !== 'system') {
+          messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
         }
 
         this.log(`${c.gray}[Step ${step}/${this.MAX_STEPS}] Calling model...${c.reset}`);
         const stepStart = Date.now();
-        const { content, tool_calls, finish_reason, streamContent } = await this.callModel(messages);
+        const { content, tool_calls, finish_reason, streamContent, usedNativeToolCalls } = await this.callModel(messages);
         const stepDur = ((Date.now() - stepStart) / 1000).toFixed(1);
         this.log(`${c.gray}  (took ${stepDur}s)${c.reset}`);
-        
-        // Show streamed response preview
+
         if (streamContent) {
           const preview = streamContent.substring(0, 200).replace(/\n/g, ' ');
           this.log(`${c.cyan}  📝 Response: ${preview}${streamContent.length > 200 ? '...' : ''}${c.reset}`);
         }
 
-        // ── Truncation detection (same as app) ──
+        // ── Truncation detection ──
         const hasUnclosedJson = content.trim().endsWith('{') || content.trim().endsWith('"');
         const isTruncated = finish_reason === 'length' || (hasUnclosedJson && tool_calls.length === 0);
         if (isTruncated && tool_calls.length === 0) {
@@ -579,259 +709,345 @@ class AppBenchmark {
           continue;
         }
 
-        // ── Text-only response handling (same as app) ──
+        // ── Text-only response handling ──
         if (tool_calls.length === 0) {
           if (content?.trim()) {
-            // Check completion patterns (same as app)
             const looksComplete = COMPLETION_PATTERNS.some(re => re.test(content));
-            if (looksComplete) {
+            const hasSummaryTag = /<summary>/i.test(content);
+            if (looksComplete || hasSummaryTag) {
               this.log(`${c.green}  ✓ Text signals completion${c.reset}`);
               break;
             }
-            // Corrective re-prompt (same as app)
+
+            const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(content);
+            const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(content);
+            if (step === 1 && !hasCodeBlock && !hasToolRef) {
+              this.log(`${c.gray}  Conversational response - no tool usage needed${c.reset}`);
+              break;
+            }
+
             if (this.textOnlyRetries < MAX_TEXT_RETRIES) {
               this.textOnlyRetries++;
               this.log(`${c.yellow}  ⚠ Text-only (retry ${this.textOnlyRetries}/${MAX_TEXT_RETRIES})${c.reset}`);
               messages.push({ role: 'assistant', content });
-              messages.push({ role: 'system', content: ACTION_HINT_PROMPT + budgetHint });
+              messages.push({ role: 'system', content: hasCodeBlock
+                ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
+                : `${ACTION_HINT_PROMPT}${budgetHint}` });
               continue;
             }
             this.log(`${c.yellow}  ⚠ Max text retries — treating as done${c.reset}`);
             break;
           }
-          // Empty response with prior edits — nudge continuation (same as app)
+
           if (this.successfulEdits > 0) {
-            this.log(`${c.yellow}  Empty response with prior writes — nudging continuation${c.reset}`);
-            messages.push({ role: 'system', content: 'Continue with the next step or call attempt_completion.' });
-            continue;
+            this.log(`${c.yellow}  Empty response with prior writes - model is done${c.reset}`);
+            const autoSummary = `Task complete. I have successfully made ${this.successfulEdits} edit(s) to your project.`;
+            messages.push({ role: 'assistant', content: autoSummary });
+            break;
           }
           break;
         }
 
-        // Reset text retry counter on successful tool call
         this.textOnlyRetries = 0;
-
-        // Push assistant message
-        messages.push({
-          role: 'assistant',
-          content,
-          tool_calls: tool_calls.length > 0 ? tool_calls : undefined,
-        });
 
         if (content?.trim()) {
           this.log(`${c.gray}  💬 ${content.substring(0, 60).replace(/\n/g, ' ')}${c.reset}`);
         }
 
-        // ── Execute tool calls (same logic as AgentChatPanel.tsx) ──
-        const loopHistory: Array<{ toolName: string; primaryArg: string; wasError: boolean }> = [];
+        // ── Execute tool calls: parallel read-only + sequential write ──
+        const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_code']);
+        const WRITE_TOOLS = new Set(['edit_file', 'write_file', 'create_directory']);
+        const parallelCalls = tool_calls.filter(c => READ_ONLY_TOOLS.has(c.function.name));
+        let sequentialCalls = tool_calls.filter(c => !READ_ONLY_TOOLS.has(c.function.name));
 
-        for (const toolCall of tool_calls) {
+        // Pre-execution write dedup using loopHistory (same as app)
+        for (const call of [...sequentialCalls]) {
+          if (!WRITE_TOOLS.has(call.function.name)) continue;
+          let args: Record<string, unknown>;
+          try { args = JSON.parse(call.function.arguments); } catch { continue; }
+          const filePath = String(args.path || '');
+          const search = String(args.search || '');
+          const searchHash = search.slice(0, 80);
+          const alreadyDone = loopHistory.some(h =>
+            h.toolName === call.function.name && h.primaryArg === filePath && h.searchHash === searchHash && !h.wasError
+          );
+          if (alreadyDone && search) {
+            sequentialCalls = sequentialCalls.filter(c => c.id !== call.id);
+            const skipMsg = `Skipped: You already edited ${filePath} with the same search string in a previous step. Try a different search string or use write_file to replace the whole file. If the task is complete, call attempt_completion.`;
+            messages.push({ role: 'tool', content: skipMsg, tool_call_id: call.id });
+            const failCount = (this.failedEditsPerFile.get(filePath) || 0) + 1;
+            this.failedEditsPerFile.set(filePath, failCount);
+            if (failCount >= FAILED_EDIT_THRESHOLD) {
+              messages.push({ role: 'system', content: `[SYSTEM: edit_file has failed/dedup-blocked ${failCount} times on "${filePath}". Stop retrying edit_file. Use write_file to overwrite the entire file with the corrected content — overwrite is now permitted for this file.]` });
+            }
+            loopHistory.push({ toolName: call.function.name, primaryArg: filePath, searchHash, wasError: false });
+          }
+        }
+
+        const toolResultMessages: ChatMessage[] = [];
+
+        async function executeOneToolCall(
+          toolCall: ToolCall,
+          that: AppBenchmark
+        ): Promise<{ toolCallId: string; content: string; wasError: boolean }> {
           const toolName = toolCall.function.name;
           let args: Record<string, unknown>;
           try {
             args = JSON.parse(toolCall.function.arguments);
           } catch {
-            this.log(`${c.red}  ✗ Failed to parse args${c.reset}`);
-            messages.push({ role: 'tool', content: 'Error: Could not parse tool arguments.', tool_call_id: toolCall.id });
-            loopHistory.push({ toolName, primaryArg: '', wasError: true });
-            continue;
+            that.log(`${c.red}  ✗ Failed to parse args${c.reset}`);
+            return { toolCallId: toolCall.id, content: 'Error: Could not parse tool arguments.', wasError: true };
           }
 
           const filePath = (args.path as string) || '';
 
-          // ── attempt_completion ──
           if (toolName === 'attempt_completion') {
             const summary = (args.summary as string) || (args.result as string) || 'Task complete';
-            this.log(`${c.green}  🏁 attempt_completion: ${String(summary).substring(0, 80)}${c.reset}`);
-            messages.push({ role: 'tool', content: 'Completion acknowledged.', tool_call_id: toolCall.id });
+            that.log(`${c.green}  🏁 attempt_completion: ${String(summary).substring(0, 80)}${c.reset}`);
             completionSignaled = true;
-            break;
+            completionSummary = String(summary);
+            return { toolCallId: toolCall.id, content: `__COMPLETION__: ${summary}`, wasError: false };
           }
 
-          // ── Read-before-edit enforcement (same as app) ──
-          if (toolName === 'edit_file' && filePath && !this.filesRead.has(filePath)) {
-            this.log(`${c.yellow}  🚫 edit_file blocked — must read_file first: ${filePath}${c.reset}`);
-            messages.push({
-              role: 'tool',
+          if (toolName === 'edit_file' && filePath && !that.filesRead.has(filePath)) {
+            that.log(`${c.yellow}  🚫 edit_file blocked — must read_file first: ${filePath}${c.reset}`);
+            return {
+              toolCallId: toolCall.id,
               content: `Error: You must read_file("${filePath}") before editing it. Read the file first, then retry edit_file.`,
-              tool_call_id: toolCall.id,
-            });
-            loopHistory.push({ toolName, primaryArg: filePath, wasError: true });
-            continue;
+              wasError: true,
+            };
           }
 
-          // ── Re-read guard (same as app) ──
           if (toolName === 'read_file' && filePath) {
-            const lastReadStep = this.recentReads.get(filePath) || 0;
-            const lastEditStep = this.recentEdits.get(filePath) || 0;
+            const readOffset = typeof args.offset === 'number' ? args.offset : 0;
+            const cooldownKey = readOffset > 0 ? `${filePath}:${readOffset}` : filePath;
+            const lastReadStep = that.recentReads.get(cooldownKey) || 0;
+            const lastEditStep = that.recentEdits.get(filePath) || 0;
             const wasEditedSinceRead = lastEditStep > lastReadStep;
             if (lastReadStep && (step - lastReadStep) < REREAD_COOLDOWN_STEPS && !wasEditedSinceRead) {
-              this.log(`${c.yellow}  🚫 Re-read blocked: ${filePath} read ${step - lastReadStep} step(s) ago${c.reset}`);
-              messages.push({
-                role: 'tool',
+              that.log(`${c.yellow}  🚫 Re-read blocked: ${filePath} read ${step - lastReadStep} step(s) ago${c.reset}`);
+              that.filesRead.add(filePath);
+              return {
+                toolCallId: toolCall.id,
                 content: `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know.`,
-                tool_call_id: toolCall.id,
-              });
-              this.filesRead.add(filePath);
-              loopHistory.push({ toolName, primaryArg: filePath, wasError: false });
-              continue;
+                wasError: false,
+              };
             }
-            this.filesRead.add(filePath);
-            this.recentReads.set(filePath, step);
+            that.filesRead.add(filePath);
+            that.recentReads.set(cooldownKey, step);
           }
 
-          // ── Write dedup (same as app) ──
-          if (toolName === 'edit_file' && filePath && args.search) {
-            const dedupKey = `${filePath}:${(args.search as string).substring(0, 60)}`;
-            const lastAttemptStep = this.editSearchStrings.get(dedupKey) || 0;
-            const lastEditStep = this.recentEdits.get(filePath) || 0;
-            const fileChangedSinceAttempt = lastEditStep > lastAttemptStep;
-            if (lastAttemptStep && !fileChangedSinceAttempt) {
-              this.log(`${c.yellow}  🔄 Dedup: same edit_file search already attempted on ${filePath}${c.reset}`);
-              messages.push({
-                role: 'tool',
-                content: `Skipped: This exact edit was already attempted on "${filePath}" and the file hasn't changed. Try a different search string or use write_file.`,
-                tool_call_id: toolCall.id,
-              });
-              const failCount = (this.failedEditsPerFile.get(filePath) || 0) + 1;
-              this.failedEditsPerFile.set(filePath, failCount);
-              if (failCount >= FAILED_EDIT_THRESHOLD) {
-                this.log(`${c.yellow}  ⚠ ${filePath}: ${failCount} failed/dedup edits — suggesting write_file${c.reset}`);
-                messages.push({ role: 'user', content: `[SYSTEM: edit_file has failed/dedup-blocked ${failCount} times on "${filePath}". Stop retrying edit_file. Use write_file to overwrite the entire file.]` });
-              }
-              loopHistory.push({ toolName, primaryArg: filePath, wasError: false });
-              continue;
-            }
-            this.editSearchStrings.set(dedupKey, step);
+          if (toolName === 'write_file' && filePath) {
+            that.filesRead.add(filePath);
           }
 
-          // ── write_file overwrite fallback (same as app) ──
-          if (toolName === 'write_file' && filePath && (this.failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD) {
+          if (toolName === 'write_file' && filePath && (that.failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD) {
             args = { ...args, overwrite: true };
           }
 
-          // ── Execute tool ──
           const argsPreview = JSON.stringify(args).substring(0, 60);
-          this.log(`${c.yellow}  🔧 ${toolName}(${argsPreview}...)${c.reset}`);
+          that.log(`${c.yellow}  🔧 ${toolName}(${argsPreview}...)${c.reset}`);
 
-          const { result: toolResult } = await this.executor.executeTool(toolName, args);
+          const { result: toolResult } = await that.executor.executeTool(toolName, args);
 
-          // ── write_file overwrite fallback retry (same as app) ──
-          if (toolName === 'write_file' && filePath && toolResult.includes('already exists') && (this.failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD) {
+          if (toolName === 'write_file' && filePath && toolResult.includes('already exists') && (that.failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD) {
             try {
-              const abs = path.isAbsolute(filePath) ? filePath : path.join(this.workspace, filePath);
+              const abs = path.isAbsolute(filePath) ? filePath : path.join(that.workspace, filePath);
               if (fs.existsSync(abs)) fs.unlinkSync(abs);
-              this.log(`${c.yellow}  ↻ write_file overwrite fallback — deleted existing ${filePath}${c.reset}`);
-              const retryResult = await this.executor.executeTool(toolName, args);
-              if (retryResult.result.includes('✅')) {
-                this.failedEditsPerFile.set(filePath, 0);
+              that.log(`${c.yellow}  ↻ write_file overwrite fallback — deleted existing ${filePath}${c.reset}`);
+              const retryResult = await that.executor.executeTool(toolName, args);
+              const rr = retryResult.result;
+              if (rr.includes('✅ Created')) filesCreated++;
+              if (rr.includes('✅')) {
+                that.recentEdits.set(filePath, step);
+                that.successfulEdits++;
+                that.failedEditsPerFile.set(filePath, 0);
               }
-              // Use retry result instead
-              const resultContent = this.truncateResult(retryResult.result);
-              this.logResult(retryResult.result);
-              messages.push({ role: 'tool', content: resultContent, tool_call_id: toolCall.id });
-              if (retryResult.result.includes('✅ Created')) filesCreated++;
-              if (retryResult.result.includes('✅')) {
-                this.recentEdits.set(filePath, step);
-                this.successfulEdits++;
-              }
-              loopHistory.push({ toolName, primaryArg: filePath, wasError: false });
-              continue;
+              that.logResult(rr);
+              return { toolCallId: toolCall.id, content: that.truncateResult(rr), wasError: !rr.includes('✅') };
             } catch (e) {
-              this.log(`${c.red}  ✗ Overwrite fallback failed: ${e}${c.reset}`);
+              that.log(`${c.red}  ✗ Overwrite fallback failed: ${e}${c.reset}`);
             }
           }
 
-          // ── Track results (same as app) ──
           if (toolResult.includes('✅ Created')) filesCreated++;
+          let wasError = false;
           if (toolResult.trimStart().startsWith('Error')) {
+            wasError = true;
             if (toolName === 'edit_file' && filePath) {
-              this.filesRead.delete(filePath);
-              this.recentReads.delete(filePath);
-              const failCount = (this.failedEditsPerFile.get(filePath) || 0) + 1;
-              this.failedEditsPerFile.set(filePath, failCount);
+              that.filesRead.add(filePath);
+              that.recentReads.set(filePath, step);
+              const failCount = (that.failedEditsPerFile.get(filePath) || 0) + 1;
+              that.failedEditsPerFile.set(filePath, failCount);
               if (failCount >= FAILED_EDIT_THRESHOLD) {
-                this.log(`${c.yellow}  ⚠ ${filePath}: ${failCount} failed edits — suggesting write_file${c.reset}`);
+                that.log(`${c.yellow}  ⚠ ${filePath}: ${failCount} failed edits — suggesting write_file${c.reset}`);
                 messages.push({ role: 'user', content: `[SYSTEM: You've failed to edit "${filePath}" ${failCount} times with edit_file. Use write_file to overwrite the entire file instead.]` });
               }
             }
             if (toolName === 'write_file' && filePath) {
-              this.filesRead.add(filePath); // file exists, allow edit_file
+              that.filesRead.add(filePath);
             }
-            loopHistory.push({ toolName, primaryArg: filePath, wasError: true });
           } else {
             if ((toolName === 'edit_file' || toolName === 'write_file') && filePath && toolResult.includes('✅')) {
-              this.recentEdits.set(filePath, step);
-              this.successfulEdits++;
-              this.failedEditsPerFile.set(filePath, 0);
+              that.recentEdits.set(filePath, step);
+              that.successfulEdits++;
+              that.failedEditsPerFile.set(filePath, 0);
             }
-            loopHistory.push({ toolName, primaryArg: filePath, wasError: false });
           }
 
-          const resultContent = this.truncateResult(toolResult);
-          this.logResult(toolResult);
-          messages.push({ role: 'tool', content: resultContent, tool_call_id: toolCall.id });
+          const resultContent = that.truncateResult(toolResult);
+          that.logResult(toolResult);
+          return { toolCallId: toolCall.id, content: resultContent, wasError };
         }
 
-        if (completionSignaled) {
-          this.log(`${c.green}  ✓ Agent completed (attempt_completion)${c.reset}`);
-          break;
+        // Execute read-only tools in parallel
+        if (parallelCalls.length > 0) {
+          const parallelResults = await Promise.all(parallelCalls.map(c => executeOneToolCall(c, this)));
+          for (const r of parallelResults) {
+            toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+            const matchingCall = parallelCalls.find(pc => pc.id === r.toolCallId);
+            let primaryArg = '';
+            let searchHash = '';
+            try {
+              const a = JSON.parse(matchingCall?.function.arguments || '{}');
+              primaryArg = String(a.path || a.command || a.query || a.search || '');
+              if (matchingCall?.function.name === 'read_file' && typeof a.offset === 'number') {
+                primaryArg += `:${a.offset}`;
+              }
+              searchHash = String(a.search || '').slice(0, 80);
+            } catch { }
+            loopHistory.push({ toolName: matchingCall?.function.name || 'unknown', primaryArg, searchHash, wasError: r.wasError });
+          }
         }
 
-        // ── Loop detection (same as AgentChatPanel.tsx + original benchmark) ──
+        // Execute write/dangerous tools sequentially
+        const stagger = sequentialCalls.length > 1 ? 180 : 0;
+        for (const call of sequentialCalls) {
+          const r = await executeOneToolCall(call, this);
+          toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: call.id });
+          let primaryArg = '';
+          let searchHash = '';
+          try {
+            const a = JSON.parse(call.function.arguments);
+            primaryArg = String(a.path || a.command || a.query || a.search || '');
+            if (call.function.name === 'read_file' && typeof a.offset === 'number') {
+              primaryArg += `:${a.offset}`;
+            }
+            searchHash = String(a.search || '').slice(0, 80);
+          } catch { }
+          loopHistory.push({ toolName: call.function.name, primaryArg, searchHash, wasError: r.wasError });
+          if (stagger) await new Promise(r2 => setTimeout(r2, stagger));
+        }
+
+        // Edit recovery messages
+        const editRecoveryMessages: ChatMessage[] = toolResultMessages.flatMap((r) => {
+          if (!r.content.startsWith('Error: Search string not found')) return [];
+          const matchingCall = tool_calls.find(c => c.id === r.tool_call_id);
+          if (matchingCall?.function.name !== 'edit_file') return [];
+          let p = 'the file';
+          try {
+            const args = JSON.parse(matchingCall.function.arguments || '{}');
+            p = String(args.path || p);
+          } catch { }
+          return [{
+            role: 'system' as const,
+            content: `Recovery instruction: the failed edit result already contains the current contents of "${p}". Do not call read_file for "${p}" again. Copy the exact block from the tool result and call edit_file once with a smaller search/replace. If you cannot identify the exact block, call attempt_completion with what is already done.`,
+          }];
+        });
+
+        // Build feedback messages (native vs text-recovered)
+        const feedbackMessages = usedNativeToolCalls
+          ? toolResultMessages
+          : toolResultMessages.map(r => {
+              const matchingCall = tool_calls.find(c => c.id === r.tool_call_id);
+              const toolLabel = matchingCall?.function.name || 'tool';
+              return {
+                role: 'user' as const,
+                content: `[Result of ${toolLabel}]: ${r.content}`,
+                tool_call_id: r.tool_call_id,
+              };
+            });
+
+        // Loop detection (exact repeat + oscillation + consecutive errors)
         if (step >= 4 && loopHistory.length > 0) {
-          // Exact repeat detection: same tool+arg 3+ times in last 6
-          const recent = loopHistory.slice(-6);
-          const keyCounts = new Map<string, number>();
-          for (const entry of recent) {
-            const key = `${entry.toolName}:${entry.primaryArg}`;
-            keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+          const recentLoopWindow = loopHistory.slice(-6);
+
+          const seen = new Map<string, number>();
+          let duplicateKey = '';
+          for (const entry of recentLoopWindow) {
+            const key = entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
+              ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
+              : `${entry.toolName}::${entry.primaryArg}`;
+            const count = (seen.get(key) || 0) + 1;
+            seen.set(key, count);
+            if (count >= 3 && entry.primaryArg) { duplicateKey = key; break; }
           }
-          for (const [key, count] of keyCounts) {
-            if (count >= 3) {
-              this.log(`${c.yellow}  LOOP DETECTED: ${key} called ${count} times. Injecting nudge.${c.reset}`);
-              messages.push({ role: 'system', content: `You have called ${key} multiple times in a row. STOP repeating. If edit_file keeps failing, use write_file to overwrite the entire file. If you are stuck, call attempt_completion with what you have accomplished so far.` });
-              break;
+
+          let oscillationKey = '';
+          if (!duplicateKey && recentLoopWindow.length >= 6) {
+            const allCounts = new Map<string, number>();
+            for (const entry of recentLoopWindow) {
+              if (!entry.primaryArg) continue;
+              const key = entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
+                ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
+                : `${entry.toolName}::${entry.primaryArg}`;
+              const count = (allCounts.get(key) || 0) + 1;
+              allCounts.set(key, count);
+              if (count >= 3) { oscillationKey = key; break; }
             }
           }
 
-          // Consecutive write-tool errors (same as app — only write tools count)
           const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'delete_path', 'rename_path', 'run_command']);
           let consecutiveErrors = 0;
           for (let i = loopHistory.length - 1; i >= 0; i--) {
             if (loopHistory[i].wasError && WRITE_TOOLS.has(loopHistory[i].toolName)) consecutiveErrors++;
             else break;
           }
-          if (consecutiveErrors >= 3) {
-            this.log(`${c.yellow}  LOOP DETECTED: ${consecutiveErrors} consecutive write-tool errors. Injecting nudge.${c.reset}`);
-            messages.push({ role: 'system', content: 'You have had 3 consecutive errors on write tools. Stop retrying the same approach. Use write_file to overwrite the entire file, or call attempt_completion with what you have so far.' });
+
+          const loopKey = duplicateKey || oscillationKey;
+          if (loopKey || consecutiveErrors >= 3) {
+            const reason = loopKey
+              ? `You have called the same tool on the same target multiple times (${loopKey.split('::').join(' on ')}).`
+              : `Your last ${consecutiveErrors} tool calls all returned errors.`;
+            this.log(`${c.yellow}  LOOP DETECTED: ${reason} Injecting nudge.${c.reset}`);
+            messages.push({
+              role: 'system',
+              content: `SYSTEM ERROR: ${reason} You are stuck in a loop. **DO NOT call this tool again with the same arguments.** Explain step-by-step why the previous call failed, and formulate a completely new approach.`,
+            });
           }
 
-          // ── Guard-saturation detection (from original benchmark) ──
-          // If ≥4 of last 6 tool results are guard-blocked (re-read or read-before-edit),
-          // the model is stuck in a guard loop. Force a pivot.
-          const last6ToolResults = messages.filter(m => m.role === 'tool').slice(-6);
-          if (last6ToolResults.length >= 6) {
-            const blockedCount = last6ToolResults.filter(r =>
-              r.content.startsWith('Skipped:') || r.content.startsWith('Error: You must call read_file')
+          // Guard-saturation override
+          const last6Results = toolResultMessages.slice(-6);
+          if (!this.saturationOverrideUsed && this.successfulEdits === 0 && last6Results.length >= 6) {
+            const blockedCount = last6Results.filter(r =>
+              r.content.startsWith('Skipped:') || r.content.startsWith('Error: You must read_file')
             ).length;
             if (blockedCount >= 4) {
-              if (!this.saturationOverrideUsed && this.successfulEdits === 0) {
-                // First saturation with zero progress: force a pivot instead of breaking
-                this.saturationOverrideUsed = true;
-                this.recentReads.clear();
-                this.log(`${c.yellow}  ⚡ Guard-saturation override: forcing pivot to edit_file (no edits yet)${c.reset}`);
-                messages.push({
-                  role: 'user',
-                  content: `[SYSTEM: STOP calling read_file. The file content is already in your context above. Call edit_file NOW with one specific bug fix. Then continue with the next edit_file. Do not read_file or list_directory again.]`,
-                });
-              } else {
-                this.log(`${c.yellow}  ⚠ Guard-saturation: ${blockedCount}/6 recent results blocked — breaking loop${c.reset}`);
-                break;
-              }
+              this.saturationOverrideUsed = true;
+              this.recentReads.clear();
+              this.log(`${c.yellow}  ⚡ Guard-saturation override: forcing pivot to edit_file (no edits yet)${c.reset}`);
+              messages.push({
+                role: 'user',
+                content: `[SYSTEM: STOP calling read_file. The file content is already in your context above. Call edit_file NOW with one specific bug fix. Then continue with the next edit_file. Do not read_file or list_directory again.]`,
+              });
             }
           }
         }
+
+        // Strip fenced code blocks for text-recovered calls
+        const cleanedAssistantContent = usedNativeToolCalls
+          ? content
+          : (content || '').replace(/```(?:tool_call|json)\n[\s\S]*?\n```/g, '').replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+
+        messages.push({
+          role: 'assistant',
+          content: completionSummary || cleanedAssistantContent || '',
+          tool_calls: usedNativeToolCalls && tool_calls.length > 0 ? tool_calls : undefined,
+        });
+
+        messages.push(...feedbackMessages, ...editRecoveryMessages);
+
+        if (completionSignaled) break;
       }
 
       if (step >= this.MAX_STEPS) {
@@ -874,7 +1090,6 @@ class AppBenchmark {
     this.filesRead.clear();
     this.recentReads.clear();
     this.recentEdits.clear();
-    this.editSearchStrings.clear();
     this.failedEditsPerFile.clear();
     this.textOnlyRetries = 0;
     this.successfulEdits = 0;
