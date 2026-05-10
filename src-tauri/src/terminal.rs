@@ -5,7 +5,6 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 use tokio::process::Command as TokioCommand;
-use tokio::time::{timeout, Duration};
 
 /// Holds one PTY session: the master, writer, child process, and a reader stop flag.
 struct PtySession {
@@ -397,9 +396,8 @@ pub async fn terminal_run_command(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = timeout(Duration::from_secs(30), cmd.output())
+    let output = cmd.output()
         .await
-        .map_err(|_| "Command timed out after 30 seconds".to_string())?
         .map_err(|e| format!("Failed to execute command: {}", e))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

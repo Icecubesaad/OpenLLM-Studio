@@ -79,8 +79,8 @@ function App() {
         } else {
           setReleaseUpdate(null);
         }
-      } catch (err) {
-        console.warn('Release manifest check failed:', err);
+      } catch {
+        // Silently ignore — endpoint may not be set up yet
       }
     };
 

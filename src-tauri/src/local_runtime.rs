@@ -178,9 +178,18 @@ impl RuntimeManager {
         if is_local {
             body["stop"] = serde_json::json!([]);
         }
-        // Grammar-constrained mode: force the output to be a valid JSON tool
-        // call object. Always-on for local models to ensure structured output
-        // (matches OpenRouter's server-side tool parsing behavior).
+        // NOTE: Grammar-constrained mode was previously always-on for local
+        // models to force structured JSON tool-call output. However, this caused
+        // llama-server to stall on large outputs (e.g. write_file with 192 lines)
+        // because the SSE stream would never close after the grammar was
+        // satisfied. Native llama.cpp function-calling (via the tools field)
+        // emits structured tool_calls chunks in SSE and terminates cleanly, so
+        // we now prefer that approach. The frontend has robust text-recovery
+        // parsers (parseToolCallsFromResponse) for models that don't emit
+        // native tool_calls, making grammar mode unnecessary.
+        //
+        // Grammar is now only used when explicitly requested (force_grammar
+        // && is_local), which is never triggered from the current frontend.
         if force_grammar && is_local {
             body["grammar"] = serde_json::json!(
                 r#"root ::= "{" ws "\"name\"" ws ":" ws "\"" tool-name "\"" ws "," ws "\"arguments\"" ws ":" ws "{" args "}" ws "}"
@@ -230,7 +239,12 @@ ws ::= [ \t\n]*"#
         let mut tool_call_accumulator: std::collections::HashMap<usize, ToolCallAccumulated> =
             std::collections::HashMap::new();
 
-        while let Some(chunk) = stream.next().await {
+        // Safety timeout: if no new chunk arrives within 30 seconds,
+        // force-close the stream. llama-server in grammar mode can stall
+        // after emitting the final chunk without closing the connection.
+        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+        loop {
             if cancel_token.is_cancelled() {
                 let mut active_cancel = self.active_chat_cancel.lock().await;
                 *active_cancel = None;
@@ -241,9 +255,12 @@ ws ::= [ \t\n]*"#
                 });
             }
 
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(error) => {
+            // Read next chunk with a stall timeout to prevent infinite hangs
+            let chunk_result = tokio::time::timeout(STALL_TIMEOUT, stream.next()).await;
+
+            let chunk = match chunk_result {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(Some(Err(error))) => {
                     let mut active_cancel = self.active_chat_cancel.lock().await;
                     *active_cancel = None;
                     if cancel_token.is_cancelled() {
@@ -255,7 +272,18 @@ ws ::= [ \t\n]*"#
                     }
                     return Err(error.into());
                 }
+                Ok(None) => {
+                    // Stream ended naturally
+                    break;
+                }
+                Err(_) => {
+                    // Timeout — no chunk received within STALL_TIMEOUT.
+                    // The stream is stalled. Return what we have so far.
+                    eprintln!("[RuntimeManager] SSE stream stalled (no data for {:?}), returning accumulated response", STALL_TIMEOUT);
+                    break;
+                }
             };
+
             pending.push_str(&String::from_utf8_lossy(&chunk));
 
             while let Some(line_end) = pending.find('\n') {
@@ -320,6 +348,18 @@ ws ::= [ \t\n]*"#
                         }
                     }
                 }
+
+                // If we received a finish_reason, no more meaningful data
+                // will arrive. Break immediately to avoid hanging on a
+                // stalled SSE connection (common with llama-server grammar mode).
+                if finish_reason.is_some() {
+                    break;
+                }
+            }
+
+            // Also break the outer loop if finish_reason was received
+            if finish_reason.is_some() {
+                break;
             }
         }
 

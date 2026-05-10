@@ -109,7 +109,9 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                     }`}
                   >
                     <button
-                      onClick={() => setCurrentConversationId(conversation.id)}
+                      onClick={() => {
+                        setCurrentConversationId(conversation.id);
+                      }}
                       className="w-full text-left px-3 py-2.5 text-sm"
                     >
                       <div className="flex items-center gap-2">

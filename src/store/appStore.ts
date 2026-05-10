@@ -19,7 +19,13 @@ interface AppState {
   // Conversations
   conversations: Conversation[];
   currentConversationId: string | null;
-  messages: Message[];
+  
+  // Messages per conversation (keyed by conversation ID)
+  messagesByConversation: Map<string, Message[]>;
+  
+  // Optimistic updates tracking
+  pendingMessages: Set<string>;
+  failedMessages: Set<string>;
   
   // UI state
   isStreaming: boolean;
@@ -55,8 +61,15 @@ interface AppState {
   setLoadedModel: (model: LoadedModel | null) => void;
   setConversations: (conversations: Conversation[]) => void;
   selectConversation: (id: string | null) => void;
-  setMessages: (messages: Message[]) => void;
-  addMessage: (message: Message) => void;
+  getMessages: (conversationId: string) => Message[];
+  setMessages: (conversationId: string, messages: Message[]) => void;
+  addMessage: (conversationId: string, message: Message) => void;
+  updateMessage: (conversationId: string, messageId: string, content: string) => void;
+  removeMessage: (conversationId: string, messageId: string) => void;
+  markMessagePending: (messageId: string) => void;
+  markMessageConfirmed: (messageId: string) => void;
+  markMessageFailed: (messageId: string) => void;
+  retryMessage: (messageId: string) => void;
   setIsStreaming: (isStreaming: boolean) => void;
   appendStreamingContent: (content: string) => void;
   clearStreamingContent: () => void;
@@ -79,7 +92,7 @@ interface AppState {
   setReleaseUpdate: (releaseUpdate: ReleaseUpdateInfo | null) => void;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   // Initial state
   ...(function hydrateApiState() {
     const legacyRecommendationApiKey = localStorage.getItem('openllm-recommendation-api-key');
@@ -104,7 +117,9 @@ export const useAppStore = create<AppState>((set) => ({
   loadedModel: null,
   conversations: [],
   currentConversationId: null,
-  messages: [],
+  messagesByConversation: new Map(),
+  pendingMessages: new Set(),
+  failedMessages: new Set(),
   isStreaming: false,
   streamingContent: '',
   toasts: [],
@@ -129,11 +144,69 @@ export const useAppStore = create<AppState>((set) => ({
   
   setConversations: (conversations) => set({ conversations }),
   
-  selectConversation: (id) => set({ currentConversationId: id, messages: [], streamingContent: '' }),
+  selectConversation: (id) => set({ currentConversationId: id, streamingContent: '' }),
   
-  setMessages: (messages) => set({ messages }),
+  getMessages: (conversationId) => {
+    const state = get();
+    return state.messagesByConversation.get(conversationId) || [];
+  },
   
-  addMessage: (message) => set((state) => ({ messages: [...state.messages, message] })),
+  setMessages: (conversationId, messages) => set((state) => {
+    const newMap = new Map(state.messagesByConversation);
+    newMap.set(conversationId, messages);
+    return { messagesByConversation: newMap };
+  }),
+  
+  addMessage: (conversationId, message) => set((state) => {
+    const currentMessages = state.messagesByConversation.get(conversationId) || [];
+    const newMap = new Map(state.messagesByConversation);
+    newMap.set(conversationId, [...currentMessages, message]);
+    return { messagesByConversation: newMap };
+  }),
+  
+  updateMessage: (conversationId, messageId, content) => set((state) => {
+    const currentMessages = state.messagesByConversation.get(conversationId) || [];
+    const newMap = new Map(state.messagesByConversation);
+    newMap.set(
+      conversationId,
+      currentMessages.map((msg) => (msg.id === messageId ? { ...msg, content } : msg))
+    );
+    return { messagesByConversation: newMap };
+  }),
+  
+  removeMessage: (conversationId, messageId) => set((state) => {
+    const currentMessages = state.messagesByConversation.get(conversationId) || [];
+    const newMap = new Map(state.messagesByConversation);
+    newMap.set(
+      conversationId,
+      currentMessages.filter((msg) => msg.id !== messageId)
+    );
+    return {
+      messagesByConversation: newMap,
+      pendingMessages: new Set([...state.pendingMessages].filter(id => id !== messageId)),
+      failedMessages: new Set([...state.failedMessages].filter(id => id !== messageId)),
+    };
+  }),
+  
+  markMessagePending: (messageId) => set((state) => ({
+    pendingMessages: new Set([...state.pendingMessages, messageId]),
+    failedMessages: new Set([...state.failedMessages].filter(id => id !== messageId)),
+  })),
+  
+  markMessageConfirmed: (messageId) => set((state) => ({
+    pendingMessages: new Set([...state.pendingMessages].filter(id => id !== messageId)),
+    failedMessages: new Set([...state.failedMessages].filter(id => id !== messageId)),
+  })),
+  
+  markMessageFailed: (messageId) => set((state) => ({
+    pendingMessages: new Set([...state.pendingMessages].filter(id => id !== messageId)),
+    failedMessages: new Set([...state.failedMessages, messageId]),
+  })),
+  
+  retryMessage: (messageId) => set((state) => ({
+    pendingMessages: new Set([...state.pendingMessages, messageId]),
+    failedMessages: new Set([...state.failedMessages].filter(id => id !== messageId)),
+  })),
   
   setIsStreaming: (isStreaming) => set({ isStreaming }),
   

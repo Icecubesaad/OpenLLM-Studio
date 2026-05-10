@@ -276,19 +276,19 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
 
   const args: Record<string, unknown> = {};
 
-  // Extract common argument fields via regex
+  // Extract common argument fields via regex (don't require closing quotes for truncated robustness)
   const fieldPatterns: [string, RegExp][] = [
-    ['path', /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['search', /"search"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['replace', /"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['description', /"description"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['content', /"content"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['command', /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['query', /"query"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['summary', /"summary"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['old_path', /"old_path"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['new_path', /"new_path"\s*:\s*"((?:[^"\\]|\\.)*)"/],
-    ['file_pattern', /"file_pattern"\s*:\s*"((?:[^"\\]|\\.)*)"/],
+    ['path', /"path"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['search', /"search"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['replace', /"replace"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['description', /"description"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['content', /"content"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['command', /"command"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['query', /"query"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['summary', /"summary"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['old_path', /"old_path"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['new_path', /"new_path"\s*:\s*"((?:[^"\\]|\\.)*)/],
+    ['file_pattern', /"file_pattern"\s*:\s*"((?:[^"\\]|\\.)*)/],
   ];
 
   for (const [key, pattern] of fieldPatterns) {

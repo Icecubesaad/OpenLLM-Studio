@@ -48,9 +48,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
 
 
 
+  const normalizePath = (p: string) => p.replace(/\\/g, '/');
+
   const handleFileSelect = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
       if (!workspaceRoot) return;
+      const path = normalizePath(rawPath);
       try {
         if (unsavedChanges[path] !== undefined) {
           setFileContent(unsavedChanges[path]);
@@ -59,7 +62,10 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
           setFileContent(content);
         }
         setActiveFile(path);
-        setOpenFiles((prev) => prev.includes(path) ? prev : [...prev, path]);
+        setOpenFiles((prev) => {
+          const normPrev = prev.map(normalizePath);
+          return normPrev.includes(path) ? prev : [...prev, path];
+        });
       } catch (err) {
         console.error('Failed to read file:', err);
       }
@@ -89,13 +95,31 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     }
   }, [handleFolderOpen]);
 
-  const handleStreamingWrite = useCallback((path: string, chunk: string) => {
+  const handleStreamingWrite = useCallback((rawPath: string, chunk: string) => {
     if (!workspaceRoot) return;
-    // Open the file tab immediately on first chunk so the user sees it appear
+    const path = normalizePath(rawPath);
+    
     setStreamingWritePath(path);
-    setActiveFile(path);
-    setOpenFiles((prev) => prev.includes(path) ? prev : [...prev, path]);
-    setFileContent(chunk);
+    setUnsavedChanges((prev) => ({ ...prev, [path]: chunk }));
+
+    setOpenFiles((prev) => {
+      const normPrev = prev.map(normalizePath);
+      if (!normPrev.includes(path)) {
+        // First chunk for a new file: steal focus so user sees the new tab opening
+        setActiveFile(path);
+        setFileContent(chunk);
+        return [...prev, path];
+      }
+      return prev;
+    });
+
+    setActiveFile((currentActive) => {
+      // If the file is already open AND is currently active, update the editor view
+      if (currentActive && normalizePath(currentActive) === path) {
+        setFileContent(chunk);
+      }
+      return currentActive;
+    });
   }, [workspaceRoot]);
 
   // When streaming write finishes (tool executes), clear streaming state.
@@ -107,7 +131,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     (value: string) => {
       setFileContent(value);
       if (activeFile) {
-        setUnsavedChanges((prev) => ({ ...prev, [activeFile]: value }));
+        setUnsavedChanges((prev) => ({ ...prev, [normalizePath(activeFile)]: value }));
       }
     },
     [activeFile]
@@ -317,14 +341,14 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       {/* Activity Bar */}
       {workspaceRoot && (
         <div className="w-[52px] flex-shrink-0 flex flex-col items-center gap-3 z-10 pt-2 border-r border-[#242424]">
-          <button className={`p-3.5 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] ${activeActivity === 'explorer' ? 'bg-[#1A1A21] text-[#E0E0E0] border border-[#2D2D36] shadow-sm' : 'text-[#666] hover:text-[#AAA]'}`} onClick={() => setActiveActivity('explorer')}>
+          <button className={`p-3.5 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] ${activeActivity === 'explorer' ? 'bg-[#1A1A21] text-[#E0E0E0] border border-[#2D2D36] shadow-sm' : 'text-[#666] hover:text-[#AAA]'}`} onClick={() => setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </button>
         </div>
       )}
 
         {/* File Explorer Container */}
-        {workspaceRoot && (
+        {workspaceRoot && activeActivity === 'explorer' && (
           <>
             <div style={{ width: explorerWidth }} className="flex-shrink-0 bg-[#0B0B0B] border-r border-[#242424] overflow-hidden flex flex-col">
               <FileExplorer

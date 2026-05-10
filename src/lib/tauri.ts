@@ -169,6 +169,44 @@ export async function saveMessage(
   });
 }
 
+export async function saveMessageWithId(
+  dbPath: string,
+  id: string,
+  conversationId: string,
+  role: string,
+  content: string
+): Promise<Message> {
+  return await invoke<Message>('save_message_with_id', {
+    dbPath,
+    id,
+    conversationId,
+    role,
+    content,
+  });
+}
+
+export async function updateMessage(
+  dbPath: string,
+  messageId: string,
+  content: string
+): Promise<Message> {
+  return await invoke<Message>('update_message', {
+    dbPath,
+    messageId,
+    content,
+  });
+}
+
+export async function deleteMessage(
+  dbPath: string,
+  messageId: string
+): Promise<void> {
+  return await invoke<void>('delete_message', {
+    dbPath,
+    messageId,
+  });
+}
+
 // Event listeners
 export function listenToDownloadProgress(
   callback: (progress: DownloadProgress) => void

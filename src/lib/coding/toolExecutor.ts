@@ -344,6 +344,27 @@ export class ToolExecutor {
     overwrite: boolean = false
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
+      // Check if it's a directory
+      const isDir = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot)
+        .then(() => true).catch(() => false);
+      if (isDir) {
+        return {
+          result: `Error: You tried to write to '${this.relativizePath(path)}', which is an existing directory. You must include a filename and extension (e.g., '${this.relativizePath(path)}/filename.ext').`,
+        };
+      }
+
+      // Auto-create parent directories
+      const normalizedPath = path.replace(/\\/g, '/');
+      const pathParts = normalizedPath.split('/');
+      if (pathParts.length > 1) {
+        const parentDir = pathParts.slice(0, -1).join('/');
+        try {
+          await codingTauri.createWorkspaceDirectory(parentDir, this.workspaceRoot);
+        } catch {
+          // ignore, might already exist or fail safely
+        }
+      }
+
       let original = '';
       let fileExists = false;
       try {
@@ -529,46 +550,20 @@ export class ToolExecutor {
     /^\s*print\s+/,
   ];
 
-  // Commands that require user confirmation (returned as warning)
-  private static readonly CONFIRM_COMMANDS = [
-    /npm\s+publish/,
-    /git\s+push\s+--force/,
-    /docker\s+rm/,
-    /cargo\s+publish/,
-  ];
-
   private async runCommand(command: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
-    try {
-      // Check blocked commands
-      for (const pattern of ToolExecutor.BLOCKED_COMMANDS) {
-        if (pattern.test(command)) {
-          return { result: `Error: Destructive commands are not allowed. Blocked: ${command}` };
-        }
-      }
-
-      // Check confirmation-required commands — pause for user approval
-      for (const pattern of ToolExecutor.CONFIRM_COMMANDS) {
-        if (pattern.test(command)) {
-          return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
-        }
-      }
-
-      // Execute with 30-second timeout. The command and its output are shown
-      // in the agent chat as a tool-result card; we intentionally do NOT echo
-      // it to the active terminal panel to avoid confusing duplicate output.
-      const output = await Promise.race([
-        terminalRunCommand(command, this.workspaceRoot),
-        new Promise<string>((_, reject) =>
-          setTimeout(() => reject(new Error('Command timed out after 30 seconds')), 30000)
-        ),
-      ]);
-      return { result: `Command: ${command}\n${output}` };
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('timed out')) {
-        return { result: `Command timed out after 30 seconds: ${command}. If this is a long-running process (e.g., dev server), consider running it in the terminal panel instead.` };
-      }
-      return { result: `Error running command: ${err}` };
+    if (!command || command.trim().length === 0) {
+      return { result: 'Error: run_command called with empty command' };
     }
+
+    // Check blocked commands
+    for (const pattern of ToolExecutor.BLOCKED_COMMANDS) {
+      if (pattern.test(command)) {
+        return { result: `Error: Destructive commands are not allowed. Blocked: ${command}` };
+      }
+    }
+
+    // ALL shell commands require explicit user approval before execution
+    return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
   }
 
   /** Run a command that was previously approved by the user (bypasses confirmation check) */

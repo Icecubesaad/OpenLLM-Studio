@@ -9,7 +9,6 @@ export function useChat(dbPath: string, conversationId: string | null, modelName
   const lastSeqRef = useRef<number>(0);
   
   const {
-    messages,
     isStreaming,
     streamingContent,
     optimizationSettings,
@@ -18,6 +17,8 @@ export function useChat(dbPath: string, conversationId: string | null, modelName
     clearStreamingContent,
     addMessage,
   } = useAppStore();
+
+  const messages = useAppStore((state) => conversationId ? state.messagesByConversation.get(conversationId) || [] : []);
 
   useEffect(() => {
     // Reset last token when conversation changes
@@ -84,7 +85,7 @@ export function useChat(dbPath: string, conversationId: string | null, modelName
     clearStreamingContent();
 
     // Add user message immediately so it shows in UI right away
-    addMessage({
+    addMessage(conversationId, {
       id: '',
       conversation_id: conversationId,
       role: 'user',
@@ -94,7 +95,7 @@ export function useChat(dbPath: string, conversationId: string | null, modelName
 
     // Build messages array from conversation history
     const chatMessages: ChatMessage[] = [
-      ...messages.map((msg) => ({
+      ...messages.map((msg: any) => ({
         role: msg.role,
         content: msg.content,
       })),
@@ -119,7 +120,7 @@ export function useChat(dbPath: string, conversationId: string | null, modelName
       console.log('%c[RAW RESPONSE]', 'color: orange; font-weight: bold', response);
 
       // Add assistant message to local state
-      addMessage({
+      addMessage(conversationId, {
         id: '',
         conversation_id: conversationId,
         role: 'assistant',
@@ -131,7 +132,7 @@ export function useChat(dbPath: string, conversationId: string | null, modelName
       const partial = useAppStore.getState().streamingContent;
       if (partial.trim()) {
         console.log('[RAW RESPONSE (partial)]', partial);
-        addMessage({
+        addMessage(conversationId, {
           id: '',
           conversation_id: conversationId,
           role: 'assistant',

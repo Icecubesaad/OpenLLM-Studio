@@ -323,7 +323,7 @@ pub async fn coding_agent_chat(
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
     api_key: Option<String>,
-    force_grammar: Option<bool>,
+    _force_grammar: Option<bool>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
     let is_openrouter = model_name.contains('/');
 
@@ -398,7 +398,11 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                force_grammar.unwrap_or(true),
+                false,  // force_grammar disabled — native function calling via
+                        // the tools field works reliably with llama-server and
+                        // avoids SSE stream stalls on large grammar-constrained
+                        // outputs. Frontend text-recovery parsers handle models
+                        // that don't emit native tool_calls.
                 |token| {
                     token_count += 1;
                     let token_event = serde_json::json!({
@@ -629,7 +633,7 @@ pub async fn list_agent_sessions(
         .map_err(|e| format!("DB error: {}", e))?;
     ensure_agent_tables(&conn)?;
     let mut stmt = conn.prepare(
-        "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE workspace_root = ?1 ORDER BY updated_at DESC"
+        "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/')) ORDER BY updated_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
     let rows = stmt.query_map(rusqlite::params![workspace_root], |row| {
         Ok(AgentSession {

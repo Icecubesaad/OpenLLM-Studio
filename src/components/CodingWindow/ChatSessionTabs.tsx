@@ -3,9 +3,11 @@ import type { ChatSession } from '../../lib/coding/types';
 
 interface ChatSessionTabsProps {
   sessions: ChatSession[];
+  visibleTabIds: string[];
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
   onCreateSession: () => void;
+  onCloseTab: (id: string) => void;
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
 }
@@ -24,9 +26,11 @@ function formatRelativeTime(iso: string): string {
 
 export function ChatSessionTabs({
   sessions,
+  visibleTabIds,
   activeSessionId,
   onSelectSession,
   onCreateSession,
+  onCloseTab,
   onDeleteSession,
   onRenameSession,
 }: ChatSessionTabsProps) {
@@ -78,7 +82,7 @@ export function ChatSessionTabs({
         ref={tabsContainerRef}
         className="flex items-center overflow-x-auto scrollbar-none flex-1 h-full"
       >
-        {sessions.map((session) => {
+        {sessions.filter(s => visibleTabIds.includes(s.id)).map((session) => {
           const isActive = session.id === activeSessionId;
           const isEditing = session.id === editingId;
 
@@ -96,6 +100,7 @@ export function ChatSessionTabs({
                 setEditingId(session.id);
                 setEditTitle(session.title);
               }}
+              title={isActive ? "Double-click to rename" : ""}
             >
               {isEditing ? (
                 <input
@@ -111,23 +116,22 @@ export function ChatSessionTabs({
                   onClick={(e) => e.stopPropagation()}
                 />
               ) : (
-                <span className="truncate">{session.title}</span>
+                <span className="truncate flex-1">{session.title}</span>
               )}
 
-              {/* Close button */}
-              {sessions.length > 1 && (
-                <button
+              {/* Close tab button */}
+              <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    onDeleteSession(session.id);
+                    onCloseTab(session.id);
                   }}
                   className="ml-0.5 opacity-0 group-hover:opacity-100 hover:text-[#E07070] transition-all flex-shrink-0"
+                  title="Close tab"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
-              )}
             </div>
           );
         })}
@@ -137,12 +141,13 @@ export function ChatSessionTabs({
       <div className="relative flex-shrink-0" ref={dropdownRef}>
         <button
           onClick={(e) => { e.stopPropagation(); setShowAllDropdown((v) => !v); }}
-          className="p-1.5 text-[#888] hover:text-white hover:bg-[#2A2A2A] rounded transition-all ml-1"
-          title="All Chats"
+          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#888] hover:text-[#E0E0E0] hover:bg-[#2A2A2A] rounded transition-all ml-1 border border-transparent hover:border-[#333]"
+          title="Recent Project Chats"
         >
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
+          Recent
         </button>
 
         {showAllDropdown && (
@@ -150,7 +155,9 @@ export function ChatSessionTabs({
             <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#666] font-medium border-b border-[#2A2A2A]">
               {sessions.length} chat{sessions.length !== 1 ? 's' : ''}
             </div>
-            {sessions.map((session) => {
+            {sessions
+              .filter((session) => !session.id.startsWith('temp-') && session.messages.length > 0)
+              .map((session) => {
               const isActive = session.id === activeSessionId;
               return (
                 <div

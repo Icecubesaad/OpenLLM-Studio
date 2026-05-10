@@ -39,6 +39,7 @@ import { parseToolCallsFromResponse } from '../../src/lib/coding/toolCallParser'
 const c = {
   reset: '\x1b[0m', green: '\x1b[32m', red: '\x1b[31m', yellow: '\x1b[33m',
   blue: '\x1b[34m', cyan: '\x1b[36m', gray: '\x1b[90m', bold: '\x1b[1m',
+  magenta: '\x1b[35m',
 };
 
 // ── Types ──
@@ -277,11 +278,13 @@ module.exports = { formatDate, parseInput };
 // ═══════════════════════════════════════════════════════════════════════════════
 
 class AppBenchmark {
-  private apiKey: string;
+  private apiKey?: string;
   private modelId: string;
   private workspace: string;
   private executor: ToolExecutor;
   private logLines: string[] = [];
+  private isLocalMode: boolean;
+  private baseUrl?: string;
 
   // Same tracking as AgentChatPanel.tsx
   private filesRead = new Set<string>();
@@ -301,9 +304,11 @@ class AppBenchmark {
   // The actual tool definitions the app sends to OpenRouter
   private tools: any[];
 
-  constructor(apiKey: string, modelId: string) {
+  constructor(apiKey: string | undefined, modelId: string, isLocalMode = false, baseUrl?: string) {
     this.apiKey = apiKey;
     this.modelId = modelId;
+    this.isLocalMode = isLocalMode;
+    this.baseUrl = baseUrl;
     this.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'app-bench-'));
     this.executor = new ToolExecutor(this.workspace);
     // Use the REAL getToolsForLlamaServer() — same as the app
@@ -322,32 +327,47 @@ class AppBenchmark {
     console.log(msg);
   }
 
-  // ── Call OpenRouter — same format as coding_commands.rs ──
-  private async callModel(messages: ChatMessage[], timeoutMs = 90000, retry = 0): Promise<{ content: string; tool_calls: ToolCall[]; finish_reason?: string }> {
+  // ── Call Model — OpenRouter or Local llama-server ──
+  private async callModel(messages: ChatMessage[], timeoutMs = 90000, retry = 0): Promise<{ content: string; tool_calls: ToolCall[]; finish_reason?: string; streamContent?: string }> {
     // Same body as Rust's stream_openai_compatible for OpenRouter:
     // temperature 0.1 (from coding_commands.rs), tools + tool_choice auto
     const body: any = {
       model: this.modelId,
       messages,
-      stream: false,  // non-streaming for benchmark simplicity
+      stream: true,  // STREAMING ENABLED for visibility
       temperature: 0.1,  // same as coding_commands.rs
       max_tokens: 16384, // same as coding_commands.rs
       tools: this.tools,
       tool_choice: 'auto',
+      // GPU offload settings for llama.cpp
+      n_gpu_layers: 999,  // Offload all layers to GPU
+      main_gpu: 0,  // Use primary GPU
+      tensor_split: [1.0],  // All on GPU 0
+      use_mmap: true,
+      use_mlock: false,
     };
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const url = this.isLocalMode 
+        ? `${this.baseUrl}/v1/chat/completions`
+        : 'https://openrouter.ai/api/v1/chat/completions';
+      
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      
+      if (!this.isLocalMode && this.apiKey) {
+        headers['Authorization'] = `Bearer ${this.apiKey}`;
+        headers['HTTP-Referer'] = 'https://github.com/openllm-studio';
+        headers['X-Title'] = 'OpenLLM Studio App Benchmark';
+      }
+
+      const response = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${this.apiKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://github.com/openllm-studio',
-          'X-Title': 'OpenLLM Studio App Benchmark',
-        },
+        headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -356,15 +376,79 @@ class AppBenchmark {
 
       if (!response.ok) {
         const text = await response.text();
-        if (response.status === 429 && retry < 3) {
+        if (!this.isLocalMode && response.status === 429 && retry < 3) {
           const delay = Math.pow(2, retry) * 5000;
           this.log(`${c.yellow}  ⏳ Rate limited, retrying in ${delay / 1000}s...${c.reset}`);
           await new Promise(r => setTimeout(r, delay));
           return this.callModel(messages, timeoutMs, retry + 1);
         }
-        throw new Error(`OpenRouter API error: ${response.status} ${text}`);
+        throw new Error(`${this.isLocalMode ? 'Local' : 'OpenRouter'} API error: ${response.status} ${text}`);
       }
 
+      // Handle streaming response
+      if (body.stream && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let fullContent = '';
+        let finishReason: string | undefined;
+        let toolCalls: ToolCall[] = [];
+        
+        this.log(`${c.gray}  ⏳ Streaming...${c.reset}`);
+        
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          
+          const chunk = decoder.decode(value, { stream: true });
+          const lines = chunk.split('\n').filter(line => line.trim());
+          
+          for (const line of lines) {
+            if (line.startsWith('data: ')) {
+              const data = line.slice(6);
+              if (data === '[DONE]') continue;
+              
+              try {
+                const parsed = JSON.parse(data);
+                const delta = parsed.choices?.[0]?.delta;
+                if (delta?.content) {
+                  fullContent += delta.content;
+                  // Print progress every ~50 chars for visibility
+                  if (fullContent.length % 50 === 0) {
+                    process.stdout.write('.');
+                  }
+                }
+                if (delta?.tool_calls) {
+                  toolCalls = delta.tool_calls;
+                }
+                if (parsed.choices?.[0]?.finish_reason) {
+                  finishReason = parsed.choices[0].finish_reason;
+                }
+              } catch (e) {
+                // Skip invalid JSON
+              }
+            }
+          }
+        }
+        
+        process.stdout.write('\n');
+        
+        // ── Same fallback as AgentChatPanel.tsx: use parseToolCallsFromResponse ──
+        if (toolCalls.length === 0 && fullContent) {
+          const parsed = parseToolCallsFromResponse(fullContent);
+          if (parsed.length > 0) {
+            this.log(`${c.yellow}  🔧 Extracted ${parsed.length} tool call(s) from content via parseToolCallsFromResponse${c.reset}`);
+            toolCalls = parsed.map((call, i) => ({
+              id: `parsed-${Date.now()}-${i}`,
+              type: 'function',
+              function: { name: call.tool, arguments: JSON.stringify(call.args) },
+            }));
+          }
+        }
+        
+        return { content: fullContent, tool_calls: toolCalls, finish_reason: finishReason, streamContent: fullContent };
+      }
+
+      // Non-streaming fallback
       const data: any = await response.json();
       if (!data.choices?.[0]?.message) {
         return { content: '', tool_calls: [], finish_reason: data.choices?.[0]?.finish_reason };
@@ -436,6 +520,12 @@ class AppBenchmark {
     const startTime = Date.now();
     this.resetState();
 
+    // Display test info
+    console.log(`\n${c.bold}${c.magenta}═══════════════════════════════════════════════════${c.reset}`);
+    console.log(`${c.bold}${c.magenta}  TEST: ${testCase.name}${c.reset}`);
+    console.log(`${c.bold}${c.magenta}═══════════════════════════════════════════════════${c.reset}`);
+    console.log(`${c.gray}${testCase.description}${c.reset}\n`);
+
     if (testCase.setup) testCase.setup(this.workspace);
 
     const messages = this.buildInitialMessages(testCase.prompt);
@@ -469,9 +559,15 @@ class AppBenchmark {
 
         this.log(`${c.gray}[Step ${step}/${this.MAX_STEPS}] Calling model...${c.reset}`);
         const stepStart = Date.now();
-        const { content, tool_calls, finish_reason } = await this.callModel(messages);
+        const { content, tool_calls, finish_reason, streamContent } = await this.callModel(messages);
         const stepDur = ((Date.now() - stepStart) / 1000).toFixed(1);
         this.log(`${c.gray}  (took ${stepDur}s)${c.reset}`);
+        
+        // Show streamed response preview
+        if (streamContent) {
+          const preview = streamContent.substring(0, 200).replace(/\n/g, ' ');
+          this.log(`${c.cyan}  📝 Response: ${preview}${streamContent.length > 200 ? '...' : ''}${c.reset}`);
+        }
 
         // ── Truncation detection (same as app) ──
         const hasUnclosedJson = content.trim().endsWith('{') || content.trim().endsWith('"');
@@ -906,19 +1002,42 @@ Efficiency Score: ${efficiency}
 
 async function main() {
   const args = process.argv.slice(2);
-  const apiKey = args[0] || process.env.OPENROUTER_API_KEY;
-  const modelId = args[1] || 'google/gemma-4-26b-a4b-it';
+  
+  // Detect mode: OpenRouter (key starts with sk-) or Local (model name)
+  const firstArg = args[0];
+  const isLocalMode = !firstArg || firstArg.startsWith('http://') || firstArg.startsWith('https://') || 
+                      (!firstArg.startsWith('sk-') && !process.env.OPENROUTER_API_KEY);
+  
+  if (isLocalMode) {
+    // Local mode: [model] [baseUrl]
+    const modelId = args[0] || 'Qwen2.5-Coder-3B-Instruct-Q8_0.gguf';
+    const baseUrl = args[1] || 'http://localhost:12434';
+    
+    console.log(`${c.bold}${c.blue}═══════════════════════════════════════════════════${c.reset}`);
+    console.log(`${c.bold}${c.blue}  App-Faithful Agent Benchmark (LOCAL MODE)${c.reset}`);
+    console.log(`${c.bold}${c.blue}═══════════════════════════════════════════════════${c.reset}\n`);
+    console.log(`${c.cyan}Model: ${modelId}${c.reset}`);
+    console.log(`${c.cyan}API: ${baseUrl}${c.reset}\n`);
+    
+    const benchmark = new AppBenchmark(undefined, modelId, true, baseUrl);
+    await benchmark.runAllTests();
+  } else {
+    // OpenRouter mode: YOUR_KEY [model]
+    const apiKey = firstArg || process.env.OPENROUTER_API_KEY;
+    const modelId = args[1] || 'google/gemma-4-26b-a4b-it';
 
-  if (!apiKey) {
-    console.error(`${c.red}Error: No API key provided${c.reset}\n`);
-    console.log('Usage:');
-    console.log('  npx ts-node tests/agent-performance/run-app-benchmark.ts YOUR_KEY [model]');
-    console.log('\nOr set env: OPENROUTER_API_KEY=your_key');
-    process.exit(1);
+    if (!apiKey) {
+      console.error(`${c.red}Error: No API key provided${c.reset}\n`);
+      console.log('Usage:');
+      console.log('  Local:  npx tsx run-app-benchmark.ts [model] [base-url]');
+      console.log('  OpenRouter: npx tsx run-app-benchmark.ts YOUR_KEY [model]');
+      console.log('\nOr set env: OPENROUTER_API_KEY=your_key');
+      process.exit(1);
+    }
+
+    const benchmark = new AppBenchmark(apiKey, modelId, false);
+    await benchmark.runAllTests();
   }
-
-  const benchmark = new AppBenchmark(apiKey, modelId);
-  await benchmark.runAllTests();
 }
 
 main().catch(err => {

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -178,82 +178,68 @@ interface ContentSegment {
  *  Covers: XML tags, fenced blocks, AND bare JSON objects that local models emit. */
 function splitContentSegments(text: string): ContentSegment[] {
   const segments: ContentSegment[] = [];
-
-  // Known tool names for bare JSON detection — if we see {"name":"write_file",...}
-  // without fences, treat it as a tool call so raw JSON doesn't leak into chat.
-  const KNOWN_TOOLS = 'write_file|edit_file|read_file|search_code|list_directory|run_command|delete_path|rename_path|create_directory|attempt_completion';
-
-  // Combined regex: XML tags, fenced blocks, and bare JSON tool calls
-  // Bare JSON: {"name": "write_file", "arguments": {...}} or {"tool":"write_file",...}
-  const regex = new RegExp(
-    '(?:<tool_call>([\\s\\S]*?)<\\/tool_call>|```(?:tool_call|json)\\n([\\s\\S]*?)\\n```|' +
-    '(\\{\\s*"(?:name|tool)"\\s*:\\s*"(?:' + KNOWN_TOOLS + ')"[\\s\\S]*?\\}(?:\\s*\\})*))',
-    'g',
-  );
+  const fencedRegex = /(?:<tool_call>([\s\S]*?)<\/tool_call>|\`\`\`(?:tool_call|json)\n([\s\S]*?)\n\`\`\`)/g;
+  // Match ANY tool name, not just KNOWN_TOOLS, to prevent typos from leaking raw JSON
+  const bareStartRegex = /\{\s*"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_-]+)"/;
+  const toolRanges: Array<{ start: number; end: number; raw: string; complete: boolean }> = [];
+  let fencedMatch: RegExpExecArray | null;
+  while ((fencedMatch = fencedRegex.exec(text)) !== null) {
+    const raw = fencedMatch[1] || fencedMatch[2];
+    toolRanges.push({ start: fencedMatch.index, end: fencedRegex.lastIndex, raw, complete: true });
+  }
+  let searchFrom = 0;
+  while (true) {
+    const slice = text.slice(searchFrom);
+    const match = slice.match(bareStartRegex);
+    if (!match || match.index === undefined) break;
+    const start = searchFrom + match.index;
+    const overlaps = toolRanges.some(r => start >= r.start && start < r.end);
+    if (overlaps) { searchFrom = start + 1; continue; }
+    const end = findBalancedEnd(text, start);
+    if (end !== -1) {
+      toolRanges.push({ start, end, raw: text.slice(start, end), complete: true });
+      searchFrom = end;
+    } else {
+      toolRanges.push({ start, end: text.length, raw: text.slice(start), complete: false });
+      searchFrom = text.length;
+    }
+  }
+  toolRanges.sort((a, b) => a.start - b.start);
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(text)) !== null) {
-    // Text before this tool call
-    if (match.index > lastIndex) {
-      const before = text.slice(lastIndex, match.index).trim();
+  for (const range of toolRanges) {
+    if (range.start > lastIndex) {
+      const before = text.slice(lastIndex, range.start).trim();
       if (before) segments.push({ type: 'text', content: before });
     }
-    const raw = match[1] || match[2] || match[3];
-    const info = parseToolCallInfo(raw);
+    const info = parseToolCallInfo(range.raw);
     segments.push({
-      type: 'tool_call',
-      content: raw,
-      toolCall: info || { tool: 'unknown', fileName: 'Tool Call', action: 'Running', description: '' },
+      type: range.complete ? 'tool_call' : 'partial_tool_call',
+      content: range.raw,
+      toolCall: info || { tool: 'unknown', fileName: range.complete ? 'Tool Call' : 'Processing...', action: 'Running', description: '' },
     });
-    lastIndex = regex.lastIndex;
+    lastIndex = range.end;
   }
-
-  // Remaining text after last match
-  const remaining = text.slice(lastIndex);
-
-  // Check for a partial / in-progress tool call at the end
-  const partialXmlMatch = remaining.match(/<tool_call>[\s\S]*$/);
-  const partialFenceMatch = remaining.match(/```(?:tool_call|json)\n[\s\S]*$/);
-  const partialBareMatch = remaining.match(new RegExp('\\{\\s*"(?:name|tool)"\\s*:\\s*"(?:' + KNOWN_TOOLS + ')",[\\s\\S]*$'));
-
-  if (partialXmlMatch) {
-    const before = remaining.slice(0, partialXmlMatch.index).trim();
-    if (before) segments.push({ type: 'text', content: before });
-    const partialContent = partialXmlMatch[0].replace('<tool_call>', '').trim();
-    const info = parseToolCallInfo(partialContent);
-    segments.push({
-      type: 'partial_tool_call',
-      content: partialContent,
-      toolCall: info || { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' },
-    });
-  } else if (partialFenceMatch) {
-    const before = remaining.slice(0, partialFenceMatch.index).trim();
-    if (before) segments.push({ type: 'text', content: before });
-    const partialContent = partialFenceMatch[0].replace(/```(?:tool_call|json)\n/, '').trim();
-    const info = parseToolCallInfo(partialContent);
-    segments.push({
-      type: 'partial_tool_call',
-      content: partialContent,
-      toolCall: info || { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' },
-    });
-  } else if (partialBareMatch) {
-    const before = remaining.slice(0, partialBareMatch.index).trim();
-    if (before) segments.push({ type: 'text', content: before });
-    const partialContent = partialBareMatch[0].trim();
-    const info = parseToolCallInfo(partialContent);
-    segments.push({
-      type: 'partial_tool_call',
-      content: partialContent,
-      toolCall: info || { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' },
-    });
-  } else {
-    const trimmed = remaining.trim();
-    if (trimmed) segments.push({ type: 'text', content: trimmed });
+  if (lastIndex < text.length) {
+    const remaining = text.slice(lastIndex).trimStart();
+    if (remaining) {
+      // Predictive hiding: if the remaining text looks like the very beginning
+      // of a bare JSON tool call, hide it as a partial call to prevent UI flicker.
+      // This matches prefixes like '{', '{"name"', '{\n  "name": "wr'
+      const isPredictiveTool = /^\{\s*(?:"[a-zA-Z0-9_]*"?(?:\s*:\s*)?(?:"[a-zA-Z0-9_]*"?)?)?$/.test(remaining);
+      if (isPredictiveTool) {
+        segments.push({
+          type: 'partial_tool_call',
+          content: remaining,
+          toolCall: { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' }
+        });
+      } else {
+        segments.push({ type: 'text', content: remaining });
+      }
+    }
   }
-
   return segments;
 }
+
 
 /** Unified tool card — used both during live execution and in chat history.
  *  Shows ONE card per tool call with filename, action, and line info.
@@ -331,14 +317,19 @@ function UnifiedToolCard({
   if (diffAdded !== null && diffRemoved !== null && editKind === 'edit') {
     lineBadge = `+${diffAdded} -${diffRemoved}`;
   } else if (toolName === 'write_file') {
-    const content = (args.content as string) || extractFromRaw('content') || '';
-    const lines = content.split('\n').length;
-    lineBadge = `+${lines} -0`;
+    if (typeof args.content === 'string') {
+      lineBadge = `+${(args.content as string).split('\n').length} -0`;
+    } else {
+      const contentMatch = rawArgs.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)/);
+      const rawContent = contentMatch ? contentMatch[1] : '';
+      const lines = (rawContent.match(/\\n/g) || []).length + (rawContent ? 1 : 0);
+      lineBadge = `+${lines} -0`;
+    }
   } else if (toolName === 'edit_file') {
     const newStr = (args.replace as string) || extractFromRaw('replace') || '';
     const oldStr = (args.search as string) || extractFromRaw('search') || '';
-    const added = newStr.split('\n').length;
-    const removed = oldStr.split('\n').length;
+    const added = newStr ? newStr.split('\n').length : 0;
+    const removed = oldStr ? oldStr.split('\n').length : 0;
     lineBadge = `+${added} -${removed}`;
   } else if (toolName === 'read_file' && totalLines !== null) {
     lineBadge = `${totalLines} lines`;
@@ -490,13 +481,119 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
   );
 }
 
+/** Rich command execution card — shown instead of UnifiedToolCard for run_command.
+ *  Displays the command, workspace path, and (after approval) terminal output. */
+function CommandRunCard({
+  command,
+  workspaceRoot,
+  status,
+  output,
+  isPendingApproval,
+  onRun,
+  onSkip,
+}: {
+  command: string;
+  workspaceRoot: string;
+  status: 'pending' | 'executing' | 'completed' | 'failed';
+  output?: string;
+  isPendingApproval?: boolean;
+  onRun?: () => void;
+  onSkip?: () => void;
+}) {
+  const isFailed = status === 'failed';
+  const isDone = status === 'completed';
+  const isInProgress = status === 'executing';
+
+  const handleCopy = () => {
+    if (!command) return;
+    navigator.clipboard.writeText(command).catch(() => {});
+  };
+
+  return (
+    <div className="rounded-lg border border-[#2A2A2A] bg-[#111111] overflow-hidden my-1.5 max-w-full">
+      {/* Header */}
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[#2A2A2A]">
+        <svg className="w-3.5 h-3.5 text-[#D4A843] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/>
+        </svg>
+        <span className="text-[11px] text-[#B1ADA1] font-medium">Command</span>
+        <span className="text-[10px] text-[#5B6D86] font-mono truncate flex-1 min-w-0" title={workspaceRoot}>
+          {workspaceRoot}
+        </span>
+        <button onClick={handleCopy} className="text-[#5B6D86] hover:text-white transition-colors flex-shrink-0" title="Copy command">
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+          </svg>
+        </button>
+      </div>
+
+      {/* Command text */}
+      <div className="px-3 py-2 bg-[#0A0A0A]">
+        <code className="text-[11px] text-[#D4D4D4] font-mono whitespace-pre-wrap break-words">{command}</code>
+      </div>
+
+      {/* Pending approval buttons */}
+      {isPendingApproval && (
+        <div className="flex items-center gap-2 px-3 py-2 border-t border-[#2A2A2A]">
+          <button
+            onClick={onRun}
+            className="flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+            Run
+          </button>
+          <button
+            onClick={onSkip}
+            className="flex items-center gap-1 px-3 py-1 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+            Skip
+          </button>
+        </div>
+      )}
+
+      {/* Waiting / Executing state */}
+      {status === 'pending' && !isPendingApproval && (
+        <div className="px-3 py-2 border-t border-[#2A2A2A] flex items-center gap-1.5">
+          <Spinner className="w-3 h-3 text-[#5B6D86]" />
+          <span className="text-[10px] text-[#5B6D86]">Waiting...</span>
+        </div>
+      )}
+      {isInProgress && (
+        <div className="px-3 py-2 border-t border-[#2A2A2A] flex items-center gap-1.5">
+          <Spinner className="w-3 h-3 text-[#D4A843]" />
+          <span className="text-[10px] text-[#D4A843]">Running...</span>
+        </div>
+      )}
+
+      {/* Output */}
+      {isDone && output && (
+        <div className="px-3 py-2 border-t border-[#2A2A2A] bg-[#0D0D0D]">
+          <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{output}</pre>
+        </div>
+      )}
+
+      {/* Failed state */}
+      {isFailed && (
+        <div className="px-3 py-2 border-t border-[#2A2A2A] bg-[#0D0D0D]">
+          <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{output || 'Command failed or was skipped'}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Strip bare tool-call JSON blocks from plain text.  Uses brace-balancing
  *  (not regex) so it correctly handles nested objects / braces inside file
  *  content strings that local models frequently emit unescaped. */
 function stripToolCallsFromText(text: string): string {
-  const KNOWN_TOOLS =
-    'write_file|edit_file|read_file|search_code|list_directory|run_command|delete_path|rename_path|create_directory|attempt_completion';
-  const startRegex = new RegExp('\\{\\s*"(?:name|tool)"\\s*:\\s*"(?:' + KNOWN_TOOLS + ')"');
+  // Match ANY tool name, not just KNOWN_TOOLS, to prevent typos from leaking raw JSON
+  const startRegex = /\{\s*"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_-]+)"/;
 
   const ranges: Array<[number, number]> = [];
   let searchFrom = 0;
@@ -622,26 +719,25 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 
 function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert break-words select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
+    <div className="prose-invert break-words break-all select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          // Replace fenced code blocks with our ChatCodeBlock so users can
-          // copy them with a click. Inline `code` keeps the default styling.
-          code({ inline, className, children, ...props }: {
-            inline?: boolean;
-            className?: string;
-            children?: React.ReactNode;
-          } & React.HTMLAttributes<HTMLElement>) {
-            if (inline) {
-              return <code className={className} {...props}>{children}</code>;
+          // Intercept <pre> tags (which wrap block-level code in react-markdown)
+          // and render our ChatCodeBlock.
+          pre({ children, ...props }: any) {
+            // Check if the children of <pre> is a <code> element
+            if (React.isValidElement(children) && children.type === 'code') {
+              const codeProps = children.props as any;
+              const match = /language-(\w+)/.exec(codeProps.className || '');
+              return <ChatCodeBlock language={match?.[1]}>{codeProps.children}</ChatCodeBlock>;
             }
-            const match = /language-(\w+)/.exec(className || '');
-            return <ChatCodeBlock language={match?.[1]}>{children}</ChatCodeBlock>;
+            // Fallback for other <pre> contents
+            return <pre {...props}>{children}</pre>;
           },
-          // Strip the default <pre> wrapper since ChatCodeBlock supplies its own
-          pre({ children }) {
-            return <>{children}</>;
+          // Inline `code` keeps the default styling defined in the prose classes.
+          code({ className, children, ...props }: any) {
+            return <code className={className} {...props}>{children}</code>;
           },
         }}
       >
@@ -697,13 +793,24 @@ export function AgentChatPanel({
 
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [visibleTabIds, setVisibleTabIds] = useState<string[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0] || null;
+  // Track temp→DB ID promotions so lookups always resolve during async gaps
+  const sessionIdMapRef = useRef<Record<string, string>>({});
+  const resolveSessionId = useCallback((id: string): string => {
+    return sessionIdMapRef.current[id] || id;
+  }, []);
+  const activeSession = sessions.find((s) => s.id === resolveSessionId(activeSessionId)) || sessions.find((s) => s.id === activeSessionId) || null;
   const activeMessages = activeSession?.messages ?? [];
+
+  useEffect(() => {
+    setSessionsLoaded(false);
+  }, [workspaceRoot]);
 
   // Load sessions from DB on mount (or create default)
   useEffect(() => {
+    if (sessionsLoaded) return;
     let cancelled = false;
     (async () => {
       try {
@@ -722,6 +829,7 @@ export function AgentChatPanel({
             lastActiveAt: defaultDb.updated_at,
           }]);
           setActiveSessionId(defaultDb.id);
+          setVisibleTabIds([defaultDb.id]);
           setSelectedModel(defaultDb.model_name);
           setSessionsLoaded(true);
           return;
@@ -770,6 +878,7 @@ export function AgentChatPanel({
         if (!cancelled) {
           setSessions(loaded);
           setActiveSessionId(loaded[0].id);
+          setVisibleTabIds([loaded[0].id]);
           setSelectedModel(loaded[0].modelName);
           setSessionsLoaded(true);
         }
@@ -786,13 +895,14 @@ export function AgentChatPanel({
           };
           setSessions([fallback]);
           setActiveSessionId(fallback.id);
+          setVisibleTabIds([fallback.id]);
           setSelectedModel(fallback.modelName);
           setSessionsLoaded(true);
         }
       }
     })();
-    return () => { cancelled = true; };
-  }, [workspaceRoot, availableModels]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot]);
 
   // ─── Per-session state ───
   const [input, setInput] = useState('');
@@ -954,17 +1064,17 @@ export function AgentChatPanel({
         // braces and escaped characters correctly.
         const fullText = streamingContentRef.current;
         const detectedCalls = parseToolCallsFromResponse(fullText);
-        for (const call of detectedCalls) {
+        for (let i = 0; i < detectedCalls.length; i++) {
+          const call = detectedCalls[i];
           const rawJson = JSON.stringify(call);
-          const dedupKey = getToolDedupKey(call);
-          const already = streamingToolsRef.current.find((t) => t.args === dedupKey);
-          if (!already) {
-            streamingToolsRef.current.push({ id: `stream-tool-${Date.now()}`, name: call.tool, args: dedupKey });
-            setExecutingTools((prev) => {
-              if (prev.some((t) => getToolDedupKey({ tool: t.name, args: t.args }) === dedupKey)) return prev;
-              return [...prev, { id: `stream-tool-${Date.now()}-${call.tool}`, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
-            });
-          }
+          const slotId = `stream-tool-local-${i}`;
+          setExecutingTools((prev) => {
+            const existing = prev.find((t) => t.id === slotId);
+            if (existing) {
+              return prev.map((t) => t.id === slotId ? { ...t, name: call.tool, args: { ...call.args, __raw: rawJson } } : t);
+            }
+            return [...prev, { id: slotId, streamIndex: i, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
+          });
         }
 
         // ─── Live streaming write detection ───
@@ -1222,63 +1332,107 @@ export function AgentChatPanel({
     return true;
   }, [dbSaveMessage, updateSessionMessages]);
 
-  const createNewSession = useCallback(async () => {
-    try {
-      const dbSession = await createAgentSession('New Chat', selectedModel, workspaceRoot);
-      const newSession: ChatSession = {
-        id: dbSession.id,
-        title: dbSession.title,
-        messages: [],
-        modelName: dbSession.model_name,
-        createdAt: dbSession.created_at,
-        lastActiveAt: dbSession.updated_at,
-      };
-      setSessions((prev) => [...prev, newSession]);
-      setActiveSessionId(newSession.id);
-    } catch {
-      // Fallback: in-memory only
-      const newSession: ChatSession = {
-        id: `session-${Date.now()}`,
-        title: 'New Chat',
-        messages: [],
-        modelName: selectedModel,
-        createdAt: new Date().toISOString(),
-        lastActiveAt: new Date().toISOString(),
-      };
-      setSessions((prev) => [...prev, newSession]);
-      setActiveSessionId(newSession.id);
+  const createNewSession = useCallback(() => {
+    // 1. Only 1 empty chat at a time — check visible tabs only so hidden
+    //    sessions from closed tabs don't block creation.
+    const existingEmpty = sessions.find(s => s.messages.length === 0 && visibleTabIds.includes(s.id));
+    if (existingEmpty) {
+      setActiveSessionId(existingEmpty.id);
+      return;
     }
+
+    const tempId = `temp-${Date.now()}`;
+    const newSession: ChatSession = {
+      id: tempId,
+      title: 'New Chat',
+      messages: [],
+      modelName: selectedModel,
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    setSessions((prev) => [...prev, newSession]);
+    setVisibleTabIds((prev) => [...prev, tempId]);
+    setActiveSessionId(tempId);
     setInput('');
     setShowDiff(null);
-  }, [selectedModel, workspaceRoot]);
+  }, [sessions, selectedModel, visibleTabIds]);
+
+  const handleSelectSession = useCallback((id: string) => {
+    // Resolve any temp→DB ID mappings
+    const resolvedId = resolveSessionId(id);
+    setVisibleTabIds(prev => prev.includes(resolvedId) ? prev : [...prev, resolvedId]);
+    setActiveSessionId(resolvedId);
+  }, [resolveSessionId]);
+
+  const handleCloseTab = useCallback((id: string) => {
+    const resolvedId = resolveSessionId(id);
+    // If closing a temp (un-persisted) session, remove it entirely
+    if (resolvedId.startsWith('temp-')) {
+      setSessions(prev => prev.filter(s => s.id !== resolvedId));
+      delete toolExecutorsRef.current[resolvedId];
+    }
+    setVisibleTabIds(prev => {
+      const next = prev.filter(tabId => tabId !== resolvedId);
+      if (activeSessionId === resolvedId || resolveSessionId(activeSessionId) === resolvedId) {
+        if (next.length > 0) {
+          setActiveSessionId(next[next.length - 1]);
+        } else {
+          // All tabs closed — create a fresh empty session
+          const freshId = `temp-${Date.now()}`;
+          const fresh: ChatSession = {
+            id: freshId,
+            title: 'New Chat',
+            messages: [],
+            modelName: selectedModel,
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          };
+          setSessions(prev => [...prev, fresh]);
+          setActiveSessionId(freshId);
+          return [freshId];
+        }
+      }
+      return next;
+    });
+    // Reset streaming/diff state when switching away
+    setShowDiff(null);
+  }, [activeSessionId, selectedModel, resolveSessionId]);
 
   const deleteSession = useCallback(async (id: string) => {
-    try { await deleteAgentSession(id); } catch { /* ignore DB errors */ }
+    if (!id.startsWith('temp-')) {
+      try { await deleteAgentSession(id); } catch { /* ignore DB errors */ }
+    }
     setSessions((prev) => {
       const filtered = prev.filter((s) => s.id !== id);
       if (filtered.length === 0) {
-        // Create a new fallback session in memory (DB sync on next interaction)
+        const fallbackId = `session-${Date.now()}`;
         const fallback: ChatSession = {
-          id: `session-${Date.now()}`,
+          id: fallbackId,
           title: 'New Chat',
           messages: [],
           modelName: selectedModel,
           createdAt: new Date().toISOString(),
           lastActiveAt: new Date().toISOString(),
         };
+        setActiveSessionId(fallbackId);
+        setVisibleTabIds([fallbackId]);
         return [fallback];
+      }
+      
+      const nextVisible = visibleTabIds.filter(tid => tid !== id);
+      setVisibleTabIds(nextVisible);
+      if (activeSessionId === id) {
+        if (nextVisible.length > 0) {
+          setActiveSessionId(nextVisible[nextVisible.length - 1]);
+        } else {
+          setActiveSessionId(filtered[filtered.length - 1].id);
+          setVisibleTabIds([filtered[filtered.length - 1].id]);
+        }
       }
       return filtered;
     });
-    if (activeSessionId === id) {
-      setSessions((prev) => {
-        setActiveSessionId(prev[prev.length - 1].id);
-        return prev;
-      });
-    }
-    // Clean up executor
     delete toolExecutorsRef.current[id];
-  }, [activeSessionId, selectedModel]);
+  }, [activeSessionId, selectedModel, visibleTabIds]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
     setSessions((prev) => prev.map((s) => s.id === id ? { ...s, title } : s));
@@ -1309,9 +1463,12 @@ export function AgentChatPanel({
     let completionSignaled = false;
     let completionSummary = '';
     const tools = getToolsForLlamaServer();
-    // Grammar is always-on for local models (enforced in Rust side).
-    // OpenRouter handles tool parsing server-side, so grammar is off.
-    const grammarAlwaysOn = !selectedModel.includes('/');
+    // Grammar mode is now disabled for local models — native llama.cpp
+    // function-calling (via the tools field) is used instead, which avoids
+    // SSE stream stalls on large grammar-constrained outputs. The frontend
+    // text-recovery parsers (parseToolCallsFromResponse) handle models that
+    // output tool calls as text instead of native tool_calls chunks.
+    const grammarAlwaysOn = false;
 
     while (!stopRequestedRef.current) {
       step++;
@@ -1340,9 +1497,10 @@ export function AgentChatPanel({
       }
 
       // Context window management: graduated compaction to prevent context overflow
-      const isOpenRouter = selectedModel.includes('/');
-      const MAX_MESSAGES = isOpenRouter ? 150 : 30;
-      const KEEP_RECENT = isOpenRouter ? 100 : 20;
+      // Both local (llama.cpp) and cloud models support large context windows (~200k tokens).
+      // 500 messages ≈ 200k tokens at average message length.
+      const MAX_MESSAGES = 500;
+      const KEEP_RECENT = 400;
 
       if (chatMessages.length > MAX_MESSAGES) {
         const systemMsgs = chatMessages.filter(m => m.role === 'system');
@@ -1478,6 +1636,56 @@ export function AgentChatPanel({
                 arguments: JSON.stringify(call.args),
               },
             }));
+          }
+
+          // ─── Last-resort fallback for local models ───
+          // If the complex parser chain failed but the content clearly IS a
+          // tool call (starts with {"name": "...), extract with simple string
+          // ops. Local models frequently output malformed JSON that trips up
+          // the regex-based parsers but is still perfectly usable.
+          if (toolCalls.length === 0) {
+            const trimmed = result.content.trim();
+            const nameMatch = trimmed.match(/^\{\s*"(?:name|tool)"\s*:\s*"(\w+)"/);
+            if (nameMatch) {
+              const toolName = nameMatch[1];
+              const fallbackArgs: Record<string, unknown> = {};
+              // Extract path
+              const pathMatch = trimmed.match(/"path"\s*:\s*"([^"]+)"/);
+              if (pathMatch) fallbackArgs.path = pathMatch[1];
+              // Extract content (everything between "content": " and the end)
+              const contentStart = trimmed.indexOf('"content"');
+              if (contentStart !== -1) {
+                const afterKey = trimmed.slice(contentStart);
+                const valStart = afterKey.indexOf(': "');
+                if (valStart !== -1) {
+                  let raw = afterKey.slice(valStart + 3);
+                  // Strip trailing JSON scaffolding if present
+                  raw = raw.replace(/"\s*\}\s*\}\s*$/, '');
+                  fallbackArgs.content = raw
+                    .replace(/\\n/g, '\n').replace(/\\r/g, '\r')
+                    .replace(/\\t/g, '\t').replace(/\\"/g, '"')
+                    .replace(/\\\\/g, '\\');
+                  fallbackArgs.__truncated = true;
+                }
+              }
+              // Extract search/replace for edit_file
+              const searchMatch = trimmed.match(/"search"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (searchMatch) fallbackArgs.search = searchMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              const replaceMatch = trimmed.match(/"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (replaceMatch) fallbackArgs.replace = replaceMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              // Extract command
+              const cmdMatch = trimmed.match(/"command"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (cmdMatch) fallbackArgs.command = cmdMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+
+              if (Object.keys(fallbackArgs).length > 0) {
+                agentLog(`Step ${step} | Last-resort extraction: ${toolName}(${fallbackArgs.path || fallbackArgs.command || ''})`).catch(() => {});
+                toolCalls = [{
+                  id: `fallback-tool-${Date.now()}`,
+                  type: 'function',
+                  function: { name: toolName, arguments: JSON.stringify(fallbackArgs) },
+                }];
+              }
+            }
           }
         }
 
@@ -1872,7 +2080,7 @@ export function AgentChatPanel({
             agentLog(`Step ${step} | LOOP DETECTED: ${reason} Injecting nudge.`).catch(() => {});
             chatMessages.push({
               role: 'system' as const,
-              content: `Note: ${reason} Try a different approach — read the file again to see its current state, or ask the user for guidance. If the task is complete, call attempt_completion.`,
+              content: `SYSTEM ERROR: ${reason} You are stuck in a loop. **DO NOT call this tool again with the same arguments.** Explain step-by-step why the previous call failed, and formulate a completely new approach.`,
             });
           }
 
@@ -2005,11 +2213,12 @@ export function AgentChatPanel({
         setStreamingContent('');
 
         // --- Text-only response handling (no tool calls) ---
-        // Two distinct scenarios:
-        //   A) Model has NOT done any edits yet -> it's explaining/planning
-        //      instead of working. Nudge it to use tools.
-        //   B) Model HAS done edits -> it's summarizing/wrapping up.
-        //      That IS the completion. Don't fight it.
+        // The model returned text without tool calls. Several scenarios:
+        //   A) Explicit completion signals (COMPLETION_PATTERNS, <summary>) -> done
+        //   B) Conversational response on step 1 -> done (no coding task)
+        //   C) Text between tool calls (common for local models that explain
+        //      before acting) -> nudge to continue with tools
+        //   D) Repeated text-only turns after nudging -> treat as done
         if (toolCalls.length === 0 && result.content) {
           // Explicit completion signals - always respect these
           const looksComplete = COMPLETION_PATTERNS.some(re => re.test(result.content));
@@ -2019,18 +2228,27 @@ export function AgentChatPanel({
             break;
           }
 
-          // After successful edits, a text-only response = the model is done.
-          // It did work, now it's explaining what it did. That's the summary.
-          // Firing a corrective re-prompt here confuses the model and causes
-          // infinite empty-response loops (the model has nothing left to do).
-          if (successfulEdits > 0) {
-            agentLog(`Step ${step} | Text-only response after ${successfulEdits} edit(s) - treating as completion summary`).catch(() => {});
+          // Conversational response: plain text, no code blocks, no tool refs, step 1
+          const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
+          const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(result.content);
+          if (step === 1 && !hasCodeBlock && !hasToolRef) {
+            agentLog(`Step ${step} | Conversational response detected - no tool usage needed`).catch(() => {});
             break;
           }
 
-          // No edits done yet - the model is planning/explaining instead of
-          // working. Nudge it to actually call tools.
-          const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
+          // After successful edits, a text-only response COULD mean the model
+          // is done, but for multi-file projects the model often explains
+          // between tool calls. Only break if we've already nudged it and it
+          // still produced text (textOnlyRetries >= MAX_TEXT_RETRIES), which
+          // means it genuinely has nothing left to do.
+          if (successfulEdits > 0 && textOnlyRetries >= MAX_TEXT_RETRIES) {
+            agentLog(`Step ${step} | Repeated text-only after ${successfulEdits} edit(s) and ${textOnlyRetries} nudges - treating as done`).catch(() => {});
+            break;
+          }
+
+          // Nudge the model to use tools instead of just explaining.
+          // This applies both before any edits (planning instead of working)
+          // and between edits (explaining instead of continuing).
           if (textOnlyRetries < MAX_TEXT_RETRIES) {
             textOnlyRetries++;
             agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${MAX_TEXT_RETRIES}: model output text without tools`).catch(() => {});
@@ -2045,6 +2263,10 @@ export function AgentChatPanel({
             );
             continue;
           }
+
+          // Exhausted retries — model keeps producing text, treat as done
+          agentLog(`Step ${step} | Max text retries exhausted - treating as done`).catch(() => {});
+          break;
         } else if (toolCalls.length > 0) {
           // Reset text-only retry counter on any successful tool turn
           textOnlyRetries = 0;
@@ -2054,13 +2276,13 @@ export function AgentChatPanel({
         if (completionSignaled) break;
 
         // --- Empty response handling (no tool calls, no text) ---
-        // If the model returns empty after having done work, it's finished.
-        // Don't inject "continue" prompts - the model has nothing left to say
-        // and repeatedly prompting it just causes an infinite empty loop.
-        if (toolCalls.length === 0) {
+        // Empty responses can mean the model is done, but they can also mean
+        // the model hit a token limit or glitched. Only treat as done if we've
+        // already done edits AND the truncation handler hasn't already kicked
+        // in (isTruncated is handled earlier with its own continue logic).
+        if (toolCalls.length === 0 && !result.content) {
           if (successfulEdits > 0) {
             agentLog(`Step ${step} | Empty response after ${successfulEdits} edit(s) - model is done`).catch(() => {});
-            // Inject a friendly completion message so the UI doesn't silently stop
             const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
             const doneMessage: AgentMessage = {
               id: `msg-${Date.now()}-autocomplete`,
@@ -2152,6 +2374,8 @@ export function AgentChatPanel({
     setAgentStep(0);
     setExecutingTools([]);
     stopRequestedRef.current = false;
+    isStreamingRef.current = false;
+    setIsStreaming(false);
   }, [selectedModel, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
 
   // ─── Send handler ───
@@ -2160,23 +2384,76 @@ export function AgentChatPanel({
     // Phase 2: Prevent concurrent agent loops via run lock
     if (runLockRef.current) return;
 
+    let targetSessionId = resolveSessionId(activeSessionId);
+    let localMessages = activeMessages;
+
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
       role: 'user',
       content: input,
       createdAt: new Date().toISOString(),
     };
-
     const currentInput = input;
-    updateSessionMessages(activeSessionId, (prev) => [...prev, userMessage]);
-    dbSaveMessage(activeSessionId, userMessage);
     setInput('');
     stopRequestedRef.current = false;
 
-    // Auto-title from first message
-    if (activeMessages.length === 0) {
-      const title = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
-      await renameSession(activeSessionId, title);
+    // Auto-title from first user message
+    const autoTitle = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
+
+    // Lazy create DB session for new chats
+    if (targetSessionId.startsWith('temp-')) {
+      try {
+        const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
+        const newId = dbSession.id;
+        const oldTempId = targetSessionId;
+
+        // Track mapping so any in-flight references to the temp ID still resolve
+        sessionIdMapRef.current[oldTempId] = newId;
+        
+        // Do the ID swap, title, and message insertion in ONE state update
+        setSessions(prev => {
+          // Remove any orphaned temp sessions (no messages, not the one being promoted)
+          const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== oldTempId));
+          let found = false;
+          const next = cleaned.map(s => {
+            if (s.id === oldTempId) {
+              found = true;
+              return { ...s, id: newId, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
+            }
+            return s;
+          });
+          if (!found) {
+            return [...cleaned, {
+              id: newId,
+              title: autoTitle,
+              messages: [userMessage],
+              modelName: selectedModel,
+              createdAt: new Date().toISOString(),
+              lastActiveAt: new Date().toISOString()
+            }];
+          }
+          return next;
+        });
+        setVisibleTabIds(prev => prev.map(id => id === oldTempId ? newId : id));
+        setActiveSessionId(newId);
+        targetSessionId = newId;
+
+        // Persist title to DB (fire-and-forget, UI is already updated)
+        renameAgentSession(newId, autoTitle).catch(() => {});
+        dbSaveMessage(newId, userMessage);
+      } catch (err) {
+        console.error('Failed to create db session', err);
+        return;
+      }
+    } else {
+      // Auto-title existing sessions on their first message
+      const session = sessions.find(s => s.id === targetSessionId);
+      if (session && session.messages.length === 0 && session.title === 'New Chat') {
+        setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, title: autoTitle } : s));
+        renameAgentSession(targetSessionId, autoTitle).catch(() => {});
+      }
+      updateSessionMessages(targetSessionId, (prev) => [...prev, userMessage]);
+      dbSaveMessage(targetSessionId, userMessage);
     }
 
     // Detect project context for system prompt
@@ -2231,18 +2508,18 @@ export function AgentChatPanel({
       { role: 'system' as const, content: SYSTEM_PROMPT },
       { role: 'system' as const, content: buildToolsSystemMessage() },
       { role: 'system' as const, content: workspaceInfo },
-      ...activeMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+      ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
       { role: 'user' as const, content: currentInput },
     ];
 
-    const loopPromise = runAgentLoop(activeSessionId, chatMessages, activeMessages);
+    const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
     try {
       await loopPromise;
     } finally {
       runLockRef.current = null;
     }
-  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, updateSessionMessages, renameSession, runAgentLoop, dbSaveMessage]);
+  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
@@ -2365,18 +2642,39 @@ export function AgentChatPanel({
           onChange={(e) => setSelectedModel(e.target.value)}
           className="w-full bg-[#181818] border border-[#333333] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
         >
-          {availableModels.map((model) => (
-            <option key={model} value={model}>{model}</option>
-          ))}
+          {/* Local models */}
+          {availableModels.filter(m => !m.includes('/')).length > 0 && (
+            <optgroup label="Local">
+              {availableModels.filter(m => !m.includes('/')).map((model) => (
+                <option key={model} value={model}>{model}</option>
+              ))}
+            </optgroup>
+          )}
+          {/* Cloud models — only show providers that have API keys configured */}
+          {availableModels.filter(m => m.includes('/')).length > 0 && (
+            <optgroup label="Cloud">
+              {availableModels.filter(m => m.includes('/')).map((model) => {
+                const provider = model.includes('claude') ? 'Claude'
+                  : model.includes('gpt') || model.includes('openai') ? 'OpenAI'
+                  : 'OpenRouter';
+                const shortName = model.split('/').pop()?.replace(/:free$/, '') || model;
+                return (
+                  <option key={model} value={model}>{provider} — {shortName}</option>
+                );
+              })}
+            </optgroup>
+          )}
         </select>
       </div>
 
       {/* Session tabs */}
       <ChatSessionTabs
         sessions={sessions}
+        visibleTabIds={visibleTabIds}
         activeSessionId={activeSessionId}
-        onSelectSession={setActiveSessionId}
+        onSelectSession={handleSelectSession}
         onCreateSession={createNewSession}
+        onCloseTab={handleCloseTab}
         onDeleteSession={deleteSession}
         onRenameSession={renameSession}
       />
@@ -2447,16 +2745,26 @@ export function AgentChatPanel({
                 )}
                 {msg.toolResults && msg.toolResults.length > 0 && (
                   <div className="space-y-1">
-                    {msg.toolResults.map((tr) => (
-                      <UnifiedToolCard
-                        key={tr.toolCallId}
-                        toolName={tr.toolName}
-                        args={tr.args || {}}
-                        status="completed"
-                        resultContent={tr.content}
-                        onOpenFile={handleOpenToolFile}
-                      />
-                    ))}
+                    {msg.toolResults.map((tr) =>
+                      tr.toolName === 'run_command' ? (
+                        <CommandRunCard
+                          key={tr.toolCallId}
+                          command={String(tr.args?.command || '')}
+                          workspaceRoot={workspaceRoot}
+                          status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
+                          output={tr.content}
+                        />
+                      ) : (
+                        <UnifiedToolCard
+                          key={tr.toolCallId}
+                          toolName={tr.toolName}
+                          args={tr.args || {}}
+                          status="completed"
+                          resultContent={tr.content}
+                          onOpenFile={handleOpenToolFile}
+                        />
+                      )
+                    )}
                   </div>
                 )}
               </div>
@@ -2472,9 +2780,9 @@ export function AgentChatPanel({
                 <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
               </div>
             )}
-            {streamingContent ? (
+            {streamingContent && executingTools.length === 0 ? (
               <SmartContent text={streamingContent} />
-            ) : executingTools.length === 0 ? (
+            ) : !streamingContent && executingTools.length === 0 ? (
               <div data-testid={TEST_IDS.thinkingIndicator}>
                 <ThinkingIndicator />
               </div>
@@ -2496,7 +2804,18 @@ export function AgentChatPanel({
                 <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
                   {uniqueTools.map((tool) => (
                     <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
-                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
+                      {tool.name === 'run_command' ? (
+                        <CommandRunCard
+                          command={String(tool.args.command || '')}
+                          workspaceRoot={workspaceRoot}
+                          status={tool.status}
+                          isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
+                          onRun={() => approvalResolveRef.current?.(true)}
+                          onSkip={() => approvalResolveRef.current?.(false)}
+                        />
+                      ) : (
+                        <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2505,8 +2824,8 @@ export function AgentChatPanel({
           </div>
         )}
 
-        {/* Pending command approval card */}
-        {pendingApproval && (
+        {/* Pending file-op approval card (commands use inline CommandRunCard) */}
+        {pendingApproval && (pendingApproval.command.startsWith('__DELETE__') || pendingApproval.command.startsWith('__RENAME__')) && (
           <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
             <CommandApprovalCard
               command={pendingApproval.command}
@@ -2629,7 +2948,7 @@ export function AgentChatPanel({
                 </button>
               </div>
               {showAcceptMenu && (
-                <div className="absolute right-0 top-full mt-1 min-w-[160px] rounded-lg border border-[#2A2A2A] bg-[#151515] py-1 shadow-xl z-20">
+                <div className="absolute right-0 bottom-full mb-1 min-w-[160px] rounded-lg border border-[#2A2A2A] bg-[#151515] py-1 shadow-xl z-20">
                   <button
                     onClick={handleAcceptAllEdits}
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#D4D4D4] hover:bg-[#222]"
@@ -2714,7 +3033,7 @@ export function AgentChatPanel({
             placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (Shift+Enter for new line)'}
             disabled={isStreaming || !!pendingApproval || availableModels.length === 0}
             rows={1}
-            className="w-full bg-[#181818] border border-[#333333] text-white text-[13px] rounded-xl pl-3 pr-10 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-hidden min-h-[44px] max-h-[140px] shadow-inner"
+            className="w-full bg-[#181818] border border-[#333333] text-white text-[13px] rounded-xl pl-3 pr-10 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
             onInput={(e) => {
               const target = e.target as HTMLTextAreaElement;
               target.style.height = 'auto';

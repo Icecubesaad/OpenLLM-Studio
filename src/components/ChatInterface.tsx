@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import { listen } from '@tauri-apps/api/event';
 import { sendChatMessage, stopChatGeneration } from '../lib/tauri';
 import { MessageList } from './MessageList';
@@ -14,13 +15,13 @@ interface ChatInterfaceProps {
   availableModels: string[];
   isLoadingMessages?: boolean;
   onRefreshMessages: () => Promise<void> | void;
-  onConversationPatched: (updates: Partial<Conversation>) => void;
+  onConversationPatched: (updates: Partial<Conversation>) => Promise<void>;
 }
 
 export function ChatInterface({
   dbPath,
   conversation,
-  messages,
+  messages: messagesFromProps,
   availableModels,
   isLoadingMessages = false,
   onRefreshMessages,
@@ -29,7 +30,6 @@ export function ChatInterface({
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [pendingMessages, setPendingMessages] = useState<Message[]>([]);
   const [lastSubmittedMessage, setLastSubmittedMessage] = useState<string>('');
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const lastSeqRef = useRef<number>(0);
@@ -38,6 +38,11 @@ export function ChatInterface({
   const isStoppingRef = useRef(false);
   const flushTimerRef = useRef<number | null>(null);
   const optimizationSettings = useAppStore((state) => state.optimizationSettings);
+  const addMessage = useAppStore((state) => state.addMessage);
+
+  // Use messages from props (which come from Zustand store via useMessages hook)
+  const messages = messagesFromProps;
+
 
   const flushBufferedTokens = () => {
     if (!bufferedTokenRef.current) {
@@ -50,25 +55,7 @@ export function ChatInterface({
     setStreamingContent(streamingContentRef.current);
   };
 
-  const visibleMessages = pendingMessages.length > 0
-    ? [...messages, ...pendingMessages]
-    : messages;
-
   useEffect(() => {
-    if (pendingMessages.length === 0) return;
-
-    const persistedMessages = new Set(
-      messages
-        .map((message) => `${message.role}:${message.content}:${message.conversation_id}`)
-    );
-
-    setPendingMessages((current) =>
-      current.filter((message) => !persistedMessages.has(`${message.role}:${message.content}:${message.conversation_id}`))
-    );
-  }, [messages, pendingMessages.length]);
-
-  useEffect(() => {
-    setPendingMessages([]);
     let unlisten: (() => void) | undefined;
     let mounted = true;
 
@@ -131,24 +118,31 @@ export function ChatInterface({
       flushTimerRef.current = null;
     }
     lastSeqRef.current = 0;
-    setPendingMessages((current) => [
-      ...current,
-      {
-        id: `pending-${Date.now()}`,
-        conversation_id: conversation.id,
-        role: 'user',
-        content,
-        created_at: new Date().toISOString(),
-      },
-    ]);
+
+    // Optimistic UI: show the user message immediately
+    const optimisticMessage: Message = {
+      id: uuidv4(),
+      conversation_id: conversation.id,
+      role: 'user',
+      content,
+      created_at: new Date().toISOString(),
+    };
+    addMessage(conversation.id, optimisticMessage);
 
     const outgoingMessages = [
-      ...visibleMessages.map((message) => ({ role: message.role, content: message.content })),
+      ...messages.map((message) => ({ role: message.role, content: message.content })),
       { role: 'user', content },
     ];
 
     try {
-      const response = await sendChatMessage(
+      // Update title BEFORE sending if this is a new conversation
+      const shouldUpdateTitle = conversation.title === 'New Chat' || conversation.title.startsWith('New Chat');
+      if (shouldUpdateTitle) {
+        const newTitle = content.slice(0, 50) + (content.length > 50 ? '...' : '');
+        await onConversationPatched({ title: newTitle });
+      }
+
+      await sendChatMessage(
         dbPath,
         conversation.id,
         conversation.model_name,
@@ -167,65 +161,32 @@ export function ChatInterface({
             }
       );
 
-      if (messages.length === 0) {
-        onConversationPatched({
-          title: content.slice(0, 50) + (content.length > 50 ? '...' : ''),
-        });
+      // Clear streaming content BEFORE refreshing from DB to avoid a frame where
+      // both the streaming bubble and the persisted message are visible (causes jitter).
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
       }
+      bufferedTokenRef.current = '';
+      setStreamingContent('');
+      streamingContentRef.current = '';
+      setIsStreaming(false);
+      setStatusLabel(null);
 
-      const finalResponse = response.trim() ? response : streamingContentRef.current;
-
-      if (finalResponse.trim()) {
-        setStatusLabel('Finalizing response...');
-        setPendingMessages((current) => [
-          ...current,
-          {
-            id: `pending-assistant-${Date.now()}`,
-            conversation_id: conversation.id,
-            role: 'assistant',
-            content: finalResponse,
-            created_at: new Date().toISOString(),
-          },
-        ]);
-      }
-
-      if (!finalResponse.trim()) {
-        setStatusLabel('Refreshing chat...');
-      }
-
+      // Refresh messages from database to get the saved messages
       await onRefreshMessages();
     } catch (err) {
-      flushBufferedTokens();
-      const partial = streamingContentRef.current.trim();
-      if (isStoppingRef.current && partial) {
-        setPendingMessages((current) => [
-          ...current,
-          {
-            id: `pending-assistant-stopped-${Date.now()}`,
-            conversation_id: conversation.id,
-            role: 'assistant',
-            content: streamingContentRef.current,
-            created_at: new Date().toISOString(),
-          },
-        ]);
-      } else if (!isStoppingRef.current) {
-        setPendingMessages((current) => current.filter((message) => message.role !== 'assistant'));
-        const errorMessage = err instanceof Error ? err.message : 'Failed to send message';
-        setError(toFriendlyChatError(errorMessage));
-        setStatusLabel(null);
-        console.error('Failed to send chat message:', err);
-      }
-    } finally {
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
       flushBufferedTokens();
-      setIsStreaming(false);
-      isStoppingRef.current = false;
-      setStreamingContent('');
-      streamingContentRef.current = '';
+      const errorMessage = err instanceof Error ? err.message : 'Failed to send message';
+      setError(toFriendlyChatError(errorMessage));
       setStatusLabel(null);
+      console.error('Failed to send chat message:', err);
+    } finally {
+      isStoppingRef.current = false;
     }
   };
 
@@ -255,7 +216,7 @@ export function ChatInterface({
   };
 
   const handleModelChange = (model: string) => {
-    onConversationPatched({ model_name: model });
+    void onConversationPatched({ model_name: model });
   };
 
   if (availableModels.length === 0) {
@@ -287,7 +248,7 @@ export function ChatInterface({
       )}
 
       <MessageList
-        messages={visibleMessages}
+        messages={messages}
         streamingContent={streamingContent}
         isLoading={isLoadingMessages || (isStreaming && !streamingContent)}
         statusLabel={statusLabel}

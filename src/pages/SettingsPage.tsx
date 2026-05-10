@@ -4,7 +4,7 @@ import { HardwareInfoSection } from '../components/HardwareInfoSection';
 import { OptimizationSettingsSection } from '../components/OptimizationSettingsSection';
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
-import { PerformanceDashboard } from '../components/PerformanceDashboard';
+
 import { RuntimeSection } from '../components/RuntimeSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
@@ -13,7 +13,7 @@ import { APP_VERSION } from '../lib/release';
 import { useAppStore } from '../store/appStore';
 import type { OptimizationSettings } from '../lib/types';
 
-type SettingsTab = 'general' | 'performance' | 'integrations' | 'security' | 'about';
+type SettingsTab = 'general' | 'integrations' | 'about';
 
 interface OpenRouterModel {
   id: string;
@@ -26,9 +26,7 @@ interface OpenRouterModel {
 
 const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'general', label: 'General', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' },
-  { id: 'performance', label: 'Performance', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
   { id: 'integrations', label: 'Integrations', icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
-  { id: 'security', label: 'Security', icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z' },
   { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
 
@@ -56,7 +54,7 @@ export function SettingsPage() {
   
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [pendingSettings, setPendingSettings] = useState<OptimizationSettings | null>(null);
-  const [showPerformanceDashboard, setShowPerformanceDashboard] = useState(false);
+
   const [openRouterApiKeyInput, setOpenRouterApiKeyInput] = useState(openRouterApiKey || '');
   const [claudeApiKeyInput, setClaudeApiKeyInput] = useState(claudeApiKey || '');
   const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState(openAiApiKey || '');
@@ -287,31 +285,6 @@ export function SettingsPage() {
               </div>
             )}
 
-            {/* Performance Tab */}
-            {activeTab === 'performance' && (
-              <div className="space-y-8">
-                <div>
-                  <h2 className="text-xl font-semibold text-white mb-2">Performance</h2>
-                  <p className="text-[#B1ADA1] text-sm">Monitor and optimize your system performance</p>
-                </div>
-
-                <div className="glass-coral rounded-2xl p-6">
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <h3 className="text-base font-medium text-white">Performance Dashboard</h3>
-                      <p className="text-sm text-[#B1ADA1] mt-1">Real-time system monitoring</p>
-                    </div>
-                    <button
-                      onClick={() => setShowPerformanceDashboard(!showPerformanceDashboard)}
-                      className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all"
-                    >
-                      {showPerformanceDashboard ? 'Hide' : 'Show'}
-                    </button>
-                  </div>
-                  {showPerformanceDashboard && <PerformanceDashboard />}
-                </div>
-              </div>
-            )}
 
             {/* Integrations Tab */}
             {activeTab === 'integrations' && (
@@ -561,61 +534,7 @@ export function SettingsPage() {
               </div>
             )}
 
-            {/* Security Tab */}
 
-
-            {activeTab === 'security' && (
-              <div className="space-y-8">
-                <div>
-                  <h2 className="text-xl font-semibold text-white mb-2">Security & Privacy</h2>
-                  <p className="text-[#B1ADA1] text-sm">Configure security and compliance settings</p>
-                </div>
-
-                {/* Air-gapped mode */}
-                <div className="glass rounded-2xl p-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-base font-medium text-white">Air-Gapped Mode</h3>
-                      <p className="text-sm text-[#B1ADA1] mt-1">Disable all external network requests</p>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input type="checkbox" className="sr-only peer" />
-                      <div className="w-11 h-6 bg-[#2A2A2A] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#C15F3C]"></div>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Sandbox */}
-                <div className="glass rounded-2xl p-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-base font-medium text-white">Sandbox Execution</h3>
-                      <p className="text-sm text-[#B1ADA1] mt-1">Run generated code in isolated environment</p>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input type="checkbox" className="sr-only peer" defaultChecked />
-                      <div className="w-11 h-6 bg-[#2A2A2A] rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#C15F3C]"></div>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Compliance buttons */}
-                <div className="glass rounded-2xl p-6">
-                  <h3 className="text-base font-medium text-white mb-4">Compliance Reports</h3>
-                  <div className="flex flex-wrap gap-3">
-                    <button className="px-4 py-2 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm transition-all">
-                      Export Audit Logs
-                    </button>
-                    <button className="px-4 py-2 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm transition-all">
-                      Generate GDPR Report
-                    </button>
-                    <button className="px-4 py-2 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm transition-all">
-                      Generate HIPAA Report
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
 
             {/* About Tab */}
             {activeTab === 'about' && (

@@ -698,6 +698,86 @@ pub async fn save_message(
         .map_err(|e| e.to_string())
 }
 
+/// Save a message with a specific ID (for optimistic updates)
+///
+/// This command allows saving a message with a pre-generated ID,
+/// useful for optimistic UI updates where the frontend generates
+/// the ID before the backend confirms the save.
+///
+/// # Arguments
+/// * `db_path` - Path to the SQLite database file
+/// * `id` - Pre-generated UUID for the message
+/// * `conversation_id` - UUID of the conversation
+/// * `role` - Message role ("user" or "assistant")
+/// * `content` - Message content
+///
+/// # Returns
+/// - `Ok(Message)` containing the saved message
+/// - `Err(String)` if the database operation fails
+#[tauri::command]
+pub async fn save_message_with_id(
+    db_path: String,
+    id: String,
+    conversation_id: String,
+    role: String,
+    content: String,
+) -> Result<Message, String> {
+    let mut conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+    
+    db::save_message_with_id(&mut conn, &id, &conversation_id, &role, &content)
+        .map_err(|e| e.to_string())
+}
+
+/// Update a message's content
+///
+/// This command updates an existing message's content.
+/// Used for editing messages.
+///
+/// # Arguments
+/// * `db_path` - Path to the SQLite database file
+/// * `message_id` - UUID of the message to update
+/// * `content` - New message content
+///
+/// # Returns
+/// - `Ok(Message)` containing the updated message
+/// - `Err(String)` if the database operation fails
+#[tauri::command]
+pub async fn update_message(
+    db_path: String,
+    message_id: String,
+    content: String,
+) -> Result<Message, String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+    
+    db::update_message(&conn, &message_id, &content)
+        .map_err(|e| e.to_string())
+}
+
+/// Delete a message
+///
+/// This command deletes a message from the database.
+///
+/// # Arguments
+/// * `db_path` - Path to the SQLite database file
+/// * `message_id` - UUID of the message to delete
+///
+/// # Returns
+/// - `Ok(())` if successful
+/// - `Err(String)` if the database operation fails
+#[tauri::command]
+pub async fn delete_message(
+    db_path: String,
+    message_id: String,
+) -> Result<(), String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+    
+    db::delete_message(&conn, &message_id)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

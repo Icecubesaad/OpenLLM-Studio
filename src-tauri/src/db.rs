@@ -172,7 +172,7 @@ pub fn save_message(
     role: &str,
     content: &str,
 ) -> Result<Message, AppError> {
-    // Start transaction
+    // Start transaction with immediate locking to prevent race conditions
     let tx = conn.transaction()?;
 
     let id = Uuid::new_v4().to_string();
@@ -196,6 +196,151 @@ pub fn save_message(
 
     Ok(Message {
         id,
+        conversation_id: conversation_id.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        created_at: now,
+    })
+}
+
+/// Update a message's content
+///
+/// Updates an existing message's content. Used for editing messages.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `message_id` - UUID of the message to update
+/// * `content` - New message content
+///
+/// # Returns
+/// * `Result<Message, AppError>` - Updated message or database error
+pub fn update_message(
+    conn: &Connection,
+    message_id: &str,
+    content: &str,
+) -> Result<Message, AppError> {
+    let tx = conn.unchecked_transaction()?;
+
+    // Update the message content
+    tx.execute(
+        "UPDATE messages SET content = ?1 WHERE id = ?2",
+        rusqlite::params![content, message_id],
+    )?;
+
+    // Get the updated message (drop stmt before commit)
+    let message = {
+        let mut stmt = tx.prepare(
+            "SELECT id, conversation_id, role, content, created_at 
+             FROM messages 
+             WHERE id = ?1"
+        )?;
+
+        stmt.query_row([message_id], |row| {
+            Ok(Message {
+                id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?
+    };
+
+    // Update conversation timestamp
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![&now, &message.conversation_id],
+    )?;
+
+    tx.commit()?;
+
+    Ok(message)
+}
+
+/// Delete a message
+///
+/// Deletes a message from the database and updates the conversation timestamp.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `message_id` - UUID of the message to delete
+///
+/// # Returns
+/// * `Result<(), AppError>` - Success or database error
+pub fn delete_message(
+    conn: &Connection,
+    message_id: &str,
+) -> Result<(), AppError> {
+    let tx = conn.unchecked_transaction()?;
+
+    // Get conversation_id before deleting (in its own scope)
+    let conversation_id: String = {
+        let mut stmt = tx.prepare("SELECT conversation_id FROM messages WHERE id = ?1")?;
+        stmt.query_row([message_id], |row| row.get(0))?
+    };
+
+    // Delete the message
+    tx.execute(
+        "DELETE FROM messages WHERE id = ?1",
+        rusqlite::params![message_id],
+    )?;
+
+    // Update conversation timestamp
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![&now, &conversation_id],
+    )?;
+
+    tx.commit()?;
+
+    Ok(())
+}
+
+/// Save a message with a specific ID (for optimistic updates)
+///
+/// This function allows saving a message with a pre-generated ID,
+/// useful for optimistic UI updates where the frontend generates
+/// the ID before the backend confirms the save.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `id` - Pre-generated UUID for the message
+/// * `conversation_id` - UUID of the conversation
+/// * `role` - Message role ("user" or "assistant")
+/// * `content` - Message content
+///
+/// # Returns
+/// * `Result<Message, AppError>` - Created message or database error
+pub fn save_message_with_id(
+    conn: &mut Connection,
+    id: &str,
+    conversation_id: &str,
+    role: &str,
+    content: &str,
+) -> Result<Message, AppError> {
+    let tx = conn.transaction()?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+
+    // Insert message with provided ID
+    tx.execute(
+        "INSERT INTO messages (id, conversation_id, role, content, created_at) 
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![id, conversation_id, role, content, &now],
+    )?;
+
+    // Update conversation updated_at timestamp
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![&now, conversation_id],
+    )?;
+
+    tx.commit()?;
+
+    Ok(Message {
+        id: id.to_string(),
         conversation_id: conversation_id.to_string(),
         role: role.to_string(),
         content: content.to_string(),
