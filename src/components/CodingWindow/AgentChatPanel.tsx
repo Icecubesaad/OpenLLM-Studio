@@ -47,10 +47,15 @@ import {
   MAX_AGENT_STEPS,
   SYSTEM_PROMPT,
   ACTION_HINT_PROMPT,
+  ACTION_HINT_PROMPT_SMALL,
+  FIRST_TOOL_DIRECTIVE,
   MAX_TEXT_RETRIES,
+  MAX_TEXT_RETRIES_SMALL,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
   COMPLETION_PATTERNS,
+  looksLikeCodingTask,
+  isSmallLocalModel,
 } from '../../lib/coding/agentConstants';
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
@@ -2220,6 +2225,15 @@ export function AgentChatPanel({
         //      before acting) -> nudge to continue with tools
         //   D) Repeated text-only turns after nudging -> treat as done
         if (toolCalls.length === 0 && result.content) {
+          // Detect small model for adjusted behavior
+          const smallModel = isSmallLocalModel(selectedModel);
+          const effectiveMaxRetries = smallModel ? MAX_TEXT_RETRIES_SMALL : MAX_TEXT_RETRIES;
+
+          // Extract original user message for task classification
+          const userMessages = chatMessages.filter(m => m.role === 'user');
+          const originalUserMessage = userMessages.length > 0 ? userMessages[0].content : '';
+          const isCodingTask = looksLikeCodingTask(originalUserMessage);
+
           // Explicit completion signals - always respect these
           const looksComplete = COMPLETION_PATTERNS.some(re => re.test(result.content));
           const hasSummaryTag = /<summary>/i.test(result.content);
@@ -2229,9 +2243,11 @@ export function AgentChatPanel({
           }
 
           // Conversational response: plain text, no code blocks, no tool refs, step 1
+          // BUT: if the user's message is clearly a coding task, don't break —
+          // the model is planning instead of acting. Nudge it to use tools.
           const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
           const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(result.content);
-          if (step === 1 && !hasCodeBlock && !hasToolRef) {
+          if (step === 1 && !hasCodeBlock && !hasToolRef && !isCodingTask) {
             agentLog(`Step ${step} | Conversational response detected - no tool usage needed`).catch(() => {});
             break;
           }
@@ -2239,9 +2255,9 @@ export function AgentChatPanel({
           // After successful edits, a text-only response COULD mean the model
           // is done, but for multi-file projects the model often explains
           // between tool calls. Only break if we've already nudged it and it
-          // still produced text (textOnlyRetries >= MAX_TEXT_RETRIES), which
+          // still produced text (textOnlyRetries >= effectiveMaxRetries), which
           // means it genuinely has nothing left to do.
-          if (successfulEdits > 0 && textOnlyRetries >= MAX_TEXT_RETRIES) {
+          if (successfulEdits > 0 && textOnlyRetries >= effectiveMaxRetries) {
             agentLog(`Step ${step} | Repeated text-only after ${successfulEdits} edit(s) and ${textOnlyRetries} nudges - treating as done`).catch(() => {});
             break;
           }
@@ -2249,16 +2265,19 @@ export function AgentChatPanel({
           // Nudge the model to use tools instead of just explaining.
           // This applies both before any edits (planning instead of working)
           // and between edits (explaining instead of continuing).
-          if (textOnlyRetries < MAX_TEXT_RETRIES) {
+          // Small models get a simpler, more forceful nudge.
+          if (textOnlyRetries < effectiveMaxRetries) {
             textOnlyRetries++;
-            agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${MAX_TEXT_RETRIES}: model output text without tools`).catch(() => {});
+            agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${effectiveMaxRetries}: model output text without tools${smallModel ? ' (small model boost)' : ''}`).catch(() => {});
+
+            const actionHint = smallModel ? ACTION_HINT_PROMPT_SMALL : ACTION_HINT_PROMPT;
             chatMessages.push(
               { role: 'assistant' as const, content: result.content },
               {
                 role: 'system' as const,
                 content: hasCodeBlock
-                  ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
-                  : `${ACTION_HINT_PROMPT} Stop explaining and USE A TOOL NOW. Call the next tool you need.`,
+                  ? `${actionHint} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
+                  : `${actionHint}`,
               },
             );
             continue;
@@ -2504,13 +2523,28 @@ export function AgentChatPanel({
     } catch { /* file doesn't exist — that's fine */ }
 
     const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
-    const chatMessages = [
+    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = [
       { role: 'system' as const, content: SYSTEM_PROMPT },
       { role: 'system' as const, content: buildToolsSystemMessage() },
       { role: 'system' as const, content: workspaceInfo },
       ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
       { role: 'user' as const, content: currentInput },
     ];
+
+    // ─── Small model boost: inject first-tool directive ───
+    // For small local models on empty workspaces with coding tasks, add a
+    // forceful system message right before the user message to push the model
+    // toward immediately calling write_file instead of planning/explaining.
+    const smallModel = isSmallLocalModel(selectedModel);
+    const isCodingTask = looksLikeCodingTask(currentInput);
+    const workspaceIsEmpty = fileTreeStr.includes('EMPTY');
+    if (smallModel && isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
+      // Insert the directive just before the last (user) message
+      chatMessages.splice(chatMessages.length - 1, 0, {
+        role: 'system' as const,
+        content: FIRST_TOOL_DIRECTIVE,
+      });
+    }
 
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;

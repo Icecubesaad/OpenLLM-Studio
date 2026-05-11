@@ -62,9 +62,26 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 
 export const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote. If the entire task is done, call attempt_completion.`;
 
+/** Simpler, more forceful nudge for small models that struggle with tool calling. */
+export const ACTION_HINT_PROMPT_SMALL = `STOP. Do not write code in this chat. You MUST call a tool now.
+To create a file, respond with ONLY this JSON (no other text):
+{"name": "write_file", "arguments": {"path": "FILENAME", "content": "FILE_CONTENT", "description": "WHAT_THIS_FILE_DOES"}}
+To read a file, respond with ONLY this JSON:
+{"name": "read_file", "arguments": {"path": "FILENAME"}}
+Do NOT explain. Do NOT plan. Just output the JSON tool call.`;
+
+/** Injected on step 1 for small models when the task is clearly a coding task
+ *  and the workspace is empty. Gives the model a very direct starting point. */
+export const FIRST_TOOL_DIRECTIVE = `The workspace is empty. Start by creating the first file. Respond with ONLY a JSON tool call like this:
+{"name": "write_file", "arguments": {"path": "filename.ext", "content": "...full file content...", "description": "description"}}
+Do NOT explain what you will do. Just create the file now.`;
+
 export const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
 
 export const MAX_TEXT_RETRIES = 2;
+/** Small models get more retries since they often need extra nudges before
+ *  they switch from text generation to tool calling. */
+export const MAX_TEXT_RETRIES_SMALL = 4;
 export const REREAD_COOLDOWN_STEPS = 8;
 export const FAILED_EDIT_THRESHOLD = 2;
 
@@ -76,3 +93,76 @@ export const COMPLETION_PATTERNS = [
   /\bi['']ve\s+(fixed|created|completed|finished)\s+all/i,
   /\bsuccessfully\s+(fixed|created|completed)\s+all/i,
 ];
+
+/**
+ * Detect if a user message is clearly a coding/building task (vs conversational).
+ * Used to prevent the agent loop from exiting early on step 1 when a small model
+ * outputs planning text instead of tool calls.
+ */
+export function looksLikeCodingTask(userMessage: string): boolean {
+  const lower = userMessage.toLowerCase();
+  const codingKeywords = [
+    // Action verbs
+    'build', 'create', 'make', 'write', 'implement', 'develop', 'code',
+    'fix', 'debug', 'refactor', 'update', 'modify', 'change', 'edit',
+    'add', 'remove', 'delete', 'install', 'setup', 'set up', 'configure',
+    'deploy', 'migrate', 'convert', 'generate', 'scaffold',
+    // Tech-specific
+    'api', 'endpoint', 'database', 'frontend', 'backend', 'server',
+    'html', 'css', 'javascript', 'typescript', 'python', 'react',
+    'node', 'express', 'flask', 'django', 'sqlite', 'mongodb',
+    'component', 'function', 'class', 'module', 'package',
+    'authentication', 'login', 'register', 'crud', 'rest',
+    'npm', 'pip', 'cargo', 'webpack', 'vite',
+    // File-related
+    'file', 'folder', 'directory', '.js', '.ts', '.py', '.html', '.css',
+    '.json', '.yaml', '.yml', '.md', '.rs', '.go',
+    // Project-level
+    'full-stack', 'fullstack', 'web app', 'webapp', 'website',
+    'application', 'project', 'boilerplate', 'template', 'starter',
+    'todo', 'task manager', 'dashboard', 'landing page',
+  ];
+  // Need at least 2 keyword matches to avoid false positives on casual mentions
+  let matchCount = 0;
+  for (const kw of codingKeywords) {
+    if (lower.includes(kw)) {
+      matchCount++;
+      if (matchCount >= 2) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detect if the selected model is a "small" local model that needs extra
+ * hand-holding for tool calling. Cloud models (OpenRouter) are never small.
+ * Local models are considered small if their name suggests ≤7B parameters.
+ */
+export function isSmallLocalModel(modelName: string): boolean {
+  // Cloud models (OpenRouter format: provider/model) are never treated as small
+  if (modelName.includes('/')) return false;
+
+  const lower = modelName.toLowerCase();
+
+  // Explicit large model indicators — skip these
+  const largeIndicators = [
+    '20b', '27b', '30b', '32b', '34b', '70b', '72b', '110b',
+    '14b', '22b',
+  ];
+  for (const indicator of largeIndicators) {
+    if (lower.includes(indicator)) return false;
+  }
+
+  // Explicit small model indicators
+  const smallIndicators = [
+    '0.5b', '1b', '1.5b', '2b', '3b', '4b', '7b', '8b',
+    'tiny', 'mini', 'small', 'nano', 'micro',
+  ];
+  for (const indicator of smallIndicators) {
+    if (lower.includes(indicator)) return true;
+  }
+
+  // Default: treat all local models as potentially small (safer)
+  // since we can't determine size from the name alone
+  return true;
+}
