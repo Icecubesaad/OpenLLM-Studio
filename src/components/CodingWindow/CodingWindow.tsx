@@ -36,6 +36,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
+  const agentDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: 320 });
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
 
   useEffect(() => {
@@ -66,11 +67,28 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
           const normPrev = prev.map(normalizePath);
           return normPrev.includes(path) ? prev : [...prev, path];
         });
-      } catch (err) {
-        console.error('Failed to read file:', err);
+      } catch {
+        // File might not exist on disk yet (pending edit / newly created).
+        // Check if we have the content in pending edits or unsaved changes.
+        const pending = pendingEdits.find(
+          (e) => normalizePath(e.path) === path && e.status === 'pending'
+        );
+        if (pending) {
+          setFileContent(pending.proposed);
+        } else if (unsavedChanges[path] !== undefined) {
+          setFileContent(unsavedChanges[path]);
+        } else {
+          setFileContent(`// Unable to read ${path}`);
+        }
+        // Still open the tab so the user can see something
+        setActiveFile(path);
+        setOpenFiles((prev) => {
+          const normPrev = prev.map(normalizePath);
+          return normPrev.includes(path) ? prev : [...prev, path];
+        });
       }
     },
-    [workspaceRoot, unsavedChanges]
+    [workspaceRoot, unsavedChanges, pendingEdits]
   );
 
   const handleFolderOpen = useCallback((path: string) => {
@@ -247,7 +265,8 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const handleAgentDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     setIsDraggingAgent(true);
-  }, []);
+    agentDragStartRef.current = { x: e.clientX, width: agentWidth };
+  }, [agentWidth]);
 
   const handleTerminalDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -269,8 +288,8 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       }
       if (isDraggingAgent && containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
-        const leftSidebarW = workspaceRoot ? 52 + explorerWidth + 12 : 0;
-        const maxAllowed = rect.width - leftSidebarW - MIN_EDITOR_WIDTH - 12;
+        const leftSidebarW = (workspaceRoot && activeActivity === 'explorer') ? 52 + explorerWidth + 12 : (workspaceRoot ? 52 : 0);
+        const maxAllowed = Math.max(200, rect.width - leftSidebarW - MIN_EDITOR_WIDTH - 12);
         const newWidth = Math.max(200, Math.min(maxAllowed, rect.right - e.clientX));
         setAgentWidth(newWidth);
       }
@@ -294,7 +313,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
     };
-  }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal, explorerWidth, agentWidth, showAgentPanel]);
+  }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal, explorerWidth, agentWidth, showAgentPanel, activeActivity]);
 
   const handleCloseTab = useCallback((path: string) => {
     setOpenFiles((prev) => {
@@ -344,13 +363,35 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
           <button className={`p-3.5 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] ${activeActivity === 'explorer' ? 'bg-[#1A1A21] text-[#E0E0E0] border border-[#2D2D36] shadow-sm' : 'text-[#666] hover:text-[#AAA]'}`} onClick={() => setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </button>
+          {/* Spacer pushes back button to bottom */}
+          <div className="flex-1" />
+          {/* Back to projects button */}
+          <button
+            className="p-3 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] text-[#666] hover:text-[#E0E0E0] hover:bg-[#1A1A21] mb-2"
+            onClick={() => {
+              setWorkspaceRoot(null);
+              setActiveFile(null);
+              setOpenFiles([]);
+              setFileContent('');
+              setPendingEdits([]);
+              setUnsavedChanges({});
+              setStreamingWritePath(null);
+              setShowTerminal(false);
+            }}
+            title="Back to projects"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M19 12H5" />
+              <path d="M12 19l-7-7 7-7" />
+            </svg>
+          </button>
         </div>
       )}
 
         {/* File Explorer Container */}
         {workspaceRoot && activeActivity === 'explorer' && (
           <>
-            <div style={{ width: explorerWidth }} className="flex-shrink-0 bg-[#0B0B0B] border-r border-[#242424] overflow-hidden flex flex-col">
+            <div style={{ width: explorerWidth }} className="shrink bg-[#0B0B0B] border-r border-[#242424] overflow-hidden flex flex-col">
               <FileExplorer
                 ref={fileExplorerRef}
                 workspaceRoot={workspaceRoot}
@@ -493,9 +534,9 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         })()}
 
         {/* Editor + Terminal (vertical split) + Agent Panel (horizontal split) */}
-        <div className="flex-1 flex min-h-0">
+        <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
           {/* Left: Editor + Terminal stacked vertically */}
-          <div className="flex-1 flex flex-col min-w-0">
+          <div className="flex-1 flex flex-col min-w-[200px] overflow-hidden">
             {/* Code editor or Welcome Screen */}
             <div className="flex-1 min-h-0">
               {!workspaceRoot ? (
@@ -584,7 +625,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
 
             {/* Agent Chat Panel */}
             {showAgentPanel && workspaceRoot && (
-              <div style={{ width: agentWidth }} className="flex-shrink-0 bg-[#0B0B0B] border-l border-[#242424] relative flex flex-col overflow-hidden shadow-[-8px_0_32px_rgba(0,0,0,0.4)]">
+              <div style={{ width: agentWidth }} className="shrink bg-[#0B0B0B] border-l border-[#242424] relative flex flex-col overflow-hidden shadow-[-8px_0_32px_rgba(0,0,0,0.4)]">
                 <AgentChatPanel
                   workspaceRoot={workspaceRoot}
                   availableModels={availableModels}

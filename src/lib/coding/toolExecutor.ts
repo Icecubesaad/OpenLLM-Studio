@@ -535,19 +535,20 @@ export class ToolExecutor {
     }
   }
 
-  // Blocked commands that are always rejected
+  // Destructive commands that are always rejected. We deliberately do NOT
+  // block bare `echo`/`printf`/`print` here — they're routinely used inside
+  // legitimate shell pipelines (e.g. `echo $? && pytest`, scripted setups,
+  // CI commands users paste through the agent). The agent's loop-detector
+  // is a better place to suppress useless self-confirmation echoes.
   private static readonly BLOCKED_COMMANDS = [
     /rm\s+-rf\s+\//,
-    /del\s+\/s\s+\/q\s+C:\\/,
+    /\bdel\s+\/s\s+\/q\s+[A-Z]:\\/i,
     /format\s+[A-Z]:/i,
-    /mkfs/,
-    /dd\s+if=/,
-    /:(){ :|:&\s*};:/,
-    // Useless echo/print commands — the model wastes steps running these
-    // to "confirm" things. Tool results already confirm success/failure.
-    /^\s*echo\s+/,
-    /^\s*printf\s+/,
-    /^\s*print\s+/,
+    /\bmkfs\b/,
+    /\bdd\s+if=/,
+    /:\(\)\s*\{\s*:\|:&\s*\}\s*;\s*:/, // fork bomb
+    /\bshutdown\b/i,
+    /\breboot\b/i,
   ];
 
   private async runCommand(command: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {

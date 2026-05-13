@@ -58,12 +58,46 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
   // Auto-create a terminal when panel first becomes visible
   const hasCreatedInitialRef = useRef(false);
+  const prevWorkspaceRef = useRef(workspaceRoot);
+
+  // Reset auto-create flag when workspace changes so a new terminal
+  // is spawned in the correct directory.
+  useEffect(() => {
+    if (prevWorkspaceRef.current !== workspaceRoot) {
+      hasCreatedInitialRef.current = false;
+      prevWorkspaceRef.current = workspaceRoot;
+    }
+  }, [workspaceRoot]);
+
   useEffect(() => {
     if (visible && !hasCreatedInitialRef.current && workspaceRoot) {
       hasCreatedInitialRef.current = true;
       createNewTab(getDefaultShell());
     }
   }, [visible, workspaceRoot]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // When the panel hides, mark the DOM attachment as stale so the
+  // active terminal gets re-opened when the panel comes back.
+  useEffect(() => {
+    if (!visible) {
+      openedTabIdRef.current = null;
+    }
+  }, [visible]);
+
+  // Dispose all terminals on unmount to prevent memory leaks and
+  // zombie PTY processes.
+  useEffect(() => {
+    return () => {
+      tabsRef.current.forEach((tab) => {
+        try {
+          tab.terminal.dispose();
+        } catch {}
+        unregisterTerminalOutput(tab.id);
+        unregisterTerminalExit(tab.id);
+      });
+      tabsRef.current = [];
+    };
+  }, []);
 
   // Attach terminal to DOM when activeTabId changes or panel becomes visible
   useEffect(() => {
@@ -80,8 +114,9 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
       return;
     }
 
-    // Clear old content
-    container.innerHTML = '';
+    // Clear old content. Use replaceChildren() instead of innerHTML = ''
+    // so xterm.js can gracefully detach if it still has a reference.
+    container.replaceChildren();
 
     // Open the terminal in the container (only call open() once per tab)
     if (!tab.opened) {

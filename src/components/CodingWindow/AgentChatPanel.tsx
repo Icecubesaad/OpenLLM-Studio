@@ -282,21 +282,26 @@ function UnifiedToolCard({
     const m = rawArgs.match(re);
     return m ? m[1] : '';
   };
-  const path =
-    (args.path as string) ||
-    (args.file as string) ||
-    (args.old_path as string) ||
-    extractFromRaw('path') ||
-    extractFromRaw('file') ||
-    extractFromRaw('old_path') ||
-    '';
+  const pathKeys = ['path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source'];
+  let path = '';
+  for (const k of pathKeys) {
+    const v = args[k];
+    if (typeof v === 'string' && v) { path = v; break; }
+  }
+  if (!path) {
+    for (const k of pathKeys) {
+      const v = extractFromRaw(k);
+      if (v) { path = v; break; }
+    }
+  }
   const command = (args.command as string) || extractFromRaw('command') || '';
   const query = (args.query as string) || extractFromRaw('query') || '';
   const cleanedPath = typeof path === 'string' ? path.replace(/^[{[\s"'`]+|[}\]\s"'`]+$/g, '') : '';
+  const isFileTool = ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path'].includes(toolName);
   const fileName = cleanedPath
     ? (cleanedPath.split(/[\\/]/).pop() || cleanedPath)
-    : ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path'].includes(toolName)
-      ? 'file'
+    : isFileTool
+      ? (status === 'pending' || status === 'executing' ? '…' : 'file')
       : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
 
   // Auto-detect error/pending from result content
@@ -724,7 +729,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 
 function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert break-words break-all select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
+    <div className="prose-invert break-words select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -931,6 +936,10 @@ export function AgentChatPanel({
   const stopRequestedRef = useRef(false);
   const isStreamingRef = useRef(false);
   const streamingContentRef = useRef('');
+  // Tracks whether we've shown a placeholder card for an in-flight tool call
+  // so raw JSON doesn't flash on screen before parseToolCallsFromResponse
+  // can assemble the complete object.
+  const pendingToolPlaceholderRef = useRef(false);
   // Phase 2: Prevent concurrent agent loops
   const runLockRef = useRef<Promise<void> | null>(null);
 
@@ -1062,12 +1071,27 @@ export function AgentChatPanel({
         streamingContentRef.current += content;
         setStreamingContent(streamingContentRef.current);
 
+        const fullText = streamingContentRef.current;
+
+        // ─── Early tool-call-start detection ───
+        // Show a placeholder card as soon as the model starts emitting a JSON
+        // object that looks like a tool call, so raw `{` text doesn't flash.
+        if (!pendingToolPlaceholderRef.current) {
+          const hasToolCallStart = /{\s*"/.test(fullText) && /"name"\s*:/.test(fullText);
+          if (hasToolCallStart) {
+            pendingToolPlaceholderRef.current = true;
+            setExecutingTools((prev) => {
+              if (prev.some((t) => t.id === 'pending-tool')) return prev;
+              return [...prev, { id: 'pending-tool', name: '__pending__', args: {}, status: 'pending' as const }];
+            });
+          }
+        }
+
         // ─── Live streaming tool-call detection (text-based local models) ───
         // Detect bare JSON tool calls as they stream in so we can show cards
         // immediately instead of waiting for the full response to finish.
         // Uses the same parser as post-stream recovery so it handles nested
         // braces and escaped characters correctly.
-        const fullText = streamingContentRef.current;
         const detectedCalls = parseToolCallsFromResponse(fullText);
         for (let i = 0; i < detectedCalls.length; i++) {
           const call = detectedCalls[i];
@@ -1078,7 +1102,9 @@ export function AgentChatPanel({
             if (existing) {
               return prev.map((t) => t.id === slotId ? { ...t, name: call.tool, args: { ...call.args, __raw: rawJson } } : t);
             }
-            return [...prev, { id: slotId, streamIndex: i, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
+            // Replace placeholder with real parsed call
+            const withoutPlaceholder = prev.filter((t) => t.id !== 'pending-tool');
+            return [...withoutPlaceholder, { id: slotId, streamIndex: i, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
           });
         }
 
@@ -1484,6 +1510,7 @@ export function AgentChatPanel({
       setStreamingContent('');
       streamSeqRef.current = 0;
       setExecutingTools([]);
+      pendingToolPlaceholderRef.current = false;
       // Reset streaming write state for each new step
       streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
       streamingToolsRef.current = [];
@@ -2116,14 +2143,28 @@ export function AgentChatPanel({
         // Filter out attempt_completion — its summary is shown as plain text, not a tool card.
         const toolResultItems = toolResultMessages
           .filter((r) => {
-            const call = toolCalls.find(c => c.id === r.tool_call_id);
+            const call = allToolCalls.find(c => c.id === r.tool_call_id);
             return call?.function.name !== 'attempt_completion';
           })
           .map((r) => {
-            const call = toolCalls.find(c => c.id === r.tool_call_id);
+            const call = allToolCalls.find(c => c.id === r.tool_call_id);
             let parsedArgs: Record<string, unknown> | undefined;
             if (call) {
-              try { parsedArgs = JSON.parse(call.function.arguments); } catch { /* keep undefined */ }
+              const rawArgs = call.function.arguments || '';
+              try {
+                parsedArgs = JSON.parse(rawArgs);
+              } catch {
+                // Strict parse failed (e.g. unescaped newlines in `replace`/`content`).
+                // Fall back to regex extraction of common keys so the tool card
+                // still shows the file name instead of the literal "file" placeholder.
+                const fallback: Record<string, unknown> = {};
+                const keyRegex = (k: string) => new RegExp(`"${k}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`);
+                for (const k of ['path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source', 'command', 'query']) {
+                  const m = rawArgs.match(keyRegex(k));
+                  if (m) fallback[k] = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+                }
+                if (Object.keys(fallback).length > 0) parsedArgs = fallback;
+              }
             }
             const pendingEdit = pendingEditByToolCallId.get(r.tool_call_id);
             return {
@@ -2189,6 +2230,10 @@ export function AgentChatPanel({
           cleanedContent = cleanedContent
             .replace(/```(?:tool_call|json)\n[\s\S]*?\n```/g, '')
             .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
+            // Strip Hermes/ChatML function-call format
+            .replace(/<function=\w+>[\s\S]*?<\/function>/g, '')
+            // Also strip trailing </tool_call> or </function> tags without openers
+            .replace(/<\/(?:tool_call|function)>/g, '')
             // Also strip bare JSON tool call objects that weren't fenced
             .replace(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
             .replace(/\n{3,}/g, '\n\n')
@@ -2523,28 +2568,36 @@ export function AgentChatPanel({
     } catch { /* file doesn't exist — that's fine */ }
 
     const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
-    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = [
-      { role: 'system' as const, content: SYSTEM_PROMPT },
-      { role: 'system' as const, content: buildToolsSystemMessage() },
-      { role: 'system' as const, content: workspaceInfo },
-      ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
-      { role: 'user' as const, content: currentInput },
-    ];
 
-    // ─── Small model boost: inject first-tool directive ───
-    // For small local models on empty workspaces with coding tasks, add a
-    // forceful system message right before the user message to push the model
-    // toward immediately calling write_file instead of planning/explaining.
+    // ─── Small model fix: merge system messages and omit verbose tool text ───
+    // Small models (3B/7B) parrot natural-language tool descriptions from
+    // buildToolsSystemMessage() instead of calling tools. Rely on the native
+    // 'tools' field (llama-server formats them via the chat template) and
+    // the frontend text-recovery parsers instead. Large models keep the
+    // original separate-system-message behaviour completely unchanged.
     const smallModel = isSmallLocalModel(selectedModel);
     const isCodingTask = looksLikeCodingTask(currentInput);
     const workspaceIsEmpty = fileTreeStr.includes('EMPTY');
-    if (smallModel && isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
-      // Insert the directive just before the last (user) message
-      chatMessages.splice(chatMessages.length - 1, 0, {
-        role: 'system' as const,
-        content: FIRST_TOOL_DIRECTIVE,
-      });
-    }
+
+    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = smallModel
+      ? (() => {
+          let systemContent = SYSTEM_PROMPT + '\n\n' + workspaceInfo;
+          if (isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
+            systemContent += '\n\n' + FIRST_TOOL_DIRECTIVE;
+          }
+          return [
+            { role: 'system' as const, content: systemContent },
+            ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+            { role: 'user' as const, content: currentInput },
+          ];
+        })()
+      : [
+          { role: 'system' as const, content: SYSTEM_PROMPT },
+          { role: 'system' as const, content: buildToolsSystemMessage() },
+          { role: 'system' as const, content: workspaceInfo },
+          ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+          { role: 'user' as const, content: currentInput },
+        ];
 
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
@@ -2654,7 +2707,7 @@ export function AgentChatPanel({
   }, [pendingEditsList.length]);
 
   return (
-    <div className="flex flex-col h-full bg-[#0B0B0B] relative">
+    <div className="flex flex-col h-full bg-[#0B0B0B] relative overflow-hidden">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
           <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
@@ -2662,7 +2715,7 @@ export function AgentChatPanel({
       ) : (
       <>
       {/* Model selector */}
-      <div className="px-3 py-3 border-b border-[#242424] bg-[#0F0F0F]">
+      <div className="px-3 py-3 border-b border-[#242424] bg-[#0F0F0F] shrink-0">
         <div className="mb-2 flex items-center justify-between">
           <div>
             <p className="text-[10px] uppercase tracking-[0.16em] text-[#777]">Agent</p>
@@ -2702,16 +2755,18 @@ export function AgentChatPanel({
       </div>
 
       {/* Session tabs */}
-      <ChatSessionTabs
-        sessions={sessions}
-        visibleTabIds={visibleTabIds}
-        activeSessionId={activeSessionId}
-        onSelectSession={handleSelectSession}
-        onCreateSession={createNewSession}
-        onCloseTab={handleCloseTab}
-        onDeleteSession={deleteSession}
-        onRenameSession={renameSession}
-      />
+      <div className="shrink-0">
+        <ChatSessionTabs
+          sessions={sessions}
+          visibleTabIds={visibleTabIds}
+          activeSessionId={activeSessionId}
+          onSelectSession={handleSelectSession}
+          onCreateSession={createNewSession}
+          onCloseTab={handleCloseTab}
+          onDeleteSession={deleteSession}
+          onRenameSession={renameSession}
+        />
+      </div>
 
       {/* Diff viewer overlay */}
       {activeDiffEdit && (
@@ -2736,7 +2791,7 @@ export function AgentChatPanel({
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto px-4 py-4 space-y-3 relative bg-[#080808]">
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#080808] min-w-0">
         {activeMessages.length === 0 && !isStreaming && (
           <div className="text-center py-12">
             <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center shadow-lg shadow-[#C15F3C]/20">
@@ -2814,9 +2869,9 @@ export function AgentChatPanel({
                 <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
               </div>
             )}
-            {streamingContent && executingTools.length === 0 ? (
+            {streamingContent ? (
               <SmartContent text={streamingContent} />
-            ) : !streamingContent && executingTools.length === 0 ? (
+            ) : executingTools.length === 0 ? (
               <div data-testid={TEST_IDS.thinkingIndicator}>
                 <ThinkingIndicator />
               </div>
@@ -2838,18 +2893,23 @@ export function AgentChatPanel({
                 <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
                   {uniqueTools.map((tool) => (
                     <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
-                      {tool.name === 'run_command' ? (
-                        <CommandRunCard
-                          command={String(tool.args.command || '')}
-                          workspaceRoot={workspaceRoot}
-                          status={tool.status}
-                          isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
-                          onRun={() => approvalResolveRef.current?.(true)}
-                          onSkip={() => approvalResolveRef.current?.(false)}
-                        />
-                      ) : (
-                        <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
-                      )}
+                      {tool.name === '__pending__' ? (
+                      <div className="flex items-center gap-2 px-3 py-2 bg-[#1C1C1C] border border-[#333] rounded-lg">
+                        <Spinner className="w-3 h-3 text-[#C15F3C]" />
+                        <span className="text-[11px] text-[#8FA1B8]">Preparing tool call…</span>
+                      </div>
+                    ) : tool.name === 'run_command' ? (
+                      <CommandRunCard
+                        command={String(tool.args.command || '')}
+                        workspaceRoot={workspaceRoot}
+                        status={tool.status}
+                        isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
+                        onRun={() => approvalResolveRef.current?.(true)}
+                        onSkip={() => approvalResolveRef.current?.(false)}
+                      />
+                    ) : (
+                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
+                    )}
                     </div>
                   ))}
                 </div>
@@ -2892,7 +2952,7 @@ export function AgentChatPanel({
 
       {/* Pending edit review bar */}
       {pendingEditsList.length > 0 && (
-        <div className="border-t border-[#2A2A2A] bg-[#111111]" data-testid={TEST_IDS.pendingBar}>
+        <div className="border-t border-[#2A2A2A] bg-[#111111] shrink-0" data-testid={TEST_IDS.pendingBar}>
           <div className="flex items-center gap-2 px-3 py-1.5">
             <button
               data-testid="agent-toggle-pending-bar"
@@ -3052,8 +3112,8 @@ export function AgentChatPanel({
       )}
 
       {/* Input */}
-      <div className="px-3 py-3 border-t border-[#242424] bg-[#0F0F0F]">
-        <div className="relative">
+      <div className="px-3 py-3 border-t border-[#242424] bg-[#0F0F0F] shrink-0">
+        <div className="flex items-end gap-2">
           <textarea
             data-testid={TEST_IDS.inputField}
             value={input}
@@ -3067,18 +3127,18 @@ export function AgentChatPanel({
             placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (Shift+Enter for new line)'}
             disabled={isStreaming || !!pendingApproval || availableModels.length === 0}
             rows={1}
-            className="w-full bg-[#181818] border border-[#333333] text-white text-[13px] rounded-xl pl-3 pr-10 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
+            className="flex-1 bg-[#181818] border border-[#333333] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
             onInput={(e) => {
               const target = e.target as HTMLTextAreaElement;
               target.style.height = 'auto';
-              target.style.height = Math.min(target.scrollHeight, 120) + 'px';
+              target.style.height = Math.min(target.scrollHeight, 140) + 'px';
             }}
           />
           {isStreaming || !!pendingApproval ? (
             <button
               data-testid={TEST_IDS.stopBtn}
               onClick={handleStop}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all"
+              className="mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
               title={!!pendingApproval ? 'Cancel' : 'Stop'}
             >
               <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
@@ -3090,7 +3150,7 @@ export function AgentChatPanel({
               data-testid={TEST_IDS.sendBtn}
               onClick={handleSend}
               disabled={!input.trim() || !!pendingApproval || availableModels.length === 0}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed"
+              className="mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
               title="Send"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

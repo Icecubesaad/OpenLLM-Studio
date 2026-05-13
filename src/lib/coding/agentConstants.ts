@@ -91,7 +91,16 @@ export const COMPLETION_PATTERNS = [
   /\ball\s+done\b/i,
   /\bfinished\s+(fixing|creating|all)/i,
   /\bi['']ve\s+(fixed|created|completed|finished)\s+all/i,
-  /\bsuccessfully\s+(fixed|created|completed)\s+all/i,
+  /\bsuccessfully\s+(fixed|created|completed|updated|made)\s+(all|the|your|every)/i,
+  // Natural completion phrasing from local models
+  /\byour\s+\w+\s+(is|are)\s+(now\s+)?(ready|complete|done|set\s+up)/i,
+  /\bthe\s+(code|project|app|application|website|file|changes?)\s+(is|are)\s+(now\s+)?(ready|complete|done)/i,
+  /\blet\s+me\s+know\s+if\s+(you\s+)?(need|want|have)/i,
+  /\beverything\s+(is|looks|should\s+be)\s+(set|ready|complete|done|working)/i,
+  /\bhere.s\s+(a\s+)?summary\s+of\s+(what|the\s+changes)/i,
+  /\bhope\s+(this|that)\s+helps/i,
+  /\bimplementation\s+(is\s+)?(complete|done|finished)/i,
+  /\bchanges?\s+(have\s+been|has\s+been|are)\s+(made|applied|implemented|completed)/i,
 ];
 
 /**
@@ -136,7 +145,7 @@ export function looksLikeCodingTask(userMessage: string): boolean {
 /**
  * Detect if the selected model is a "small" local model that needs extra
  * hand-holding for tool calling. Cloud models (OpenRouter) are never small.
- * Local models are considered small if their name suggests ≤7B parameters.
+ * Local models are considered small if their name suggests <20B parameters.
  */
 export function isSmallLocalModel(modelName: string): boolean {
   // Cloud models (OpenRouter format: provider/model) are never treated as small
@@ -144,25 +153,29 @@ export function isSmallLocalModel(modelName: string): boolean {
 
   const lower = modelName.toLowerCase();
 
-  // Explicit large model indicators — skip these
+  // Explicit large model indicators — 12B+ models handle tool calling well
+  // enough that the small-model hand-holding (extra retries, simplified
+  // prompts) just slows them down.
   const largeIndicators = [
-    '20b', '27b', '30b', '32b', '34b', '70b', '72b', '110b',
-    '14b', '22b',
+    '8x7b', '8x22b',
+    '12b', '13b', '14b', '15b', '20b', '22b', '24b', '27b', '30b',
+    '32b', '34b', '35b', '40b', '70b', '72b', '110b', '120b', '405b',
   ];
   for (const indicator of largeIndicators) {
     if (lower.includes(indicator)) return false;
   }
 
-  // Explicit small model indicators
+  // Explicit small model indicators — anything ≤ ~9B
   const smallIndicators = [
-    '0.5b', '1b', '1.5b', '2b', '3b', '4b', '7b', '8b',
+    '0.5b', '1b', '1.5b', '2b', '3b', '4b', '6b', '7b', '8b', '9b',
     'tiny', 'mini', 'small', 'nano', 'micro',
   ];
   for (const indicator of smallIndicators) {
     if (lower.includes(indicator)) return true;
   }
 
-  // Default: treat all local models as potentially small (safer)
-  // since we can't determine size from the name alone
-  return true;
+  // Unknown size — treat as not-small. Tool-call-capable models (Qwen
+  // Coder, DeepSeek-Coder, etc.) without an explicit size token in their
+  // name shouldn't be hobbled with the "tiny model" heuristics.
+  return false;
 }

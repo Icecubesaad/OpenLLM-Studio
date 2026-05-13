@@ -94,7 +94,43 @@ export function findBalancedEnd(text: string, start: number): number {
 
 // ─── Extractors (each returns ParsedToolCall[] or empty array) ───
 
-/** 1. XML-wrapped: <tool_call>{...}</tool_call> (Qwen3, Qwen3-Coder, many fine-tunes) */
+/** 1. Hermes / ChatML function-call format:
+ *  <function=tool_name> <parameter=key> value </parameter> ... </function>
+ *  Common in Qwen3-Coder and other fine-tuned models using the ChatML template.
+ */
+function extractHermesFunctionCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  // Match <function=TOOL_NAME> ... </function> blocks
+  const funcRegex = /<function=(\w+)>([\s\S]*?)<\/function>/g;
+  let funcMatch;
+  while ((funcMatch = funcRegex.exec(content)) !== null) {
+    const toolName = funcMatch[1];
+    const body = funcMatch[2];
+    const args: Record<string, unknown> = {};
+
+    // Extract <parameter=KEY> VALUE </parameter> pairs
+    const paramRegex = /<parameter=(\w+)>([\s\S]*?)<\/parameter>/g;
+    let paramMatch;
+    while ((paramMatch = paramRegex.exec(body)) !== null) {
+      const key = paramMatch[1];
+      let value = paramMatch[2].trim();
+      // Unescape common escape sequences in values
+      value = value
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '\r')
+        .replace(/\\t/g, '\t')
+        .replace(/\\"/g, '"');
+      args[key] = value;
+    }
+
+    if (Object.keys(args).length > 0) {
+      calls.push({ tool: toolName, args });
+    }
+  }
+  return calls;
+}
+
+/** 2. XML-wrapped: <tool_call>{...}</tool_call> (Qwen3, Qwen3-Coder, many fine-tunes) */
 function extractXmlToolCalls(content: string): ParsedToolCall[] {
   const calls: ParsedToolCall[] = [];
   const regex = /<tool_call>([\s\S]*?)<\/tool_call>/g;
@@ -320,19 +356,21 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
  * order and returns the first non-empty result.
  *
  * Extractor order:
- *   1. XML-wrapped <tool_call>...</tool_call>
- *   2. Bracketed [TOOL_CALLS][...]
- *   3. Python-tag <|python_tag|>...<|eom_id|>
- *   4. DeepSeek markers <｜tool▁calls▁begin｜>...<｜tool▁calls▁end｜>
- *   5. Fenced code block ```json ... ```
- *   6. Bare JSON {"name": "...", "arguments": {...}}
- *   7. Truncated / incomplete fallback (regex-based)
+ *   1. Hermes/ChatML <function=name> <parameter=key> value </parameter> </function>
+ *   2. XML-wrapped <tool_call>...</tool_call>
+ *   3. Bracketed [TOOL_CALLS][...]
+ *   4. Python-tag <|python_tag|>...<|eom_id|>
+ *   5. DeepSeek markers <｜tool▁calls▁begin｜>...<｜tool▁calls▁end｜>
+ *   6. Fenced code block ```json ... ```
+ *   7. Bare JSON {"name": "...", "arguments": {...}}
+ *   8. Truncated / incomplete fallback (regex-based)
  */
 export function parseToolCallsFromResponse(content: string): ParsedToolCall[] {
   if (!content || content.trim().length === 0) return [];
 
   // Run extractors in order; return first non-empty result
   const extractors = [
+    extractHermesFunctionCalls,
     extractXmlToolCalls,
     extractBracketedToolCalls,
     extractPythonTagToolCalls,

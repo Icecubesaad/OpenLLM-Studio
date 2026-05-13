@@ -157,6 +157,7 @@ export function ChatSessionTabs({
             </div>
             {sessions
               .filter((session) => !session.id.startsWith('temp-') && session.messages.length > 0)
+              .sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime())
               .map((session) => {
               const isActive = session.id === activeSessionId;
               return (
