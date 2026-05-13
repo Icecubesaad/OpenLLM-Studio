@@ -29,6 +29,7 @@ pub mod optimization;
 pub mod personalization;
 pub mod quantization;
 pub mod sandbox;
+pub mod search_commands;
 pub mod self_check;
 pub mod team_config;
 pub mod telemetry;
@@ -285,6 +286,9 @@ pub fn run() {
             terminal::terminal_run_command,
             file_watcher::start_workspace_watch,
             file_watcher::stop_workspace_watch,
+            search_commands::glob_search,
+            search_commands::grep_search,
+            search_commands::run_tests,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
