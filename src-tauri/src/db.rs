@@ -352,8 +352,8 @@ pub fn save_message_with_id(
 mod tests {
     use super::*;
 
-    fn setup_test_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
+    fn setup_test_db() -> Result<Connection, AppError> {
+        let conn = Connection::open_in_memory().map_err(|e| AppError::DatabaseError(format!("Failed to open test db: {}", e)))?;
         
         // Create schema
         conn.execute(
@@ -365,7 +365,7 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create conversations table: {}", e)))?;
 
         conn.execute(
             "CREATE TABLE messages (
@@ -377,121 +377,128 @@ mod tests {
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create messages table: {}", e)))?;
 
-        conn
+        Ok(conn)
     }
 
     #[test]
-    fn test_create_conversation() {
-        let conn = setup_test_db();
+    fn test_create_conversation() -> Result<(), AppError> {
+        let conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test Conversation").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test Conversation")?;
         
         assert!(!conversation.id.is_empty());
         assert_eq!(conversation.model_name, "llama3.2:1b");
         assert_eq!(conversation.title, "Test Conversation");
         assert!(!conversation.created_at.is_empty());
         assert!(!conversation.updated_at.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn test_get_conversations() {
-        let conn = setup_test_db();
+    fn test_get_conversations() -> Result<(), AppError> {
+        let conn = setup_test_db()?;
         
         // Create multiple conversations
-        create_conversation(&conn, "llama3.2:1b", "First").unwrap();
+        create_conversation(&conn, "llama3.2:1b", "First")?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        create_conversation(&conn, "gemma2:2b", "Second").unwrap();
+        create_conversation(&conn, "gemma2:2b", "Second")?;
         
-        let conversations = get_conversations(&conn).unwrap();
+        let conversations = get_conversations(&conn)?;
         
         assert_eq!(conversations.len(), 2);
         // Most recent should be first
         assert_eq!(conversations[0].title, "Second");
         assert_eq!(conversations[1].title, "First");
+        Ok(())
     }
 
     #[test]
-    fn test_save_message() {
-        let mut conn = setup_test_db();
+    fn test_save_message() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
-        let message = save_message(&mut conn, &conversation.id, "user", "Hello!").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
+        let message = save_message(&mut conn, &conversation.id, "user", "Hello!")?;
         
         assert!(!message.id.is_empty());
         assert_eq!(message.conversation_id, conversation.id);
         assert_eq!(message.role, "user");
         assert_eq!(message.content, "Hello!");
         assert!(!message.created_at.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn test_get_messages() {
-        let mut conn = setup_test_db();
+    fn test_get_messages() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
-        save_message(&mut conn, &conversation.id, "user", "First message").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
+        save_message(&mut conn, &conversation.id, "user", "First message")?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        save_message(&mut conn, &conversation.id, "assistant", "Second message").unwrap();
+        save_message(&mut conn, &conversation.id, "assistant", "Second message")?;
         
-        let messages = get_messages(&conn, &conversation.id).unwrap();
+        let messages = get_messages(&conn, &conversation.id)?;
         
         assert_eq!(messages.len(), 2);
         // Chronological order
         assert_eq!(messages[0].content, "First message");
         assert_eq!(messages[1].content, "Second message");
+        Ok(())
     }
 
     #[test]
-    fn test_save_message_updates_conversation_timestamp() {
-        let mut conn = setup_test_db();
+    fn test_save_message_updates_conversation_timestamp() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let original_updated_at = conversation.updated_at.clone();
         
         std::thread::sleep(std::time::Duration::from_millis(10));
-        save_message(&mut conn, &conversation.id, "user", "Hello!").unwrap();
+        save_message(&mut conn, &conversation.id, "user", "Hello!")?;
         
-        let conversations = get_conversations(&conn).unwrap();
+        let conversations = get_conversations(&conn)?;
         assert_eq!(conversations.len(), 1);
         assert_ne!(conversations[0].updated_at, original_updated_at);
+        Ok(())
     }
 
     #[test]
-    fn test_message_unicode_content() {
-        let mut conn = setup_test_db();
+    fn test_message_unicode_content() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let content = "Hello 👋 世界 🌍";
-        let message = save_message(&mut conn, &conversation.id, "user", content).unwrap();
+        let message = save_message(&mut conn, &conversation.id, "user", content)?;
         
         assert_eq!(message.content, content);
         
-        let messages = get_messages(&conn, &conversation.id).unwrap();
+        let messages = get_messages(&conn, &conversation.id)?;
         assert_eq!(messages[0].content, content);
+        Ok(())
     }
 
     #[test]
-    fn test_message_special_characters() {
-        let mut conn = setup_test_db();
+    fn test_message_special_characters() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let content = "Test \"quotes\" and 'apostrophes' and \\backslashes\\ and \nnewlines";
-        let message = save_message(&mut conn, &conversation.id, "user", content).unwrap();
+        let message = save_message(&mut conn, &conversation.id, "user", content)?;
         
         assert_eq!(message.content, content);
         
-        let messages = get_messages(&conn, &conversation.id).unwrap();
+        let messages = get_messages(&conn, &conversation.id)?;
         assert_eq!(messages[0].content, content);
+        Ok(())
     }
 
     #[test]
-    fn test_transaction_rollback_on_invalid_conversation_id() {
-        let mut conn = setup_test_db();
+    fn test_transaction_rollback_on_invalid_conversation_id() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
         // Enable foreign key constraints
-        conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+        conn.execute("PRAGMA foreign_keys = ON", []).map_err(|e| AppError::DatabaseError(format!("Failed to enable foreign keys: {}", e)))?;
         
         let result = save_message(&mut conn, "non-existent-id", "user", "Hello!");
         
@@ -499,16 +506,17 @@ mod tests {
         assert!(result.is_err());
         
         // Verify no message was inserted
-        let mut stmt = conn.prepare("SELECT COUNT(*) FROM messages").unwrap();
-        let count: i64 = stmt.query_row([], |row| row.get(0)).unwrap();
+        let mut stmt = conn.prepare("SELECT COUNT(*) FROM messages").map_err(|e| AppError::DatabaseError(format!("Failed to prepare count query: {}", e)))?;
+        let count: i64 = stmt.query_row([], |row| row.get(0)).map_err(|e| AppError::DatabaseError(format!("Failed to query count: {}", e)))?;
         assert_eq!(count, 0);
+        Ok(())
     }
 
     #[test]
-    fn test_invalid_role_constraint() {
-        let conn = setup_test_db();
+    fn test_invalid_role_constraint() -> Result<(), AppError> {
+        let conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         
         // Try to insert message with invalid role
         let result = conn.execute(
@@ -525,6 +533,7 @@ mod tests {
         
         // Should fail due to CHECK constraint
         assert!(result.is_err());
+        Ok(())
     }
 }
 

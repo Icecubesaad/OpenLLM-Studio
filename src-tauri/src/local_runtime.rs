@@ -56,9 +56,43 @@ impl RuntimeManager {
     }
 
     pub async fn health_check(&self) -> Result<OllamaVersion, AppError> {
-        Ok(OllamaVersion {
-            version: "embedded-llama.cpp".to_string(),
-        })
+        let state = self.state.lock().await;
+        if let Some(active) = state.as_ref() {
+            let url = format!("http://127.0.0.1:{}/v1/models", active.port);
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.client.get(&url).send(),
+            )
+            .await
+            {
+                Ok(Ok(response)) if response.status().is_success() => {
+                    return Ok(OllamaVersion {
+                        version: format!("embedded-llama.cpp (model: {})", active.model_name),
+                    });
+                }
+                Ok(Ok(response)) => {
+                    return Err(AppError::RuntimeError(format!(
+                        "Health check returned status {} on port {}",
+                        response.status(), active.port
+                    )));
+                }
+                Ok(Err(e)) => {
+                    return Err(AppError::RuntimeError(format!(
+                        "Health check request failed for port {}: {}",
+                        active.port, e
+                    )));
+                }
+                Err(_) => {
+                    return Err(AppError::RuntimeError(format!(
+                        "Health check timed out for port {}",
+                        active.port
+                    )));
+                }
+            }
+        }
+        Err(AppError::RuntimeError(
+            "No embedded runtime is currently loaded".to_string(),
+        ))
     }
 
     pub async fn list_models(&self) -> Result<Vec<Model>, AppError> {
@@ -223,10 +257,24 @@ ws ::= [ \t\n]*"#
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body_text = response.text().await.unwrap_or_default();
+
+            // llama-server returns 500 when it truncates a tool-call mid-JSON
+            // and can't parse the incomplete arguments. Instead of crashing,
+            // return the error as content so the frontend's text-recovery
+            // parsers and truncation handler can deal with it gracefully.
+            if status.as_u16() == 500 && body_text.contains("parse tool call") {
+                eprintln!("[RuntimeManager] llama-server 500: truncated tool call detected, returning as content for recovery");
+                return Ok(crate::models::ChatCompletionResult {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    finish_reason: Some("length".to_string()),
+                });
+            }
+
             return Err(AppError::RuntimeError(format!(
                 "API request failed: {} {}",
-                status, body
+                status, body_text
             )));
         }
 
@@ -239,10 +287,12 @@ ws ::= [ \t\n]*"#
         let mut tool_call_accumulator: std::collections::HashMap<usize, ToolCallAccumulated> =
             std::collections::HashMap::new();
 
-        // Safety timeout: if no new chunk arrives within 30 seconds,
+        // Safety timeout: if no new chunk arrives within this window,
         // force-close the stream. llama-server in grammar mode can stall
         // after emitting the final chunk without closing the connection.
-        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        // Set generously so slow CPU-only inference (large prompts on a
+        // 7B model) doesn't get cut off before its first token arrives.
+        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
         loop {
             if cancel_token.is_cancelled() {
@@ -299,7 +349,21 @@ ws ::= [ \t\n]*"#
                     continue;
                 }
 
-                let parsed: OpenAiStreamChunk = serde_json::from_str(payload)?;
+                // A single malformed SSE payload should not kill the entire
+                // stream — log and skip so the remaining chunks can still be
+                // processed. This is especially important for local llama-server
+                // which occasionally emits non-JSON keepalive comments.
+                let parsed: OpenAiStreamChunk = match serde_json::from_str(payload) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        eprintln!(
+                            "[RuntimeManager] Skipping malformed SSE payload ({}): {}",
+                            err,
+                            payload.chars().take(200).collect::<String>()
+                        );
+                        continue;
+                    }
+                };
                 for choice in parsed.choices.into_iter() {
                     // Capture finish_reason (e.g. "length" = truncated, "stop" = normal)
                     if let Some(ref fr) = choice.finish_reason {
@@ -611,7 +675,7 @@ ws ::= [ \t\n]*"#
         let candidates = if cfg!(target_os = "windows") {
             self.windows_binary_candidates(binary_name)
         } else {
-            vec![self.runtime_root.join(binary_name)]
+            self.unix_binary_candidates(binary_name)
         };
 
         for candidate in &candidates {
@@ -631,6 +695,73 @@ ws ::= [ \t\n]*"#
                 .join(", "),
             self.runtime_root.display()
         )))
+    }
+
+    /// Build candidate paths for macOS/Linux. Mirrors the layout used by
+    /// `LlamaBinaryManager` (`app_data_dir/llama-binaries/{variant}/llama-server`)
+    /// plus the resource and runtime roots so dev mode and production builds
+    /// both work. Without this, Mac/Linux installs would download the binary
+    /// successfully and then fail to launch it.
+    fn unix_binary_candidates(&self, binary_name: &str) -> Vec<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+
+        let is_macos = cfg!(target_os = "macos");
+        let has_nvidia = Self::has_command("nvidia-smi");
+        let has_amd = Self::has_command("rocm-smi");
+
+        // Variant subdirs in priority order based on host hardware.
+        let mut variant_dirs: Vec<&'static str> = Vec::new();
+        if is_macos {
+            variant_dirs.push("metal");
+        }
+        if has_nvidia {
+            variant_dirs.push("cuda-13.1");
+            variant_dirs.push("cuda-12.4");
+        }
+        if has_amd && !is_macos {
+            variant_dirs.push("vulkan");
+        }
+        variant_dirs.push("cpu");
+
+        // 1. app_data_dir/llama-binaries/<variant>/llama-server
+        //    (model_root is app_data_dir/models, parent is app_data_dir)
+        if let Some(app_dir) = self.model_root.parent().map(PathBuf::from) {
+            let binaries_dir = app_dir.join("llama-binaries");
+            for variant in &variant_dirs {
+                candidates.push(binaries_dir.join(variant).join(binary_name));
+            }
+            // Flat path for older / manual installs
+            candidates.push(binaries_dir.join(binary_name));
+        }
+
+        // 2. Runtime root (resource_dir/llama/...)
+        let os_dir = if is_macos { "macos" } else { "linux" };
+        for variant in &variant_dirs {
+            candidates.push(
+                self.runtime_root
+                    .join(os_dir)
+                    .join(variant)
+                    .join(binary_name),
+            );
+            candidates.push(self.runtime_root.join(variant).join(binary_name));
+        }
+        candidates.push(self.runtime_root.join(binary_name));
+
+        // 3. Source resources (dev mode)
+        let source_resource_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("llama");
+        for variant in &variant_dirs {
+            candidates.push(
+                source_resource_root
+                    .join(os_dir)
+                    .join(variant)
+                    .join(binary_name),
+            );
+        }
+        candidates.push(source_resource_root.join(binary_name));
+
+        candidates
     }
 
     fn windows_binary_candidates(&self, binary_name: &str) -> Vec<PathBuf> {

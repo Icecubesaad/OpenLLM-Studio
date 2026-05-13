@@ -133,10 +133,13 @@ pub enum GpuBackend {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HfModel {
     pub id: String,
+    #[serde(default)]
     pub downloads: i64,
+    #[serde(default)]
     pub likes: i64,
-    #[serde(rename = "lastModified")]
+    #[serde(rename = "lastModified", default)]
     pub last_modified: String,
+    #[serde(default)]
     pub tags: Vec<String>,
 }
 
@@ -146,10 +149,13 @@ pub struct HfModelDetails {
     pub id: String,
     pub author: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
     pub downloads: i64,
+    #[serde(default)]
     pub likes: i64,
-    #[serde(rename = "lastModified")]
+    #[serde(rename = "lastModified", default)]
     pub last_modified: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     pub pipeline_tag: Option<String>,
     pub license: Option<String>,

@@ -212,7 +212,15 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
             now,
         ],
     ).map_err(|e| format!("Failed to cache hardware info: {}", e))?;
-    
+
+    // Also derive and persist optimization settings so that downstream
+    // commands (coding_agent_chat, ollama_chat, etc.) read correct values
+    // (e.g. num_gpu = 0 for CPU-only) instead of stale hardcoded fallbacks.
+    let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+    ensure_optimization_settings_schema(&conn)?;
+    db::save_optimization_settings(&conn, &opt_settings)
+        .map_err(|e| format!("Failed to save optimization settings: {}", e))?;
+
     Ok(info)
 }
 
@@ -781,17 +789,20 @@ pub async fn delete_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AppError;
     use rusqlite::Connection;
     use std::fs;
     use uuid::Uuid;
 
-    fn setup_test_db() -> String {
+    fn setup_test_db() -> Result<String, AppError> {
         // Create a temporary database file for testing
         let temp_dir = std::env::temp_dir();
         let db_path = temp_dir.join(format!("test_commands_{}.db", Uuid::new_v4()));
-        let db_path_str = db_path.to_str().unwrap().to_string();
+        let db_path_str = db_path.to_str()
+            .ok_or_else(|| AppError::DatabaseError("Invalid temp path".to_string()))?
+            .to_string();
         
-        let conn = Connection::open(&db_path_str).unwrap();
+        let conn = Connection::open(&db_path_str).map_err(|e| AppError::DatabaseError(format!("Failed to open test db: {}", e)))?;
         
         // Create schema
         conn.execute(
@@ -803,7 +814,7 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create conversations table: {}", e)))?;
 
         conn.execute(
             "CREATE TABLE messages (
@@ -815,10 +826,10 @@ mod tests {
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create messages table: {}", e)))?;
 
         drop(conn);
-        db_path_str
+        Ok(db_path_str)
     }
 
     fn cleanup_test_db(db_path: &str) {
@@ -841,8 +852,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_conversation() {
-        let db_path = setup_test_db();
+    async fn test_create_conversation() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         let result = create_conversation(
             db_path.clone(),
@@ -851,67 +862,71 @@ mod tests {
         ).await;
         
         assert!(result.is_ok());
-        let conversation = result.unwrap();
+        let conversation = result.map_err(|e| AppError::DatabaseError(e))?;
         assert!(!conversation.id.is_empty());
         assert_eq!(conversation.model_name, "llama3.2:1b");
         assert_eq!(conversation.title, "Test Conversation");
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_get_conversations() {
-        let db_path = setup_test_db();
+    async fn test_get_conversations() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         // Create a conversation first
         create_conversation(
             db_path.clone(),
             "llama3.2:1b".to_string(),
             "Test Conversation".to_string(),
-        ).await.unwrap();
+        ).await.map_err(|e| AppError::DatabaseError(e))?;
         
         let result = get_conversations(db_path.clone()).await;
         
         assert!(result.is_ok());
-        let conversations = result.unwrap();
+        let conversations = result.map_err(|e| AppError::DatabaseError(e))?;
         assert_eq!(conversations.len(), 1);
         assert_eq!(conversations[0].title, "Test Conversation");
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_get_messages_empty() {
-        let db_path = setup_test_db();
+    async fn test_get_messages_empty() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         // Create a conversation first
         let conversation = create_conversation(
             db_path.clone(),
             "llama3.2:1b".to_string(),
             "Test Conversation".to_string(),
-        ).await.unwrap();
+        ).await.map_err(|e| AppError::DatabaseError(e))?;
         
         let result = get_messages(db_path.clone(), conversation.id).await;
         
         assert!(result.is_ok());
-        let messages = result.unwrap();
+        let messages = result.map_err(|e| AppError::DatabaseError(e))?;
         assert_eq!(messages.len(), 0);
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_get_messages_nonexistent_conversation() {
-        let db_path = setup_test_db();
+    async fn test_get_messages_nonexistent_conversation() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         let result = get_messages(db_path.clone(), "nonexistent-id".to_string()).await;
         
         // Should succeed but return empty list
         assert!(result.is_ok());
-        let messages = result.unwrap();
+        let messages = result.map_err(|e| AppError::DatabaseError(e))?;
         assert_eq!(messages.len(), 0);
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
@@ -947,10 +962,20 @@ pub async fn detect_hardware(app_handle: tauri::AppHandle) -> Result<crate::mode
         .and_then(|conn| get_selected_gpu_name_from_conn(&conn));
 
     let detector = crate::hardware::HardwareDetector::new();
-    detector
+    let info = detector
         .detect_with_preference(selected_gpu_name.as_deref())
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+
+    // Persist derived optimization settings so that downstream commands read
+    // correct values (e.g. num_gpu = 0 for CPU-only) instead of stale defaults.
+    if let Ok(conn) = Connection::open(&db_path) {
+        let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+        let _ = ensure_optimization_settings_schema(&conn);
+        let _ = db::save_optimization_settings(&conn, &opt_settings);
+    }
+
+    Ok(info)
 }
 
 /// Search for GGUF models on HuggingFace
@@ -1230,7 +1255,7 @@ pub async fn ollama_chat(
         temperature: Some(0.7),
         num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(2048)),
         num_predict: Some(512),
-        num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
+        num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
         num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
         num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
     };

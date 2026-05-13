@@ -138,7 +138,7 @@ impl ModelRecommender {
                 }
 
                 let mut all_models = Self::apply_use_case_filter(all_models, &use_case);
-                all_models.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+                all_models.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
                 all_models.truncate(10);
                 Ok(all_models)
             }
@@ -149,7 +149,7 @@ impl ModelRecommender {
 
                 let fallback = self.get_curated_baseline(available_memory_gb, &use_case);
                 let mut fallback = Self::apply_use_case_filter(fallback, &use_case);
-                fallback.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+                fallback.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
                 fallback.truncate(5);
                 Ok(fallback)
             }
@@ -338,7 +338,7 @@ impl ModelRecommender {
             .filter(|(i, _)| keep_indices.contains(i))
             .map(|(_, r)| r)
             .collect();
-        deduped.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        deduped.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
 
         Ok(deduped)
     }
@@ -719,7 +719,7 @@ impl ModelRecommender {
             });
         }
 
-        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         recommendations.dedup_by(|a, b| a.model_id == b.model_id);
         recommendations.truncate(5);
 
@@ -788,7 +788,7 @@ impl ModelRecommender {
             }
         }
 
-        verified.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        verified.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         verified.dedup_by(|a, b| a.repo_id == b.repo_id);
         verified.truncate(5);
 
@@ -1009,7 +1009,7 @@ impl ModelRecommender {
                     .min_by(|a, b| {
                         let a_delta = (available_memory_gb - a.estimated_ram_gb).abs();
                         let b_delta = (available_memory_gb - b.estimated_ram_gb).abs();
-                        a_delta.partial_cmp(&b_delta).unwrap()
+                        a_delta.partial_cmp(&b_delta).unwrap_or(std::cmp::Ordering::Equal)
                     })
                     .cloned()
             })
@@ -1108,7 +1108,7 @@ impl ModelRecommender {
             });
         }
 
-        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         recommendations.truncate(10);
         recommendations
     }
@@ -1178,7 +1178,7 @@ impl ModelRecommender {
             });
         }
 
-        candidates.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        candidates.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         Ok(candidates)
     }
 

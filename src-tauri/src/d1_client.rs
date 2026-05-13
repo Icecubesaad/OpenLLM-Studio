@@ -51,8 +51,9 @@ pub struct D1Client {
 
 impl D1Client {
     pub fn new() -> Self {
-        // Read-only D1 token — safe to embed in client app
-        const D1_READ_TOKEN: &str = "OPENLLM_D1_API_TOKEN_NOT_CONFIGURED";
+        let token = option_env!("OPENLLM_D1_READ_TOKEN")
+            .unwrap_or("OPENLLM_D1_API_TOKEN_NOT_CONFIGURED")
+            .to_string();
         Self {
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -60,7 +61,7 @@ impl D1Client {
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
-            api_token: D1_READ_TOKEN.to_string(),
+            api_token: token,
         }
     }
 

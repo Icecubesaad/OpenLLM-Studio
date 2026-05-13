@@ -351,12 +351,28 @@ pub async fn coding_agent_chat(
             .unwrap_or("balanced")
             == "gpu_intensive";
 
+        // The coding agent's system prompt + tool definitions require ~2500
+        // tokens just for the instructions, and each agent step adds ~200-500
+        // tokens of conversation history. With 8192 context, the agent runs
+        // out of space by step 12-13, causing llama-server to truncate the
+        // output mid-JSON and return HTTP 500. Enforce a minimum of 32768
+        // which allows ~40+ agent steps comfortably.
+        let raw_ctx = db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768);
+        let coding_min_ctx = 32768;
+        let effective_ctx = std::cmp::max(raw_ctx, coding_min_ctx);
+
+        // Ensure batch size is at least 256 for reasonable throughput.
+        // CPU-only optimization may set it to 128, which is very slow for
+        // the long prompts the coding agent sends.
+        let raw_batch = if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) };
+        let effective_batch = std::cmp::max(raw_batch, 256);
+
         crate::models::ChatOptions {
             temperature: Some(0.1),
-            num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768)),
+            num_ctx: Some(effective_ctx),
             num_predict: Some(16384),
-            num_gpu: Some(-1), // always auto-detect — let llama-server fit to VRAM
-            num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
+            num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
+            num_batch: Some(effective_batch),
             num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
         }
     };

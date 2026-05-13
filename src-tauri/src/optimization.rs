@@ -6,7 +6,7 @@ pub struct OptimizationCalculator;
 impl OptimizationCalculator {
     /// Calculate optimal settings based on detected hardware
     pub fn calculate(hardware: &HardwareInfo) -> OptimizationSettings {
-        let num_ctx = Self::calculate_context_window(hardware.vram_gb);
+        let num_ctx = Self::calculate_context_window(hardware);
         let recommended_quantization = Self::recommend_quantization(hardware.vram_gb);
         let num_batch = Self::calculate_batch_size(&hardware.gpu_backend);
         let num_gpu = Self::calculate_gpu_layers(&hardware.gpu_backend);
@@ -25,12 +25,29 @@ impl OptimizationCalculator {
         }
     }
 
-    /// Calculate optimal context window based on VRAM
-    /// Formula: (vram_gb - 2.0) * 2048 tokens, reserving 2GB for system
-    fn calculate_context_window(vram_gb: f64) -> i32 {
-        let available_vram = (vram_gb - 2.0).max(0.0);
-        let tokens = (available_vram * 2048.0) as i32;
-        tokens.clamp(2048, 131072) // Min 2K, max 128K
+    /// Calculate optimal context window based on available memory.
+    /// For GPU machines: (vram_gb - 2.0) * 2048 tokens, reserving 2GB for system.
+    /// For CPU-only machines: uses RAM instead, with a conservative formula
+    /// since RAM is shared with the OS and model weights.
+    fn calculate_context_window(hardware: &HardwareInfo) -> i32 {
+        match hardware.gpu_backend {
+            GpuBackend::CpuOnly => {
+                // CPU-only: use RAM-based calculation. Reserve ~60% of RAM for
+                // model weights + OS, use the rest for context. Each token in
+                // KV cache costs ~0.5KB for small models, ~2KB for large ones.
+                // Conservative estimate: 512 tokens per GB of available RAM.
+                let available_ram = (hardware.ram_gb * 0.4).max(1.0);
+                let tokens = (available_ram * 512.0) as i32;
+                // Minimum 4096 to fit coding agent prompts; cap at 32K for
+                // CPU-only to keep inference responsive.
+                tokens.clamp(4096, 32768)
+            }
+            _ => {
+                let available_vram = (hardware.vram_gb - 2.0).max(0.0);
+                let tokens = (available_vram * 2048.0) as i32;
+                tokens.clamp(4096, 131072)
+            }
+        }
     }
 
     /// Recommend quantization level based on VRAM
@@ -65,25 +82,69 @@ mod tests {
 
     #[test]
     fn test_context_window_high_vram() {
-        let ctx = OptimizationCalculator::calculate_context_window(12.0);
+        let hw = HardwareInfo {
+            gpu_name: "Test GPU".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 12.0,
+            ram_gb: 32.0,
+            cpu_cores: 8,
+            disk_space_gb: None,
+            is_shared_memory: None,
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let ctx = OptimizationCalculator::calculate_context_window(&hw);
         assert_eq!(ctx, (10.0 * 2048.0) as i32); // 12 - 2 = 10GB available
     }
 
     #[test]
     fn test_context_window_medium_vram() {
-        let ctx = OptimizationCalculator::calculate_context_window(6.0);
+        let hw = HardwareInfo {
+            gpu_name: "Test GPU".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 6.0,
+            ram_gb: 16.0,
+            cpu_cores: 8,
+            disk_space_gb: None,
+            is_shared_memory: None,
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let ctx = OptimizationCalculator::calculate_context_window(&hw);
         assert_eq!(ctx, (4.0 * 2048.0) as i32); // 6 - 2 = 4GB available
     }
 
     #[test]
     fn test_context_window_low_vram() {
-        let ctx = OptimizationCalculator::calculate_context_window(1.0);
-        assert_eq!(ctx, 2048); // Clamped to minimum
+        let hw = HardwareInfo {
+            gpu_name: "Test GPU".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 1.0,
+            ram_gb: 8.0,
+            cpu_cores: 4,
+            disk_space_gb: None,
+            is_shared_memory: None,
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let ctx = OptimizationCalculator::calculate_context_window(&hw);
+        assert_eq!(ctx, 4096); // Clamped to minimum
     }
 
     #[test]
     fn test_context_window_max_clamp() {
-        let ctx = OptimizationCalculator::calculate_context_window(100.0);
+        let hw = HardwareInfo {
+            gpu_name: "Test GPU".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 100.0,
+            ram_gb: 128.0,
+            cpu_cores: 32,
+            disk_space_gb: None,
+            is_shared_memory: None,
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let ctx = OptimizationCalculator::calculate_context_window(&hw);
         assert_eq!(ctx, 131072); // Clamped to maximum
     }
 
@@ -145,7 +206,7 @@ mod tests {
 
         let settings = OptimizationCalculator::calculate(&hardware);
 
-        assert_eq!(settings.num_ctx, (10.0 * 2048.0) as i32);
+        assert_eq!(settings.num_ctx, 20480); // (12 - 2) * 2048 = 20480
         assert_eq!(settings.num_gpu, -1);
         assert_eq!(settings.num_batch, 512);
         assert_eq!(settings.num_thread, 16);

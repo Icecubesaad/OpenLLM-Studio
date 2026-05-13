@@ -38,6 +38,7 @@ pub mod test_generator;
 #[cfg(test)]
 mod tests;
 
+use crate::error::AppError;
 use tauri::Manager;
 use tauri::tray::TrayIconBuilder;
 use tauri::menu::{Menu, MenuItem};
@@ -45,6 +46,19 @@ use tauri::menu::{Menu, MenuItem};
 #[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error> {
+    for entry in std::fs::read_dir(model_root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if path.is_file() && (name_str.ends_with(".tmp") || name_str.ends_with(".partial")) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -111,16 +125,16 @@ pub fn run() {
         .setup(|app| {
             // Get the app data directory
             let app_data_dir = app.path().app_data_dir()
-                .expect("Failed to get app data directory");
+                .map_err(|e| AppError::RuntimeError(format!("Failed to get app data directory: {}", e)))?;
             
             // Create the directory if it doesn't exist
             std::fs::create_dir_all(&app_data_dir)
-                .expect("Failed to create app data directory");
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create app data directory: {}", e)))?;
 
             #[cfg(not(debug_assertions))]
             {
                 let (log_redirects, log_path) = app_logging::init_logging(&app_data_dir)
-                    .expect("Failed to initialize file logging");
+                    .map_err(|e| AppError::RuntimeError(format!("Failed to initialize file logging: {}", e)))?;
                 app.manage(log_redirects);
                 println!("[SETUP] Log file: {}", log_path.to_string_lossy());
             }
@@ -133,11 +147,17 @@ pub fn run() {
             // Store the database path in app state for easy access
             let db_path = app_data_dir.join("openllm_studio.db");
             println!("[SETUP] Database path: {}", db_path.to_string_lossy());
+            
+            // Enable WAL mode for better concurrency and crash resilience
+            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                let _ = conn.execute("PRAGMA journal_mode=WAL;", []);
+            }
+            
             app.manage(db_path);
 
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
-                .expect("Failed to create model root");
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create model root: {}", e)))?;
 
             let runtime_root = app.path()
                 .resource_dir()
@@ -146,6 +166,9 @@ pub fn run() {
             
             println!("[SETUP] Model root: {}", model_root.to_string_lossy());
             println!("[SETUP] Runtime root: {}", runtime_root.to_string_lossy());
+            
+            // Clean up orphaned temp files from previous sessions
+            let _ = cleanup_temp_files(&model_root);
             
             app.manage(local_runtime::RuntimeManager::new(model_root, runtime_root));
             
@@ -164,8 +187,11 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
             
+            let icon = app.default_window_icon()
+                .ok_or_else(|| AppError::RuntimeError("No default window icon available".to_string()))?
+                .clone();
             let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+                .icon(icon)
                 .tooltip("OpenLLM Studio")
                 .menu(&menu)
                 .on_menu_event(|app, event| {

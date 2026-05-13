@@ -191,6 +191,28 @@ fn extract_zip_blocking(zip_path: &PathBuf, target_dir: &PathBuf) -> Result<(), 
             let mut buffer = Vec::new();
             file.read_to_end(&mut buffer).ok();
             outfile.write_all(&buffer).ok();
+
+            // Preserve Unix permissions (executable bit) — without this, the
+            // downloaded llama-server binary on macOS/Linux won't be runnable.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(mode) = file.unix_mode() {
+                    let _ = std::fs::set_permissions(
+                        &outpath,
+                        std::fs::Permissions::from_mode(mode),
+                    );
+                } else {
+                    // Fallback: ensure the main binary is at least executable
+                    let name = outpath.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if name == "llama-server" || name.ends_with(".dylib") || name.ends_with(".so") {
+                        let _ = std::fs::set_permissions(
+                            &outpath,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                    }
+                }
+            }
         }
     }
 

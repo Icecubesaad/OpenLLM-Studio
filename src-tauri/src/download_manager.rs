@@ -15,13 +15,13 @@ pub struct DownloadHandle {
     pub filename: String,
     pub cancel_token: CancellationToken,
     pub task_handle: JoinHandle<Result<PathBuf, AppError>>,
-    pub app_handle: tauri::AppHandle,
+    pub app_handle: Option<tauri::AppHandle>,
 }
 
 /// Metadata for a paused download so cancel can still clean up its temp file.
 struct PausedHandle {
     filename: String,
-    app_handle: tauri::AppHandle,
+    app_handle: Option<tauri::AppHandle>,
 }
 
 /// Manager for concurrent HuggingFace downloads
@@ -110,7 +110,7 @@ impl DownloadManager {
                 filename,
                 cancel_token,
                 task_handle,
-                app_handle,
+                app_handle: Some(app_handle),
             },
         );
 
@@ -126,7 +126,7 @@ impl DownloadManager {
         if let Some(handle) = active_handle {
             handle.cancel_token.cancel();
             handle.task_handle.abort();
-            cleanup_temp_file(&handle.app_handle, &handle.model_name, &handle.filename).await;
+            cleanup_temp_file(handle.app_handle.as_ref(), &handle.model_name, &handle.filename).await;
             // Also drop any paused entry for this model.
             self.paused_downloads.lock().await.remove(model_name);
             return Ok(());
@@ -135,7 +135,7 @@ impl DownloadManager {
         // Try paused downloads.
         let paused_handle = self.paused_downloads.lock().await.remove(model_name);
         if let Some(paused) = paused_handle {
-            cleanup_temp_file(&paused.app_handle, model_name, &paused.filename).await;
+            cleanup_temp_file(paused.app_handle.as_ref(), model_name, &paused.filename).await;
             return Ok(());
         }
 
@@ -192,11 +192,13 @@ impl Default for DownloadManager {
 }
 
 /// Best-effort delete of the temp download file in the model store dir.
-async fn cleanup_temp_file(app_handle: &tauri::AppHandle, model_name: &str, filename: &str) {
-    if let Ok(models_root) = crate::model_store::models_root_for_app(app_handle) {
-        if let Ok(model_dir) = crate::model_store::ensure_model_dir(&models_root, model_name) {
-            let temp_path = model_dir.join(format!("{}.download.tmp", filename));
-            let _ = tokio::fs::remove_file(temp_path).await;
+async fn cleanup_temp_file(app_handle: Option<&tauri::AppHandle>, model_name: &str, filename: &str) {
+    if let Some(app_handle) = app_handle {
+        if let Ok(models_root) = crate::model_store::models_root_for_app(app_handle) {
+            if let Ok(model_dir) = crate::model_store::ensure_model_dir(&models_root, model_name) {
+                let temp_path = model_dir.join(format!("{}.download.tmp", filename));
+                let _ = tokio::fs::remove_file(temp_path).await;
+            }
         }
     }
 }
@@ -252,6 +254,7 @@ mod tests {
                     filename,
                     cancel_token,
                     task_handle,
+                    app_handle: None,
                 },
             );
         }
@@ -288,6 +291,7 @@ mod tests {
                 filename: "test.gguf".to_string(),
                 cancel_token,
                 task_handle,
+                app_handle: None,
             },
         );
         drop(downloads);
@@ -327,6 +331,7 @@ mod tests {
                     filename: format!("model-{}.gguf", i),
                     cancel_token,
                     task_handle,
+                    app_handle: None,
                 },
             );
         }
@@ -368,6 +373,7 @@ mod tests {
                 filename: "completed.gguf".to_string(),
                 cancel_token: cancel_token_1,
                 task_handle: task_handle_1,
+                app_handle: None,
             },
         );
         
@@ -385,6 +391,7 @@ mod tests {
                 filename: "inprogress.gguf".to_string(),
                 cancel_token: cancel_token_2,
                 task_handle: task_handle_2,
+                app_handle: None,
             },
         );
         drop(downloads);
@@ -421,6 +428,7 @@ mod tests {
                 filename: "test.gguf".to_string(),
                 cancel_token,
                 task_handle,
+                app_handle: None,
             },
         );
         drop(downloads);
