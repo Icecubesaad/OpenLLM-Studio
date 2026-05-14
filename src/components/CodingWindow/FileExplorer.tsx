@@ -295,8 +295,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
   if (!workspaceRoot) {
     return (
-      <div className="flex flex-col h-full bg-[#0D0D0D] border-r border-[#242424]">
-        <div className="p-3 border-b border-[#242424]">
+      <div className="flex flex-col h-full bg-[#0D0D0D] border-r border-[rgba(250,249,245,0.07)]">
+        <div className="p-3 border-b border-[rgba(250,249,245,0.07)]">
           <h2 className="text-sm font-semibold text-white">Explorer</h2>
         </div>
         <div className="flex-1 flex flex-col p-4 gap-3">
@@ -316,11 +316,11 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
           </button>
           {recentProjects.length > 0 && (
             <div className="space-y-1">
-              <h3 className="text-[10px] uppercase tracking-wider text-[#888] font-medium px-1">Recent</h3>
+              <h3 className="text-[10px] uppercase tracking-wider text-[#a09d96] font-medium px-1">Recent</h3>
               {recentProjects.map((path) => {
                 const name = path.split(/[\\/]/).pop() || path;
                 return (
-                  <div key={path} className="group flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[#1C1C1C] transition-colors cursor-pointer">
+                  <div key={path} className="group flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-[#1f1e1b] transition-colors cursor-pointer">
                     <button
                       onClick={async () => {
                         addRecentProject(path);
@@ -334,7 +334,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); removeRecentProject(path); setRefreshKey((k) => k + 1); }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 text-[#666] hover:text-[#E07070] transition-all"
+                      className="opacity-0 group-hover:opacity-100 p-0.5 text-[#6c6a64] hover:text-[#E07070] transition-all"
                       title="Remove"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -364,21 +364,21 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
           <div className="flex items-center gap-0.5">
             <button
               onClick={() => handleCreateFile(workspaceRoot)}
-              className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
+              className="p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="New File"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
             </button>
             <button
               onClick={() => handleCreateFolder(workspaceRoot)}
-              className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
+              className="p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="New Folder"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
             </button>
             <button
               onClick={handleRefresh}
-              className="p-1.5 rounded-lg text-[#888] hover:text-white hover:bg-[#2A2A30] transition-all"
+              className="p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="Refresh"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -407,7 +407,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
               }}
               onBlur={handleCreateSubmit}
               placeholder={creating.type === 'file' ? 'filename.ts' : 'folder name'}
-              className="flex-1 bg-[#181818] border border-[#C15F3C] text-[12px] text-white rounded px-1.5 py-0.5 focus:outline-none placeholder-[#555]"
+              className="flex-1 bg-[#1f1e1b] border border-[#C15F3C] text-[12px] text-white rounded px-1.5 py-0.5 focus:outline-none placeholder-[#555]"
             />
           </div>
         )}
@@ -451,7 +451,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       {/* Context Menu */}
       {contextMenu && (
         <div
-          className="fixed z-50 bg-[#151515] border border-[#333] rounded-lg shadow-xl py-1 min-w-[160px]"
+          className="fixed z-50 bg-[#151515] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[160px]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -459,18 +459,18 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
             <>
               <button
                 onClick={() => { handleCreateFile(contextMenu.path); setContextMenu(null); }}
-                className="w-full text-left px-3 py-1.5 text-[12px] text-[#D4D4D4] hover:bg-[#2A2A2A] flex items-center gap-2"
+                className="w-full text-left px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#252320] flex items-center gap-2"
               >
-                <svg className="w-3.5 h-3.5 text-[#888]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
                 New File
               </button>
               <button
                 onClick={() => { handleCreateFolder(contextMenu.path); setContextMenu(null); }}
-                className="w-full text-left px-3 py-1.5 text-[12px] text-[#D4D4D4] hover:bg-[#2A2A2A] flex items-center gap-2"
+                className="w-full text-left px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#252320] flex items-center gap-2"
               >
-                <svg className="w-3.5 h-3.5 text-[#888]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 13h6m-3-3v6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
                 New Folder
@@ -480,16 +480,16 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
           )}
           <button
             onClick={() => { handleRenameStart(contextMenu.path, contextMenu.type); setContextMenu(null); }}
-            className="w-full text-left px-3 py-1.5 text-[12px] text-[#D4D4D4] hover:bg-[#2A2A2A] flex items-center gap-2"
+            className="w-full text-left px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#252320] flex items-center gap-2"
           >
-            <svg className="w-3.5 h-3.5 text-[#888]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
             </svg>
             Rename
           </button>
           <button
             onClick={() => { setConfirmDelete({ path: contextMenu.path, type: contextMenu.type }); setContextMenu(null); }}
-            className="w-full text-left px-3 py-1.5 text-[12px] text-[#E07070] hover:bg-[#2A2A2A] flex items-center gap-2"
+            className="w-full text-left px-3 py-1.5 text-[12px] text-[#E07070] hover:bg-[#252320] flex items-center gap-2"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -502,10 +502,10 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       {/* Delete confirmation dialog */}
       {confirmDelete && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="bg-[#1C1C1C] border border-[#333] rounded-xl p-4 max-w-[280px] w-full shadow-2xl">
+          <div className="bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-xl p-4 max-w-[280px] w-full shadow-2xl">
             <h3 className="text-sm font-medium text-white mb-2">Confirm Delete</h3>
             <p className="text-xs text-[#B1ADA1] mb-4">
-              Are you sure you want to delete <span className="text-[#D4D4D4] font-mono">{confirmDelete.path.split(/[\\/]/).pop()}</span>?
+              Are you sure you want to delete <span className="text-[#e8e4dc] font-mono">{confirmDelete.path.split(/[\\/]/).pop()}</span>?
               {confirmDelete.type === 'directory' && <span className="text-[#E07070]"> This will delete all contents recursively.</span>}
             </p>
             <div className="flex gap-2 justify-end">
@@ -598,7 +598,7 @@ function FileTree({
                       if (e.key === 'Escape') onRenameCancel();
                     }}
                     onBlur={onRenameSubmit}
-                    className="flex-1 bg-[#1C1C1C] border border-[#C15F3C] text-[13px] text-white rounded px-1 py-0 focus:outline-none"
+                    className="flex-1 bg-[#1f1e1b] border border-[#C15F3C] text-[13px] text-white rounded px-1 py-0 focus:outline-none"
                   />
                 </div>
               ) : (
@@ -667,7 +667,7 @@ function FileTree({
                     }}
                     onBlur={onCreateSubmit}
                     placeholder={creating.type === 'file' ? 'filename.ts' : 'folder name'}
-                    className="flex-1 bg-[#181818] border border-[#C15F3C] text-[13px] text-white rounded px-1 py-0 focus:outline-none placeholder-[#555]"
+                    className="flex-1 bg-[#1f1e1b] border border-[#C15F3C] text-[13px] text-white rounded px-1 py-0 focus:outline-none placeholder-[#555]"
                   />
                 </div>
               )}
@@ -689,7 +689,7 @@ function FileTree({
                     if (e.key === 'Escape') onRenameCancel();
                   }}
                   onBlur={onRenameSubmit}
-                  className="flex-1 bg-[#1C1C1C] border border-[#C15F3C] text-[13px] text-white rounded px-1 py-0 focus:outline-none"
+                  className="flex-1 bg-[#1f1e1b] border border-[#C15F3C] text-[13px] text-white rounded px-1 py-0 focus:outline-none"
                 />
               </div>
             ) : (

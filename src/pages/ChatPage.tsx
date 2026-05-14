@@ -61,12 +61,12 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">
+    <div className="flex flex-col h-full min-h-0 bg-[#141413]">
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div data-testid="conversation-list" className="w-72 border-r border-[#2A2A2A] flex flex-col bg-[#111111]">
-          <div className="p-4 border-b border-[#2A2A2A]">
+        <div data-testid="conversation-list" className="w-72 border-r border-[rgba(250,249,245,0.07)] flex flex-col bg-[#1a1a18]">
+          <div className="p-4 border-b border-[rgba(250,249,245,0.07)]">
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <p className="text-[11px] uppercase tracking-[0.16em] text-[#7F8794]">Chats</p>
@@ -104,8 +104,8 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                     data-testid="conversation-item"
                     className={`group relative rounded-xl transition-all ${
                       currentConversationId === conversation.id
-                        ? 'bg-[#1C1C1C] border border-[#333333] shadow-[0_0_0_1px_rgba(193,95,60,0.08)]'
-                        : 'hover:bg-[#1C1C1C] border border-transparent'
+                        ? 'bg-[#1f1e1b] border border-[#333333] shadow-[0_0_0_1px_rgba(193,95,60,0.08)]'
+                        : 'hover:bg-[#1f1e1b] border border-transparent'
                     }`}
                   >
                     <button
@@ -146,7 +146,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
             )}
           </div>
 
-          <div className="p-3 border-t border-[#2A2A2A]">
+          <div className="p-3 border-t border-[rgba(250,249,245,0.07)]">
             <div className="flex items-center gap-2 px-2 py-1.5 text-xs text-[#B1ADA1]">
               <div className="w-2 h-2 rounded-full bg-[#5a9a6e]"></div>
               <span>{installedModels.length} models available</span>
@@ -154,7 +154,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
           </div>
         </div>
 
-        <div className="flex-1 bg-[#0A0A0A]">
+        <div className="flex-1 bg-[#141413]">
           {currentConversation ? (
             <ChatInterface
               dbPath={dbPath}

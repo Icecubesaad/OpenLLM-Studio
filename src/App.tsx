@@ -89,14 +89,18 @@ function App() {
 
   if (!dbPath) {
     return (
-      <div className="flex items-center justify-center h-full bg-dark-bg">
-        <p className="text-dark-text">Loading...</p>
+      <div className="flex items-center justify-center h-full bg-[#141413]">
+        <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
+          <span className="spike-mark text-[#C15F3C] text-2xl animate-pulse-glow" aria-hidden="true" />
+          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
+          <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-hidden bg-dark-bg">
+    <div className="h-full overflow-hidden bg-[#141413]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       
       {showBinaryPrompt && (
@@ -191,25 +195,27 @@ function SideNav({
       <button
         key={item.id}
         onClick={() => onNavigate(item.id)}
-        className={`group relative w-full overflow-hidden flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl transition-[background-color,color,transform] duration-200 ease-out focus:outline-none active:scale-[0.98] ${
+        className={`group relative w-full overflow-hidden flex flex-col items-center justify-center gap-1 py-3 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus:outline-none active:scale-[0.97] ${
           active
-            ? 'bg-[#1C1C1C] text-white'
-            : 'text-[#7A7A7A] hover:text-white hover:bg-[#141414]'
+            ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft'
+            : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'
         }`}
         title={item.label}
         aria-label={item.label}
         aria-current={active ? 'page' : undefined}
       >
         <span
-          className={`absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r-full bg-[#C15F3C] transition-all duration-200 ease-out ${
-            active ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0'
+          className={`absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r-full bg-[#C15F3C] transition-all duration-300 ease-editorial ${
+            active ? 'opacity-100 scale-y-100 shadow-glow-sm' : 'opacity-0 scale-y-50'
           }`}
         />
         {showUpdateDot && (
-          <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-[#C15F3C] ring-2 ring-[#0A0A0A]" />
+          <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#C15F3C] ring-2 ring-[#1a1a18] animate-pulse-glow" />
         )}
-        {item.icon}
-        <span className={`text-[10px] font-medium tracking-wide transition-colors duration-200 ${active ? 'text-white' : 'text-[#6B6B6B] group-hover:text-[#B1ADA1]'}`}>
+        <span className={`transition-transform duration-300 ease-editorial ${active ? 'scale-110' : 'group-hover:scale-105'}`}>
+          {item.icon}
+        </span>
+        <span className={`text-[10px] font-medium tracking-wide transition-colors duration-200 ${active ? 'text-[#faf9f5]' : 'text-[#4a4844] group-hover:text-[#a09d96]'}`}>
           {item.label}
         </span>
       </button>
@@ -217,7 +223,16 @@ function SideNav({
   };
 
   return (
-    <nav className="w-[68px] bg-[#0A0A0A] border-r border-[#1F1F1F] flex flex-col items-stretch py-3 px-2 gap-1">
+    <nav className="w-[72px] bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] flex flex-col items-stretch py-4 px-2 gap-1.5 relative">
+      {/* Brand mark at the top — anchors the rail */}
+      <div className="flex items-center justify-center pb-3 mb-1">
+        <span
+          className="spike-mark text-[#C15F3C] text-[18px] transition-transform duration-300 ease-editorial hover:scale-110"
+          aria-label="OpenLLM Studio"
+          title="OpenLLM Studio"
+        />
+      </div>
+      <div className="absolute left-2 right-2 top-[44px] h-px bg-[rgba(250,249,245,0.07)]" />
       {topItems.map(renderItem)}
       <div className="flex-1" />
       {bottomItems.map(renderItem)}

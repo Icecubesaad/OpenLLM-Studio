@@ -164,3 +164,52 @@ export async function startWorkspaceWatch(workspaceRoot: string): Promise<void> 
 export async function stopWorkspaceWatch(workspaceRoot: string): Promise<void> {
   return await invoke<void>('stop_workspace_watch', { workspaceRoot });
 }
+
+export interface GlobMatch {
+  path: string;
+  size: number;
+  is_dir: boolean;
+}
+
+export async function globSearch(
+  workspaceRoot: string,
+  pattern: string,
+  limit?: number,
+): Promise<GlobMatch[]> {
+  return await invoke<GlobMatch[]>('glob_search', { workspaceRoot, pattern, limit: limit ?? null });
+}
+
+export interface GrepMatch {
+  path: string;
+  line_number: number;
+  line_content: string;
+}
+
+export async function grepSearch(
+  workspaceRoot: string,
+  pattern: string,
+  filePattern?: string,
+  caseInsensitive?: boolean,
+  limit?: number,
+): Promise<GrepMatch[]> {
+  return await invoke<GrepMatch[]>('grep_search', {
+    workspaceRoot,
+    pattern,
+    filePattern: filePattern ?? null,
+    caseInsensitive: caseInsensitive ?? null,
+    limit: limit ?? null,
+  });
+}
+
+export interface TestRunResult {
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+  detected_framework: string;
+}
+
+export async function runTests(workspaceRoot: string, timeoutSecs?: number): Promise<TestRunResult> {
+  return await invoke<TestRunResult>('run_tests', { workspaceRoot, timeoutSecs: timeoutSecs ?? null });
+}

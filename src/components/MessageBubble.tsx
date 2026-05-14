@@ -13,7 +13,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     // User message: right-aligned soft pill
     return (
       <div className="mb-5 flex justify-end">
-        <div className="max-w-[82%] rounded-2xl rounded-br-md px-4 py-2.5 bg-[#1F1F1F] border border-[#2A2A2A] text-[#E8E8E8]">
+        <div className="max-w-[82%] rounded-2xl rounded-br-md px-4 py-2.5 bg-[#1F1F1F] border border-[rgba(250,249,245,0.07)] text-[#E8E8E8]">
           <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap">{message.content}</p>
         </div>
       </div>

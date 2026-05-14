@@ -208,6 +208,69 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'glob',
+    description:
+      'Find files by glob pattern. Respects .gitignore and skips node_modules / target / build / hidden dirs. Returns up to 200 matches by default. Use this to discover files quickly without reading directory trees.',
+    systemMessageDescription: {
+      prefix: 'To find files by name pattern, use glob with a pattern like "src/**/*.ts" or "*.md".',
+      exampleArgs: [['pattern', 'src/**/*.ts']],
+    },
+    parameters: {
+      pattern: {
+        type: 'string',
+        required: true,
+        description: 'Glob pattern, or comma-separated list (e.g. "src/**/*.ts,*.md").',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Max number of matches to return (default 200, max 2000).',
+      },
+    },
+  },
+  {
+    name: 'grep',
+    description:
+      'Regex search across workspace files. Respects .gitignore. Use this for finding usages, definitions, TODOs, or any content pattern. Faster and more flexible than search_code.',
+    systemMessageDescription: {
+      prefix: 'To search file contents by regex, use grep with a pattern. Optional file_pattern narrows the search.',
+      exampleArgs: [['pattern', 'function\\s+useAuth'], ['file_pattern', '*.ts,*.tsx']],
+    },
+    parameters: {
+      pattern: {
+        type: 'string',
+        required: true,
+        description: 'Regular expression to search for.',
+      },
+      file_pattern: {
+        type: 'string',
+        required: false,
+        description: 'Optional glob to restrict files (e.g. "*.ts,*.tsx").',
+      },
+      case_insensitive: {
+        type: 'boolean',
+        required: false,
+        description: 'If true, ignore case (default false).',
+      },
+    },
+  },
+  {
+    name: 'run_tests',
+    description:
+      'Run the project test suite or type-checker (auto-detects npm test / cargo test / pytest / go test / tsc). Hard 60s timeout. Returns exit code, stdout, stderr. Call this after edits to verify nothing broke.',
+    systemMessageDescription: {
+      prefix: 'To verify your changes, call run_tests after editing. It auto-detects the framework.',
+      exampleArgs: [],
+    },
+    parameters: {
+      timeout_secs: {
+        type: 'number',
+        required: false,
+        description: 'Timeout in seconds (default 60, max 300).',
+      },
+    },
+  },
+  {
     name: 'attempt_completion',
     description:
       'Signal that the ENTIRE user task is complete. Call this ONLY after all required files are created/edited correctly. The agent loop ends after this call — no more tools will run.',

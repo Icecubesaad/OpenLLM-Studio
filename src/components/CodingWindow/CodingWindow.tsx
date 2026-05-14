@@ -3,6 +3,7 @@ import { FileExplorer, FileExplorerHandle } from './FileExplorer';
 import { CodeEditor } from './CodeEditor';
 import { DiffViewer } from './DiffViewer';
 import { AgentChatPanel } from './AgentChatPanel';
+import { InlineEditModal } from './InlineEditModal';
 import { TerminalPanel } from './TerminalPanel';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
@@ -33,6 +34,10 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const [isDraggingTerminal, setIsDraggingTerminal] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  // A4: current editor selection — surfaced to the agent for auto-context.
+  const [editorSelection, setEditorSelection] = useState<string>('');
+  // A2: Cmd+K inline edit modal.
+  const [inlineEditOpen, setInlineEditOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
@@ -247,6 +252,13 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         e.preventDefault();
         setShowShortcuts((prev) => !prev);
       }
+      // A2: Ctrl+K opens the inline-edit modal when an editor is focused.
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+        if (activeFile && workspaceRoot) {
+          e.preventDefault();
+          setInlineEditOpen(true);
+        }
+      }
       if (e.key === 'Escape' && showShortcuts) {
         e.preventDefault();
         setShowShortcuts(false);
@@ -254,7 +266,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave, showShortcuts]);
+  }, [handleSave, showShortcuts, activeFile, workspaceRoot]);
 
   // Resize handlers
   const handleExplorerDragStart = useCallback((e: React.MouseEvent) => {
@@ -354,20 +366,25 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal]);
 
   return (
-    <div className="flex h-full bg-[#0B0B0B] text-[#D4D4D4] overflow-hidden" ref={containerRef}>
+    <div className="flex h-full bg-[#141413] text-[#e8e4dc] overflow-hidden" ref={containerRef}>
 
       {/* Main Content Area */}
       {/* Activity Bar */}
       {workspaceRoot && (
-        <div className="w-[52px] flex-shrink-0 flex flex-col items-center gap-3 z-10 pt-2 border-r border-[#242424]">
-          <button className={`p-3.5 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] ${activeActivity === 'explorer' ? 'bg-[#1A1A21] text-[#E0E0E0] border border-[#2D2D36] shadow-sm' : 'text-[#666] hover:text-[#AAA]'}`} onClick={() => setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer')}>
+        <div className="w-[52px] flex-shrink-0 flex flex-col items-center gap-2 z-10 pt-3 border-r border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
+          <button
+            title="Explorer"
+            className={`p-3 rounded-[12px] transition-all duration-200 ease-editorial flex items-center justify-center w-[44px] h-[44px] ${activeActivity === 'explorer' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            onClick={() => setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer')}
+          >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </button>
           {/* Spacer pushes back button to bottom */}
           <div className="flex-1" />
           {/* Back to projects button */}
           <button
-            className="p-3 rounded-[16px] transition-all flex items-center justify-center w-[48px] h-[48px] text-[#666] hover:text-[#E0E0E0] hover:bg-[#1A1A21] mb-2"
+            title="Close project"
+            className="p-3 rounded-[12px] transition-all duration-200 ease-editorial flex items-center justify-center w-[44px] h-[44px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
             onClick={() => {
               setWorkspaceRoot(null);
               setActiveFile(null);
@@ -378,7 +395,6 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               setStreamingWritePath(null);
               setShowTerminal(false);
             }}
-            title="Back to projects"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M19 12H5" />
@@ -391,7 +407,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         {/* File Explorer Container */}
         {workspaceRoot && activeActivity === 'explorer' && (
           <>
-            <div style={{ width: explorerWidth }} className="shrink bg-[#0B0B0B] border-r border-[#242424] overflow-hidden flex flex-col">
+            <div style={{ width: explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col">
               <FileExplorer
                 ref={fileExplorerRef}
                 workspaceRoot={workspaceRoot}
@@ -540,20 +556,45 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             {/* Code editor or Welcome Screen */}
             <div className="flex-1 min-h-0">
               {!workspaceRoot ? (
-                <div className="flex items-center justify-center h-full bg-[#0B0B0B]">
-                  <div className="max-w-[480px] w-full px-6 flex flex-col items-center">
-                    <h1 className="text-2xl font-bold text-white mb-8">Get started</h1>
-                    
+                <div className="flex items-center justify-center h-full bg-[#141413] relative overflow-hidden">
+                  {/* Subtle warm radial glow behind the hero copy */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background:
+                        'radial-gradient(600px 400px at 50% 38%, rgba(193,95,60,0.08) 0%, transparent 65%), radial-gradient(900px 600px at 50% 100%, rgba(250,249,245,0.025) 0%, transparent 70%)',
+                    }}
+                  />
+                  <div className="max-w-[520px] w-full px-6 flex flex-col items-center relative z-10 animate-fade-in-soft">
+                    <span
+                      className="spike-mark text-[#C15F3C] text-[28px] mb-6"
+                      aria-hidden="true"
+                    />
+                    <h1 className="font-display text-[44px] leading-[1.05] text-[#faf9f5] tracking-display-tight text-center mb-3">
+                      Open a project to begin
+                    </h1>
+                    <p className="text-[14px] text-[#a09d96] text-center mb-10 max-w-[380px] leading-relaxed">
+                      Choose a folder on your machine. Your code stays local —
+                      the agent reads, edits, and runs it in place.
+                    </p>
+
                     <button
                       onClick={handleOpenProjectClick}
-                      className="w-full py-3 px-4 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl font-medium transition-colors mb-6 shadow-lg shadow-[#C15F3C]/20 text-[15px]"
+                      className="group relative w-full py-3.5 px-5 bg-[#C15F3C] hover:bg-[#A84E2F] active:scale-[0.99] text-white rounded-[10px] font-medium transition-all duration-200 ease-editorial mb-8 text-[14px] shadow-[0_8px_24px_-8px_rgba(193,95,60,0.55)] hover:shadow-[0_12px_32px_-8px_rgba(193,95,60,0.65)] focus:outline-none"
                     >
-                      Open a project
+                      <span className="flex items-center justify-center gap-2">
+                        <svg className="w-[16px] h-[16px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.69a1.5 1.5 0 0 1 1.06.44l1.81 1.81a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 10.19V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V7.5z" />
+                        </svg>
+                        Open a folder
+                      </span>
                     </button>
 
                     {recentProjects.length > 0 && (
-                      <div className="w-full bg-[#121212] border border-[#242424] rounded-xl overflow-hidden">
-                        <div className="px-4 py-3 text-[11px] font-semibold text-[#666] tracking-wider uppercase border-b border-[#242424]">
+                      <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-[12px] overflow-hidden shadow-lift">
+                        <div className="px-4 py-3 text-[10px] font-semibold text-[#a09d96] tracking-[0.15em] uppercase border-b border-[rgba(250,249,245,0.07)] flex items-center gap-2">
+                          <span className="w-1 h-1 rounded-full bg-[#C15F3C]" />
                           Recent projects
                         </div>
                         <div className="flex flex-col">
@@ -563,16 +604,28 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                               <button
                                 key={proj}
                                 onClick={() => handleFolderOpen(proj)}
-                                className="flex items-center justify-between px-4 py-3 hover:bg-[#1A1A1A] transition-colors text-left group border-b border-[#1E1E1E] last:border-0"
+                                className="flex items-center justify-between px-4 py-3 hover:bg-[#252320] transition-colors duration-150 text-left group border-b border-[rgba(250,249,245,0.04)] last:border-0 focus:outline-none focus:bg-[#252320]"
                               >
-                                <span className="text-[#C15F3C] font-medium text-[13px] truncate pr-4">{name}</span>
-                                <span className="text-[#555] text-[11px] truncate max-w-[50%] group-hover:text-[#777] transition-colors">{proj}</span>
+                                <span className="flex items-center gap-2.5 min-w-0">
+                                  <svg className="w-3.5 h-3.5 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.69a1.5 1.5 0 0 1 1.06.44l1.81 1.81a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 10.19V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V7.5z" />
+                                  </svg>
+                                  <span className="text-[#faf9f5] font-medium text-[13px] truncate">{name}</span>
+                                </span>
+                                <span className="text-[#6c6a64] text-[11px] font-mono truncate max-w-[55%] group-hover:text-[#a09d96] transition-colors ml-3">{proj}</span>
                               </button>
                             );
                           })}
                         </div>
                       </div>
                     )}
+
+                    <p className="text-[11px] text-[#6c6a64] mt-8 font-mono">
+                      <kbd className="px-1.5 py-0.5 rounded border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] text-[#a09d96]">Ctrl</kbd>
+                      {' + '}
+                      <kbd className="px-1.5 py-0.5 rounded border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] text-[#a09d96]">/</kbd>
+                      {' for shortcuts'}
+                    </p>
                   </div>
                 </div>
               ) : activePendingEdit ? (
@@ -586,6 +639,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                   content={fileContent}
                   path={activeFile || ''}
                   onChange={handleContentChange}
+                  onSelectionChange={setEditorSelection}
                   wordWrap={wordWrap}
                   readOnly={streamingWritePath !== null}
                 />
@@ -595,7 +649,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             {/* Terminal resize handle */}
             {showTerminal && workspaceRoot && (
               <div
-                className="h-[4px] flex-shrink-0 bg-[#181818] hover:bg-[#C15F3C] cursor-row-resize transition-colors relative group"
+                className="h-[3px] flex-shrink-0 bg-[rgba(250,249,245,0.06)] hover:bg-[#C15F3C] cursor-row-resize transition-colors duration-200 relative group"
                 onMouseDown={handleTerminalDragStart}
               >
                 <div className="absolute inset-x-0 -top-2 -bottom-2" />
@@ -638,11 +692,25 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                   onStreamingWrite={handleStreamingWrite}
                   onStreamingWriteDone={handleStreamingWriteDone}
                   onFileModified={handleFileModified}
+                  activeFilePath={activeFile}
+                  activeSelection={editorSelection}
                 />
               </div>
             )}
           </div>
         </div>
+
+      {/* A2: Inline Edit (Ctrl+K) */}
+      {inlineEditOpen && activeFile && workspaceRoot && availableModels.length > 0 && (
+        <InlineEditModal
+          workspaceRoot={workspaceRoot}
+          filePath={activeFile}
+          selection={editorSelection}
+          selectedModel={availableModels[0]}
+          onClose={() => setInlineEditOpen(false)}
+          onApplied={(p) => handleFileModified(p)}
+        />
+      )}
 
       {/* Keyboard Shortcuts Modal */}
       {showShortcuts && (

@@ -1,5 +1,5 @@
-/* Import Inter for UI + JetBrains Mono for code */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+/* Inter (UI) + JetBrains Mono (code) + EB Garamond (display serif) */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=EB+Garamond:ital,wght@0,400;0,500;1,400&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -12,27 +12,61 @@
   font-feature-settings: 'liga' 1, 'calt' 1;
 }
 
+/* Editorial display serif — used for hero headlines + empty states.
+   Always weight 400 with negative tracking. */
+.font-display {
+  font-family: 'EB Garamond', 'Cormorant Garamond', 'Tiempos Headline', Garamond, 'Times New Roman', serif;
+  font-weight: 400;
+  letter-spacing: -0.022em;
+  font-feature-settings: 'liga' 1, 'kern' 1;
+}
+
 :root {
+  /* ─── Anthropic-spirited warm-dark tokens ─── */
   --accent-crail: #C15F3C;
   --accent-crail-light: #D47A5A;
   --accent-crail-dark: #A84E2F;
-  --bg-dark: #0A0A0A;
-  --bg-dark-secondary: #111111;
-  --surface-dark: #1C1C1C;
-  --surface-dark-hover: #1F1F1F;
-  --text-primary: #FFFFFF;
-  --text-muted: #B1ADA1;
-  --glass-bg: rgba(28, 28, 28, 0.8);
-  --glass-border: rgba(255, 255, 255, 0.1);
-  --background: #0A0A0A;
-  --foreground: #FFFFFF;
-  --card: #111111;
-  --card-foreground: #FFFFFF;
-  --muted: #161616;
-  --muted-foreground: #B1ADA1;
-  --border: #2A2A2A;
-  --input: #2A2A2A;
-  --primary: #C15F3C;
+  --accent-crail-tint: rgba(193, 95, 60, 0.12);
+  --accent-crail-glow: rgba(193, 95, 60, 0.22);
+
+  /* Warm-dark surface stack — every surface is a darker warm-charcoal,
+     not a cool grey. The ink (text) is cream-tinted to match. */
+  --canvas: #141413;            /* body floor */
+  --canvas-raised: #1a1a18;     /* nav rails, side panels */
+  --canvas-surface: #1f1e1b;    /* cards, chat surface */
+  --canvas-elevated: #252320;   /* hover / active */
+  --canvas-inset: #0e0e0d;      /* input wells, code-block bg */
+
+  /* Cream-tinted ink */
+  --ink: #faf9f5;
+  --ink-soft: #e8e4dc;
+  --ink-muted: #a09d96;
+  --ink-faint: #6c6a64;
+  --ink-dim: #4a4844;
+
+  /* Hairline overlays — single-elevation 1px borders done with low-alpha cream */
+  --hairline: rgba(250, 249, 245, 0.07);
+  --hairline-strong: rgba(250, 249, 245, 0.12);
+  --hairline-coral: rgba(193, 95, 60, 0.32);
+
+  /* ─── Legacy aliases (kept so existing components don't break) ─── */
+  --bg-dark: var(--canvas);
+  --bg-dark-secondary: var(--canvas-raised);
+  --surface-dark: var(--canvas-surface);
+  --surface-dark-hover: var(--canvas-elevated);
+  --text-primary: var(--ink);
+  --text-muted: var(--ink-muted);
+  --glass-bg: rgba(31, 30, 27, 0.82);
+  --glass-border: rgba(250, 249, 245, 0.10);
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --card: var(--canvas-surface);
+  --card-foreground: var(--ink);
+  --muted: var(--canvas-raised);
+  --muted-foreground: var(--ink-muted);
+  --border: var(--hairline);
+  --input: var(--hairline-strong);
+  --primary: var(--accent-crail);
   --primary-foreground: #FFFFFF;
   --radius: 0.625rem;
 }
@@ -44,33 +78,47 @@ body,
   overflow: hidden;
 }
 
-/* Base styles - Dark theme */
+/* Base styles — warm-dark theme */
 body {
-  background: var(--bg-dark);
-  color: var(--text-primary);
+  background: var(--canvas);
+  color: var(--ink);
   margin: 0;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.005em;
   overscroll-behavior: none;
+  /* Subtle radial warmth — barely perceptible but lifts the canvas */
+  background-image: radial-gradient(
+    1200px 800px at 80% -10%,
+    rgba(193, 95, 60, 0.035) 0%,
+    transparent 60%
+  );
+  background-attachment: fixed;
 }
 
-/* Better text rendering */
+/* Default heading rendering */
 h1, h2, h3, h4, h5, h6 {
   letter-spacing: -0.02em;
   font-weight: 600;
-  color: #FFFFFF;
+  color: var(--ink);
 }
 
 code {
-  font-family: 'SF Mono', 'Fira Code', source-code-pro, Menlo, Monaco, Consolas, monospace;
+  font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', source-code-pro, Menlo, Monaco, Consolas, monospace;
+  font-feature-settings: 'liga' 1, 'calt' 1;
 }
 
-/* Smooth scrollbar */
+/* Selection — warm coral tint */
+::selection {
+  background: rgba(193, 95, 60, 0.32);
+  color: var(--ink);
+}
+
+/* Slim, warm scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -78,13 +126,59 @@ code {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #333;
-  border-radius: 3px;
+  background: rgba(250, 249, 245, 0.08);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  transition: background-color 200ms ease;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #444;
+  background: rgba(250, 249, 245, 0.18);
+  background-clip: padding-box;
+  border: 2px solid transparent;
 }
+
+::-webkit-scrollbar-corner { background: transparent; }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(250, 249, 245, 0.10) transparent;
+}
+
+/* Coral focus-visible ring used app-wide */
+:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--canvas),
+    0 0 0 4px var(--accent-crail-tint);
+  border-radius: 8px;
+  transition: box-shadow 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* Anthropic spike-mark — used as a brand glyph throughout */
+.spike-mark {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  background: currentColor;
+  -webkit-mask: radial-gradient(circle at 50% 50%, transparent 22%, black 22.5%, black 28%, transparent 28.5%),
+                conic-gradient(from 0deg,
+                  currentColor 0deg 8deg, transparent 8deg 82deg,
+                  currentColor 82deg 98deg, transparent 98deg 172deg,
+                  currentColor 172deg 188deg, transparent 188deg 262deg,
+                  currentColor 262deg 278deg, transparent 278deg 352deg,
+                  currentColor 352deg 360deg);
+          mask: conic-gradient(from 0deg,
+                  currentColor 0deg 8deg, transparent 8deg 82deg,
+                  currentColor 82deg 98deg, transparent 98deg 172deg,
+                  currentColor 172deg 188deg, transparent 188deg 262deg,
+                  currentColor 262deg 278deg, transparent 278deg 352deg,
+                  currentColor 352deg 360deg);
+}
+
+/* Hairline divider helper */
+.hairline { background: var(--hairline); height: 1px; width: 100%; }
 
 /* Glassmorphism utilities */
 .glass {
@@ -271,27 +365,27 @@ code {
   animation: shimmer 2s infinite;
 }
 
-/* Streamdown code block refinements */
+/* Streamdown code block — warm-dark refinement */
 [data-streamdown='code-block'] {
-  border-color: #2A2A2A !important;
-  background: #121212 !important;
-  border-radius: 0.9rem !important;
+  border-color: var(--hairline) !important;
+  background: var(--canvas-surface) !important;
+  border-radius: 12px !important;
   padding: 0.55rem !important;
 }
 
 [data-streamdown='code-block-header'] {
-  color: #8E8A80 !important;
+  color: var(--ink-muted) !important;
 }
 
 [data-streamdown='code-block-actions'] {
-  border-color: #2A2A2A !important;
-  background: rgba(16, 16, 16, 0.9) !important;
+  border-color: var(--hairline) !important;
+  background: rgba(20, 20, 19, 0.92) !important;
 }
 
 [data-streamdown='code-block-body'] {
   border: 0 !important;
-  background: #0A0A0A !important;
-  border-radius: 0.65rem !important;
+  background: var(--canvas-inset) !important;
+  border-radius: 8px !important;
   padding: 0.85rem !important;
 }
 
@@ -300,4 +394,31 @@ code {
   border: 0 !important;
   background: transparent !important;
   padding: 0 !important;
+}
+
+/* Reduced-motion — respect user OS preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Subtle inset-grain — applied selectively via .grain on cards.
+   Adds the editorial "warmth" without affecting performance. */
+.grain {
+  position: relative;
+}
+.grain::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(250,249,245,0.025) 1px, transparent 1px);
+  background-size: 3px 3px;
+  border-radius: inherit;
+  opacity: 0.5;
+  mix-blend-mode: overlay;
 }

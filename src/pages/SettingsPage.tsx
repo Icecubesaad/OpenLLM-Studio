@@ -180,13 +180,13 @@ export function SettingsPage() {
   }, [openRouterModels]);
 
   return (
-    <div className="h-full min-h-0 flex flex-col bg-[#0A0A0A]">
+    <div className="h-full min-h-0 flex flex-col bg-[#141413]">
       <CustomTitleBar />
       
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        <div className="w-60 border-r border-[#1F1F1F] flex flex-col bg-[#0C0C0C]">
-          <div className="px-5 py-5 border-b border-[#1F1F1F]">
+        <div className="w-60 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#0C0C0C]">
+          <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
             <h1 className="text-[15px] font-semibold text-white tracking-tight">Settings</h1>
             <p className="text-[11px] text-[#6B6B6B] mt-0.5">Configure OpenLLM Studio</p>
           </div>
@@ -200,7 +200,7 @@ export function SettingsPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all mb-0.5 ${
                     active
-                      ? 'bg-[#1A1A1A] text-white'
+                      ? 'bg-[#1f1e1b] text-white'
                       : 'text-[#8A8A8A] hover:text-white hover:bg-[#141414]'
                   }`}
                 >
@@ -216,14 +216,14 @@ export function SettingsPage() {
             })}
           </nav>
 
-          <div className="px-4 py-3 border-t border-[#1F1F1F]">
-            <p className="text-[10px] text-[#555] uppercase tracking-wider">OpenLLM Studio</p>
+          <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
+            <p className="text-[10px] text-[#4a4844] uppercase tracking-wider">OpenLLM Studio</p>
             <p className="text-[11px] text-[#7A7A7A] mt-0.5">v{APP_VERSION}</p>
           </div>
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto bg-[#0A0A0A]">
+        <div className="flex-1 overflow-y-auto bg-[#141413]">
           <div className="max-w-3xl mx-auto p-8">
             
             {/* General Tab */}

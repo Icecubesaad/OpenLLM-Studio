@@ -76,7 +76,7 @@ export function ChatSessionTabs({
   };
 
   return (
-    <div data-testid="agent-session-tabs" className="flex items-center h-9 bg-[#0B0B0B] border-b border-[#242424] px-1.5 relative">
+    <div data-testid="agent-session-tabs" className="flex items-center h-9 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] px-1.5 relative">
       {/* Scrollable tabs */}
       <div
         ref={tabsContainerRef}
@@ -89,10 +89,10 @@ export function ChatSessionTabs({
           return (
             <div
               key={session.id}
-              className={`group flex items-center gap-2 px-4 py-2 text-[12px] font-medium cursor-pointer transition-colors relative border-r border-[#242424] min-w-[120px] max-w-[200px] h-full ${
+              className={`group flex items-center gap-2 px-4 py-2 text-[12px] font-medium cursor-pointer transition-colors relative border-r border-[rgba(250,249,245,0.07)] min-w-[120px] max-w-[200px] h-full ${
                 isActive
-                  ? 'bg-[#1C1C1C] text-[#E0E0E0] border-t-2 border-t-[#C15F3C]'
-                  : 'bg-[#0F0F0F] text-[#777] hover:bg-[#151515] hover:text-[#D4D4D4] border-t-2 border-t-transparent'
+                  ? 'bg-[#1f1e1b] text-[#E0E0E0] border-t-2 border-t-[#C15F3C]'
+                  : 'bg-[#1a1a18] text-[#a09d96] hover:bg-[#151515] hover:text-[#e8e4dc] border-t-2 border-t-transparent'
               }`}
               onClick={() => onSelectSession(session.id)}
               onContextMenu={(e) => handleContextMenu(e, session.id)}
@@ -141,7 +141,7 @@ export function ChatSessionTabs({
       <div className="relative flex-shrink-0" ref={dropdownRef}>
         <button
           onClick={(e) => { e.stopPropagation(); setShowAllDropdown((v) => !v); }}
-          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#888] hover:text-[#E0E0E0] hover:bg-[#2A2A2A] rounded transition-all ml-1 border border-transparent hover:border-[#333]"
+          className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#a09d96] hover:text-[#E0E0E0] hover:bg-[#252320] rounded transition-all ml-1 border border-transparent hover:border-[rgba(250,249,245,0.10)]"
           title="Recent Project Chats"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -151,8 +151,8 @@ export function ChatSessionTabs({
         </button>
 
         {showAllDropdown && (
-          <div className="absolute right-0 top-full mt-1 z-50 bg-[#151515] border border-[#333] rounded-lg shadow-xl py-1 min-w-[260px] max-h-[360px] overflow-y-auto">
-            <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#666] font-medium border-b border-[#2A2A2A]">
+          <div className="absolute right-0 top-full mt-1 z-50 bg-[#151515] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[260px] max-h-[360px] overflow-y-auto">
+            <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#6c6a64] font-medium border-b border-[rgba(250,249,245,0.07)]">
               {sessions.length} chat{sessions.length !== 1 ? 's' : ''}
             </div>
             {sessions
@@ -175,7 +175,7 @@ export function ChatSessionTabs({
                     <div className={`text-[12px] truncate ${isActive ? 'text-[#E0E0E0] font-medium' : 'text-[#B1ADA1]'}`}>
                       {session.title}
                     </div>
-                    <div className="text-[10px] text-[#666]">
+                    <div className="text-[10px] text-[#6c6a64]">
                       {formatRelativeTime(session.lastActiveAt)}
                     </div>
                   </div>
@@ -191,7 +191,7 @@ export function ChatSessionTabs({
                         onDeleteSession(session.id);
                         if (activeSessionId === session.id) setShowAllDropdown(false);
                       }}
-                      className="p-0.5 text-[#666] hover:text-[#E07070] transition-colors flex-shrink-0"
+                      className="p-0.5 text-[#6c6a64] hover:text-[#E07070] transition-colors flex-shrink-0"
                       title="Delete session"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -209,7 +209,7 @@ export function ChatSessionTabs({
       {/* New session button */}
       <button
         onClick={onCreateSession}
-        className="p-1.5 text-[#888] hover:text-white hover:bg-[#2A2A2A] rounded transition-all ml-1 flex-shrink-0"
+        className="p-1.5 text-[#a09d96] hover:text-white hover:bg-[#252320] rounded transition-all ml-1 flex-shrink-0"
         title="New Chat (Ctrl+Shift+N)"
       >
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -220,11 +220,11 @@ export function ChatSessionTabs({
       {/* Context menu */}
       {contextMenu && (
         <div
-          className="fixed z-50 bg-[#1C1C1C] border border-[#333] rounded-lg shadow-xl py-1 min-w-[140px]"
+          className="fixed z-50 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[140px]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
           <button
-            className="w-full text-left px-3 py-1.5 text-xs text-[#D4D4D4] hover:bg-[#2A2A2A] transition-colors"
+            className="w-full text-left px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#252320] transition-colors"
             onClick={() => {
               const session = sessions.find((s) => s.id === contextMenu.id);
               if (session) {

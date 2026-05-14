@@ -291,16 +291,16 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
   const availableShells = getAvailableShells();
 
   return (
-    <div className="flex flex-col h-full bg-[#0A0A0A] border-t border-[#2A2A2A]">
+    <div className="flex flex-col h-full bg-[#141413] border-t border-[rgba(250,249,245,0.07)]">
       {/* Tab bar */}
-      <div className="flex items-center h-8 bg-[#111111] border-b border-[#2A2A2A] px-1 gap-0.5">
+      <div className="flex items-center h-8 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] px-1 gap-0.5">
         {tabState.map((tab) => (
           <div
             key={tab.id}
             className={`group flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-t cursor-pointer transition-all ${
               tab.id === activeTabId
-                ? 'bg-[#0A0A0A] text-[#D4D4D4] border border-[#333] border-b-0'
-                : 'text-[#888] hover:text-[#B1ADA1] hover:bg-[#1C1C1C]'
+                ? 'bg-[#141413] text-[#e8e4dc] border border-[rgba(250,249,245,0.10)] border-b-0'
+                : 'text-[#a09d96] hover:text-[#B1ADA1] hover:bg-[#1f1e1b]'
             }`}
             onClick={() => setActiveTabId(tab.id)}
           >
@@ -327,7 +327,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
               e.stopPropagation();
               setShowShellMenu(!showShellMenu);
             }}
-            className="p-1 text-[#888] hover:text-white hover:bg-[#2A2A2A] rounded transition-all"
+            className="p-1 text-[#a09d96] hover:text-white hover:bg-[#252320] rounded transition-all"
             title="New Terminal"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -337,10 +337,10 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
           {showShellMenu && (
             <div
-              className="absolute top-full left-0 mt-1 z-50 bg-[#1C1C1C] border border-[#333] rounded-lg shadow-xl py-1 min-w-[160px]"
+              className="absolute top-full left-0 mt-1 z-50 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[160px]"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-2 py-1 text-[10px] text-[#555] uppercase tracking-wider">New Terminal</div>
+              <div className="px-2 py-1 text-[10px] text-[#4a4844] uppercase tracking-wider">New Terminal</div>
               {availableShells.map((shell) => (
                 <button
                   key={shell.id}
@@ -348,7 +348,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                     createNewTab(shell.id);
                     setShowShellMenu(false);
                   }}
-                  className="w-full text-left px-3 py-1.5 text-xs text-[#B1ADA1] hover:bg-[#2A2A2A] hover:text-white transition-colors flex items-center gap-2"
+                  className="w-full text-left px-3 py-1.5 text-xs text-[#B1ADA1] hover:bg-[#252320] hover:text-white transition-colors flex items-center gap-2"
                 >
                   <span>{SHELL_ICONS[shell.id] || shell.id}</span>
                   <span>{shell.label}</span>
@@ -361,7 +361,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
         <div className="flex-1" />
 
         {/* Terminal label */}
-        <span className="text-[10px] text-[#555] uppercase tracking-wider mr-2">Terminal</span>
+        <span className="text-[10px] text-[#4a4844] uppercase tracking-wider mr-2">Terminal</span>
       </div>
 
       {/* Terminal content */}
@@ -379,7 +379,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
                 <button
                   key={shell.id}
                   onClick={() => createNewTab(shell.id)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1C1C1C] border border-[#333] rounded-lg text-xs text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg text-xs text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
                 >
                   <span>{SHELL_ICONS[shell.id] || shell.id}</span>
                   <span>{shell.label}</span>

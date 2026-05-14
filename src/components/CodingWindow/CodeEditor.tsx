@@ -9,13 +9,29 @@ interface CodeEditorProps {
   readOnly?: boolean;
   wordWrap?: boolean;
   onChange?: (value: string) => void;
+  /** A4: emitted when the user changes selection — empty string when nothing selected. */
+  onSelectionChange?: (text: string) => void;
 }
 
-export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange }: CodeEditorProps) {
+export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange, onSelectionChange }: CodeEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
 
   const handleMount = useCallback((editorInstance: editor.IStandaloneCodeEditor, monacoInstance: any) => {
     editorRef.current = editorInstance;
+
+    // A4: stream the current selection text to the parent so the agent
+    // can auto-attach it as context.
+    if (onSelectionChange) {
+      editorInstance.onDidChangeCursorSelection(() => {
+        const sel = editorInstance.getSelection();
+        if (!sel || sel.isEmpty()) {
+          onSelectionChange('');
+          return;
+        }
+        const text = editorInstance.getModel()?.getValueInRange(sel) || '';
+        onSelectionChange(text);
+      });
+    }
 
     // Configure dark theme to match app but retain standard vs-dark syntax colors
     monacoInstance.editor.defineTheme('openllm-dark', {
@@ -54,7 +70,7 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       readOnly,
       wordWrap: wordWrap ? 'on' : 'off',
     });
-  }, [readOnly, wordWrap]);
+  }, [readOnly, wordWrap, onSelectionChange]);
 
   // Dynamically toggle word wrap when the prop changes
   useEffect(() => {

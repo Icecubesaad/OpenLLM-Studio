@@ -21,6 +21,8 @@ import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
 import { getToolsForLlamaServer, buildToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
+import { captureEnvironment, buildEnvBlock, estimateMessagesTokens } from '../../lib/coding/environment';
+import { globSearch } from '../../lib/coding/tauri';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
@@ -41,6 +43,10 @@ interface AgentChatPanelProps {
   onStreamingWriteDone?: () => void;
   /** Called when a tool writes or edits a file so the editor can refresh */
   onFileModified?: (path: string) => void;
+  /** A4: workspace-relative path of the active editor file (auto-context). */
+  activeFilePath?: string | null;
+  /** A4: currently-selected text in the editor (auto-context). */
+  activeSelection?: string | null;
 }
 
 import {
@@ -62,6 +68,55 @@ import {
 function stripFencedCodeBlocks(content: string): string {
   // Remove ```lang\n...\n``` fences but preserve surrounding text
   return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** N6: live token counter + A4: auto-context chips. Sits above the chat input. */
+function ContextStatusBar({
+  messages,
+  activeFilePath,
+  activeSelection,
+}: {
+  messages: AgentMessage[];
+  activeFilePath?: string | null;
+  activeSelection?: string | null;
+}) {
+  const tokens = useMemo(() => {
+    const flat = messages.map((m) => ({ role: m.role, content: m.content || '' }));
+    return estimateMessagesTokens(flat);
+  }, [messages]);
+  // Coding agent uses 32768 effective ctx (see coding_commands.rs).
+  const budget = 32768;
+  const pct = Math.min(100, Math.round((tokens / budget) * 100));
+  const danger = pct >= 85;
+  const warn = pct >= 70 && !danger;
+  const tokenColor = danger ? 'text-red-400' : warn ? 'text-yellow-400' : 'text-[#a09d96]';
+  const selBytes = activeSelection ? activeSelection.length : 0;
+  const showChips = !!activeFilePath || selBytes > 0;
+  if (!showChips && tokens === 0) return null;
+  return (
+    <div className="flex items-center gap-2 mb-2 flex-wrap text-[10px]">
+      {activeFilePath && (
+        <span
+          className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1] flex items-center gap-1"
+          title={`Active file (auto-context): ${activeFilePath}`}
+        >
+          <span className="text-[#C15F3C]">@</span>
+          <span className="truncate max-w-[180px]">{activeFilePath.split(/[\\/]/).pop()}</span>
+        </span>
+      )}
+      {selBytes > 0 && (
+        <span
+          className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1]"
+          title="Current selection (auto-context)"
+        >
+          selection ({selBytes}b)
+        </span>
+      )}
+      <span className={`ml-auto font-mono ${tokenColor}`} title="Estimated context tokens">
+        {tokens.toLocaleString()} / {budget.toLocaleString()} ({pct}%)
+      </span>
+    </div>
+  );
 }
 
 function ThinkingIndicator() {
@@ -442,9 +497,9 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
   const warningColor = isDelete ? 'text-[#E07070]' : 'text-[#D4A843]';
 
   return (
-    <div className="rounded-xl border border-[#2A2A2A] bg-[#111111] overflow-hidden">
+    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden">
       {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[#2A2A2A]">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
         <svg className={`w-3.5 h-3.5 ${warningColor}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
           {isDelete ? (
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -459,8 +514,8 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
         <span className="text-[11px] text-[#B1ADA1]">{isDelete ? '?' : isRename ? '?' : 'command?'}</span>
       </div>
       {/* Command text */}
-      <div className="px-3 py-2 bg-[#0A0A0A]">
-        <code className="text-[11px] text-[#D4D4D4] font-mono">{displayCommand}</code>
+      <div className="px-3 py-2 bg-[#141413]">
+        <code className="text-[11px] text-[#e8e4dc] font-mono">{displayCommand}</code>
       </div>
       {/* Actions */}
       <div className="flex items-center gap-2 px-3 py-2">
@@ -479,7 +534,7 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
         </button>
         <button
           onClick={onSkip}
-          className="flex items-center gap-1 px-3 py-1 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          className="flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -520,9 +575,9 @@ function CommandRunCard({
   };
 
   return (
-    <div className="rounded-lg border border-[#2A2A2A] bg-[#111111] overflow-hidden my-1.5 max-w-full">
+    <div className="rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full">
       {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[#2A2A2A]">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
         <svg className="w-3.5 h-3.5 text-[#D4A843] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/>
         </svg>
@@ -539,13 +594,13 @@ function CommandRunCard({
       </div>
 
       {/* Command text */}
-      <div className="px-3 py-2 bg-[#0A0A0A]">
-        <code className="text-[11px] text-[#D4D4D4] font-mono whitespace-pre-wrap break-words">{command}</code>
+      <div className="px-3 py-2 bg-[#141413]">
+        <code className="text-[11px] text-[#e8e4dc] font-mono whitespace-pre-wrap break-words">{command}</code>
       </div>
 
       {/* Pending approval buttons */}
       {isPendingApproval && (
-        <div className="flex items-center gap-2 px-3 py-2 border-t border-[#2A2A2A]">
+        <div className="flex items-center gap-2 px-3 py-2 border-t border-[rgba(250,249,245,0.07)]">
           <button
             onClick={onRun}
             className="flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
@@ -557,7 +612,7 @@ function CommandRunCard({
           </button>
           <button
             onClick={onSkip}
-            className="flex items-center gap-1 px-3 py-1 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+            className="flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -569,13 +624,13 @@ function CommandRunCard({
 
       {/* Waiting / Executing state */}
       {status === 'pending' && !isPendingApproval && (
-        <div className="px-3 py-2 border-t border-[#2A2A2A] flex items-center gap-1.5">
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
           <Spinner className="w-3 h-3 text-[#5B6D86]" />
           <span className="text-[10px] text-[#5B6D86]">Waiting...</span>
         </div>
       )}
       {isInProgress && (
-        <div className="px-3 py-2 border-t border-[#2A2A2A] flex items-center gap-1.5">
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
           <Spinner className="w-3 h-3 text-[#D4A843]" />
           <span className="text-[10px] text-[#D4A843]">Running...</span>
         </div>
@@ -583,14 +638,14 @@ function CommandRunCard({
 
       {/* Output */}
       {isDone && output && (
-        <div className="px-3 py-2 border-t border-[#2A2A2A] bg-[#0D0D0D]">
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
           <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{output}</pre>
         </div>
       )}
 
       {/* Failed state */}
       {isFailed && (
-        <div className="px-3 py-2 border-t border-[#2A2A2A] bg-[#0D0D0D]">
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
           <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{output || 'Command failed or was skipped'}</pre>
         </div>
       )}
@@ -697,15 +752,15 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 
   return (
     <div className="group relative my-2">
-      <pre className="bg-[#0A0A0A] border border-[#333] rounded-lg p-3 overflow-x-auto select-text">
-        <code ref={codeRef} className={`text-[#D4D4D4] select-text ${language ? `language-${language}` : ''}`}>
+      <pre className="bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-lg p-3 overflow-x-auto select-text">
+        <code ref={codeRef} className={`text-[#e8e4dc] select-text ${language ? `language-${language}` : ''}`}>
           {children}
         </code>
       </pre>
       <button
         onClick={handleCopy}
         title={copied ? 'Copied!' : 'Copy code'}
-        className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1C1C1C]/90 hover:bg-[#2A2A2A] border border-[#333] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+        className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1f1e1b]/90 hover:bg-[#252320] border border-[rgba(250,249,245,0.10)] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
       >
         {copied ? (
           <>
@@ -769,6 +824,8 @@ export function AgentChatPanel({
   onStreamingWriteDone,
   onFileModified,
   pendingEdits,
+  activeFilePath,
+  activeSelection,
 }: AgentChatPanelProps) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -916,6 +973,11 @@ export function AgentChatPanel({
 
   // ─── Per-session state ───
   const [input, setInput] = useState('');
+  // A3: @-mention picker state
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionResults, setMentionResults] = useState<string[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const inputRefA3 = useRef<HTMLTextAreaElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
@@ -1025,10 +1087,13 @@ export function AgentChatPanel({
 
   const getToolExecutor = useCallback((sessionId: string): ToolExecutor => {
     if (!toolExecutorsRef.current[sessionId]) {
-      toolExecutorsRef.current[sessionId] = new ToolExecutor(workspaceRoot);
+      toolExecutorsRef.current[sessionId] = new ToolExecutor(workspaceRoot, selectedModel);
+    } else {
+      // Keep model name in sync so §4.3 truncation picks the right cap
+      toolExecutorsRef.current[sessionId].setModelName(selectedModel);
     }
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot]);
+  }, [workspaceRoot, selectedModel]);
 
   // Reset executors and file tree cache when workspace changes
   useEffect(() => {
@@ -1504,6 +1569,8 @@ export function AgentChatPanel({
     while (!stopRequestedRef.current) {
       step++;
       setAgentStep(step);
+      // A7: track edits made during this step so Stop can roll them back
+      executor.beginStep();
       isStreamingRef.current = true;
       setIsStreaming(true);
       streamingContentRef.current = '';
@@ -1879,7 +1946,7 @@ export function AgentChatPanel({
             args = { ...args, overwrite: true };
           }
 
-          const { result: toolResult, pendingEdit, needsApproval, command: cmd } = await executor.executeTool(call.function.name, args);
+          const { result: toolResult, pendingEdit, needsApproval, command: cmd } = await executor.executeToolWithLimits(call.function.name, args);
 
           // ─── Post-execution file tracking ───
           // If edit_file failed, keep the file marked as read. The error result
@@ -2442,6 +2509,87 @@ export function AgentChatPanel({
     setIsStreaming(false);
   }, [selectedModel, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
 
+  // ─── A3: @-mention picker ───
+  // Detect a trailing "@..." token in the input and fetch matching files via
+  // glob search. The dropdown is rendered just above the textarea.
+  useEffect(() => {
+    if (mentionQuery === null) return;
+    let cancelled = false;
+    const q = mentionQuery.trim();
+    const pattern = q.length === 0 ? '**/*' : `**/*${q}*`;
+    (async () => {
+      try {
+        const matches = await globSearch(workspaceRoot, pattern, 12);
+        if (cancelled) return;
+        setMentionResults(matches.filter((m) => !m.is_dir).slice(0, 8).map((m) => m.path));
+        setMentionIndex(0);
+      } catch {
+        if (!cancelled) setMentionResults([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [mentionQuery, workspaceRoot]);
+
+  /** Detect trailing "@token" in the cursor position. Returns null if none. */
+  const detectMentionTrigger = (text: string, caret: number): string | null => {
+    const before = text.slice(0, caret);
+    const m = before.match(/@([\w.\-/]*)$/);
+    return m ? m[1] : null;
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    const caret = e.target.selectionStart || val.length;
+    const trigger = detectMentionTrigger(val, caret);
+    setMentionQuery(trigger);
+  };
+
+  const insertMention = (path: string) => {
+    const ta = inputRefA3.current;
+    const caret = ta?.selectionStart || input.length;
+    const before = input.slice(0, caret);
+    const after = input.slice(caret);
+    const replaced = before.replace(/@([\w.\-/]*)$/, `@${path} `);
+    setInput(replaced + after);
+    setMentionQuery(null);
+    setMentionResults([]);
+    requestAnimationFrame(() => {
+      ta?.focus();
+      const pos = (replaced).length;
+      ta?.setSelectionRange(pos, pos);
+    });
+  };
+
+  /** Resolve @path mentions in `text` to attached file blocks appended after.
+   *  Returns the original text plus an "<attached_files>" section. */
+  const resolveMentions = useCallback(
+    async (text: string): Promise<string> => {
+      const re = /@([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)/g;
+      const seen = new Set<string>();
+      const matches: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) {
+        if (!seen.has(m[1])) {
+          seen.add(m[1]);
+          matches.push(m[1]);
+        }
+      }
+      if (matches.length === 0) return text;
+      const blocks: string[] = [];
+      for (const path of matches) {
+        try {
+          const content = await readWorkspaceFile(path, workspaceRoot);
+          const trimmed = content.length > 6000 ? content.slice(0, 6000) + '\n... (truncated)' : content;
+          blocks.push(`<file path="${path}">\n${trimmed}\n</file>`);
+        } catch { /* file missing — ignore */ }
+      }
+      if (blocks.length === 0) return text;
+      return `${text}\n\n<attached_files>\n${blocks.join('\n\n')}\n</attached_files>`;
+    },
+    [workspaceRoot]
+  );
+
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
     if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
@@ -2457,8 +2605,11 @@ export function AgentChatPanel({
       content: input,
       createdAt: new Date().toISOString(),
     };
-    const currentInput = input;
+    // A3: resolve @-mentions to attached file blocks before sending.
+    const currentInput = await resolveMentions(input);
     setInput('');
+    setMentionQuery(null);
+    setMentionResults([]);
     stopRequestedRef.current = false;
 
     // Auto-title from first user message
@@ -2561,13 +2712,39 @@ export function AgentChatPanel({
       } catch { /* ignore */ }
     }
 
-    // Load OPENLLM.md project memory if it exists
+    // Load OPENLLM.md project memory if it exists (§4.2)
     let projectMemory = '';
     try {
       projectMemory = await readWorkspaceFile('OPENLLM.md', workspaceRoot);
-    } catch { /* file doesn't exist — that's fine */ }
+    } catch {
+      try {
+        projectMemory = await readWorkspaceFile('.openllm.md', workspaceRoot);
+      } catch { /* file doesn't exist — that's fine */ }
+    }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
+    // §1.7 Environment injection (cwd, OS, date, git branch + dirty count)
+    let envBlock = '';
+    try {
+      const env = await captureEnvironment(workspaceRoot);
+      envBlock = '\n\n' + buildEnvBlock(env);
+    } catch { /* ignore */ }
+
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
+
+    // A4: Auto-inject active file + selection into the user message so the
+    // model has immediate context without spending a read_file turn.
+    let autoContextSuffix = '';
+    if (activeFilePath || (activeSelection && activeSelection.trim())) {
+      const parts: string[] = [];
+      if (activeFilePath) parts.push(`<current_file>${activeFilePath}</current_file>`);
+      if (activeSelection && activeSelection.trim()) {
+        const sel = activeSelection.length > 4000
+          ? activeSelection.slice(0, 4000) + '\n... (truncated)'
+          : activeSelection;
+        parts.push(`<selection>\n${sel}\n</selection>`);
+      }
+      autoContextSuffix = '\n\n' + parts.join('\n');
+    }
 
     // ─── Small model fix: merge system messages and omit verbose tool text ───
     // Small models (3B/7B) parrot natural-language tool descriptions from
@@ -2588,7 +2765,7 @@ export function AgentChatPanel({
           return [
             { role: 'system' as const, content: systemContent },
             ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
-            { role: 'user' as const, content: currentInput },
+            { role: 'user' as const, content: currentInput + autoContextSuffix },
           ];
         })()
       : [
@@ -2596,7 +2773,7 @@ export function AgentChatPanel({
           { role: 'system' as const, content: buildToolsSystemMessage() },
           { role: 'system' as const, content: workspaceInfo },
           ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
-          { role: 'user' as const, content: currentInput },
+          { role: 'user' as const, content: currentInput + autoContextSuffix },
         ];
 
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
@@ -2606,7 +2783,7 @@ export function AgentChatPanel({
     } finally {
       runLockRef.current = null;
     }
-  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage]);
+  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
@@ -2616,7 +2793,20 @@ export function AgentChatPanel({
     if (runLockRef.current) {
       try { await runLockRef.current; } catch { /* ignore */ }
     }
+    // A7: roll back any pending edits the agent applied during the in-flight
+    // step. Edits already accepted by the user remain. This keeps the
+    // workspace consistent if the agent was killed mid-write.
     if (activeSessionId) {
+      try {
+        const exec = toolExecutorsRef.current[activeSessionId];
+        if (exec) {
+          const reverted = await exec.rollbackCurrentStepEdits();
+          if (reverted > 0) {
+            onEditsUpdate(exec.getPendingEdits());
+            onFileExplorerRefresh();
+          }
+        }
+      } catch { /* ignore */ }
       persistStoppedPartial(activeSessionId);
     }
     setIsStreaming(false);
@@ -2631,7 +2821,7 @@ export function AgentChatPanel({
       approvalResolveRef.current = null;
       setPendingApproval(null);
     }
-  }, [activeSessionId, persistStoppedPartial]);
+  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh]);
 
   const handleAcceptEdit = useCallback(
     (id: string) => {
@@ -2707,7 +2897,7 @@ export function AgentChatPanel({
   }, [pendingEditsList.length]);
 
   return (
-    <div className="flex flex-col h-full bg-[#0B0B0B] relative overflow-hidden">
+    <div className="flex flex-col h-full bg-[#141413] relative overflow-hidden">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
           <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
@@ -2715,10 +2905,10 @@ export function AgentChatPanel({
       ) : (
       <>
       {/* Model selector */}
-      <div className="px-3 py-3 border-b border-[#242424] bg-[#0F0F0F] shrink-0">
+      <div className="px-3 py-3 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
         <div className="mb-2 flex items-center justify-between">
           <div>
-            <p className="text-[10px] uppercase tracking-[0.16em] text-[#777]">Agent</p>
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#a09d96]">Agent</p>
             <h2 className="text-sm font-semibold text-white">Coding Workspace</h2>
           </div>
           <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-[#C15F3C]' : 'bg-[#5a9a6e]'}`} />
@@ -2727,7 +2917,7 @@ export function AgentChatPanel({
           data-testid={TEST_IDS.modelSelector}
           value={selectedModel}
           onChange={(e) => setSelectedModel(e.target.value)}
-          className="w-full bg-[#181818] border border-[#333333] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
+          className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
         >
           {/* Local models */}
           {availableModels.filter(m => !m.includes('/')).length > 0 && (
@@ -2770,14 +2960,14 @@ export function AgentChatPanel({
 
       {/* Diff viewer overlay */}
       {activeDiffEdit && (
-        <div className="absolute inset-0 z-10 bg-[#0A0A0A] flex flex-col">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-[#2A2A2A] bg-[#111111]">
-            <span className="text-xs text-[#D4D4D4]">
+        <div className="absolute inset-0 z-10 bg-[#141413] flex flex-col">
+          <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
+            <span className="text-xs text-[#e8e4dc]">
               {activeDiffEdit.path.split(/[\\/]/).pop()} — {activeDiffEdit.description}
             </span>
             <button
               onClick={() => setShowDiff(null)}
-              className="p-1.5 bg-[#2A2A2A] hover:bg-[#3A3A3A] rounded-lg text-[#B1ADA1] hover:text-white transition-all"
+              className="p-1.5 bg-[#252320] hover:bg-[#2c2a26] rounded-lg text-[#B1ADA1] hover:text-white transition-all"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -2791,7 +2981,7 @@ export function AgentChatPanel({
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#080808] min-w-0">
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0">
         {activeMessages.length === 0 && !isStreaming && (
           <div className="text-center py-12">
             <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center shadow-lg shadow-[#C15F3C]/20">
@@ -2800,13 +2990,13 @@ export function AgentChatPanel({
               </svg>
             </div>
             <h3 className="text-sm font-semibold text-white mb-1">Coding Agent</h3>
-            <p className="text-[#888] text-xs mb-4">Ask me to read, search, or edit code</p>
+            <p className="text-[#a09d96] text-xs mb-4">Ask me to read, search, or edit code</p>
             <div className="flex flex-wrap gap-1.5 justify-center max-w-[240px] mx-auto">
               {['Read a file', 'Search code', 'Fix a bug', 'Run a command'].map((hint) => (
                 <button
                   key={hint}
                   onClick={() => setInput(hint)}
-                  className="px-2.5 py-1 bg-[#1C1C1C] border border-[#333] rounded-full text-[10px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
+                  className="px-2.5 py-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-full text-[10px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
                 >
                   {hint}
                 </button>
@@ -2816,15 +3006,15 @@ export function AgentChatPanel({
         )}
 
         {activeMessages.map((msg) => (
-          <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant}>
+          <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
             {msg.role === 'user' ? (
               <div className="flex justify-end mb-2">
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words">
+                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words shadow-[0_8px_22px_-8px_rgba(193,95,60,0.55)]">
                   {msg.content}
                 </div>
               </div>
             ) : msg.role === 'tool' ? (
-              <div data-testid={TEST_IDS.toolResultCard} className="text-[11px] text-[#888] px-2 py-1 bg-[#111111] rounded-md border border-[#2A2A2A]">
+              <div data-testid={TEST_IDS.toolResultCard} className="text-[11px] text-[#a09d96] px-2 py-1 bg-[#1a1a18] rounded-md border border-[rgba(250,249,245,0.07)]">
                 <span className="font-medium text-[#B1ADA1]">Tool result:</span> {msg.content.slice(0, 200)}{msg.content.length > 200 ? '…' : ''}
               </div>
             ) : (
@@ -2894,7 +3084,7 @@ export function AgentChatPanel({
                   {uniqueTools.map((tool) => (
                     <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
                       {tool.name === '__pending__' ? (
-                      <div className="flex items-center gap-2 px-3 py-2 bg-[#1C1C1C] border border-[#333] rounded-lg">
+                      <div className="flex items-center gap-2 px-3 py-2 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg">
                         <Spinner className="w-3 h-3 text-[#C15F3C]" />
                         <span className="text-[11px] text-[#8FA1B8]">Preparing tool call…</span>
                       </div>
@@ -2938,7 +3128,7 @@ export function AgentChatPanel({
           <button
             data-testid={TEST_IDS.jumpToLatest}
             onClick={jumpToLatest}
-            className="sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1C1C1C] border border-[#C15F3C]/40 text-[11px] text-[#D4D4D4] hover:border-[#C15F3C] hover:bg-[#2A2A2A] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
+            className="sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1f1e1b] border border-[#C15F3C]/40 text-[11px] text-[#e8e4dc] hover:border-[#C15F3C] hover:bg-[#252320] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
             style={{ width: 'fit-content', display: 'flex' }}
             title="Jump to latest"
           >
@@ -2952,7 +3142,7 @@ export function AgentChatPanel({
 
       {/* Pending edit review bar */}
       {pendingEditsList.length > 0 && (
-        <div className="border-t border-[#2A2A2A] bg-[#111111] shrink-0" data-testid={TEST_IDS.pendingBar}>
+        <div className="border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0" data-testid={TEST_IDS.pendingBar}>
           <div className="flex items-center gap-2 px-3 py-1.5">
             <button
               data-testid="agent-toggle-pending-bar"
@@ -2988,7 +3178,7 @@ export function AgentChatPanel({
                     const nextIndex = (currentIndex - 1 + pendingEditsList.length) % pendingEditsList.length;
                     setShowDiff(pendingEditsList[nextIndex].id);
                   }}
-                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
+                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
                   title="Previous pending file"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3001,7 +3191,7 @@ export function AgentChatPanel({
                     const nextIndex = (currentIndex + 1) % pendingEditsList.length;
                     setShowDiff(pendingEditsList[nextIndex].id);
                   }}
-                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A] transition-all"
+                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
                   title="Next pending file"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3013,7 +3203,7 @@ export function AgentChatPanel({
             <button
               data-testid={TEST_IDS.rejectAllBtn}
               onClick={handleRejectAllEdits}
-              className="px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#2A2A2A] text-[#D4D4D4] hover:bg-[#383838] transition-all"
+              className="px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#252320] text-[#e8e4dc] hover:bg-[#383838] transition-all"
               title="Reject all pending edits"
             >
               Reject all
@@ -3042,10 +3232,10 @@ export function AgentChatPanel({
                 </button>
               </div>
               {showAcceptMenu && (
-                <div className="absolute right-0 bottom-full mb-1 min-w-[160px] rounded-lg border border-[#2A2A2A] bg-[#151515] py-1 shadow-xl z-20">
+                <div className="absolute right-0 bottom-full mb-1 min-w-[160px] rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#151515] py-1 shadow-xl z-20">
                   <button
                     onClick={handleAcceptAllEdits}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#D4D4D4] hover:bg-[#222]"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
                   >
                     <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -3054,7 +3244,7 @@ export function AgentChatPanel({
                   </button>
                   <button
                     onClick={handleRejectAllEdits}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#D4D4D4] hover:bg-[#222]"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
                   >
                     <svg className="w-3 h-3 text-[#E07070]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -3075,11 +3265,11 @@ export function AgentChatPanel({
                 return (
                   <div
                     key={edit.id}
-                    className="flex items-center gap-2 px-2 py-1.5 rounded-lg border border-[#333] bg-[#1C1C1C] hover:border-[#C15F3C]/40 text-[11px] transition-all"
+                    className="flex items-center gap-2 px-2 py-1.5 rounded-lg border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] hover:border-[#C15F3C]/40 text-[11px] transition-all"
                   >
                     <span className="flex-shrink-0"><FileIcon name={fileName} size={14} /></span>
                     <span
-                      className="truncate flex-1 cursor-pointer text-[#D4D4D4]"
+                      className="truncate flex-1 cursor-pointer text-[#e8e4dc]"
                       onClick={() => {
                         onFileSelect(edit.path);
                         setShowDiff(edit.id);
@@ -3096,7 +3286,7 @@ export function AgentChatPanel({
                     </span>
                     <button
                       onClick={() => setShowDiff(edit.id)}
-                      className="p-0.5 text-[#888] hover:text-white transition-colors flex-shrink-0"
+                      className="p-0.5 text-[#a09d96] hover:text-white transition-colors flex-shrink-0"
                       title="View diff"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3112,22 +3302,69 @@ export function AgentChatPanel({
       )}
 
       {/* Input */}
-      <div className="px-3 py-3 border-t border-[#242424] bg-[#0F0F0F] shrink-0">
+      <div className="px-3 py-3 border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
+        {/* N6 token counter + A4 auto-context chips */}
+        <ContextStatusBar
+          messages={activeMessages}
+          activeFilePath={activeFilePath}
+          activeSelection={activeSelection}
+        />
+        {/* A3: @-mention picker dropdown */}
+        {mentionQuery !== null && mentionResults.length > 0 && (
+          <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-[#2A303A] bg-[#11161D] shadow-lg">
+            {mentionResults.map((path, idx) => (
+              <button
+                key={path}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); insertMention(path); }}
+                className={`w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
+                  idx === mentionIndex ? 'bg-[#1F2A3A] text-[#F2D7CB]' : 'text-[#B1ADA1] hover:bg-[#1A2028]'
+                }`}
+              >
+                <span className="text-[#C15F3C]">@</span>{path}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <textarea
             data-testid={TEST_IDS.inputField}
+            ref={inputRefA3}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={handleInputChange}
             onKeyDown={(e) => {
+              // A3: keyboard nav for mention picker
+              if (mentionQuery !== null && mentionResults.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % mentionResults.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i - 1 + mentionResults.length) % mentionResults.length);
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault();
+                  insertMention(mentionResults[mentionIndex]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionQuery(null);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();
               }
             }}
-            placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (Shift+Enter for new line)'}
+            placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
             disabled={isStreaming || !!pendingApproval || availableModels.length === 0}
             rows={1}
-            className="flex-1 bg-[#181818] border border-[#333333] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
+            className="flex-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#6c6a64] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
             onInput={(e) => {
               const target = e.target as HTMLTextAreaElement;
               target.style.height = 'auto';

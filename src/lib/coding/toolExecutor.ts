@@ -2,14 +2,59 @@ import * as codingTauri from './tauri';
 import { terminalRunCommand } from './terminal';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
+import { isSmallLocalModel as _isSmallLocalModel } from './agentConstants';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/**
+ * §4.3 Tool output limits. Truncate the middle of a long tool result so the
+ * model still sees the head + tail (most useful parts). Smaller cap for small
+ * local models which choke on long contexts.
+ */
+export function applyOutputLimit(text: string, isSmallLocal: boolean): string {
+  const cap = isSmallLocal ? 5000 : 15000;
+  if (text.length <= cap) return text;
+  const half = Math.floor((cap - 60) / 2);
+  const head = text.slice(0, half);
+  const tail = text.slice(-half);
+  const omitted = text.length - head.length - tail.length;
+  return `${head}\n... (${omitted} chars / ~${Math.round(omitted / 80)} lines omitted) ...\n${tail}`;
+}
+
+export { isSmallLocalModel } from './agentConstants';
 
 export class ToolExecutor {
   private workspaceRoot: string;
   private pendingEdits: PendingEdit[] = [];
+  /** Edit IDs created during the current agent step. Used by A7 (mid-inference
+   *  cancel + rollback) to revert only the in-flight step's edits when the
+   *  user clicks Stop. Cleared at the start of every step. */
+  private currentStepEditIds: Set<string> = new Set();
+  /** Active model name — drives output-limit sizing (small vs large). */
+  private modelName: string = '';
 
-  constructor(workspaceRoot: string) {
+  constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
+    this.modelName = modelName;
+  }
+
+  setModelName(name: string): void {
+    this.modelName = name;
+  }
+
+  beginStep(): void {
+    this.currentStepEditIds.clear();
+  }
+
+  /** A7: revert any edits created during the current step. Returns count. */
+  async rollbackCurrentStepEdits(): Promise<number> {
+    const ids = Array.from(this.currentStepEditIds);
+    this.currentStepEditIds.clear();
+    let reverted = 0;
+    for (const id of ids) {
+      const ok = await this.rejectEdit(id);
+      if (ok) reverted++;
+    }
+    return reverted;
   }
 
   /** Resolve a potentially-relative path against the workspace root.
@@ -165,8 +210,101 @@ export class ToolExecutor {
           this.resolvePath(args.new_path as string)
         );
 
+      case 'glob':
+        return this.globTool(
+          (args.pattern as string) || '',
+          typeof args.limit === 'number' ? (args.limit as number) : undefined,
+        );
+
+      case 'grep':
+        return this.grepTool(
+          (args.pattern as string) || '',
+          (args.file_pattern as string) || undefined,
+          (args.case_insensitive as boolean) || undefined,
+        );
+
+      case 'run_tests':
+        return this.runTestsTool(
+          typeof args.timeout_secs === 'number' ? (args.timeout_secs as number) : undefined,
+        );
+
       default:
         return { result: `Unknown tool: ${toolName}` };
+    }
+  }
+
+  /** Wraps executeTool with per-step edit tracking + §4.3 output truncation. */
+  async executeToolWithLimits(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    const out = await this.executeTool(toolName, args);
+    if (out.pendingEdit) {
+      this.currentStepEditIds.add(out.pendingEdit.id);
+    }
+    // Don't truncate approval-pending results or completion sentinels.
+    if (!out.needsApproval && !out.result.startsWith('__COMPLETION__')) {
+      out.result = applyOutputLimit(out.result, _isSmallLocalModel(this.modelName));
+    }
+    return out;
+  }
+
+  private async globTool(pattern: string, limit?: number): Promise<{ result: string }> {
+    if (!pattern.trim()) return { result: 'Error: glob requires a pattern (e.g. "src/**/*.ts").' };
+    try {
+      const matches = await codingTauri.globSearch(this.workspaceRoot, pattern, limit);
+      if (matches.length === 0) return { result: `[glob: ${pattern}] No matches.` };
+      const lines = matches.map((m) => `${m.is_dir ? 'D' : 'F'} ${m.path}${m.is_dir ? '' : ` (${m.size}b)`}`);
+      return { result: `[glob: ${pattern} — ${matches.length} matches]\n${lines.join('\n')}` };
+    } catch (err) {
+      return { result: `Error in glob: ${err}` };
+    }
+  }
+
+  private async grepTool(
+    pattern: string,
+    filePattern?: string,
+    caseInsensitive?: boolean,
+  ): Promise<{ result: string }> {
+    if (!pattern.trim()) return { result: 'Error: grep requires a pattern.' };
+    try {
+      const matches = await codingTauri.grepSearch(this.workspaceRoot, pattern, filePattern, caseInsensitive);
+      if (matches.length === 0) return { result: `[grep: ${pattern}] No matches.` };
+      const byFile = new Map<string, typeof matches>();
+      for (const m of matches) {
+        if (!byFile.has(m.path)) byFile.set(m.path, []);
+        byFile.get(m.path)!.push(m);
+      }
+      const out: string[] = [`[grep: "${pattern}" — ${matches.length} matches across ${byFile.size} files]`];
+      for (const [file, hits] of byFile) {
+        out.push(`\n${file}:`);
+        for (const h of hits) out.push(`  L${h.line_number}: ${h.line_content}`);
+      }
+      return { result: out.join('\n') };
+    } catch (err) {
+      return { result: `Error in grep: ${err}` };
+    }
+  }
+
+  private async runTestsTool(timeoutSecs?: number): Promise<{ result: string }> {
+    try {
+      const r = await codingTauri.runTests(this.workspaceRoot, timeoutSecs);
+      const status = r.timed_out
+        ? 'TIMEOUT'
+        : r.exit_code === 0
+          ? 'PASSED'
+          : `FAILED (exit ${r.exit_code})`;
+      const stdout = r.stdout.trim();
+      const stderr = r.stderr.trim();
+      const lines = [
+        `[run_tests: ${r.detected_framework}] ${status}`,
+        `Command: ${r.command}`,
+      ];
+      if (stdout) lines.push(`--- stdout ---\n${stdout}`);
+      if (stderr) lines.push(`--- stderr ---\n${stderr}`);
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error running tests: ${err}` };
     }
   }
 
