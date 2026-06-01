@@ -23,6 +23,18 @@ export class ToolExecutor {
   private permissions: PermissionsMap = {};
   /** API key for cloud models (OpenRouter), passed through to subagents. */
   private apiKey: string | null = null;
+  /** Abort signal for cancelling in-flight API calls. */
+  private abortSignal: AbortSignal | null = null;
+
+  private static readonly BINARY_EXTENSIONS = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.ico', '.bmp', '.webp',
+    '.woff', '.woff2', '.ttf', '.otf', '.eot',
+    '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+    '.zip', '.tar', '.gz', '.7z', '.rar',
+    '.exe', '.dll', '.so', '.dylib', '.bin',
+    '.mp3', '.mp4', '.avi', '.mov', '.wav', '.flac', '.ogg',
+    '.o', '.obj', '.pyc', '.class',
+  ]);
 
   constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
@@ -44,6 +56,10 @@ export class ToolExecutor {
 
   setModelName(name: string): void {
     this.modelName = name;
+  }
+
+  setAbortSignal(signal: AbortSignal | null): void {
+    this.abortSignal = signal;
   }
 
   beginStep(): void {
@@ -270,6 +286,7 @@ export class ToolExecutor {
           workspaceRoot: this.workspaceRoot,
           modelName: this.modelName,
           apiKey: this.apiKey,
+          signal: this.abortSignal ?? undefined,
         });
         const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
         return {
@@ -415,6 +432,10 @@ export class ToolExecutor {
     offset?: number,
     limit?: number
   ): Promise<{ result: string }> {
+    const ext = path.split('.').pop()?.toLowerCase();
+    if (ext && ToolExecutor.BINARY_EXTENSIONS.has(`.${ext}`)) {
+      return { result: `[read_file: ${this.relativizePath(path)}] Binary file — cannot display` };
+    }
     try {
       let content = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
       const lines = content.split('\n');
@@ -717,7 +738,18 @@ export class ToolExecutor {
       const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
       const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
       const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
-      
+
+      // Prevent deletion of workspace root itself
+      const normalizedRoot = this.workspaceRoot.replace(/[/\\]+$/, '');
+      const normalizedPath = absolutePath.replace(/[/\\]+$/, '');
+      const isWin = typeof process !== 'undefined' && process.platform === 'win32';
+      const isRoot = isWin
+        ? normalizedPath.toLowerCase() === normalizedRoot.toLowerCase()
+        : normalizedPath === normalizedRoot;
+      if (isRoot) {
+        return { result: `Error: Refusing to delete workspace root (${this.relativizePath(normalizedRoot)})` };
+      }
+
       // Safety: all deletions require user approval
       const isDir = await codingTauri.listWorkspaceFiles(absolutePath, this.workspaceRoot)
         .then(() => true).catch(() => false);

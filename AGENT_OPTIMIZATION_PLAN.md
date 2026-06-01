@@ -104,6 +104,19 @@ async function callWithMutex<T>(contextId: string, fn: () => Promise<T>): Promis
 
 **Fix:** In `getToolExecutor`, call `executor.setApiKey(openRouterApiKey)` alongside the existing key setup.
 
+#### 3e. Auto Mode — skip approval prompts (`AgentChatPanel.tsx`, `toolExecutor.ts`)
+
+**Problem:** In Build mode, every `write_file`, `edit_file`, `delete_path`, and `run_command` shows an approval dialog. For trusted/experienced users, this friction slows down iteration.
+
+**Fix:** Add a third mode `'auto'` next to Plan and Build:
+- `agentMode` becomes `'plan' | 'build' | 'auto'`
+- In auto mode, the agent uses full write tools (same as build) but **skips all approval prompts** — file changes and commands execute immediately
+- Edits still appear in the pending edits bar for review/rollback after the fact
+- Stop button still works at any time
+- Red accent color for the auto toggle to make it unmistakably a "let the AI drive" mode
+- **One-time confirmation dialog** when first switching to auto: "Auto mode lets the AI modify files without asking for permission. Are you sure?"
+- In the tool execution path, add `if (currentAgentMode === 'auto') { resolve(true); return; }` before the approval prompt
+
 ---
 
 ### Phase 4 — Performance
@@ -158,7 +171,7 @@ async function callWithMutex<T>(contextId: string, fn: () => Promise<T>): Promis
 
 | File | Phase | Changes |
 |---|---|---|
-| `src/components/CodingWindow/AgentChatPanel.tsx` | 1a, 2a, 3a, 3b, 3c, 3d, 4a, 4b, 4c | Approval queue, oscillation fix, abort controller, output truncation, Esc key, apiKey forwarding, incremental parsing, message pool, eager cache |
+| `src/components/CodingWindow/AgentChatPanel.tsx` | 1a, 2a, 3a, 3b, 3c, 3d, 3e, 4a, 4b, 4c | Approval queue, oscillation fix, abort controller, output truncation, Esc key, apiKey forwarding, **auto mode toggle**, incremental parsing, message pool, eager cache |
 | `src/components/CodingWindow/AgentErrorBoundary.tsx` | 1b, 5a | **New file** — Error boundary component |
 | `src/lib/coding/subagents.ts` | 1c, 2b | Re-entrant mutex, loop detection, completion patterns |
 | `src/lib/coding/toolExecutor.ts` | 5b, 5c, 5d | Binary guard, root delete guard, permission test |
@@ -172,6 +185,6 @@ async function callWithMutex<T>(contextId: string, fn: () => Promise<T>): Promis
 
 1. **Phase 1** (critical hangs/crashes) — approval deadlock → error boundary → subagent mutex
 2. **Phase 2** (infinite loops) — oscillation fix → subagent loop detection → completion patterns
-3. **Phase 3** (UX) — stop abort → output truncation → Esc key → apiKey forwarding
+3. **Phase 3** (UX) — stop abort → output truncation → Esc key → apiKey forwarding → auto mode
 4. **Phase 4** (performance) — incremental parsing → message pool → eager cache
 5. **Phase 5** (robustness) — error boundary polish → binary guard → root delete guard → permissions

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { CODING_TOOLS } from './tools';
 
 export type ToolPermission = 'allow' | 'ask' | 'deny';
 
@@ -23,6 +24,17 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermission> = {
   task: 'ask',
   lsp: 'ask',
 };
+
+// Verify every CODING_TOOLS entry has a DEFAULT_PERMISSIONS entry
+{
+  const toolNames = new Set(CODING_TOOLS.map(t => t.name));
+  for (const key of Object.keys(DEFAULT_PERMISSIONS)) {
+    toolNames.delete(key);
+  }
+  if (toolNames.size > 0) {
+    console.warn(`[Permission] Missing DEFAULT_PERMISSIONS entries: ${[...toolNames].join(', ')}`);
+  }
+}
 
 export type PermissionsMap = Record<string, ToolPermission>;
 
@@ -59,5 +71,5 @@ export function checkPermission(
   toolName: string,
   permissions: PermissionsMap,
 ): ToolPermission {
-  return permissions[toolName] ?? DEFAULT_PERMISSIONS[toolName] ?? 'allow';
+  return permissions[toolName] ?? DEFAULT_PERMISSIONS[toolName] ?? 'ask';
 }

@@ -9,6 +9,11 @@ import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../l
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
 import type { PendingEdit } from '../../lib/coding/types';
 
+function computeDefaultAgentWidth(): number {
+  const available = Math.max(400, window.innerWidth - 68);
+  return Math.min(600, Math.max(300, Math.floor(available * 0.40)));
+}
+
 interface CodingWindowProps {
   availableModels: string[];
 }
@@ -26,12 +31,8 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const [showTerminal, setShowTerminal] = useState(false);
   const [unsavedChanges, setUnsavedChanges] = useState<Record<string, string>>({});
   const [activeActivity, setActiveActivity] = useState('explorer');
-  const computeDefaultAgentWidth = () => {
-    const available = Math.max(400, window.innerWidth - 68);
-    return Math.min(600, Math.max(300, Math.floor(available * 0.40)));
-  };
   const [explorerWidth, setExplorerWidth] = useState(220);
-  const [agentWidth, setAgentWidth] = useState(computeDefaultAgentWidth);
+  const [agentWidth, setAgentWidth] = useState(computeDefaultAgentWidth());
   const [terminalHeight, setTerminalHeight] = useState(220);
   const [isDraggingExplorer, setIsDraggingExplorer] = useState(false);
   const [isDraggingAgent, setIsDraggingAgent] = useState(false);
@@ -491,7 +492,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         {/* File Explorer Container */}
         {workspaceRoot && activeActivity === 'explorer' && (
           <>
-            <div style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col will-change-[width]">
+            <div style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col">
               <FileExplorer
                 ref={fileExplorerRef}
                 workspaceRoot={workspaceRoot}
@@ -512,7 +513,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         )}
 
         {/* Main editor area */}
-        <div className="flex-1 flex flex-col min-w-0 bg-[#0B0B0B] will-change-[width]" ref={editorAreaRef}>
+        <div className="flex-1 flex flex-col min-w-0 bg-[#0B0B0B]" ref={editorAreaRef}>
           {/* Tab bar — compact, Zed-inspired */}
           {openFiles.length > 0 && (
             <div className="flex items-center h-[34px] bg-[#0F0F0F] overflow-x-auto">
@@ -561,7 +562,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             {/* Terminal toggle */}
             {workspaceRoot && (
               <button
-                onClick={() => setShowTerminal(!showTerminal)}
+                onClick={() => setShowTerminal(prev => !prev)}
                 className={`click-scale p-1.5 rounded-lg transition-all mr-1 ${
                   showTerminal
                     ? 'text-[#C15F3C] bg-[#1C1C1C]'

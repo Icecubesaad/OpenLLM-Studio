@@ -57,12 +57,11 @@ export function ChatInterface({
   };
 
   useEffect(() => {
-    let unlistenToken: (() => void) | undefined;
-    let unlistenMetrics: (() => void) | undefined;
+    const unlistenRef: { current: (() => void) | null } = { current: null };
     let mounted = true;
 
     const setupListeners = async () => {
-      unlistenToken = await listen<{ conversation_id?: string; content: string; seq?: number }>('chat-token', (event) => {
+      const tokenUnlisten = await listen<{ conversation_id?: string; content: string; seq?: number }>('chat-token', (event) => {
         if (!mounted) return;
         if (event.payload.conversation_id && event.payload.conversation_id !== conversation.id) return;
 
@@ -82,22 +81,25 @@ export function ChatInterface({
         }
       });
 
-      unlistenMetrics = await listen<{ conversation_id: string; metrics: InferenceMetrics }>('chat-metrics', (event) => {
+      const metricsUnlisten = await listen<{ conversation_id: string; metrics: InferenceMetrics }>('chat-metrics', (event) => {
         if (!mounted) return;
         if (event.payload.conversation_id !== conversation.id) return;
         setCurrentMetrics(event.payload.metrics);
       });
 
-      return () => {
-        unlistenToken?.();
-        unlistenMetrics?.();
-      };
+      if (!mounted) {
+        tokenUnlisten();
+        metricsUnlisten();
+        return;
+      }
+      unlistenRef.current = () => { tokenUnlisten(); metricsUnlisten(); };
     };
 
     setupListeners();
 
     return () => {
       mounted = false;
+      unlistenRef.current?.();
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;

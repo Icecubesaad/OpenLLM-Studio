@@ -111,7 +111,6 @@ export const COMPLETION_PATTERNS = [
   // Natural completion phrasing from local models
   /\byour\s+\w+\s+(is|are)\s+(now\s+)?(ready|complete|done|set\s+up)/i,
   /\bthe\s+(code|project|app|application|website|file|changes?)\s+(is|are)\s+(now\s+)?(ready|complete|done)/i,
-  /\blet\s+me\s+know\s+if\s+(you\s+)?(need|want|have)/i,
   /\beverything\s+(is|looks|should\s+be)\s+(set|ready|complete|done|working)/i,
   /\bhere.s\s+(a\s+)?summary\s+of\s+(what|the\s+changes)/i,
   /\bhope\s+(this|that)\s+helps/i,

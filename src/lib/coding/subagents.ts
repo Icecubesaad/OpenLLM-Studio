@@ -9,10 +9,17 @@ import { isSmallLocalModel, applyOutputLimit } from './agentConstants';
 
 let mutexQueue: Array<() => void> = [];
 let mutexLocked = false;
+let mutexReentrantCount = 0;
 
 export async function acquireModelMutex(): Promise<void> {
+  // Re-entrant: if we already hold the mutex, allow re-entry
+  if (mutexReentrantCount > 0) {
+    mutexReentrantCount++;
+    return;
+  }
   if (!mutexLocked) {
     mutexLocked = true;
+    mutexReentrantCount = 1;
     return;
   }
   return new Promise<void>((resolve) => {
@@ -21,6 +28,12 @@ export async function acquireModelMutex(): Promise<void> {
 }
 
 export function releaseModelMutex(): void {
+  // Re-entrant: decrement count and only actually release when all nested calls unwind
+  if (mutexReentrantCount > 1) {
+    mutexReentrantCount--;
+    return;
+  }
+  mutexReentrantCount = 0;
   if (mutexQueue.length > 0) {
     const next = mutexQueue.shift()!;
     next();
@@ -47,6 +60,7 @@ export interface SubagentParams {
   workspaceRoot: string;
   modelName: string;
   apiKey?: string | null;
+  signal?: AbortSignal;
   onToken?: (token: string, agentName: string) => void;
   onToolDelta?: (delta: unknown, agentName: string) => void;
   onStep?: (step: number, total: number) => void;
@@ -68,7 +82,7 @@ function estimateTokenCount(text: string): number {
  * Uses the global model mutex so only one model call runs at a time.
  */
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
-  const { agentName, description, workspaceRoot, modelName, apiKey, onToken, onToolDelta: _onToolDelta, onStep } = params;
+  const { agentName, description, workspaceRoot, modelName, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep } = params;
 
   const agentDef = getAgent(agentName);
   if (!agentDef) {
@@ -115,19 +129,77 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   let completed = false;
   let lastResult = '';
   const subagentToolCallIds = new Set<string>();
+  const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
+  let consecutiveErrors = 0;
 
   for (let step = 0; step < maxSteps; step++) {
     onStep?.(step + 1, maxSteps);
 
+    // ─── Loop detection before API call ───
+    // Inject corrective prompt if oscillation or repeat is detected
+    if (step > 1) {
+      const recentWindow = loopHistory.slice(-6);
+
+      // Exact repeat: same (toolName + primaryArg) appeared 3+ times recently
+      const seen = new Map<string, number>();
+      let duplicateKey = '';
+      for (const entry of recentWindow) {
+        const key = loopDetectionKey(entry);
+        const count = (seen.get(key) || 0) + 1;
+        seen.set(key, count);
+        if (count >= 3 && entry.primaryArg) { duplicateKey = key; break; }
+      }
+
+      // Oscillation: any key repeats >= 3 times across the full window
+      let oscillationKey = '';
+      if (!duplicateKey && recentWindow.length >= 6) {
+        const allCounts = new Map<string, number>();
+        for (const entry of recentWindow) {
+          if (!entry.primaryArg) continue;
+          const key = loopDetectionKey(entry);
+          const count = (allCounts.get(key) || 0) + 1;
+          allCounts.set(key, count);
+          if (count >= 3) { oscillationKey = key; break; }
+        }
+      }
+
+      // Consecutive errors on the same tool — chain with else-if to avoid
+      // pushing multiple corrective system messages in the same turn.
+      if (consecutiveErrors >= 3) {
+        const lastTool = loopHistory.length > 0 ? loopHistory[loopHistory.length - 1].toolName : 'unknown';
+        apiMessages.push({
+          role: 'system',
+          content: `[SYSTEM: The tool "${lastTool}" has failed ${consecutiveErrors} times in a row. Stop retrying this operation and call attempt_completion with what you have done so far.]`,
+        });
+        consecutiveErrors = 0;
+      } else if (duplicateKey) {
+        apiMessages.push({
+          role: 'system',
+          content: `[SYSTEM: You are repeating the same operation (${duplicateKey}). Stop and call attempt_completion with what you have done so far, or try a different approach.]`,
+        });
+      } else if (oscillationKey) {
+        apiMessages.push({
+          role: 'system',
+          content: `[SYSTEM: You are oscillating between the same few operations (${oscillationKey}). Stop and call attempt_completion with a summary of what was accomplished.]`,
+        });
+      }
+    }
+
     // Call API with mutex
     const response = await callWithMutex(async () => {
       if (apiKey) {
-        return await codingAgentChat(modelName, apiMessages, toolDefs, apiKey);
+        return await codingAgentChat(modelName, apiMessages, toolDefs, apiKey, undefined, signal);
       }
-      return await codingAgentChat(modelName, apiMessages, toolDefs);
+      return await codingAgentChat(modelName, apiMessages, toolDefs, undefined, undefined, signal);
     });
 
     stepsUsed++;
+
+    if (signal?.aborted) {
+      lastResult = '(stopped: user cancelled)';
+      completed = true;
+      break;
+    }
 
     const content = response.content || '';
     const toolCalls = response.tool_calls || [];
@@ -146,6 +218,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     // Process tool calls
     if (toolCalls.length > 0) {
       let allResults: { role: string; content: string; tool_call_id?: string }[] = [];
+      let hasSuccessfulTool = false;
 
       for (const tc of toolCalls) {
         const toolName = tc.function?.name;
@@ -189,12 +262,25 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           resultContent += ` [edit id: ${execResult.pendingEdit.id}]`;
         }
 
+        const isError = resultContent.toLowerCase().startsWith('error');
+        if (!isError) hasSuccessfulTool = true;
+
         allResults.push({
           role: 'tool',
           tool_call_id: tc.id,
           content: resultContent,
         });
+
+        // Track loop history
+        let primaryArg = '';
+        let searchHash = '';
+        primaryArg = String(args.path || args.command || args.query || args.search || '');
+        searchHash = String(args.search || '').slice(0, 80);
+        loopHistory.push({ toolName, primaryArg, searchHash, wasError: isError });
       }
+
+      // Update consecutive error counter
+      consecutiveErrors = hasSuccessfulTool ? 0 : consecutiveErrors + 1;
 
       // Add messages to the API conversation (assistant + tool results)
       apiMessages.push({
@@ -252,6 +338,12 @@ function getFilteredTools(agentDef: AgentDefinition): Set<string> {
     ? CODING_TOOLS.map((t) => t.name)
     : agentDef.allowedTools;
   return new Set(allowed.filter((n) => !SUBAGENT_RESTRICTED_TOOLS.has(n)));
+}
+
+function loopDetectionKey(entry: { toolName: string; primaryArg: string; searchHash: string }): string {
+  return entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
+    ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
+    : `${entry.toolName}::${entry.primaryArg}`;
 }
 
 function buildMessages(

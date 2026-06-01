@@ -28,6 +28,7 @@ import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
 import { ChatSessionTabs } from './ChatSessionTabs';
+import { AgentErrorBoundary } from './AgentErrorBoundary';
 
 interface AgentChatPanelProps {
   workspaceRoot: string;
@@ -73,6 +74,10 @@ function stripFencedCodeBlocks(content: string): string {
   // Remove ```lang\n...\n``` fences but preserve surrounding text
   return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
 }
+
+// Throttle streaming parse to avoid re-parsing full text on every token
+const MIN_PARSE_INTERVAL = 50; // ms — skip parse if less time has elapsed
+const MIN_PARSE_DELTA = 30; // chars — skip parse if fewer new chars added
 
 /** N6: live token counter + A4: auto-context chips. Sits above the chat input. */
 function ContextStatusBar({
@@ -572,6 +577,13 @@ function CommandRunCard({
   const isFailed = status === 'failed';
   const isDone = status === 'completed';
   const isInProgress = status === 'executing';
+  const [showFullOutput, setShowFullOutput] = useState(false);
+
+  // Truncate output to last 100 lines by default to prevent browser freezes
+  const MAX_DISPLAY_LINES = 100;
+  const outputLines = output ? output.split('\n') : [];
+  const truncated = outputLines.length > MAX_DISPLAY_LINES && !showFullOutput;
+  const displayOutput = truncated ? outputLines.slice(-MAX_DISPLAY_LINES).join('\n') : output;
 
   const handleCopy = () => {
     if (!command) return;
@@ -643,14 +655,30 @@ function CommandRunCard({
       {/* Output */}
       {isDone && output && (
         <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
-          <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{output}</pre>
+          <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{displayOutput}</pre>
+          {truncated && (
+            <button
+              onClick={() => setShowFullOutput(true)}
+              className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
+            >
+              Show all {outputLines.length} lines
+            </button>
+          )}
         </div>
       )}
 
       {/* Failed state */}
       {isFailed && (
         <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
-          <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{output || 'Command failed or was skipped'}</pre>
+          <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{displayOutput || 'Command failed or was skipped'}</pre>
+          {truncated && output && (
+            <button
+              onClick={() => setShowFullOutput(true)}
+              className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
+            >
+              Show all {outputLines.length} lines
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -987,8 +1015,9 @@ export function AgentChatPanel({
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
-  const [agentMode, setAgentMode] = useState<'plan' | 'build'>('build');
+  const [agentMode, setAgentMode] = useState<'plan' | 'build' | 'auto'>('build');
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
+  const [autoConfirmed, setAutoConfirmed] = useState(false);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
   const [showPendingBar, setShowPendingBar] = useState(false);
@@ -1077,18 +1106,51 @@ export function AgentChatPanel({
   // refreshes. Avoids a full 2-level directory walk on every message send.
   const fileTreeCacheRef = useRef<{ workspaceRoot: string; tree: string } | null>(null);
 
-  // Wrap the prop so every refresh also busts the file tree cache.
+  // Rebuild the file tree cache eagerly — extracted so it can be called
+  // both on refresh and during send without duplication.
+  const rebuildFileTreeCache = useCallback(async () => {
+    try {
+      const rootNodes = await listWorkspaceFiles(workspaceRoot, workspaceRoot);
+      const treeLines: string[] = [];
+      for (const node of rootNodes) {
+        if (node.name.startsWith('.') && node.name !== '.env') continue;
+        if (node.name === 'node_modules' || node.name === 'target' || node.name === 'dist' || node.name === 'build') continue;
+        const prefix = node.type === 'directory' ? '\uD83D\uDCC1' : '\uD83D\uDCC4';
+        treeLines.push(`${prefix} ${node.name}`);
+        if (node.type === 'directory') {
+          try {
+            const childPath = node.path || node.name;
+            const children = await listWorkspaceFiles(childPath, workspaceRoot);
+            for (const child of children.slice(0, 20)) {
+              if (child.name.startsWith('.')) continue;
+              const childPrefix = child.type === 'directory' ? '\uD83D\uDCC1' : '\uD83D\uDCC4';
+              treeLines.push(`  ${childPrefix} ${child.name}`);
+            }
+            if (children.length > 20) treeLines.push(`  ... +${children.length - 20} more`);
+          } catch { /* permission error, skip */ }
+        }
+      }
+      const tree = treeLines.length > 0
+        ? '\n\nFile tree:\n' + treeLines.join('\n')
+        : '\n\nThis workspace is EMPTY — no files found. Use write_file to create new files. Do NOT try to read_file or edit_file, as there are no existing files.';
+      fileTreeCacheRef.current = { workspaceRoot, tree };
+    } catch { /* ignore */ }
+  }, [workspaceRoot]);
+
+  // Wrap the prop so every refresh also busts AND eagerly rebuilds the cache.
   const onFileExplorerRefresh = useCallback(() => {
     fileTreeCacheRef.current = null;
+    void rebuildFileTreeCache();
     onFileExplorerRefreshProp();
-  }, [onFileExplorerRefreshProp]);
+  }, [onFileExplorerRefreshProp, rebuildFileTreeCache]);
 
   // ─── Live tool execution display ───
   const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed' }>>([]);
 
-  // ─── Command approval ───
+  // ─── Command approval queue ───
   const [pendingApproval, setPendingApproval] = useState<{ command: string; toolCallId: string } | null>(null);
-  const approvalResolveRef = useRef<((approved: boolean) => void) | null>(null);
+  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; command: string; toolCallId: string }>>([]);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
@@ -1107,8 +1169,12 @@ export function AgentChatPanel({
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
     }
+    // Forward API key so subagent `task` tool works with cloud models
+    toolExecutorsRef.current[sessionId].setApiKey(openRouterApiKey ?? null);
+    // Sync abort signal so subagents can be cancelled
+    toolExecutorsRef.current[sessionId].setAbortSignal(abortControllerRef.current?.signal ?? null);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey]);
 
   // Reset executors and file tree cache when workspace changes
   useEffect(() => {
@@ -1135,6 +1201,9 @@ export function AgentChatPanel({
   // as tokens arrive so the UI shows "Creating..." cards DURING streaming
   // (matching OpenRouter's chat-tool-delta behavior) instead of only after.
   const streamingToolsRef = useRef<Array<{ id: string; name: string; args: string }>>([]);
+  // Throttle incremental parse to avoid re-parsing the full text on every token
+  const lastStreamParseTimeRef = useRef(0);
+  const lastStreamParsedLengthRef = useRef(0);
 
   // ─── Streaming listener (always active, uses ref to gate) ───
   useEffect(() => {
@@ -1172,7 +1241,16 @@ export function AgentChatPanel({
         // immediately instead of waiting for the full response to finish.
         // Uses the same parser as post-stream recovery so it handles nested
         // braces and escaped characters correctly.
-        const detectedCalls = parseToolCallsFromResponse(fullText);
+        // Throttled: only re-parse if enough new text or time has passed.
+        const now = Date.now();
+        const textDelta = fullText.length - lastStreamParsedLengthRef.current;
+        const timeDelta = now - lastStreamParseTimeRef.current;
+        let detectedCalls: ReturnType<typeof parseToolCallsFromResponse> = [];
+        if (textDelta >= MIN_PARSE_DELTA || timeDelta >= MIN_PARSE_INTERVAL) {
+          lastStreamParseTimeRef.current = now;
+          lastStreamParsedLengthRef.current = fullText.length;
+          detectedCalls = parseToolCallsFromResponse(fullText);
+        }
         for (let i = 0; i < detectedCalls.length; i++) {
           const call = detectedCalls[i];
           const rawJson = JSON.stringify(call);
@@ -1569,6 +1647,7 @@ export function AgentChatPanel({
     const recentEdits = new Map<string, number>(); // path → step of last successful edit (invalidates cooldown)
     const failedEditsPerFile = new Map<string, number>(); // path → consecutive failed/dedup edit count
     let textOnlyRetries = 0;
+    let consecutiveNonUsefulTurns = 0;
     let successfulEdits = 0;
     let saturationOverrideUsed = false;
     let completionSignaled = false;
@@ -1681,10 +1760,7 @@ export function AgentChatPanel({
       // "You are a helpful assistant" fallback, which breaks tool usage.
       if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
         const systemPrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
-        chatMessages = [
-          { role: 'system' as const, content: systemPrompt },
-          ...chatMessages,
-        ];
+        chatMessages.unshift({ role: 'system' as const, content: systemPrompt });
       }
 
       try {
@@ -1695,7 +1771,8 @@ export function AgentChatPanel({
             const apiKey = selectedModel.includes('/') ? openRouterApiKey : undefined;
             // Phase 2: Check stop before each API call (not just after)
             if (stopRequestedRef.current) break;
-            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, grammarAlwaysOn);
+            const signal = abortControllerRef.current?.signal;
+            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, grammarAlwaysOn, signal);
             // ─── Raw LLM output logging for debugging (visible in terminal) ───
             const logData = {
               content: result.content?.slice(0, 500),
@@ -1713,14 +1790,18 @@ export function AgentChatPanel({
             }
             break; // success
           } catch (err) {
+            // Break immediately on abort (stop requested)
+            if (err instanceof DOMException && err.name === 'AbortError') break;
             lastErr = err;
-            if (attempt < 2) {
+            if (attempt < 2 && !stopRequestedRef.current) {
               // Wait before retrying (exponential backoff: 500ms, 1000ms)
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
           }
         }
         if (!result) {
+          // If stop was requested, don't throw — just break the outer loop
+          if (stopRequestedRef.current) break;
           throw lastErr;
         }
 
@@ -1996,12 +2077,20 @@ export function AgentChatPanel({
           // ─── Command/file-op approval pause ───
           if (needsApproval && cmd) {
             setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'pending' as const } : t));
-            setPendingApproval({ command: cmd, toolCallId: call.id });
-            const approved = await new Promise<boolean>((resolve) => {
-              approvalResolveRef.current = resolve;
+            const approved = agentMode === 'auto' ? true : await new Promise<boolean>((resolve) => {
+              approvalQueueRef.current.push({ resolve, command: cmd, toolCallId: call.id });
+              // Show the pending approval if it's the front of the queue
+              if (approvalQueueRef.current.length === 1) {
+                setPendingApproval({ command: cmd, toolCallId: call.id });
+              }
             });
             setPendingApproval(null);
-            approvalResolveRef.current = null;
+            // Dequeue — if more approvals are queued, show the next one
+            approvalQueueRef.current.shift();
+            if (approvalQueueRef.current.length > 0) {
+              const next = approvalQueueRef.current[0];
+              setPendingApproval({ command: next.command, toolCallId: next.toolCallId });
+            }
 
             let resultContent: string;
             if (approved) {
@@ -2111,6 +2200,16 @@ export function AgentChatPanel({
           const r = await executeOneToolCall(call);
           toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
           if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
+        }
+
+        // ─── Non-useful turn detection ───
+        // Increment counter on failed tool calls (malformed JSON, empty results, etc.)
+        // so the model doesn't oscillate: text → malformed call → text → malformed call
+        if (toolCalls.length > 0) {
+          const allErrors = toolResultMessages.length === 0 || toolResultMessages.every(r => r.content.toLowerCase().startsWith('error'));
+          if (allErrors) {
+            consecutiveNonUsefulTurns++;
+          }
         }
 
         setExecutingTools([]);
@@ -2382,13 +2481,17 @@ export function AgentChatPanel({
             break;
           }
 
+          // Combined counter: text-only responses AND malformed tool call turns
+          // both count as "non-useful" to prevent oscillation.
+          const effectiveNonUsefulTurns = textOnlyRetries + consecutiveNonUsefulTurns;
+
           // After successful edits, a text-only response COULD mean the model
           // is done, but for multi-file projects the model often explains
           // between tool calls. Only break if we've already nudged it and it
-          // still produced text (textOnlyRetries >= effectiveMaxRetries), which
+          // still produced text (effectiveNonUsefulTurns >= effectiveMaxRetries), which
           // means it genuinely has nothing left to do.
-          if (successfulEdits > 0 && textOnlyRetries >= effectiveMaxRetries) {
-            agentLog(`Step ${step} | Repeated text-only after ${successfulEdits} edit(s) and ${textOnlyRetries} nudges - treating as done`).catch(() => {});
+          if (successfulEdits > 0 && effectiveNonUsefulTurns >= effectiveMaxRetries) {
+            agentLog(`Step ${step} | Repeated text-only after ${successfulEdits} edit(s) and ${effectiveNonUsefulTurns} non-useful turns - treating as done`).catch(() => {});
             break;
           }
 
@@ -2396,9 +2499,9 @@ export function AgentChatPanel({
           // This applies both before any edits (planning instead of working)
           // and between edits (explaining instead of continuing).
           // Small models get a simpler, more forceful nudge.
-          if (textOnlyRetries < effectiveMaxRetries) {
+          if (effectiveNonUsefulTurns < effectiveMaxRetries) {
             textOnlyRetries++;
-            agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${effectiveMaxRetries}: model output text without tools${smallModel ? ' (small model boost)' : ''}`).catch(() => {});
+            agentLog(`Step ${step} | Corrective re-prompt ${effectiveNonUsefulTurns + 1}/${effectiveMaxRetries}: model output text without tools${smallModel ? ' (small model boost)' : ''}`).catch(() => {});
 
             const actionHint = smallModel ? ACTION_HINT_PROMPT_SMALL : ACTION_HINT_PROMPT;
             chatMessages.push(
@@ -2413,12 +2516,13 @@ export function AgentChatPanel({
             continue;
           }
 
-          // Exhausted retries — model keeps producing text, treat as done
-          agentLog(`Step ${step} | Max text retries exhausted - treating as done`).catch(() => {});
+          // Exhausted retries — model keeps producing non-useful output, treat as done
+          agentLog(`Step ${step} | Max retries exhausted (${effectiveNonUsefulTurns}) - treating as done`).catch(() => {});
           break;
         } else if (toolCalls.length > 0) {
-          // Reset text-only retry counter on any successful tool turn
+          // Reset non-useful turn counters on any successful tool turn
           textOnlyRetries = 0;
+          consecutiveNonUsefulTurns = 0;
         }
 
         // attempt_completion - agent is done
@@ -2489,8 +2593,7 @@ export function AgentChatPanel({
           ? result.content
           : stripFencedCodeBlocks(result.content || '') || '';
 
-        chatMessages = [
-          ...chatMessages,
+        chatMessages.push(
           {
             role: 'assistant' as const,
             content: cleanedAssistantContent,
@@ -2498,7 +2601,7 @@ export function AgentChatPanel({
           },
           ...feedbackMessages,
           ...editRecoveryMessages,
-        ];
+        );
       } catch (err) {
         isStreamingRef.current = false;
         setIsStreaming(false);
@@ -2629,6 +2732,7 @@ export function AgentChatPanel({
     setMentionQuery(null);
     setMentionResults([]);
     stopRequestedRef.current = false;
+    abortControllerRef.current = new AbortController();
 
     // Auto-title from first user message
     const autoTitle = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
@@ -2696,39 +2800,10 @@ export function AgentChatPanel({
       projectContextStr = buildProjectContextPrompt(ctx);
     } catch { /* ignore */ }
 
-    // Build file tree for initial context (2 levels deep).
-    // Cached per workspace — invalidated on file explorer refresh or workspace change.
-    let fileTreeStr = '';
-    if (fileTreeCacheRef.current?.workspaceRoot === workspaceRoot) {
-      fileTreeStr = fileTreeCacheRef.current.tree;
-    } else {
-      try {
-        const rootNodes = await listWorkspaceFiles(workspaceRoot, workspaceRoot);
-        const treeLines: string[] = [];
-        for (const node of rootNodes) {
-          if (node.name.startsWith('.') && node.name !== '.env') continue;
-          if (node.name === 'node_modules' || node.name === 'target' || node.name === 'dist' || node.name === 'build') continue;
-          const prefix = node.type === 'directory' ? '📁' : '📄';
-          treeLines.push(`${prefix} ${node.name}`);
-          if (node.type === 'directory') {
-            try {
-              const childPath = node.path || node.name;
-              const children = await listWorkspaceFiles(childPath, workspaceRoot);
-              for (const child of children.slice(0, 20)) {
-                if (child.name.startsWith('.')) continue;
-                const childPrefix = child.type === 'directory' ? '📁' : '📄';
-                treeLines.push(`  ${childPrefix} ${child.name}`);
-              }
-              if (children.length > 20) treeLines.push(`  ... +${children.length - 20} more`);
-            } catch { /* permission error, skip */ }
-          }
-        }
-        fileTreeStr = treeLines.length > 0
-          ? '\n\nFile tree:\n' + treeLines.join('\n')
-          : '\n\nThis workspace is EMPTY — no files found. Use write_file to create new files. Do NOT try to read_file or edit_file, as there are no existing files.';
-        fileTreeCacheRef.current = { workspaceRoot, tree: fileTreeStr };
-      } catch { /* ignore */ }
-    }
+    // Read file tree from eager cache (rebuilt on refresh, never stale).
+    let fileTreeStr = fileTreeCacheRef.current?.workspaceRoot === workspaceRoot
+      ? fileTreeCacheRef.current.tree
+      : '';
 
     // Load OPENLLM.md project memory if it exists (§4.2)
     let projectMemory = '';
@@ -2830,6 +2905,9 @@ export function AgentChatPanel({
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
+    // Abort any in-flight API call immediately
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     try { await stopChatGeneration(); } catch { /* ignore */ }
     // Phase 2: Wait for the in-flight run loop to actually exit
     if (runLockRef.current) {
@@ -2857,10 +2935,12 @@ export function AgentChatPanel({
     streamSeqRef.current = 0;
     setAgentStep(0);
     setExecutingTools([]);
-    // If waiting for command approval, resolve as skipped so loop exits
-    if (approvalResolveRef.current) {
-      approvalResolveRef.current(false);
-      approvalResolveRef.current = null;
+    // Drain any pending command approvals so the loop exits
+    if (approvalQueueRef.current.length > 0) {
+      for (const entry of approvalQueueRef.current) {
+        entry.resolve(false);
+      }
+      approvalQueueRef.current = [];
       setPendingApproval(null);
     }
   }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh]);
@@ -2939,6 +3019,7 @@ export function AgentChatPanel({
   }, [pendingEditsList.length]);
 
   return (
+    <AgentErrorBoundary>
     <div className="flex flex-col h-full bg-[#141413] relative overflow-hidden">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
@@ -2971,6 +3052,25 @@ export function AgentChatPanel({
               }`}
             >
               Build
+            </button>
+            <button
+              data-testid={TEST_IDS.autoModeToggle}
+              onClick={() => {
+                if (agentMode === 'auto') return;
+                if (!autoConfirmed) {
+                  const ok = window.confirm('Auto mode lets the AI modify files and run commands without asking for permission. Are you sure?');
+                  if (!ok) return;
+                  setAutoConfirmed(true);
+                }
+                setAgentMode('auto');
+              }}
+              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+                agentMode === 'auto'
+                  ? 'bg-[#B33A3A] text-white shadow-sm'
+                  : 'text-[#a09d96] hover:text-white'
+              }`}
+            >
+              Auto
             </button>
             </div>
           </div>
@@ -3023,7 +3123,11 @@ export function AgentChatPanel({
 
       {/* Diff viewer overlay */}
       {activeDiffEdit && (
-        <div className="absolute inset-0 z-10 bg-[#141413] flex flex-col animate-rise-in">
+        <div
+          className="absolute inset-0 z-10 bg-[#141413] flex flex-col animate-rise-in"
+          tabIndex={-1}
+          onKeyDown={(e) => { if (e.key === 'Escape') setShowDiff(null); }}
+        >
           <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
             <span className="text-xs text-[#e8e4dc]">
               {activeDiffEdit.path.split(/[\\/]/).pop()} — {activeDiffEdit.description}
@@ -3183,8 +3287,8 @@ export function AgentChatPanel({
                         workspaceRoot={workspaceRoot}
                         status={tool.status}
                         isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
-                        onRun={() => approvalResolveRef.current?.(true)}
-                        onSkip={() => approvalResolveRef.current?.(false)}
+                        onRun={() => approvalQueueRef.current[0]?.resolve(true)}
+                        onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
                       />
                     ) : (
                       <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
@@ -3202,8 +3306,8 @@ export function AgentChatPanel({
           <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
             <CommandApprovalCard
               command={pendingApproval.command}
-              onAllow={() => approvalResolveRef.current?.(true)}
-              onSkip={() => approvalResolveRef.current?.(false)}
+              onAllow={() => approvalQueueRef.current[0]?.resolve(true)}
+              onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
             />
           </div>
         )}
@@ -3489,5 +3593,6 @@ export function AgentChatPanel({
       </>
       )}
     </div>
+    </AgentErrorBoundary>
   );
 }

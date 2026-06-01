@@ -58,13 +58,24 @@ export async function codingAgentChat(
   tools?: unknown[],
   apiKey?: string | null,
   forceGrammar?: boolean,
+  signal?: AbortSignal,
 ): Promise<ChatCompletionResult> {
-  return await invoke<ChatCompletionResult>('coding_agent_chat', {
+  const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,
     tools: tools ?? null,
     apiKey: apiKey ?? null,
     forceGrammar: forceGrammar ?? false,
+  });
+  if (!signal) return invokePromise;
+  return new Promise<ChatCompletionResult>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    invokePromise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
 }
 
