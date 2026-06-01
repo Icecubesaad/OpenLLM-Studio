@@ -1,0 +1,12 @@
+﻿diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+index a963f15..b2ff05a 100644
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -1,6 +1,6 @@
+ {
+   "productName": "OpenLLM Studio",
+-  "version": "0.1.0",
++  "version": "0.2.0",
+   "identifier": "com.openllm.studio",
+   "build": {
+     "beforeDevCommand": "npm run dev",

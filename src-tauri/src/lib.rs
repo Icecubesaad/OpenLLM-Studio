@@ -18,6 +18,8 @@ pub mod hipaa_reporter;
 pub mod huggingface;
 pub mod llama_binaries;
 pub mod local_runtime;
+pub mod lsp;
+pub mod mcp;
 pub mod loop_detector;
 pub mod memory_optimizer;
 pub mod metrics;
@@ -26,6 +28,7 @@ pub mod model_router;
 pub mod models;
 pub mod model_store;
 pub mod optimization;
+pub mod permissions;
 pub mod personalization;
 pub mod quantization;
 pub mod sandbox;
@@ -35,6 +38,7 @@ pub mod team_config;
 pub mod telemetry;
 pub mod terminal;
 pub mod test_generator;
+pub mod web_commands;
 
 #[cfg(test)]
 mod tests;
@@ -119,6 +123,18 @@ pub fn run() {
                             sql: include_str!("../migrations/007_gpu_mode.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 8,
+                            description: "add brave_api_key column to optimization_settings",
+                            sql: include_str!("../migrations/008_brave_api_key.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 9,
+                            description: "add speculative_decoding and prompt_caching columns to optimization_settings",
+                            sql: include_str!("../migrations/009_opt_flags.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -182,6 +198,14 @@ pub fn run() {
             
             // Create file watcher manager for instant workspace sync
             app.manage(file_watcher::FileWatcherManager::new());
+
+            // Create MCP manager for external tool integration
+            let mcp_manager = mcp::McpManager::new();
+            let _ = mcp_manager.start_all(); // auto-start configured servers
+            app.manage(mcp_manager);
+
+            // Create LSP manager for code intelligence
+            app.manage(lsp::LspManager::new());
             
             // Setup system tray with the same icon as the titlebar
             let quit_item = MenuItem::with_id(app, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
@@ -289,6 +313,25 @@ pub fn run() {
             search_commands::glob_search,
             search_commands::grep_search,
             search_commands::run_tests,
+            coding_commands::load_permissions,
+            coding_commands::save_permission,
+            web_commands::web_fetch,
+            web_commands::web_search,
+            mcp::commands::mcp_list_servers,
+            mcp::commands::mcp_start_all,
+            mcp::commands::mcp_stop_server,
+            mcp::commands::mcp_list_tools,
+            mcp::commands::mcp_call_tool,
+            mcp::commands::mcp_get_config,
+            mcp::commands::mcp_save_config,
+            lsp::commands::lsp_start_server,
+            lsp::commands::lsp_stop_server,
+            lsp::commands::lsp_go_to_definition,
+            lsp::commands::lsp_find_references,
+            lsp::commands::lsp_hover,
+            lsp::commands::lsp_document_symbols,
+            lsp::commands::lsp_workspace_symbols,
+            lsp::commands::lsp_detect_language,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

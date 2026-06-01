@@ -93,6 +93,7 @@ export default {
         'rise-in': 'rise-in 0.32s cubic-bezier(0.22, 0.61, 0.36, 1) both',
         'fade-in-soft': 'fade-in-soft 0.45s ease-out both',
         'shimmer-bar': 'shimmer-bar 2s linear infinite',
+        'tab-in': 'tab-in 150ms ease both',
       },
       keyframes: {
         'rise-in': {
@@ -106,6 +107,10 @@ export default {
         'shimmer-bar': {
           '0%':   { backgroundPosition: '-200% 0' },
           '100%': { backgroundPosition: '200% 0' },
+        },
+        'tab-in': {
+          '0%':   { opacity: '0', transform: 'translateX(8px)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
         },
       },
     },

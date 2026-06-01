@@ -123,9 +123,20 @@ export interface OptimizationSettings {
   num_batch: number;
   num_thread: number;
   flash_attention: boolean;
+  speculative_decoding: boolean;
+  prompt_caching: boolean;
   recommended_quantization: string;
   selected_gpu_name?: string | null;
   gpu_mode: string; // "balanced" or "gpu_intensive"
+}
+
+export interface InferenceMetrics {
+  prompt_tokens: number;
+  eval_tokens: number;
+  total_duration_ms: number;
+  tokens_per_second: number;
+  prompt_tokens_per_second: number;
+  eval_duration_ms: number;
 }
 
 export interface ChatOptions {

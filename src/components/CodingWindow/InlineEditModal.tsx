@@ -104,7 +104,7 @@ export function InlineEditModal({
       onClick={onClose}
     >
       <div
-        className="bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-4 w-[560px] shadow-2xl"
+        className="bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-4 w-[560px] shadow-2xl animate-rise-in"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-3">
@@ -139,14 +139,14 @@ export function InlineEditModal({
             <button
               onClick={onClose}
               disabled={busy}
-              className="px-3 py-1.5 text-[12px] rounded-lg bg-[#252320] hover:bg-[#2c2a26] text-[#e8e4dc] transition-colors disabled:opacity-50"
+              className="click-scale px-3 py-1.5 text-[12px] rounded-lg bg-[#252320] hover:bg-[#2c2a26] text-[#e8e4dc] transition-colors disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               onClick={apply}
               disabled={busy || !instruction.trim()}
-              className="px-3 py-1.5 text-[12px] rounded-lg bg-[#C15F3C] hover:bg-[#A84E2F] text-white transition-colors disabled:opacity-50"
+              className="click-scale px-3 py-1.5 text-[12px] rounded-lg bg-[#C15F3C] hover:bg-[#A84E2F] text-white transition-colors disabled:opacity-50"
             >
               {busy ? 'Editing…' : 'Apply'}
             </button>

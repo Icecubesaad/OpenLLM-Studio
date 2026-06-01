@@ -115,10 +115,10 @@ code {
   color: var(--ink);
 }
 
-/* Slim, warm scrollbars */
+/* Slim, warm scrollbars — thinner, auto-hide */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 4px;
+  height: 4px;
 }
 
 ::-webkit-scrollbar-track {
@@ -126,23 +126,30 @@ code {
 }
 
 ::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 2px;
+  transition: background-color 250ms ease;
+}
+
+*:hover::-webkit-scrollbar-thumb,
+*:focus::-webkit-scrollbar-thumb,
+*:active::-webkit-scrollbar-thumb {
   background: rgba(250, 249, 245, 0.08);
-  border-radius: 4px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-  transition: background-color 200ms ease;
 }
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(250, 249, 245, 0.18);
-  background-clip: padding-box;
-  border: 2px solid transparent;
 }
 
 ::-webkit-scrollbar-corner { background: transparent; }
 
 * {
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color 250ms ease;
+}
+
+*:hover, *:focus, *:active {
   scrollbar-color: rgba(250, 249, 245, 0.10) transparent;
 }
 
@@ -405,6 +412,23 @@ code {
     scroll-behavior: auto !important;
   }
 }
+
+/* ─── Zed-inspired feel helpers ─── */
+
+/* Scale-down on active click — instant tactile feedback */
+.click-scale {
+  transition: transform 80ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.click-scale:active {
+  transform: scale(0.96);
+}
+
+/* Tab slide-in animation */
+@keyframes tab-in {
+  from { opacity: 0; transform: translateX(8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+.tab-enter { animation: tab-in 150ms ease both; }
 
 /* Subtle inset-grain — applied selectively via .grain on cards.
    Adds the editorial "warmth" without affecting performance. */

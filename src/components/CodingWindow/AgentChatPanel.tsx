@@ -16,6 +16,7 @@ import {
   deleteAgentSession,
   type ChatCompletionResult,
 } from '../../lib/coding/tauri';
+import { loadPermissions } from '../../lib/coding/permissions';
 import { useAppStore } from '../../store/appStore';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
@@ -52,6 +53,8 @@ interface AgentChatPanelProps {
 import {
   MAX_AGENT_STEPS,
   SYSTEM_PROMPT,
+  PLAN_PROMPT,
+  MAX_PLAN_STEPS,
   ACTION_HINT_PROMPT,
   ACTION_HINT_PROMPT_SMALL,
   FIRST_TOOL_DIRECTIVE,
@@ -63,6 +66,7 @@ import {
   looksLikeCodingTask,
   isSmallLocalModel,
 } from '../../lib/coding/agentConstants';
+import { getPlanModeTools } from '../../lib/coding/tools';
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {
@@ -435,7 +439,7 @@ function UnifiedToolCard({
       {handleOpen ? (
         <button
           onClick={handleOpen}
-          className={`text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline ${statusColor}`}
+          className={`click-scale text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline ${statusColor}`}
           title={cleanedPath}
         >
           {label}
@@ -521,7 +525,7 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
       <div className="flex items-center gap-2 px-3 py-2">
         <button
           onClick={onAllow}
-          className={`flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg transition-all ${
+          className={`click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg transition-all ${
             isDelete
               ? 'bg-[#E07070]/20 hover:bg-[#E07070]/30 text-[#E07070]'
               : 'bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090]'
@@ -534,7 +538,7 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
         </button>
         <button
           onClick={onSkip}
-          className="flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -585,7 +589,7 @@ function CommandRunCard({
         <span className="text-[10px] text-[#5B6D86] font-mono truncate flex-1 min-w-0" title={workspaceRoot}>
           {workspaceRoot}
         </span>
-        <button onClick={handleCopy} className="text-[#5B6D86] hover:text-white transition-colors flex-shrink-0" title="Copy command">
+        <button onClick={handleCopy} className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0" title="Copy command">
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
             <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
@@ -603,7 +607,7 @@ function CommandRunCard({
         <div className="flex items-center gap-2 px-3 py-2 border-t border-[rgba(250,249,245,0.07)]">
           <button
             onClick={onRun}
-            className="flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
+            className="click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -612,7 +616,7 @@ function CommandRunCard({
           </button>
           <button
             onClick={onSkip}
-            className="flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -760,7 +764,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
       <button
         onClick={handleCopy}
         title={copied ? 'Copied!' : 'Copy code'}
-        className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1f1e1b]/90 hover:bg-[#252320] border border-[rgba(250,249,245,0.10)] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+        className="click-scale absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1f1e1b]/90 hover:bg-[#252320] border border-[rgba(250,249,245,0.10)] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
       >
         {copied ? (
           <>
@@ -811,6 +815,8 @@ function MarkdownContent({ content }: { content: string }) {
     </div>
   );
 }
+
+/* ─── Zed-inspired feel: add click-scale to interactive elements ─── */
 
 export function AgentChatPanel({
   workspaceRoot,
@@ -981,6 +987,8 @@ export function AgentChatPanel({
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
+  const [agentMode, setAgentMode] = useState<'plan' | 'build'>('build');
+  const [latestPlan, setLatestPlan] = useState<string | null>(null);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
   const [showPendingBar, setShowPendingBar] = useState(false);
@@ -1087,7 +1095,14 @@ export function AgentChatPanel({
 
   const getToolExecutor = useCallback((sessionId: string): ToolExecutor => {
     if (!toolExecutorsRef.current[sessionId]) {
-      toolExecutorsRef.current[sessionId] = new ToolExecutor(workspaceRoot, selectedModel);
+      const executor = new ToolExecutor(workspaceRoot, selectedModel);
+      // Load persisted permission overrides from .openllm/permissions.json
+      loadPermissions(workspaceRoot).then((perms) => {
+        if (perms && Object.keys(perms).length > 0) {
+          executor.setPermissions(perms);
+        }
+      }).catch(() => { /* file may not exist yet */ });
+      toolExecutorsRef.current[sessionId] = executor;
     } else {
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
@@ -1558,7 +1573,8 @@ export function AgentChatPanel({
     let saturationOverrideUsed = false;
     let completionSignaled = false;
     let completionSummary = '';
-    const tools = getToolsForLlamaServer();
+    const isPlanMode = agentMode === 'plan';
+    const tools = isPlanMode ? getPlanModeTools() : getToolsForLlamaServer();
     // Grammar mode is now disabled for local models — native llama.cpp
     // function-calling (via the tools field) is used instead, which avoids
     // SSE stream stalls on large grammar-constrained outputs. The frontend
@@ -1583,11 +1599,12 @@ export function AgentChatPanel({
       streamingToolsRef.current = [];
 
       // Step cap: prevent infinite loops
-      if (step > MAX_AGENT_STEPS) {
+      const maxSteps = isPlanMode ? MAX_PLAN_STEPS : MAX_AGENT_STEPS;
+      if (step > maxSteps) {
         const capMessage: AgentMessage = {
           id: `msg-${Date.now()}-cap`,
           role: 'assistant',
-          content: `Reached maximum step limit (${MAX_AGENT_STEPS}). Stopping to prevent infinite loops. You can continue by sending another message.`,
+          content: `Reached maximum step limit (${maxSteps}). Stopping to prevent infinite loops. You can continue by sending another message.`,
           createdAt: new Date().toISOString(),
         };
         updateSessionMessages(sessionId, (prev) => [...prev, capMessage]);
@@ -1659,12 +1676,13 @@ export function AgentChatPanel({
         chatMessages = compacted;
       }
 
-      // Ensure the first message is always our coding system prompt — if context
+      // Ensure the first message is always our system prompt — if context
       // compaction or any other logic drops it, Rust will inject a generic
       // "You are a helpful assistant" fallback, which breaks tool usage.
       if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
+        const systemPrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
         chatMessages = [
-          { role: 'system' as const, content: SYSTEM_PROMPT },
+          { role: 'system' as const, content: systemPrompt },
           ...chatMessages,
         ];
       }
@@ -2507,7 +2525,7 @@ export function AgentChatPanel({
     stopRequestedRef.current = false;
     isStreamingRef.current = false;
     setIsStreaming(false);
-  }, [selectedModel, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
+  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
 
   // ─── A3: @-mention picker ───
   // Detect a trailing "@..." token in the input and fetch matching files via
@@ -2755,11 +2773,13 @@ export function AgentChatPanel({
     const smallModel = isSmallLocalModel(selectedModel);
     const isCodingTask = looksLikeCodingTask(currentInput);
     const workspaceIsEmpty = fileTreeStr.includes('EMPTY');
+    const isPlanMode = agentMode === 'plan';
+    const basePrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
 
     const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = smallModel
       ? (() => {
-          let systemContent = SYSTEM_PROMPT + '\n\n' + workspaceInfo;
-          if (isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
+          let systemContent = basePrompt + '\n\n' + workspaceInfo;
+          if (!isPlanMode && isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
             systemContent += '\n\n' + FIRST_TOOL_DIRECTIVE;
           }
           return [
@@ -2769,8 +2789,8 @@ export function AgentChatPanel({
           ];
         })()
       : [
-          { role: 'system' as const, content: SYSTEM_PROMPT },
-          { role: 'system' as const, content: buildToolsSystemMessage() },
+          { role: 'system' as const, content: basePrompt },
+          ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage() } as const]),
           { role: 'system' as const, content: workspaceInfo },
           ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
           { role: 'user' as const, content: currentInput + autoContextSuffix },
@@ -2783,7 +2803,29 @@ export function AgentChatPanel({
     } finally {
       runLockRef.current = null;
     }
-  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
+
+    // Plan mode: capture the final assistant message as the plan
+    if (agentMode === 'plan') {
+      const sess = sessions.find((s: ChatSession) => s.id === targetSessionId);
+      if (sess) {
+        const assistantMsgs = sess.messages.filter((m: AgentMessage) => m.role === 'assistant' && m.content);
+        const lastAssistant = assistantMsgs[assistantMsgs.length - 1];
+        if (lastAssistant) {
+          setLatestPlan(lastAssistant.content);
+        }
+      }
+    }
+  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
+
+  const handleBuildFromPlan = useCallback(() => {
+    if (!latestPlan) return;
+    setAgentMode('build');
+    // Set the input to include the plan and focus the textarea
+    setInput(`Build this plan:\n\n${latestPlan}`);
+    setTimeout(() => {
+      inputRefA3.current?.focus();
+    }, 100);
+  }, [latestPlan]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
@@ -2904,12 +2946,33 @@ export function AgentChatPanel({
         </div>
       ) : (
       <>
-      {/* Model selector */}
+      {/* Model selector + mode toggle */}
       <div className="px-3 py-3 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
         <div className="mb-2 flex items-center justify-between">
-          <div>
+          <div className="flex items-center gap-2">
             <p className="text-[10px] uppercase tracking-[0.16em] text-[#a09d96]">Agent</p>
-            <h2 className="text-sm font-semibold text-white">Coding Workspace</h2>
+            <div className="flex items-center gap-1 bg-[#1f1e1b] rounded-lg p-0.5 border border-[rgba(250,249,245,0.08)]">
+            <button
+              onClick={() => { setAgentMode('plan'); setLatestPlan(null); }}
+              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+                agentMode === 'plan'
+                  ? 'bg-[#C15F3C] text-white shadow-sm'
+                  : 'text-[#a09d96] hover:text-white'
+              }`}
+            >
+              Plan
+            </button>
+            <button
+              onClick={() => setAgentMode('build')}
+              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+                agentMode === 'build'
+                  ? 'bg-[#C15F3C] text-white shadow-sm'
+                  : 'text-[#a09d96] hover:text-white'
+              }`}
+            >
+              Build
+            </button>
+            </div>
           </div>
           <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-[#C15F3C]' : 'bg-[#5a9a6e]'}`} />
         </div>
@@ -2960,14 +3023,14 @@ export function AgentChatPanel({
 
       {/* Diff viewer overlay */}
       {activeDiffEdit && (
-        <div className="absolute inset-0 z-10 bg-[#141413] flex flex-col">
+        <div className="absolute inset-0 z-10 bg-[#141413] flex flex-col animate-rise-in">
           <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
             <span className="text-xs text-[#e8e4dc]">
               {activeDiffEdit.path.split(/[\\/]/).pop()} — {activeDiffEdit.description}
             </span>
             <button
               onClick={() => setShowDiff(null)}
-              className="p-1.5 bg-[#252320] hover:bg-[#2c2a26] rounded-lg text-[#B1ADA1] hover:text-white transition-all"
+              className="click-scale p-1.5 bg-[#252320] hover:bg-[#2c2a26] rounded-lg text-[#B1ADA1] hover:text-white transition-all"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -2996,7 +3059,7 @@ export function AgentChatPanel({
                 <button
                   key={hint}
                   onClick={() => setInput(hint)}
-                  className="px-2.5 py-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-full text-[10px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
+                  className="click-scale px-2.5 py-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-full text-[10px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
                 >
                   {hint}
                 </button>
@@ -3050,6 +3113,32 @@ export function AgentChatPanel({
             )}
           </div>
         ))}
+
+        {/* Plan display + Build from Plan button */}
+        {latestPlan && !isStreaming && (
+          <div className="animate-rise-in space-y-3 px-1">
+            <div className="rounded-xl border border-[rgba(250,249,245,0.10)] bg-[#1a1a18] overflow-hidden">
+              <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1f1e1b]">
+                <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                <span className="text-[11px] font-semibold text-[#e8e4dc]">Generated Plan</span>
+              </div>
+              <div className="p-3 text-[13px] text-[#e8e4dc] leading-relaxed whitespace-pre-wrap">
+                <SmartContent text={latestPlan} />
+              </div>
+            </div>
+            <button
+              onClick={handleBuildFromPlan}
+              className="click-scale w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-[13px] font-medium rounded-xl transition-all shadow-lg"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+              </svg>
+              Build from Plan
+            </button>
+          </div>
+        )}
 
         {isStreaming && (
           <div className="space-y-2" data-testid="agent-streaming">
@@ -3128,7 +3217,7 @@ export function AgentChatPanel({
           <button
             data-testid={TEST_IDS.jumpToLatest}
             onClick={jumpToLatest}
-            className="sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1f1e1b] border border-[#C15F3C]/40 text-[11px] text-[#e8e4dc] hover:border-[#C15F3C] hover:bg-[#252320] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
+            className="click-scale sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1f1e1b] border border-[#C15F3C]/40 text-[11px] text-[#e8e4dc] hover:border-[#C15F3C] hover:bg-[#252320] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
             style={{ width: 'fit-content', display: 'flex' }}
             title="Jump to latest"
           >
@@ -3147,7 +3236,7 @@ export function AgentChatPanel({
             <button
               data-testid="agent-toggle-pending-bar"
               onClick={() => setShowPendingBar(!showPendingBar)}
-              className="flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
+              className="click-scale flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
             >
               <svg className={`w-3 h-3 transition-transform ${showPendingBar ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -3159,7 +3248,7 @@ export function AgentChatPanel({
             {pendingEditsList.length > 0 && (
               <button
                 onClick={() => setShowDiff((current) => current || pendingEditsList[0].id)}
-                className="text-[11px] text-[#8FA1B8] hover:text-white transition-colors truncate max-w-[220px]"
+                className="click-scale text-[11px] text-[#8FA1B8] hover:text-white transition-colors truncate max-w-[220px]"
                 title={pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0]?.path}
               >
                 {(() => {
@@ -3178,7 +3267,7 @@ export function AgentChatPanel({
                     const nextIndex = (currentIndex - 1 + pendingEditsList.length) % pendingEditsList.length;
                     setShowDiff(pendingEditsList[nextIndex].id);
                   }}
-                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
+                  className="click-scale p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
                   title="Previous pending file"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3191,7 +3280,7 @@ export function AgentChatPanel({
                     const nextIndex = (currentIndex + 1) % pendingEditsList.length;
                     setShowDiff(pendingEditsList[nextIndex].id);
                   }}
-                  className="p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
+                  className="click-scale p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
                   title="Next pending file"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3203,7 +3292,7 @@ export function AgentChatPanel({
             <button
               data-testid={TEST_IDS.rejectAllBtn}
               onClick={handleRejectAllEdits}
-              className="px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#252320] text-[#e8e4dc] hover:bg-[#383838] transition-all"
+              className="click-scale px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#252320] text-[#e8e4dc] hover:bg-[#383838] transition-all"
               title="Reject all pending edits"
             >
               Reject all
@@ -3213,18 +3302,18 @@ export function AgentChatPanel({
                 <button
                   data-testid={TEST_IDS.acceptAllBtn}
                   onClick={handleAcceptAllEdits}
-                  className="px-3 py-1 text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all"
+                  className="click-scale px-3 py-1 text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all"
                   title="Accept all pending edits"
                 >
                   Accept all
                 </button>
                 <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowAcceptMenu((prev) => !prev);
-                  }}
-                  className="px-2 py-1 bg-[#1976D2] hover:bg-[#1667b6] text-white border-l border-white/10 transition-all"
-                  title="More accept actions"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowAcceptMenu((prev) => !prev);
+              }}
+              className="click-scale px-2 py-1 bg-[#1976D2] hover:bg-[#1667b6] text-white border-l border-white/10 transition-all"
+              title="More accept actions"
                 >
                   <svg className={`w-3 h-3 transition-transform ${showAcceptMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -3235,16 +3324,16 @@ export function AgentChatPanel({
                 <div className="absolute right-0 bottom-full mb-1 min-w-[160px] rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#151515] py-1 shadow-xl z-20">
                   <button
                     onClick={handleAcceptAllEdits}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
+                    className="click-scale flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
                   >
-                    <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="w-3.5 h-3.5 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                     </svg>
                     Accept all edits
                   </button>
                   <button
                     onClick={handleRejectAllEdits}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
+                    className="click-scale flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
                   >
                     <svg className="w-3 h-3 text-[#E07070]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -3286,7 +3375,7 @@ export function AgentChatPanel({
                     </span>
                     <button
                       onClick={() => setShowDiff(edit.id)}
-                      className="p-0.5 text-[#a09d96] hover:text-white transition-colors flex-shrink-0"
+                      className="click-scale p-0.5 text-[#a09d96] hover:text-white transition-colors flex-shrink-0"
                       title="View diff"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3317,7 +3406,7 @@ export function AgentChatPanel({
                 key={path}
                 type="button"
                 onMouseDown={(e) => { e.preventDefault(); insertMention(path); }}
-                className={`w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
+                className={`click-scale w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
                   idx === mentionIndex ? 'bg-[#1F2A3A] text-[#F2D7CB]' : 'text-[#B1ADA1] hover:bg-[#1A2028]'
                 }`}
               >
@@ -3375,7 +3464,7 @@ export function AgentChatPanel({
             <button
               data-testid={TEST_IDS.stopBtn}
               onClick={handleStop}
-              className="mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
+              className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
               title={!!pendingApproval ? 'Cancel' : 'Stop'}
             >
               <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
@@ -3387,7 +3476,7 @@ export function AgentChatPanel({
               data-testid={TEST_IDS.sendBtn}
               onClick={handleSend}
               disabled={!input.trim() || !!pendingApproval || availableModels.length === 0}
-              className="mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
+              className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
               title="Send"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

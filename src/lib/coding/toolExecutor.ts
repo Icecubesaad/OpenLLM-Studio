@@ -2,23 +2,11 @@ import * as codingTauri from './tauri';
 import { terminalRunCommand } from './terminal';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
-import { isSmallLocalModel as _isSmallLocalModel } from './agentConstants';
+import { isSmallLocalModel as _isSmallLocalModel, applyOutputLimit } from './agentConstants';
+import type { PermissionsMap, ToolPermission } from './permissions';
+import { checkPermission } from './permissions';
+import { runSubagent } from './subagents';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
-
-/**
- * §4.3 Tool output limits. Truncate the middle of a long tool result so the
- * model still sees the head + tail (most useful parts). Smaller cap for small
- * local models which choke on long contexts.
- */
-export function applyOutputLimit(text: string, isSmallLocal: boolean): string {
-  const cap = isSmallLocal ? 5000 : 15000;
-  if (text.length <= cap) return text;
-  const half = Math.floor((cap - 60) / 2);
-  const head = text.slice(0, half);
-  const tail = text.slice(-half);
-  const omitted = text.length - head.length - tail.length;
-  return `${head}\n... (${omitted} chars / ~${Math.round(omitted / 80)} lines omitted) ...\n${tail}`;
-}
 
 export { isSmallLocalModel } from './agentConstants';
 
@@ -31,10 +19,27 @@ export class ToolExecutor {
   private currentStepEditIds: Set<string> = new Set();
   /** Active model name — drives output-limit sizing (small vs large). */
   private modelName: string = '';
+  /** Per-tool permissions for this project. Defaults to allow-all. */
+  private permissions: PermissionsMap = {};
+  /** API key for cloud models (OpenRouter), passed through to subagents. */
+  private apiKey: string | null = null;
 
   constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
+  }
+
+  setPermissions(perms: PermissionsMap): void {
+    this.permissions = perms;
+  }
+
+  setApiKey(key: string | null): void {
+    this.apiKey = key;
+  }
+
+  /** Returns the effective permission for a tool. */
+  private getToolPermission(toolName: string): ToolPermission {
+    return checkPermission(toolName, this.permissions);
   }
 
   setModelName(name: string): void {
@@ -228,25 +233,122 @@ export class ToolExecutor {
           typeof args.timeout_secs === 'number' ? (args.timeout_secs as number) : undefined,
         );
 
+      case 'lsp':
+        return this.lspTool(args as { operation: string; file_path: string; line?: number; character?: number; query?: string });
+
+      case 'webfetch':
+        return this.webFetchTool(args.url as string, args.max_chars as number | undefined);
+
+      case 'websearch':
+        return this.webSearchTool(args.query as string, args.count as number | undefined);
+
+      case 'apply_patch':
+        return this.applyPatch(
+          args.path as string,
+          args.diff as string,
+          (args.description as string) || 'No description provided',
+        );
+
+      case 'todowrite': {
+        const rawItems = (args.items as string) || '';
+        const items = rawItems.split(',').map((s) => s.trim()).filter(Boolean);
+        this.setTodos(items);
+        const formatted = this.formatTodos();
+        return { result: `Todo list updated.\n${formatted}` };
+      }
+
+      case 'task': {
+        const agentName = (args.agent as string) || '';
+        const description = (args.description as string) || '';
+        if (!agentName || !description) {
+          return { result: 'Error: task requires both "agent" and "description" arguments.' };
+        }
+        // Run subagent synchronously (from the tool's perspective)
+        const subResult = await runSubagent({
+          agentName,
+          description,
+          workspaceRoot: this.workspaceRoot,
+          modelName: this.modelName,
+          apiKey: this.apiKey,
+        });
+        const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+        return {
+          result: `[Task: ${agentName}] ${status}\n\n${subResult.result}`,
+        };
+      }
+
       default:
+        // Handle MCP namespaced tools: mcp_<server>_<tool>
+        if (toolName.startsWith('mcp_')) {
+          return this.callMcpTool(toolName, args);
+        }
         return { result: `Unknown tool: ${toolName}` };
     }
   }
 
-  /** Wraps executeTool with per-step edit tracking + §4.3 output truncation. */
+  /** Wraps executeTool with permission checks + per-step edit tracking + §4.3 output truncation. */
   async executeToolWithLimits(
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    // Check permission first
+    const perm = this.getToolPermission(toolName);
+    if (perm === 'deny') {
+      return { result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` };
+    }
+
+    // For 'allow' permissions, bypass approval for tools that normally require it
+    if (perm === 'allow') {
+      const bypassResult = await this.tryBypassApproval(toolName, args);
+      if (bypassResult) return bypassResult;
+    }
+
+    // Normal flow (perm === 'ask' or tool doesn't have special approval handling)
     const out = await this.executeTool(toolName, args);
     if (out.pendingEdit) {
       this.currentStepEditIds.add(out.pendingEdit.id);
     }
-    // Don't truncate approval-pending results or completion sentinels.
     if (!out.needsApproval && !out.result.startsWith('__COMPLETION__')) {
       out.result = applyOutputLimit(out.result, _isSmallLocalModel(this.modelName));
     }
     return out;
+  }
+
+  /** When a tool is 'allow', bypass the approval prompt for tools that normally
+   *  require it (run_command, delete_path, rename_path). Returns null if the
+   *  tool doesn't need special bypass handling — let the normal flow run. */
+  private async tryBypassApproval(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } | null> {
+    switch (toolName) {
+      case 'run_command': {
+        const cmd = args.command as string;
+        if (!cmd || cmd.trim().length === 0) {
+          return { result: 'Error: run_command called with empty command' };
+        }
+        const output = await this.runApprovedCommand(cmd);
+        return { result: output };
+      }
+      case 'delete_path': {
+        const rawPath = args.path as string | undefined;
+        if (!rawPath) return { result: 'Error: delete_path requires a path' };
+        const resolved = this.resolvePath(rawPath);
+        await codingTauri.deleteWorkspacePath(resolved, this.workspaceRoot);
+        return { result: `Deleted: ${this.relativizePath(resolved)}` };
+      }
+      case 'rename_path': {
+        const oldRaw = args.old_path as string | undefined;
+        const newRaw = args.new_path as string | undefined;
+        if (!oldRaw || !newRaw) return { result: 'Error: rename_path requires old_path and new_path' };
+        const oldResolved = this.resolvePath(oldRaw);
+        const newResolved = this.resolvePath(newRaw);
+        await codingTauri.renameWorkspacePath(oldResolved, newResolved, this.workspaceRoot);
+        return { result: `Renamed: ${this.relativizePath(oldResolved)} -> ${this.relativizePath(newResolved)}` };
+      }
+      default:
+        return null;
+    }
   }
 
   private async globTool(pattern: string, limit?: number): Promise<{ result: string }> {
@@ -678,6 +780,260 @@ export class ToolExecutor {
   // legitimate shell pipelines (e.g. `echo $? && pytest`, scripted setups,
   // CI commands users paste through the agent). The agent's loop-detector
   // is a better place to suppress useless self-confirmation echoes.
+  private async lspTool(args: {
+    operation: string; file_path: string; line?: number; character?: number; query?: string;
+  }): Promise<{ result: string }> {
+    const { operation, file_path, line, character, query } = args;
+    if (!operation || !file_path) {
+      return { result: 'Error: lsp requires "operation" and "file_path" arguments.' };
+    }
+
+    const resolvedPath = this.resolvePath(file_path);
+    const relPath = this.relativizePath(resolvedPath);
+
+    try {
+      switch (operation) {
+        case 'goToDefinition': {
+          if (line === undefined || character === undefined) {
+            return { result: 'Error: goToDefinition requires "line" and "character" arguments.' };
+          }
+          const defs = await codingTauri.lspGoToDefinition(this.workspaceRoot, resolvedPath, line, character);
+          if (defs.length === 0) {
+            return { result: `[lsp: goToDefinition at ${relPath}:${line}:${character}] No definition found.` };
+          }
+          const lines = defs.map((d, i) => {
+            const loc = d.uri.replace(/^file:\/\//, '');
+            return `  ${i + 1}. ${loc}:${d.range.start_line}:${d.range.start_char}`;
+          });
+          return { result: `[lsp: goToDefinition at ${relPath}:${line}:${character}]\n${lines.join('\n')}` };
+        }
+
+        case 'findReferences': {
+          if (line === undefined || character === undefined) {
+            return { result: 'Error: findReferences requires "line" and "character" arguments.' };
+          }
+          const refs = await codingTauri.lspFindReferences(this.workspaceRoot, resolvedPath, line, character);
+          if (refs.length === 0) {
+            return { result: `[lsp: findReferences at ${relPath}:${line}:${character}] No references found.` };
+          }
+          const lines = refs.map((r, i) => {
+            const loc = r.uri.replace(/^file:\/\//, '');
+            return `  ${i + 1}. ${loc}:${r.range.start_line}:${r.range.start_char}`;
+          });
+          return { result: `[lsp: findReferences at ${relPath}:${line}:${character} — ${refs.length} references]\n${lines.join('\n')}` };
+        }
+
+        case 'hover': {
+          if (line === undefined || character === undefined) {
+            return { result: 'Error: hover requires "line" and "character" arguments.' };
+          }
+          const hover = await codingTauri.lspHover(this.workspaceRoot, resolvedPath, line, character);
+          if (!hover.contents) {
+            return { result: `[lsp: hover at ${relPath}:${line}:${character}] No info available.` };
+          }
+          return { result: `[lsp: hover at ${relPath}:${line}:${character}]\n${hover.contents}` };
+        }
+
+        case 'documentSymbol': {
+          const symbols = await codingTauri.lspDocumentSymbols(this.workspaceRoot, resolvedPath);
+          if (symbols.length === 0) {
+            return { result: `[lsp: documentSymbol in ${relPath}] No symbols found.` };
+          }
+          const lines = symbols.map((s) => {
+            const container = s.container_name ? ` (in ${s.container_name})` : '';
+            return `  ${s.name} [kind=${s.kind}]${container} at L${s.range.start_line}`;
+          });
+          return { result: `[lsp: documentSymbol in ${relPath} — ${symbols.length} symbols]\n${lines.join('\n')}` };
+        }
+
+        case 'workspaceSymbol': {
+          if (!query) {
+            return { result: 'Error: workspaceSymbol requires a "query" argument.' };
+          }
+          const wsSymbols = await codingTauri.lspWorkspaceSymbols(this.workspaceRoot, query, resolvedPath);
+          if (wsSymbols.length === 0) {
+            return { result: `[lsp: workspaceSymbol "${query}"] No symbols found.` };
+          }
+          const lines = wsSymbols.map((s) => {
+            const loc = s.uri.replace(/^file:\/\//, '');
+            return `  ${s.name} (${s.kind}) at ${loc}:${s.range.start_line}`;
+          });
+          return { result: `[lsp: workspaceSymbol "${query}" — ${wsSymbols.length} symbols]\n${lines.join('\n')}` };
+        }
+
+        default:
+          return { result: `Error: Unknown LSP operation "${operation}". Available: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol` };
+      }
+    } catch (err) {
+      return { result: `Error in lsp(${operation}): ${err}` };
+    }
+  }
+
+  private async webFetchTool(url: string, maxChars?: number): Promise<{ result: string }> {
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      return { result: 'Error: webfetch requires a valid URL starting with http:// or https://' };
+    }
+    try {
+      const content = await codingTauri.webFetch(url, maxChars);
+      return { result: content };
+    } catch (err) {
+      return { result: `Error fetching URL: ${err}` };
+    }
+  }
+
+  private async webSearchTool(query: string, count?: number): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: websearch requires a non-empty query' };
+    }
+    try {
+      const results = await codingTauri.webSearch(query, count);
+      if (results.length === 0) {
+        return { result: `[websearch: "${query}"] No results found.` };
+      }
+      const formatted = results.map(
+        (r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet}`
+      ).join('\n\n');
+      return { result: `[websearch: "${query}" — ${results.length} results]\n${formatted}` };
+    } catch (err) {
+      return { result: `Error searching web: ${err}` };
+    }
+  }
+
+  /** Call an MCP-discovered tool. Namespace format: mcp_<server>__<tool> */
+  private async callMcpTool(namespacedName: string, args: Record<string, unknown>): Promise<{ result: string }> {
+    // Parse server name and tool name from mcp_<server>__<tool>
+    // Uses double underscore to allow underscores in server names
+    const rest = namespacedName.slice('mcp_'.length);
+    const sepIdx = rest.indexOf('__');
+    if (sepIdx === -1) {
+      return { result: `Error: Invalid MCP tool name '${namespacedName}'. Expected format: mcp_<server>__<tool>` };
+    }
+    const serverName = rest.slice(0, sepIdx);
+    const toolName = rest.slice(sepIdx + 2);
+
+    try {
+      const result = await codingTauri.mcpCallTool(serverName, toolName, args);
+      return { result };
+    } catch (err) {
+      return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
+    }
+  }
+
+  /** In-memory todo state for the current session. */
+  private todos: string[] = [];
+
+  getTodos(): string[] {
+    return [...this.todos];
+  }
+
+  /** Parse and apply a multi-hunk diff. Each hunk is separated by "===search===". */
+  private async applyPatch(
+    path: string,
+    diff: string,
+    description: string
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    const rawPath = this.resolvePath(path);
+    let fileContent: string;
+    try {
+      const raw = normalizeLineEndings(await codingTauri.readWorkspaceFile(rawPath, this.workspaceRoot));
+      fileContent = raw;
+    } catch (err) {
+      return { result: `Error: Cannot read file ${this.relativizePath(rawPath)}: ${err}` };
+    }
+
+    const hunks = this.parsePatchHunks(diff);
+    if (hunks.length === 0) {
+      return { result: `Error: No valid hunks found in diff for ${this.relativizePath(rawPath)}. Each hunk must have a "===search===" and "===replace===" section.` };
+    }
+
+    let currentContent = fileContent;
+    const appliedHunks: { search: string; replace: string }[] = [];
+    for (let i = 0; i < hunks.length; i++) {
+      const { search, replace } = hunks[i];
+      try {
+        const result = await codingTauri.applyDiff(search, replace, rawPath, this.workspaceRoot);
+        currentContent = result;
+        appliedHunks.push({ search, replace });
+      } catch (err) {
+        // Roll back all previously applied hunks
+        if (appliedHunks.length > 0) {
+          let rollback = fileContent;
+          for (const hunk of appliedHunks) {
+            try {
+              rollback = await codingTauri.applyDiff(hunk.replace, hunk.search, rawPath, this.workspaceRoot);
+            } catch {
+              // best-effort rollback
+            }
+          }
+          await codingTauri.writeWorkspaceFile(rawPath, rollback, this.workspaceRoot);
+        }
+        return {
+          result: `Error applying hunk ${i + 1} of ${hunks.length} to ${this.relativizePath(rawPath)}: ${err}. All ${appliedHunks.length} successfully applied hunks have been rolled back. Try edit_file instead for individual changes.`,
+        };
+      }
+    }
+
+    const { added, removed } = calculateLineDiffStats(fileContent, currentContent);
+
+    // Create git checkpoint
+    try {
+      await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'apply_patch');
+    } catch { /* non-blocking */ }
+
+    await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
+
+    const edit = this.upsertPendingEdit({
+      id: `patch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      path: rawPath,
+      original: fileContent,
+      proposed: currentContent,
+      description,
+      kind: 'edit',
+      addedLines: added,
+      removedLines: removed,
+      status: 'pending',
+    });
+
+    return {
+      result: `Applied patch to ${this.relativizePath(rawPath)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})`,
+      pendingEdit: edit,
+    };
+  }
+
+  /** Parse a multi-hunk diff string into search/replace pairs. */
+  private parsePatchHunks(diff: string): { search: string; replace: string }[] {
+    const hunks: { search: string; replace: string }[] = [];
+    const parts = diff.split(/(?:^|\n)===search===/).filter(Boolean);
+
+    for (const part of parts) {
+      const replaceIdx = part.indexOf('===replace===');
+      if (replaceIdx === -1) continue;
+
+      const search = part.slice(0, replaceIdx).trim();
+      const replace = part.slice(replaceIdx + '===replace==='.length).trim();
+
+      if (search && replace !== undefined) {
+        hunks.push({ search, replace });
+      }
+    }
+
+    return hunks;
+  }
+
+  /** Set the todo list (replace semantics). */
+  setTodos(items: string[]): void {
+    this.todos = items;
+  }
+
+  /** Format todos for display to the model. */
+  private formatTodos(): string {
+    if (this.todos.length === 0) return 'No todos set.';
+    const done = this.todos.filter((t) => /\[x\]/i.test(t)).length;
+    const total = this.todos.length;
+    const lines = this.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n');
+    return `Todo list (${done}/${total} complete):\n${lines}`;
+  }
+
   private static readonly BLOCKED_COMMANDS = [
     /rm\s+-rf\s+\//,
     /\bdel\s+\/s\s+\/q\s+[A-Z]:\\/i,

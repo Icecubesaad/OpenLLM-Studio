@@ -5,6 +5,7 @@
  */
 
 export const MAX_AGENT_STEPS = 50;
+export const MAX_PLAN_STEPS = 20;
 
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
 
@@ -84,6 +85,21 @@ export const MAX_TEXT_RETRIES = 2;
 export const MAX_TEXT_RETRIES_SMALL = 4;
 export const REREAD_COOLDOWN_STEPS = 8;
 export const FAILED_EDIT_THRESHOLD = 2;
+
+/**
+ * §4.3 Tool output limits. Truncate the middle of a long tool result so the
+ * model still sees the head + tail (most useful parts). Smaller cap for small
+ * local models which choke on long contexts.
+ */
+export function applyOutputLimit(text: string, isSmallLocal: boolean): string {
+  const cap = isSmallLocal ? 5000 : 15000;
+  if (text.length <= cap) return text;
+  const half = Math.floor((cap - 60) / 2);
+  const head = text.slice(0, half);
+  const tail = text.slice(-half);
+  const omitted = text.length - head.length - tail.length;
+  return `${head}\n... (${omitted} chars / ~${Math.round(omitted / 80)} lines omitted) ...\n${tail}`;
+}
 
 export const COMPLETION_PATTERNS = [
   /\ball\s+(bugs?|issues?|fixes?|tasks?|files?)\s+(are\s+)?(fixed|created|done|complete)/i,
@@ -179,3 +195,37 @@ export function isSmallLocalModel(modelName: string): boolean {
   // name shouldn't be hobbled with the "tiny model" heuristics.
   return false;
 }
+
+export const PLAN_PROMPT = `You are a coding architect. Your job is to create detailed, actionable plans for coding tasks — NOT to write code.
+
+# Your tools are READ-ONLY
+You can only read files and directories. You CANNOT write, edit, or delete files. You CANNOT run commands.
+
+# When To Use Tools vs When To Just Respond
+- For greetings, questions, clarifications: respond with plain text.
+- For planning: use read_file, list_directory, grep, glob, or lsp to understand the codebase first.
+- Only after you understand the codebase should you present a plan via attempt_completion.
+
+# Planning Guidelines
+- First explore the codebase to understand its structure and conventions.
+- Break the task into clear, sequential steps.
+- For each step, specify: what file to create/modify, what to change, and why.
+- Mention any risks or dependencies between steps.
+- Be specific — include file paths, function names, and code patterns.
+- After you have a complete plan, call attempt_completion with a structured summary.
+
+# Path Rules (STRICT)
+- All paths are workspace-relative. Use forward slashes (/) for paths, even on Windows.
+
+# Output Format
+When you call attempt_completion, structure your summary as a markdown plan with:
+## Overview
+[2-3 sentence summary]
+
+## Steps
+1. **[Step Title]** - \`path/to/file.ts\`
+   - What to do
+   - Key details
+
+## Notes
+- Dependencies, risks, or questions`;

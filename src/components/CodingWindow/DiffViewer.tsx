@@ -59,7 +59,7 @@ export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
         <div className="flex items-center gap-2">
           <button
             onClick={() => onReject(edit.id)}
-            className="px-3 py-1.5 text-xs font-medium bg-[#2A2A2A] hover:bg-[#3A3A3A] text-[#B1ADA1] hover:text-white rounded-lg transition-all flex items-center gap-1"
+            className="click-scale px-3 py-1.5 text-xs font-medium bg-[#2A2A2A] hover:bg-[#3A3A3A] text-[#B1ADA1] hover:text-white rounded-lg transition-all flex items-center gap-1"
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -68,7 +68,7 @@ export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
           </button>
           <button
             onClick={() => onAccept(edit.id)}
-            className="px-3 py-1.5 text-xs font-medium bg-[#5a9a6e] hover:bg-[#4a8a5e] text-white rounded-lg transition-all flex items-center gap-1"
+            className="click-scale px-3 py-1.5 text-xs font-medium bg-[#5a9a6e] hover:bg-[#4a8a5e] text-white rounded-lg transition-all flex items-center gap-1"
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />

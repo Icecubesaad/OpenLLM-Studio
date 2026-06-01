@@ -213,3 +213,134 @@ export interface TestRunResult {
 export async function runTests(workspaceRoot: string, timeoutSecs?: number): Promise<TestRunResult> {
   return await invoke<TestRunResult>('run_tests', { workspaceRoot, timeoutSecs: timeoutSecs ?? null });
 }
+
+export interface WebSearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export async function webFetch(url: string, maxChars?: number): Promise<string> {
+  return await invoke<string>('web_fetch', { url, maxChars: maxChars ?? null });
+}
+
+export async function webSearch(query: string, count?: number): Promise<WebSearchResult[]> {
+  return await invoke<WebSearchResult[]>('web_search', { query, count: count ?? null });
+}
+
+// ─── LSP Commands ───
+
+export interface LspDefinitionResult {
+  uri: string;
+  range: { start_line: number; start_char: number; end_line: number; end_char: number };
+}
+
+export interface LspReferenceItem {
+  uri: string;
+  range: { start_line: number; start_char: number; end_line: number; end_char: number };
+}
+
+export interface LspHoverResult {
+  contents: string;
+}
+
+export interface LspSymbolItem {
+  name: string;
+  kind: number;
+  detail: string | null;
+  container_name: string | null;
+  uri: string;
+  range: { start_line: number; start_char: number; end_line: number; end_char: number };
+}
+
+export interface LspLanguageInfo {
+  language: string;
+  server_command: string;
+  server_args: string[];
+}
+
+export async function lspStartServer(workspaceRoot: string, filePath: string): Promise<string> {
+  return await invoke<string>('lsp_start_server', { workspaceRoot, filePath });
+}
+
+export async function lspStopServer(workspaceRoot: string, language: string): Promise<void> {
+  return await invoke<void>('lsp_stop_server', { workspaceRoot, language });
+}
+
+export async function lspGoToDefinition(workspaceRoot: string, filePath: string, line: number, character: number): Promise<LspDefinitionResult[]> {
+  return await invoke<LspDefinitionResult[]>('lsp_go_to_definition', { workspaceRoot, filePath, line, character });
+}
+
+export async function lspFindReferences(workspaceRoot: string, filePath: string, line: number, character: number): Promise<LspReferenceItem[]> {
+  return await invoke<LspReferenceItem[]>('lsp_find_references', { workspaceRoot, filePath, line, character });
+}
+
+export async function lspHover(workspaceRoot: string, filePath: string, line: number, character: number): Promise<LspHoverResult> {
+  return await invoke<LspHoverResult>('lsp_hover', { workspaceRoot, filePath, line, character });
+}
+
+export async function lspDocumentSymbols(workspaceRoot: string, filePath: string): Promise<LspSymbolItem[]> {
+  return await invoke<LspSymbolItem[]>('lsp_document_symbols', { workspaceRoot, filePath });
+}
+
+export async function lspWorkspaceSymbols(workspaceRoot: string, query: string, filePath: string): Promise<LspSymbolItem[]> {
+  return await invoke<LspSymbolItem[]>('lsp_workspace_symbols', { workspaceRoot, query, filePath });
+}
+
+export async function lspDetectLanguage(filePath: string): Promise<LspLanguageInfo> {
+  return await invoke<LspLanguageInfo>('lsp_detect_language', { filePath });
+}
+
+// ─── MCP Commands ───
+
+export interface McpServerStatus {
+  name: string;
+  transport: string;
+  running: boolean;
+  tool_count: number;
+  error: string | null;
+}
+
+export interface McpDiscoveredTool {
+  server_name: string;
+  tool_name: string;
+  namespaced_name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}
+
+export async function mcpListServers(): Promise<McpServerStatus[]> {
+  return await invoke<McpServerStatus[]>('mcp_list_servers');
+}
+
+export async function mcpStartAll(): Promise<string[]> {
+  return await invoke<string[]>('mcp_start_all');
+}
+
+export async function mcpStopServer(name: string): Promise<void> {
+  return await invoke<void>('mcp_stop_server', { name });
+}
+
+export async function mcpListTools(): Promise<McpDiscoveredTool[]> {
+  return await invoke<McpDiscoveredTool[]>('mcp_list_tools');
+}
+
+export async function mcpCallTool(serverName: string, toolName: string, arguments_: Record<string, unknown>): Promise<string> {
+  return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
+}
+
+export async function mcpGetConfig(): Promise<{ servers: { name: string; transport: string; command: string; args: string[]; url: string; env: Record<string, string> }[] }> {
+  return await invoke('mcp_get_config');
+}
+
+export async function mcpSaveConfig(config: unknown): Promise<void> {
+  return await invoke<void>('mcp_save_config', { config });
+}
+
+export async function loadPermissions(workspaceRoot: string): Promise<Record<string, string>> {
+  return await invoke<Record<string, string>>('load_permissions', { workspaceRoot });
+}
+
+export async function savePermission(workspaceRoot: string, toolName: string, permission: string): Promise<void> {
+  return await invoke<void>('save_permission', { workspaceRoot, toolName, permission });
+}

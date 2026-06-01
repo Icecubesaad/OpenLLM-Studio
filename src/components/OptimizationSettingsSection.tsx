@@ -133,6 +133,44 @@ export function OptimizationSettingsSection({
           </button>
         </div>
 
+        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+          <div>
+            <label className="text-sm text-[#B1ADA1] block">Speculative Decoding</label>
+            <p className="text-xs text-[#B1ADA1] mt-1">20-50% faster generation, no extra VRAM</p>
+          </div>
+          <button
+            onClick={() => handleChange('speculative_decoding', !settings.speculative_decoding)}
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+              settings.speculative_decoding ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm ${
+                settings.speculative_decoding ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+          <div>
+            <label className="text-sm text-[#B1ADA1] block">Prompt Caching</label>
+            <p className="text-xs text-[#B1ADA1] mt-1">Eliminates system prompt re-processing every turn</p>
+          </div>
+          <button
+            onClick={() => handleChange('prompt_caching', !settings.prompt_caching)}
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+              settings.prompt_caching ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm ${
+                settings.prompt_caching ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
         {hardwareInfo && (
           <div className="pt-4 border-t border-[#2A2A2A]">
             <div className="flex justify-between items-center mb-3">

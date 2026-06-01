@@ -1,6 +1,6 @@
 [package]
 name = "openllm-studio"
-version = "0.1.0"
+version = "0.2.0"
 description = "A beautiful desktop application for managing and interacting with local AI models"
 authors = ["Your Name <your.email@example.com>"]
 license = "MIT"
@@ -49,6 +49,7 @@ notify = "7"
 globset = "0.4"
 walkdir = "2"
 ignore = "0.4"
+html2md = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

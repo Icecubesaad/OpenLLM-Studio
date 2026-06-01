@@ -39,26 +39,28 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       inherit: true,
       rules: [],
       colors: {
-        'editor.background': '#080808',
+        'editor.background': '#0A0A0A',
         'editor.lineHighlightBackground': '#1A1A1A',
         'editorLineNumber.foreground': '#555555',
         'editorLineNumber.activeForeground': '#AAAAAA',
         'editorIndentGuide.background': '#2A2A2A',
         'editorIndentGuide.activeBackground': '#555555',
+        'editorCursor.foreground': '#C15F3C',
       },
     });
 
     monacoInstance.editor.setTheme('openllm-dark');
 
-    // Set editor options
+    // Set editor options — Zed-inspired smoothness
     editorInstance.updateOptions({
       fontSize: 14,
-      fontFamily: "'Consolas', 'Courier New', monospace",
-      fontLigatures: false,
-      minimap: { enabled: true, scale: 0.75 },
+      fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
+      fontLigatures: true,
+      minimap: { enabled: true, scale: 0.5, renderCharacters: false },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
-      cursorBlinking: 'smooth',
+      cursorBlinking: 'expand',
+      cursorWidth: 2,
       cursorSmoothCaretAnimation: 'on',
       renderLineHighlight: 'all',
       padding: { top: 8 },
@@ -114,8 +116,20 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       onChange={handleChange}
       onMount={handleMount}
       loading={
-        <div className="flex items-center justify-center h-full bg-[#0A0A0A]">
-          <p className="text-[#B1ADA1] text-sm">Loading editor...</p>
+        <div className="flex flex-col h-full bg-[#0A0A0A] p-4 gap-3">
+          <div className="flex gap-2">
+            <div className="w-8 h-4 rounded shimmer" />
+            <div className="w-12 h-4 rounded shimmer" />
+            <div className="w-10 h-4 rounded shimmer" />
+          </div>
+          <div className="flex-1 flex flex-col gap-2">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i} className="flex gap-4 items-center">
+                <div className="w-8 h-3 rounded shimmer shrink-0" />
+                <div className={`h-3 rounded shimmer ${i % 3 === 0 ? 'w-3/4' : i % 3 === 1 ? 'w-1/2' : 'w-2/3'}`} />
+              </div>
+            ))}
+          </div>
         </div>
       }
       options={{

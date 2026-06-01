@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, useLayoutEffect } from 'react';
 import { FileExplorer, FileExplorerHandle } from './FileExplorer';
 import { CodeEditor } from './CodeEditor';
 import { DiffViewer } from './DiffViewer';
@@ -26,8 +26,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const [showTerminal, setShowTerminal] = useState(false);
   const [unsavedChanges, setUnsavedChanges] = useState<Record<string, string>>({});
   const [activeActivity, setActiveActivity] = useState('explorer');
-  const [explorerWidth, setExplorerWidth] = useState(240);
-  const [agentWidth, setAgentWidth] = useState(320);
+  const computeDefaultAgentWidth = () => {
+    const available = Math.max(400, window.innerWidth - 68);
+    return Math.min(600, Math.max(300, Math.floor(available * 0.40)));
+  };
+  const [explorerWidth, setExplorerWidth] = useState(220);
+  const [agentWidth, setAgentWidth] = useState(computeDefaultAgentWidth);
   const [terminalHeight, setTerminalHeight] = useState(220);
   const [isDraggingExplorer, setIsDraggingExplorer] = useState(false);
   const [isDraggingAgent, setIsDraggingAgent] = useState(false);
@@ -38,11 +42,86 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const [editorSelection, setEditorSelection] = useState<string>('');
   // A2: Cmd+K inline edit modal.
   const [inlineEditOpen, setInlineEditOpen] = useState(false);
+  const [savedFile, setSavedFile] = useState<string | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
-  const agentDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: 320 });
+  const agentDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: computeDefaultAgentWidth() });
+  const explorerDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: 220 });
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
+  const latestRef = useRef({ explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot });
+  latestRef.current = { explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot };
+
+  const ACTIVITY_BAR_WIDTH = 52;
+  const RESIZE_HANDLE_WIDTH = 12;
+  const MIN_EXPLORER_WIDTH = 160;
+  const MIN_AGENT_WIDTH = 240;
+  const MIN_EDITOR_WIDTH = 200;
+
+  const getContainerWidth = useCallback(() => {
+    return containerRef.current?.offsetWidth || Math.max(400, window.innerWidth - 68);
+  }, []);
+
+  const clampPanelWidth = useCallback((value: number, minWidth: number, maxWidth: number) => {
+    const safeMax = Math.max(0, maxWidth);
+    const safeMin = Math.min(minWidth, safeMax);
+    return Math.max(safeMin, Math.min(value, safeMax));
+  }, []);
+
+  const clampWidths = useCallback((rawExplorer: number, rawAgent: number, ws: string | null, activity: string, showAgent: boolean) => {
+    const W = getContainerWidth();
+    const explorerVisible = !!ws && activity === 'explorer';
+    const agentVisible = !!ws && showAgent;
+    const activityW = ws ? ACTIVITY_BAR_WIDTH : 0;
+    const handlesW = (explorerVisible ? RESIZE_HANDLE_WIDTH : 0) + (agentVisible ? RESIZE_HANDLE_WIDTH : 0);
+    const budget = Math.max(0, W - activityW - handlesW - MIN_EDITOR_WIDTH);
+
+    if (!explorerVisible && !agentVisible) return { explorerWidth: 0, agentWidth: 0 };
+    if (explorerVisible && !agentVisible) {
+      return { explorerWidth: clampPanelWidth(rawExplorer, MIN_EXPLORER_WIDTH, budget), agentWidth: 0 };
+    }
+    if (!explorerVisible && agentVisible) {
+      return { explorerWidth: 0, agentWidth: clampPanelWidth(rawAgent, MIN_AGENT_WIDTH, budget) };
+    }
+
+    const minTotal = MIN_EXPLORER_WIDTH + MIN_AGENT_WIDTH;
+    if (budget >= minTotal) {
+      const ex = clampPanelWidth(rawExplorer, MIN_EXPLORER_WIDTH, budget - MIN_AGENT_WIDTH);
+      const ag = clampPanelWidth(rawAgent, MIN_AGENT_WIDTH, budget - ex);
+      return { explorerWidth: ex, agentWidth: ag };
+    }
+    const exShare = Math.max(0, Math.min(MIN_EXPLORER_WIDTH, budget * (MIN_EXPLORER_WIDTH / minTotal)));
+    return { explorerWidth: exShare, agentWidth: Math.max(0, budget - exShare) };
+  }, [getContainerWidth, clampPanelWidth]);
+
+  // ─── Clamp widths on mount, resize, panel visibility changes, and container becoming visible
+  useLayoutEffect(() => {
+    const recalc = () => {
+      const s = latestRef.current;
+      const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel);
+      const explorerVisible = !!s.workspaceRoot && s.activeActivity === 'explorer';
+      const agentVisible = !!s.workspaceRoot && s.showAgentPanel;
+      if (explorerVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
+      if (agentVisible && s.agentWidth !== next.agentWidth) setAgentWidth(next.agentWidth);
+    };
+    recalc();
+
+    const el = containerRef.current;
+    let observer: ResizeObserver | undefined;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => recalc());
+      observer.observe(el);
+    }
+
+    window.addEventListener('resize', recalc);
+    return () => {
+      window.removeEventListener('resize', recalc);
+      observer?.disconnect();
+    };
+  }, [workspaceRoot, activeActivity, showAgentPanel, clampWidths]);
+
+  const safePanelWidths = clampWidths(explorerWidth, agentWidth, workspaceRoot, activeActivity, showAgentPanel);
 
   useEffect(() => {
     try {
@@ -105,6 +184,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     setPendingEdits([]);
     setUnsavedChanges({});
     setStreamingWritePath(null);
+    setAgentWidth(computeDefaultAgentWidth());
   }, []);
 
   const handleOpenProjectClick = useCallback(async () => {
@@ -228,6 +308,10 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         delete next[activeFile];
         return next;
       });
+      // Show save indicator on tab
+      setSavedFile(activeFile);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => setSavedFile(null), 1500);
     } catch (err) {
       console.error('Failed to save file:', err);
     }
@@ -271,47 +355,47 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   // Resize handlers
   const handleExplorerDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
+    explorerDragStartRef.current = { x: e.clientX, width: latestRef.current.explorerWidth };
     setIsDraggingExplorer(true);
   }, []);
 
   const handleAgentDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
+    agentDragStartRef.current = { x: e.clientX, width: latestRef.current.agentWidth };
     setIsDraggingAgent(true);
-    agentDragStartRef.current = { x: e.clientX, width: agentWidth };
-  }, [agentWidth]);
+  }, []);
 
   const handleTerminalDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     setIsDraggingTerminal(true);
   }, []);
 
-  const MIN_EDITOR_WIDTH = 200;
   const MIN_TERMINAL_HEIGHT = 80;
 
   useEffect(() => {
     if (!isDraggingExplorer && !isDraggingAgent && !isDraggingTerminal) return;
     const handleMove = (e: MouseEvent) => {
-      if (isDraggingExplorer && containerRef.current) {
-        const rect = containerRef.current.getBoundingClientRect();
-        const rightSidebarW = showAgentPanel && workspaceRoot ? agentWidth + 12 : 0;
-        const maxAllowed = rect.width - 52 - rightSidebarW - MIN_EDITOR_WIDTH - 12;
-        const newWidth = Math.max(120, Math.min(maxAllowed, e.clientX - rect.left - 52));
-        setExplorerWidth(newWidth);
+      const s = latestRef.current;
+      const W = containerRef.current?.offsetWidth || Math.max(400, window.innerWidth - 68);
+      if (isDraggingExplorer) {
+        const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
+        const agentHandleW = s.showAgentPanel && s.workspaceRoot ? RESIZE_HANDLE_WIDTH : 0;
+        const rightSidebarW = s.showAgentPanel && s.workspaceRoot ? s.agentWidth + agentHandleW : 0;
+        const maxW = W - activityW - rightSidebarW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
+        const delta = e.clientX - explorerDragStartRef.current.x;
+        setExplorerWidth(clampPanelWidth(explorerDragStartRef.current.width + delta, MIN_EXPLORER_WIDTH, maxW));
       }
-      if (isDraggingAgent && containerRef.current) {
-        const rect = containerRef.current.getBoundingClientRect();
-        const leftSidebarW = (workspaceRoot && activeActivity === 'explorer') ? 52 + explorerWidth + 12 : (workspaceRoot ? 52 : 0);
-        const maxAllowed = Math.max(200, rect.width - leftSidebarW - MIN_EDITOR_WIDTH - 12);
-        const newWidth = Math.max(200, Math.min(maxAllowed, rect.right - e.clientX));
-        setAgentWidth(newWidth);
+      if (isDraggingAgent) {
+        const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
+        const explorerW = s.workspaceRoot && s.activeActivity === 'explorer' ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
+        const maxW = W - activityW - explorerW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
+        const delta = agentDragStartRef.current.x - e.clientX;
+        setAgentWidth(clampPanelWidth(agentDragStartRef.current.width + delta, MIN_AGENT_WIDTH, maxW));
       }
       if (isDraggingTerminal && editorAreaRef.current) {
         const rect = editorAreaRef.current.getBoundingClientRect();
-        // Tab bar + breadcrumbs ≈ 60px, editor needs at least some space
-        const topOffset = 60;
-        const maxAllowed = rect.height - topOffset - MIN_TERMINAL_HEIGHT;
-        const newHeight = Math.max(MIN_TERMINAL_HEIGHT, Math.min(maxAllowed, rect.bottom - e.clientY));
-        setTerminalHeight(newHeight);
+        const maxH = rect.height - 60 - MIN_TERMINAL_HEIGHT;
+        setTerminalHeight(Math.max(MIN_TERMINAL_HEIGHT, Math.min(maxH, rect.bottom - e.clientY)));
       }
     };
     const handleUp = () => {
@@ -325,7 +409,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
     };
-  }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal, explorerWidth, agentWidth, showAgentPanel, activeActivity]);
+  }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal, clampPanelWidth]);
 
   const handleCloseTab = useCallback((path: string) => {
     setOpenFiles((prev) => {
@@ -369,22 +453,22 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     <div className="flex h-full bg-[#141413] text-[#e8e4dc] overflow-hidden" ref={containerRef}>
 
       {/* Main Content Area */}
-      {/* Activity Bar */}
+      {/* Activity Bar — compact, Zed-inspired */}
       {workspaceRoot && (
-        <div className="w-[52px] flex-shrink-0 flex flex-col items-center gap-2 z-10 pt-3 border-r border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
+        <div className="w-[44px] flex-shrink-0 flex flex-col items-center gap-2 z-10 pt-3 shadow-[inset_-1px_0_0_rgba(250,249,245,0.04)] bg-[#1a1a18]">
           <button
             title="Explorer"
-            className={`p-3 rounded-[12px] transition-all duration-200 ease-editorial flex items-center justify-center w-[44px] h-[44px] ${activeActivity === 'explorer' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'explorer' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
             onClick={() => setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer')}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </button>
           {/* Spacer pushes back button to bottom */}
           <div className="flex-1" />
           {/* Back to projects button */}
           <button
             title="Close project"
-            className="p-3 rounded-[12px] transition-all duration-200 ease-editorial flex items-center justify-center w-[44px] h-[44px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
+            className="click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
             onClick={() => {
               setWorkspaceRoot(null);
               setActiveFile(null);
@@ -396,7 +480,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               setShowTerminal(false);
             }}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M19 12H5" />
               <path d="M12 19l-7-7 7-7" />
             </svg>
@@ -407,7 +491,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         {/* File Explorer Container */}
         {workspaceRoot && activeActivity === 'explorer' && (
           <>
-            <div style={{ width: explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col">
+            <div style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col will-change-[width]">
               <FileExplorer
                 ref={fileExplorerRef}
                 workspaceRoot={workspaceRoot}
@@ -428,10 +512,10 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         )}
 
         {/* Main editor area */}
-        <div className="flex-1 flex flex-col min-w-0 bg-[#0B0B0B]" ref={editorAreaRef}>
-          {/* Tab bar */}
+        <div className="flex-1 flex flex-col min-w-0 bg-[#0B0B0B] will-change-[width]" ref={editorAreaRef}>
+          {/* Tab bar — compact, Zed-inspired */}
           {openFiles.length > 0 && (
-            <div className="flex items-center h-[40px] bg-[#0F0F0F] overflow-x-auto">
+            <div className="flex items-center h-[34px] bg-[#0F0F0F] overflow-x-auto">
             {/* File tabs */}
             <div className="flex items-center flex-shrink-0">
               {openFiles.map((filePath) => {
@@ -446,18 +530,23 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                 return (
                   <div
                     key={filePath}
-                    className={`flex items-center gap-2 px-4 py-2 text-[12px] font-medium cursor-pointer group transition-colors relative border-r border-[#242424] min-w-[120px] ${
+                    className={`click-scale flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium cursor-pointer transition-colors duration-100 relative border-r border-[rgba(250,249,245,0.04)] min-w-[90px] ${
                       isActive 
-                        ? 'bg-[#1C1C1C] text-[#E0E0E0] border-t-2 border-t-[#C15F3C]' 
-                        : 'bg-[#0F0F0F] text-[#777] hover:bg-[#151515] hover:text-[#D4D4D4] border-t-2 border-t-transparent'
+                        ? 'bg-[#1C1C1C] text-[#E0E0E0] shadow-[inset_0_-1px_0_#C15F3C]' 
+                        : 'bg-[#0F0F0F] text-[#777] hover:bg-[#151515] hover:text-[#D4D4D4]'
                     }`}
                     onClick={() => handleFileSelect(filePath)}
                   >
-                    <span className="truncate max-w-[140px]">{tabName}</span>
+                    <span className="truncate max-w-[100px]">{tabName}</span>
                     {isUnsaved && <span className="text-[#C15F3C] text-[8px]">●</span>}
+                    {savedFile === filePath && (
+                      <svg className="w-3 h-3 text-[#7AC090] animate-fade-in-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                      </svg>
+                    )}
                     <button
                       onClick={(e) => { e.stopPropagation(); handleCloseTab(filePath); }}
-                      className="opacity-0 group-hover:opacity-100 text-[#666] hover:text-white transition-all ml-0.5"
+                      className="text-[#555] hover:text-white transition-colors ml-0.5 opacity-40 hover:opacity-100"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -473,7 +562,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             {workspaceRoot && (
               <button
                 onClick={() => setShowTerminal(!showTerminal)}
-                className={`p-1.5 rounded-lg transition-all mr-1 ${
+                className={`click-scale p-1.5 rounded-lg transition-all mr-1 ${
                   showTerminal
                     ? 'text-[#C15F3C] bg-[#1C1C1C]'
                     : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
@@ -489,7 +578,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             {/* Agent toggle */}
             <button
               onClick={() => setShowAgentPanel(!showAgentPanel)}
-              className={`p-1.5 rounded-lg transition-all ${
+              className={`click-scale p-1.5 rounded-lg transition-all ${
                 showAgentPanel
                   ? 'text-[#C15F3C] bg-[#1C1C1C]'
                   : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
@@ -528,10 +617,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             relSegments = fileNorm.split('/').filter(Boolean);
           }
           return (
-            <div className="flex items-center h-8 px-4 bg-[#0B0B0B] border-b border-[#242424] text-[11px] text-[#777] gap-2 overflow-x-auto">
+            <div className="flex items-center h-8 px-4 bg-[#0B0B0B] border-b border-[rgba(250,249,245,0.06)] text-[11px] text-[#777] gap-2 overflow-x-auto">
               {relSegments.map((segment, i, arr) => (
                 <span key={i} className="flex items-center gap-1 flex-shrink-0">
-                  <span className={i === arr.length - 1 ? 'text-[#D4D4D4]' : 'hover:text-[#B1ADA1] cursor-pointer'}>
+                  <span className={`transition-colors duration-200 ${
+                    i === arr.length - 1 ? 'text-[#D4D4D4]' : 'hover:text-[#B1ADA1] cursor-pointer'
+                  }`}>
                     {segment}
                   </span>
                   {i < arr.length - 1 && (
@@ -581,7 +672,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
 
                     <button
                       onClick={handleOpenProjectClick}
-                      className="group relative w-full py-3.5 px-5 bg-[#C15F3C] hover:bg-[#A84E2F] active:scale-[0.99] text-white rounded-[10px] font-medium transition-all duration-200 ease-editorial mb-8 text-[14px] shadow-[0_8px_24px_-8px_rgba(193,95,60,0.55)] hover:shadow-[0_12px_32px_-8px_rgba(193,95,60,0.65)] focus:outline-none"
+                      className="click-scale group relative w-full py-3.5 px-5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-[10px] font-medium transition-all duration-200 ease-editorial mb-8 text-[14px] shadow-[0_8px_24px_-8px_rgba(193,95,60,0.55)] hover:shadow-[0_12px_32px_-8px_rgba(193,95,60,0.65)] focus:outline-none"
                     >
                       <span className="flex items-center justify-center gap-2">
                         <svg className="w-[16px] h-[16px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -604,7 +695,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                               <button
                                 key={proj}
                                 onClick={() => handleFolderOpen(proj)}
-                                className="flex items-center justify-between px-4 py-3 hover:bg-[#252320] transition-colors duration-150 text-left group border-b border-[rgba(250,249,245,0.04)] last:border-0 focus:outline-none focus:bg-[#252320]"
+                                className="click-scale flex items-center justify-between px-4 py-3 hover:bg-[#252320] transition-colors duration-150 text-left group border-b border-[rgba(250,249,245,0.04)] last:border-0 focus:outline-none focus:bg-[#252320]"
                               >
                                 <span className="flex items-center gap-2.5 min-w-0">
                                   <svg className="w-3.5 h-3.5 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
@@ -647,7 +738,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             </div>
 
             {/* Terminal resize handle */}
-            {showTerminal && workspaceRoot && (
+            {workspaceRoot && (
               <div
                 className="h-[3px] flex-shrink-0 bg-[rgba(250,249,245,0.06)] hover:bg-[#C15F3C] cursor-row-resize transition-colors duration-200 relative group"
                 onMouseDown={handleTerminalDragStart}
@@ -656,13 +747,15 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               </div>
             )}
 
-            {/* Terminal panel */}
+            {/* Terminal panel — slide up/down with spring transition */}
             {workspaceRoot && (
               <div
                 style={{ height: showTerminal ? terminalHeight : 0 }}
-                className={`flex-shrink-0 overflow-hidden transition-none ${showTerminal ? '' : 'h-0'}`}
+                className="flex-shrink-0 overflow-hidden transition-[height] duration-250 ease-editorial will-change-[height]"
               >
-                <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
+                <div className="h-full">
+                  <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
+                </div>
               </div>
             )}
           </div>
@@ -677,9 +770,9 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
             </div>
           )}
 
-            {/* Agent Chat Panel */}
+            {/* Agent Chat Panel — slide in/out with transition */}
             {showAgentPanel && workspaceRoot && (
-              <div style={{ width: agentWidth }} className="shrink bg-[#0B0B0B] border-l border-[#242424] relative flex flex-col overflow-hidden shadow-[-8px_0_32px_rgba(0,0,0,0.4)]">
+              <div style={{ width: safePanelWidths.agentWidth, minWidth: MIN_AGENT_WIDTH, maxWidth: `calc(100% - ${MIN_EDITOR_WIDTH}px)` }} className="shrink bg-[#0B0B0B] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden shadow-[-8px_0_32px_rgba(0,0,0,0.4)]">
                 <AgentChatPanel
                   workspaceRoot={workspaceRoot}
                   availableModels={availableModels}
@@ -715,12 +808,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       {/* Keyboard Shortcuts Modal */}
       {showShortcuts && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowShortcuts(false)}>
-          <div className="bg-[#1C1C1C] border border-[#2A2A2A] rounded-xl p-6 max-w-md w-full mx-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-[#1C1C1C] border border-[#2A2A2A] rounded-xl p-6 max-w-md w-full mx-4 shadow-2xl animate-rise-in" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-semibold text-white">Keyboard Shortcuts</h2>
               <button
                 onClick={() => setShowShortcuts(false)}
-                className="text-[#666] hover:text-white transition-colors"
+                className="click-scale text-[#666] hover:text-white transition-colors"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

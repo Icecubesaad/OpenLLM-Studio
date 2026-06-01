@@ -286,6 +286,147 @@ export const CODING_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'lsp',
+    description:
+      'Query the LSP (Language Server Protocol) for code intelligence. Supports: goToDefinition (find where a symbol is defined), findReferences (find all usages), hover (get type info and docs), documentSymbol (list symbols in a file), workspaceSymbol (search symbols across the project). Requires an LSP server (typescript-language-server for TS/JS, pylsp for Python). Serves the same purpose as Ctrl+click in an IDE but callable from the agent.',
+    systemMessageDescription: {
+      prefix: 'To query code intelligence, use lsp with operation, file_path, and depending on the operation, line, character, or query.',
+      exampleArgs: [['operation', 'hover'], ['file_path', 'src/index.ts'], ['line', '10'], ['character', '5']],
+    },
+    parameters: {
+      operation: {
+        type: 'string',
+        required: true,
+        description: 'One of: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol',
+      },
+      file_path: {
+        type: 'string',
+        required: true,
+        description: 'Path to the file (relative to workspace root, or absolute)',
+      },
+      line: {
+        type: 'number',
+        required: false,
+        description: 'Line number (0-indexed) for position-based operations',
+      },
+      character: {
+        type: 'number',
+        required: false,
+        description: 'Character offset (0-indexed) for position-based operations',
+      },
+      query: {
+        type: 'string',
+        required: false,
+        description: 'Search query for workspaceSymbol operation',
+      },
+    },
+  },
+  {
+    name: 'webfetch',
+    description:
+      'Fetch a URL and return its content as markdown. Use this to read documentation, articles, or any web page. Script, style, and navigation elements are stripped automatically. Returns up to 8000 characters by default.',
+    systemMessageDescription: {
+      prefix: 'To fetch a web page and read its content, use webfetch with the URL.',
+      exampleArgs: [['url', 'https://example.com/docs']],
+    },
+    parameters: {
+      url: {
+        type: 'string',
+        required: true,
+        description: 'The URL to fetch (must start with http:// or https://)',
+      },
+      max_chars: {
+        type: 'number',
+        required: false,
+        description: 'Maximum characters to return (default 8000, max 32000)',
+      },
+    },
+  },
+  {
+    name: 'websearch',
+    description:
+      'Search the web using Brave Search. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a Brave Search API key in Settings.',
+    systemMessageDescription: {
+      prefix: 'To search the web for information, use websearch with a search query.',
+      exampleArgs: [['query', 'Next.js 14 app router middleware']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'The search query',
+      },
+      count: {
+        type: 'number',
+        required: false,
+        description: 'Number of results to return (default 5, max 10)',
+      },
+    },
+  },
+  {
+    name: 'apply_patch',
+    description:
+      'Apply multiple search/replace hunks to a file in one call. Each hunk has a SEARCH block (the exact code to find) and a REPLACE block (the new code). Use this when you have several edits for the same file — it is more efficient than calling edit_file multiple times. The diff format is: `===search===\\n<exact code>\\n===replace===\\n<new code>` between hunks. You MUST read_file before calling apply_patch on any file you haven\'t read.',
+    systemMessageDescription: {
+      prefix: 'To apply multiple edits to the same file in one call, use apply_patch with the file path, a multi-hunk diff, and a description.',
+      exampleArgs: [['path', 'src/App.tsx'], ['diff', '===search===\nconst x = 1\n===replace===\nconst x = 2\n===search===\nfunction old()\n===replace===\nfunction new()'], ['description', 'Update constants and rename function']],
+    },
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Path to the file to patch (relative to workspace root, or absolute)',
+      },
+      diff: {
+        type: 'string',
+        required: true,
+        description: 'Multi-hunk diff. Each hunk: ===search=== followed by the exact code to find, then ===replace=== followed by the new code. Multiple hunks are concatenated.',
+      },
+      description: {
+        type: 'string',
+        required: true,
+        description: 'Human-readable description of what this patch does',
+      },
+    },
+  },
+  {
+    name: 'todowrite',
+    description:
+      'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',
+    systemMessageDescription: {
+      prefix: 'To set or update the task checklist, use todowrite with a comma-separated list of items. Prefix completed items with "[x]".',
+      exampleArgs: [['items', '[x] Fix login bug, [ ] Add validation, [ ] Write tests']],
+    },
+    parameters: {
+      items: {
+        type: 'string',
+        required: true,
+        description: 'Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"',
+      },
+    },
+  },
+  {
+    name: 'task',
+    description:
+      'Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent\'s work is committed directly — review it after.',
+    systemMessageDescription: {
+      prefix: 'To delegate a subtask, use task with the agent name and description of what to do.',
+      exampleArgs: [['agent', 'explore'], ['description', 'Find all API route files and list their endpoints']],
+    },
+    parameters: {
+      agent: {
+        type: 'string',
+        required: true,
+        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops)',
+      },
+      description: {
+        type: 'string',
+        required: true,
+        description: 'What the subtask agent should do. Be specific about the goal and expected output.',
+      },
+    },
+  },
 ];
 
 export function getToolDefinitionsForPrompt(): string {
@@ -324,6 +465,33 @@ export function formatToolsForOllama(): string {
       },
     }))
   );
+}
+
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task']);
+
+export function getPlanModeTools(): unknown[] {
+  const HIDDEN_TOOLS = new Set(['create_directory']);
+  return CODING_TOOLS
+    .filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.name) && !HIDDEN_TOOLS.has(tool.name))
+    .map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: {
+        type: 'object',
+        properties: Object.fromEntries(
+          Object.entries(tool.parameters).map(([name, param]) => [
+            name,
+            { type: param.type, description: param.description },
+          ])
+        ),
+        required: Object.entries(tool.parameters)
+          .filter(([, param]) => param.required)
+          .map(([name]) => name),
+      },
+    },
+  }));
 }
 
 export function getToolsForLlamaServer(): unknown[] {

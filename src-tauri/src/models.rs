@@ -61,6 +61,17 @@ pub struct ToolCallFunction {
     pub arguments: String,
 }
 
+/// Metrics collected from llama-server during inference
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InferenceMetrics {
+    pub prompt_tokens: u32,
+    pub eval_tokens: u32,
+    pub total_duration_ms: f64,
+    pub tokens_per_second: f64,
+    pub prompt_tokens_per_second: f64,
+    pub eval_duration_ms: f64,
+}
+
 /// Result of a chat completion that may contain tool calls
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatCompletionResult {
@@ -68,6 +79,8 @@ pub struct ChatCompletionResult {
     pub tool_calls: Vec<ToolCallResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<InferenceMetrics>,
 }
 
 /// Download progress event emitted during model downloads
@@ -199,6 +212,8 @@ pub struct OptimizationSettings {
     pub num_batch: i32,
     pub num_thread: i32,
     pub flash_attention: bool,
+    pub speculative_decoding: bool,
+    pub prompt_caching: bool,
     pub recommended_quantization: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_gpu_name: Option<String>,
@@ -206,7 +221,7 @@ pub struct OptimizationSettings {
 }
 
 /// Chat options for Ollama API requests
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
@@ -220,6 +235,12 @@ pub struct ChatOptions {
     pub num_batch: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_thread: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash_attention: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speculative_decoding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_caching: Option<bool>,
 }
 
 

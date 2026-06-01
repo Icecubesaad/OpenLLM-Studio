@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MessageBubble } from './MessageBubble';
-import type { Message } from '../lib/types';
+import type { InferenceMetrics, Message } from '../lib/types';
 import { MarkdownMessage } from './MarkdownMessage';
 
 interface MessageListProps {
@@ -8,6 +8,52 @@ interface MessageListProps {
   streamingContent: string;
   isLoading?: boolean;
   statusLabel?: string | null;
+  metrics?: InferenceMetrics | null;
+}
+
+function MetricsBar({ metrics }: { metrics: InferenceMetrics }) {
+  const [show, setShow] = useState(false);
+
+  return (
+    <div className="relative mb-7 flex justify-end max-w-[82%] ml-auto">
+      <button
+        onClick={() => setShow(!show)}
+        className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#1A1A1A] border border-[#2A2A2A] text-[#999] hover:text-[#CCC] hover:border-[#3A3A3A] transition-all text-xs"
+      >
+        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+        </svg>
+        <span>{show ? 'Hide stats' : `${metrics.tokens_per_second.toFixed(1)} tok/s`}</span>
+      </button>
+      {show && (
+        <div className="absolute mt-9 right-0 bg-[#1A1A1A] border border-[#2A2A2A] rounded-xl p-3 shadow-xl z-10 min-w-[200px]">
+          <div className="space-y-1.5 text-xs">
+            <div className="flex justify-between text-[#B1ADA1]">
+              <span>Prompt tokens</span>
+              <span className="text-white font-medium">{metrics.prompt_tokens.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between text-[#B1ADA1]">
+              <span>Generation tokens</span>
+              <span className="text-white font-medium">{metrics.eval_tokens.toLocaleString()}</span>
+            </div>
+            <div className="border-t border-[#2A2A2A] my-1.5" />
+            <div className="flex justify-between text-[#B1ADA1]">
+              <span>Speed</span>
+              <span className="text-white font-medium">{metrics.tokens_per_second.toFixed(1)} tok/s</span>
+            </div>
+            <div className="flex justify-between text-[#B1ADA1]">
+              <span>Prompt processing</span>
+              <span className="text-white font-medium">{metrics.prompt_tokens_per_second.toFixed(0)} tok/s</span>
+            </div>
+            <div className="flex justify-between text-[#B1ADA1]">
+              <span>Total time</span>
+              <span className="text-white font-medium">{metrics.total_duration_ms < 1000 ? `${metrics.total_duration_ms.toFixed(0)}ms` : `${(metrics.total_duration_ms / 1000).toFixed(1)}s`}</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function TypingIndicator({ statusLabel }: { statusLabel?: string | null }) {
@@ -51,6 +97,7 @@ export function MessageList({
   streamingContent,
   isLoading = false,
   statusLabel = null,
+  metrics = null,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -86,6 +133,11 @@ export function MessageList({
 
         {isLoading && !streamingContent && <TypingIndicator statusLabel={statusLabel} />}
         {streamingContent && <StreamingMessage content={streamingContent} />}
+        {metrics && !streamingContent && (
+          <div className="relative">
+            <MetricsBar metrics={metrics} />
+          </div>
+        )}
 
         <div ref={bottomRef} />
       </div>

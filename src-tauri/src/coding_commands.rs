@@ -336,6 +336,9 @@ pub async fn coding_agent_chat(
             num_gpu: None,
             num_batch: None,
             num_thread: None,
+            flash_attention: None,
+            speculative_decoding: None,
+            prompt_caching: None,
         }
     } else {
         // Read the user's optimization settings from the DB so GPU layers,
@@ -344,12 +347,6 @@ pub async fn coding_agent_chat(
         let db_settings = Connection::open(db_path.as_path())
             .ok()
             .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
-
-        let is_gpu_intensive = db_settings
-            .as_ref()
-            .map(|s| s.gpu_mode.as_str())
-            .unwrap_or("balanced")
-            == "gpu_intensive";
 
         // The coding agent's system prompt + tool definitions require ~2500
         // tokens just for the instructions, and each agent step adds ~200-500
@@ -364,16 +361,56 @@ pub async fn coding_agent_chat(
         // Ensure batch size is at least 256 for reasonable throughput.
         // CPU-only optimization may set it to 128, which is very slow for
         // the long prompts the coding agent sends.
-        let raw_batch = if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) };
+        let raw_batch = db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512);
         let effective_batch = std::cmp::max(raw_batch, 256);
+
+        // Determine GPU layer strategy:
+        // - Dedicated GPU: use DB setting (typically -1 = auto)
+        // - Shared-memory / integrated GPU: force CPU-only (0) because 32K
+        //   context KV cache doesn't fit in shared VRAM
+        // - CPU-only: force 0
+        // Read hardware info from DB to detect shared memory
+        let hw_info = Connection::open(db_path.as_path())
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT gpu_backend, is_shared_memory, vram_gb FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
+                    [],
+                    |row| {
+                        let backend: String = row.get(0)?;
+                        let shared: Option<bool> = row.get(1).ok().flatten();
+                        let vram: f64 = row.get::<_, f64>(2).unwrap_or(0.0);
+                        Ok((backend, shared, vram))
+                    },
+                ).ok()
+            });
+
+        let effective_gpu = {
+            let db_gpu = db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1);
+            match &hw_info {
+                Some((backend, shared, vram)) => {
+                    let is_cpu_only = backend == "cpu_only";
+                    let is_shared_low_vram = shared.unwrap_or(false) && *vram <= 2.0;
+                    if is_cpu_only || is_shared_low_vram {
+                        0 // Force CPU inference — no VRAM for 32K KV cache
+                    } else {
+                        db_gpu
+                    }
+                }
+                None => db_gpu, // DB read failed — trust the optimization settings
+            }
+        };
 
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_ctx: Some(effective_ctx),
             num_predict: Some(16384),
-            num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
+            num_gpu: Some(effective_gpu),
             num_batch: Some(effective_batch),
             num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
+            flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
+            speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
+            prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
         }
     };
 
@@ -1100,6 +1137,24 @@ mod tests {
         });
         assert_eq!(nodes[0].node_type, "directory");
     }
+}
+
+// ─── Permissions ───
+
+#[tauri::command]
+pub async fn load_permissions(
+    workspace_root: String,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    crate::permissions::load_permissions(&workspace_root)
+}
+
+#[tauri::command]
+pub async fn save_permission(
+    workspace_root: String,
+    tool_name: String,
+    permission: String,
+) -> Result<(), String> {
+    crate::permissions::save_permission(&workspace_root, tool_name, permission)
 }
 
 /// Log a message from the frontend agent to the terminal (dev mode).

@@ -12,6 +12,18 @@ pub struct ReleaseManifest {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SupabaseVersion {
+    version: String,
+    download_url: String,
+    download_url_mac: Option<String>,
+    download_url_linux: Option<String>,
+    notes: Option<String>,
+}
+
+const SUPABASE_URL: &str = "https://jrhlzmbmasoszszthobk.supabase.co";
+const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpyaGx6bWJtYXNvc3pzenRob2JrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYxNjYzNTIsImV4cCI6MjA5MTc0MjM1Mn0.jhLFVWw2EkVa3u61J72NFqgx0kZ47I7zjCvpWg9iUqA";
+
 fn get_selected_gpu_name_from_conn(conn: &Connection) -> Option<String> {
     conn.query_row(
         "SELECT selected_gpu_name FROM optimization_settings WHERE id = 1",
@@ -111,27 +123,44 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn fetch_release_manifest(url: Option<String>) -> Result<ReleaseManifest, String> {
-    let manifest_url = url.unwrap_or_else(|| "https://openllm.studio/version.json".to_string());
+pub async fn fetch_release_manifest(_url: Option<String>) -> Result<ReleaseManifest, String> {
+    let query_url = format!("{}/rest/v1/app_versions?select=version,download_url,download_url_mac,download_url_linux,notes&is_active=eq.true&limit=1", SUPABASE_URL);
 
     let response = reqwest::Client::new()
-        .get(&manifest_url)
+        .get(&query_url)
+        .header("apikey", SUPABASE_ANON_KEY)
+        .header("Authorization", format!("Bearer {}", SUPABASE_ANON_KEY))
+        .header("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(8))
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch release manifest: {}", e))?;
+        .map_err(|e| format!("Failed to fetch from Supabase: {}", e))?;
 
     if !response.status().is_success() {
-        return Err(format!(
-            "Release manifest request failed with status {}",
-            response.status()
-        ));
+        return Err(format!("Supabase request failed with status {}", response.status()));
     }
 
-    response
-        .json::<ReleaseManifest>()
+    let versions: Vec<SupabaseVersion> = response
+        .json()
         .await
-        .map_err(|e| format!("Failed to parse release manifest: {}", e))
+        .map_err(|e| format!("Failed to parse Supabase response: {}", e))?;
+
+    let active = versions.into_iter().next()
+        .ok_or("No active version found in Supabase")?;
+
+    // Pick OS-specific download URL
+    let os = std::env::consts::OS;
+    let download_url = match os {
+        "macos" => active.download_url_mac.unwrap_or(active.download_url),
+        "linux" => active.download_url_linux.unwrap_or(active.download_url),
+        _ => active.download_url,
+    };
+
+    Ok(ReleaseManifest {
+        latest_version: active.version,
+        download_url,
+        notes: active.notes,
+    })
 }
 
 /// Detect hardware specifications with caching
@@ -630,14 +659,25 @@ pub async fn send_chat_message(
         .map_err(|e| e.to_string())?;
     
     // Save assistant response to database
-    db::save_message(
+    let message = db::save_message(
         &mut conn,
         &conversation_id,
         "assistant",
         &result.content,
     )
     .map_err(|e| e.to_string())?;
-    
+
+    // Emit inference metrics and save to message metadata
+    if let Some(metrics) = &result.metrics {
+        let metrics_json = serde_json::to_string(metrics).unwrap_or_default();
+        let _ = db::update_message_metadata(&conn, &message.id, &metrics_json);
+        let _ = app_handle.emit("chat-metrics", serde_json::json!({
+            "conversation_id": conversation_id,
+            "message_id": message.id,
+            "metrics": metrics,
+        }));
+    }
+
     Ok(result.content)
 }
 
@@ -1258,6 +1298,9 @@ pub async fn ollama_chat(
         num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
         num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
         num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
+        flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
+        speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
+        prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
     };
     
     let result = runtime_manager

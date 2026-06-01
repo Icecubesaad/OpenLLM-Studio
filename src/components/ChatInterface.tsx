@@ -5,7 +5,7 @@ import { sendChatMessage, stopChatGeneration } from '../lib/tauri';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
-import type { Conversation, Message } from '../lib/types';
+import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
 
 interface ChatInterfaceProps {
@@ -31,6 +31,7 @@ export function ChatInterface({
   const [streamingContent, setStreamingContent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [lastSubmittedMessage, setLastSubmittedMessage] = useState<string>('');
+  const [currentMetrics, setCurrentMetrics] = useState<InferenceMetrics | null>(null);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const lastSeqRef = useRef<number>(0);
   const bufferedTokenRef = useRef('');
@@ -56,11 +57,12 @@ export function ChatInterface({
   };
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenToken: (() => void) | undefined;
+    let unlistenMetrics: (() => void) | undefined;
     let mounted = true;
 
-    const setupListener = async () => {
-      const unlistenFn = await listen<{ conversation_id?: string; content: string; seq?: number }>('chat-token', (event) => {
+    const setupListeners = async () => {
+      unlistenToken = await listen<{ conversation_id?: string; content: string; seq?: number }>('chat-token', (event) => {
         if (!mounted) return;
         if (event.payload.conversation_id && event.payload.conversation_id !== conversation.id) return;
 
@@ -80,16 +82,19 @@ export function ChatInterface({
         }
       });
 
-      return unlistenFn;
+      unlistenMetrics = await listen<{ conversation_id: string; metrics: InferenceMetrics }>('chat-metrics', (event) => {
+        if (!mounted) return;
+        if (event.payload.conversation_id !== conversation.id) return;
+        setCurrentMetrics(event.payload.metrics);
+      });
+
+      return () => {
+        unlistenToken?.();
+        unlistenMetrics?.();
+      };
     };
 
-    setupListener().then((fn) => {
-      if (mounted) {
-        unlisten = fn;
-      } else {
-        fn();
-      }
-    });
+    setupListeners();
 
     return () => {
       mounted = false;
@@ -98,7 +103,6 @@ export function ChatInterface({
         flushTimerRef.current = null;
       }
       flushBufferedTokens();
-      if (unlisten) unlisten();
     };
   }, [conversation.id]);
 
@@ -109,6 +113,7 @@ export function ChatInterface({
     isStoppingRef.current = false;
     setLastSubmittedMessage(content);
     setIsStreaming(true);
+    setCurrentMetrics(null);
     setStatusLabel('Preparing local model...');
     setStreamingContent('');
     streamingContentRef.current = '';
@@ -252,6 +257,7 @@ export function ChatInterface({
         streamingContent={streamingContent}
         isLoading={isLoadingMessages || (isStreaming && !streamingContent)}
         statusLabel={statusLabel}
+        metrics={currentMetrics}
       />
 
       <ChatInput

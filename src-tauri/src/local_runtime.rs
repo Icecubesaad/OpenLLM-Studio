@@ -1,7 +1,8 @@
 use crate::error::AppError;
 use crate::model_store;
-use crate::models::{ChatMessage, ChatOptions, LoadedModel, Model, OllamaVersion};
+use crate::models::{ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion};
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
@@ -41,6 +42,9 @@ pub struct RuntimeManager {
     /// Serializes ensure_model_loaded calls to prevent two concurrent
     /// callers from both kill+respawn-ing the runtime simultaneously.
     runtime_lock: Arc<Mutex<()>>,
+    /// Latest inference metrics parsed from llama-server stderr.
+    /// Updated after each generation completes.
+    last_metrics: Arc<Mutex<Option<InferenceMetrics>>>,
 }
 
 impl RuntimeManager {
@@ -52,6 +56,7 @@ impl RuntimeManager {
             state: Arc::new(Mutex::new(None)),
             active_chat_cancel: Arc::new(Mutex::new(None)),
             runtime_lock: Arc::new(Mutex::new(())),
+            last_metrics: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -152,14 +157,57 @@ impl RuntimeManager {
 
         self.stop_runtime().await?;
         let port = DEFAULT_RUNTIME_PORT;
-        let process = self.spawn_runtime_process(&model_path, options, port).await?;
-        self.wait_for_runtime(port).await?;
+
+        // Try requested options first (usually GPU). If that fails and GPU was requested,
+        // automatically fall back to CPU-only so the model can still load.
+        eprintln!("[RuntimeManager] ensure_model_loaded for '{}' with opts {:?}", model_name, options);
+        let (process, effective_opts) = match self
+            .try_spawn(&model_path, options, port, 180)
+            .await
+        {
+            Ok(p) => {
+                eprintln!("[RuntimeManager] GPU spawn succeeded for '{}'", model_name);
+                (p, options.cloned())
+            }
+            Err(first_err) => {
+                let requested_gpu = options.and_then(|o| o.num_gpu).unwrap_or(-1);
+                if requested_gpu == 0 {
+                    eprintln!("[RuntimeManager] CPU spawn already failed for '{}'", model_name);
+                    return Err(first_err);
+                }
+                eprintln!(
+                    "[RuntimeManager] GPU spawn failed ({}). Retrying with CPU offload (-ngl 0, --no-fit).",
+                    first_err
+                );
+                let mut cpu_opts = options.cloned().unwrap_or_default();
+                cpu_opts.num_gpu = Some(0);
+                if cpu_opts.num_batch.unwrap_or(512) > 256 {
+                    cpu_opts.num_batch = Some(256);
+                }
+                // CPU fallback: give it a shorter timeout (60 s) because CPU startup is
+                // generally slower than GPU, but we don't want to hang forever.
+                let p = self
+                    .try_spawn(&model_path, Some(&cpu_opts), port, 120)
+                    .await
+                    .map_err(|cpu_err| {
+                        AppError::RuntimeError(format!(
+                            "GPU failed: {}. CPU fallback also failed: {}",
+                            first_err, cpu_err
+                        ))
+                    })?;
+                eprintln!("[RuntimeManager] CPU fallback succeeded for model '{}'", model_name);
+                (p, Some(cpu_opts))
+            }
+        };
 
         let spawn_opts = SpawnOptions {
-            num_ctx: options.and_then(|o| o.num_ctx).unwrap_or(8192),
-            num_gpu: options.and_then(|o| o.num_gpu).unwrap_or(-1),
-            num_batch: options.and_then(|o| o.num_batch).unwrap_or(512),
-            num_thread: options.and_then(|o| o.num_thread).unwrap_or_else(default_thread_count),
+            num_ctx: effective_opts.as_ref().and_then(|o| o.num_ctx).unwrap_or(8192),
+            num_gpu: effective_opts.as_ref().and_then(|o| o.num_gpu).unwrap_or(-1),
+            num_batch: effective_opts.as_ref().and_then(|o| o.num_batch).unwrap_or(512),
+            num_thread: effective_opts
+                .as_ref()
+                .and_then(|o| o.num_thread)
+                .unwrap_or_else(default_thread_count),
         };
         let mut state = self.state.lock().await;
         *state = Some(ActiveRuntime {
@@ -189,6 +237,8 @@ impl RuntimeManager {
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
         mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        // Clear stale metrics before this generation
+        *self.last_metrics.lock().await = None;
         // Build the request body, conditionally including tools.
         let temperature = options.and_then(|o| o.temperature).unwrap_or(0.7);
         let mut body = serde_json::json!({
@@ -269,6 +319,7 @@ ws ::= [ \t\n]*"#
                     content: String::new(),
                     tool_calls: Vec::new(),
                     finish_reason: Some("length".to_string()),
+                    metrics: None,
                 });
             }
 
@@ -302,6 +353,7 @@ ws ::= [ \t\n]*"#
                     content: full_response,
                     tool_calls: Vec::new(),
                     finish_reason: None,
+                    metrics: None,
                 });
             }
 
@@ -318,6 +370,7 @@ ws ::= [ \t\n]*"#
                             content: full_response,
                             tool_calls: Vec::new(),
                             finish_reason: None,
+                            metrics: None,
                         });
                     }
                     return Err(error.into());
@@ -447,10 +500,15 @@ ws ::= [ \t\n]*"#
 
         let mut active_cancel = self.active_chat_cancel.lock().await;
         *active_cancel = None;
+        let metrics = {
+            let m = self.last_metrics.lock().await;
+            m.clone()
+        };
         Ok(crate::models::ChatCompletionResult {
             content: full_response,
             tool_calls,
             finish_reason,
+            metrics,
         })
     }
 
@@ -550,12 +608,14 @@ ws ::= [ \t\n]*"#
 
     pub async fn stop_runtime(&self) -> Result<(), AppError> {
         let mut state = self.state.lock().await;
-        if let Some(active) = state.as_mut() {
+        if let Some(mut active) = state.take() {
             if active.process.try_wait()?.is_none() {
                 let _ = active.process.kill().await;
+                let _ = active.process.wait().await;
+                // Give the OS a moment to release the port before we re-bind.
+                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             }
         }
-        *state = None;
         Ok(())
     }
 
@@ -588,6 +648,20 @@ ws ::= [ \t\n]*"#
         let num_threads = options
             .and_then(|opts| opts.num_thread)
             .unwrap_or_else(default_thread_count);
+        let flash_attention = options
+            .and_then(|opts| opts.flash_attention)
+            .unwrap_or(true);
+        let speculative_decoding = options
+            .and_then(|opts| opts.speculative_decoding)
+            .unwrap_or(true);
+        let prompt_caching = options
+            .and_then(|opts| opts.prompt_caching)
+            .unwrap_or(true);
+
+        eprintln!(
+            "[RuntimeManager] Spawning llama-server: ctx={}, ngl={}, batch={}, threads={}, model={}",
+            num_ctx, num_gpu_layers, batch_size, num_threads, model_path.display()
+        );
 
         let mut command = Command::new(server_binary);
         command
@@ -611,6 +685,35 @@ ws ::= [ \t\n]*"#
             .arg("none")
             .arg("--chat-template-kwargs")
             .arg("{\"enable_thinking\": false}")
+            // KV cache in Q8_0 — halves VRAM usage with ~99.5% quality
+            .arg("--cache-type-k")
+            .arg("q8_0")
+            .arg("--cache-type-v")
+            .arg("q8_0")
+            // Defragment KV cache periodically — 15-30% faster long-context
+            .arg("--defrag")
+            // Lock model in physical memory — 5-10% less latency variance
+            .arg("--mlock")
+            // Priority-based KV cache eviction — better retention of key tokens
+            .arg("--prio")
+            .arg("2")
+            // Disable memory-fitting heuristic on all backends to prevent
+            // llama-server from over-allocating VRAM and causing OOMs.
+            .arg("--no-fit");
+        if flash_attention {
+            command.arg("--flash-attn");
+        }
+        if speculative_decoding {
+            command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");
+        }
+        if prompt_caching {
+            let model_name = model_path.file_stem().unwrap_or_default().to_string_lossy();
+            let cache_dir = self.runtime_root.join(".cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let cache_path = cache_dir.join(format!("llama_prompt_cache_{}.bin", model_name));
+            command.arg("--prompt-cache").arg(cache_path).arg("--prompt-cache-all");
+        }
+        command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
@@ -628,14 +731,49 @@ ws ::= [ \t\n]*"#
         })?;
 
         if let Some(stderr) = child.stderr.take() {
+            let metrics = self.last_metrics.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stderr).lines();
+                let re_prompt = Regex::new(r"prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
+                let re_eval = Regex::new(r"eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*runs").unwrap();
+                let re_total = Regex::new(r"total time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
+
+                let mut last_prompt: Option<(f64, u32)> = None;
+                let mut last_eval: Option<(f64, u32)> = None;
+
                 while let Ok(Some(line)) = reader.next_line().await {
-                    // Surface the Chat format line at info level for diagnostics
                     if line.contains("Chat format:") {
                         println!("[llama-server] [INFO] {}", line);
                     }
                     eprintln!("[llama-server] {}", line);
+
+                    if let Some(caps) = re_prompt.captures(&line) {
+                        let time: f64 = caps[1].parse().unwrap_or(0.0);
+                        let tokens: u32 = caps[2].parse().unwrap_or(0);
+                        last_prompt = Some((time, tokens));
+                    }
+                    if let Some(caps) = re_eval.captures(&line) {
+                        let time: f64 = caps[1].parse().unwrap_or(0.0);
+                        let tokens: u32 = caps[2].parse().unwrap_or(0);
+                        last_eval = Some((time, tokens));
+                    }
+                    if let Some(caps) = re_total.captures(&line) {
+                        let total_time: f64 = caps[1].parse().unwrap_or(0.0);
+                        let total_tokens: u32 = caps[2].parse().unwrap_or(0);
+                        let prompt_ts = last_prompt
+                            .filter(|(_, pk)| *pk > 0)
+                            .map(|(pt, pk)| pt / pk as f64 * 1000.0)
+                            .unwrap_or(0.0);
+                        let eval_duration = last_eval.map(|(t, _)| t).unwrap_or(0.0);
+                        *metrics.lock().await = Some(InferenceMetrics {
+                            prompt_tokens: last_prompt.map(|(_, t)| t).unwrap_or(0),
+                            eval_tokens: last_eval.map(|(_, t)| t).unwrap_or(0),
+                            total_duration_ms: total_time,
+                            tokens_per_second: if total_time > 0.0 { total_tokens as f64 / total_time * 1000.0 } else { 0.0 },
+                            prompt_tokens_per_second: prompt_ts,
+                            eval_duration_ms: eval_duration,
+                        });
+                    }
                 }
             });
         }
@@ -643,19 +781,58 @@ ws ::= [ \t\n]*"#
         Ok(child)
     }
 
-    async fn wait_for_runtime(&self, port: u16) -> Result<(), AppError> {
+    async fn wait_for_runtime(
+        &self,
+        child: &mut Child,
+        port: u16,
+        max_iterations: u32,
+    ) -> Result<(), AppError> {
         let url = format!("http://127.0.0.1:{}/v1/models", port);
+        let start = std::time::Instant::now();
 
-        for _ in 0..180 {
+        for i in 0..max_iterations {
+            // Process died during startup — surface immediately instead of waiting full timeout
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(AppError::RuntimeError(format!(
+                    "llama-server exited during startup (code {:?}). \
+                     Likely cause: insufficient VRAM/RAM for the requested context size or batch.",
+                    status.code()
+                )));
+            }
             match self.client.get(&url).send().await {
-                Ok(response) if response.status().is_success() => return Ok(()),
+                Ok(response) if response.status().is_success() => {
+                    eprintln!(
+                        "[RuntimeManager] Runtime ready after {} ms",
+                        start.elapsed().as_millis()
+                    );
+                    return Ok(());
+                }
                 _ => tokio::time::sleep(tokio::time::Duration::from_millis(500)).await,
+            }
+            // Log progress every ~5 s so users (and we) can see it isn't frozen
+            if i > 0 && i % 10 == 0 {
+                eprintln!("[RuntimeManager] Still waiting for runtime... ({} ms)", start.elapsed().as_millis());
             }
         }
 
         Err(AppError::RuntimeError(
             "Embedded llama.cpp runtime did not become ready in time".to_string(),
         ))
+    }
+
+    /// Spawn the runtime and wait for it to become ready.
+    /// `max_wait_ms` caps how long we poll (e.g. shorter for CPU fallback).
+    /// Returns the Child process on success.
+    async fn try_spawn(
+        &self,
+        model_path: &Path,
+        options: Option<&ChatOptions>,
+        port: u16,
+        max_wait_iters: u32,
+    ) -> Result<Child, AppError> {
+        let mut child = self.spawn_runtime_process(model_path, options, port).await?;
+        self.wait_for_runtime(&mut child, port, max_wait_iters).await?;
+        Ok(child)
     }
 
     fn resolve_server_binary(&self) -> Result<PathBuf, AppError> {

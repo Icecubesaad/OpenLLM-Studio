@@ -258,6 +258,29 @@ pub fn update_message(
     Ok(message)
 }
 
+/// Update a message's metadata JSON column
+///
+/// Stores arbitrary JSON metadata (token counts, timing, etc.) on a message.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `message_id` - UUID of the message to update
+/// * `metadata` - JSON string to store
+///
+/// # Returns
+/// * `Result<(), AppError>` - Success or database error
+pub fn update_message_metadata(
+    conn: &Connection,
+    message_id: &str,
+    metadata: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE messages SET metadata = ?1 WHERE id = ?2",
+        rusqlite::params![metadata, message_id],
+    )?;
+    Ok(())
+}
+
 /// Delete a message
 ///
 /// Deletes a message from the database and updates the conversation timestamp.
@@ -549,7 +572,7 @@ mod tests {
 /// * `Result<OptimizationSettings, AppError>` - Settings or database error
 pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::OptimizationSettings, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced')
+        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1)
          FROM optimization_settings 
          WHERE id = 1"
     )?;
@@ -564,6 +587,8 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             recommended_quantization: String::new(), // Will be calculated based on hardware
             selected_gpu_name: row.get(5)?,
             gpu_mode: row.get(6)?,
+            speculative_decoding: row.get(7)?,
+            prompt_caching: row.get(8)?,
         })
     });
 
@@ -576,7 +601,9 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
                 num_gpu: -1,
                 num_batch: 512,
                 num_thread: 8,
-                flash_attention: false,
+                flash_attention: true,
+                speculative_decoding: true,
+                prompt_caching: true,
                 recommended_quantization: String::new(),
                 selected_gpu_name: None,
                 gpu_mode: "balanced".to_string(),
@@ -604,16 +631,18 @@ pub fn save_optimization_settings(
 
     conn.execute(
         "INSERT OR REPLACE INTO optimization_settings 
-         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, gpu_mode, created_at, updated_at) 
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?8), 
-                 ?9)",
+         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, created_at, updated_at) 
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?10), 
+                 ?11)",
         rusqlite::params![
             settings.num_ctx,
             settings.num_gpu,
             settings.num_batch,
             settings.num_thread,
             settings.flash_attention,
+            settings.speculative_decoding,
+            settings.prompt_caching,
             settings.selected_gpu_name,
             settings.gpu_mode,
             &now,
