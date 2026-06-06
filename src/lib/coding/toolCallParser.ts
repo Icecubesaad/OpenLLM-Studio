@@ -3,7 +3,8 @@
  *
  * Runs multiple extractors in priority order and returns the first match.
  * Covers: structured API tool_calls, XML tags, Mistral/Mixtral brackets,
- * Llama-3 python_tag, DeepSeek markers, fenced JSON, and bare JSON.
+ * Llama-3 python_tag, DeepSeek markers, fenced JSON, generic code blocks
+ * (recovered as write_file calls), and bare JSON.
  */
 
 export interface ParsedToolCall {
@@ -262,6 +263,88 @@ function extractFencedToolCalls(content: string): ParsedToolCall[] {
   return calls;
 }
 
+/** Default filename to write to when an LLM emits a code block with a known
+ *  language tag but no explicit filename in the info string. */
+const LANGUAGE_DEFAULT_PATH: Record<string, string> = {
+  html: 'index.html',
+  htm: 'index.html',
+  css: 'style.css',
+  scss: 'style.scss',
+  sass: 'style.sass',
+  less: 'style.less',
+  js: 'index.js',
+  mjs: 'index.mjs',
+  cjs: 'index.cjs',
+  jsx: 'index.jsx',
+  ts: 'index.ts',
+  mts: 'index.mts',
+  cts: 'index.cts',
+  tsx: 'index.tsx',
+  py: 'main.py',
+  python: 'main.py',
+  rb: 'main.rb',
+  go: 'main.go',
+  rs: 'main.rs',
+  java: 'Main.java',
+  kt: 'Main.kt',
+  swift: 'Main.swift',
+  c: 'main.c',
+  h: 'main.h',
+  cpp: 'main.cpp',
+  cc: 'main.cc',
+  cxx: 'main.cpp',
+  cs: 'Main.cs',
+  php: 'index.php',
+  sh: 'script.sh',
+  bash: 'script.sh',
+  zsh: 'script.sh',
+  yaml: 'config.yaml',
+  yml: 'config.yml',
+  toml: 'config.toml',
+  ini: 'config.ini',
+  md: 'README.md',
+  markdown: 'README.md',
+  xml: 'data.xml',
+  svg: 'image.svg',
+  sql: 'query.sql',
+  vue: 'App.vue',
+  svelte: 'App.svelte',
+};
+
+function defaultPathForLanguage(lang: string): string {
+  return LANGUAGE_DEFAULT_PATH[lang] || `file.${lang}`;
+}
+
+/** 6. Generic code-block recovery: ```LANG\nCONTENT\n``` or ```LANG FILENAME\nCONTENT\n```.
+ *  Runs after `extractFencedToolCalls` so that explicit ```json / ```tool_call
+ *  tool-call blocks win. Maps common language tags to sensible default
+ *  filenames; honors a filename in the info string
+ *  (e.g. ```html index.html) as the target path. Emits a write_file tool call
+ *  so the agent can persist the content. */
+function extractGenericCodeBlockToolCalls(content: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  // Match ```LANG  or  ```LANG FILENAME  (FILENAME has no whitespace or backticks)
+  const regex = /```([a-zA-Z][\w-]*)(?:\s+([^\s`\n]+))?\n([\s\S]*?)\n```/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const lang = match[1].toLowerCase();
+    const infoFilename = match[2];
+    const body = match[3];
+
+    // Skip language tags handled by the previous (json / tool_call / xml) extractors
+    if (lang === 'json' || lang === 'tool_call' || lang === 'xml') continue;
+    // Skip empty bodies
+    if (!body || !body.trim()) continue;
+
+    const path = infoFilename || defaultPathForLanguage(lang);
+    calls.push({
+      tool: 'write_file',
+      args: { path, content: body },
+    });
+  }
+  return calls;
+}
+
 /** 6. Bare JSON object matching {"name":"..."} or {"tool":"..."} with
  *  "arguments" / "args" / "parameters" keys.  Handles the variety of keys
  *  different local models emit (Qwen, Llama, DeepSeek, etc.). */
@@ -361,9 +444,10 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
  *   3. Bracketed [TOOL_CALLS][...]
  *   4. Python-tag <|python_tag|>...<|eom_id|>
  *   5. DeepSeek markers <｜tool▁calls▁begin｜>...<｜tool▁calls▁end｜>
- *   6. Fenced code block ```json ... ```
- *   7. Bare JSON {"name": "...", "arguments": {...}}
- *   8. Truncated / incomplete fallback (regex-based)
+ *   6. Fenced code block ```json / ```tool_call (explicit tool-call JSON)
+ *   7. Generic code block ```LANG [FILENAME] (write_file recovery)
+ *   8. Bare JSON {"name": "...", "arguments": {...}}
+ *   9. Truncated / incomplete fallback (regex-based)
  */
 export function parseToolCallsFromResponse(content: string): ParsedToolCall[] {
   if (!content || content.trim().length === 0) return [];
@@ -376,6 +460,7 @@ export function parseToolCallsFromResponse(content: string): ParsedToolCall[] {
     extractPythonTagToolCalls,
     extractDeepSeekToolCalls,
     extractFencedToolCalls,
+    extractGenericCodeBlockToolCalls,
     extractBareJsonToolCalls,
     extractTruncatedToolCalls,
   ];

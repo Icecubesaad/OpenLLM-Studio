@@ -20,14 +20,18 @@ pub struct FileNode {
 /// Validate that a path is within the allowed workspace root.
 /// The file/dir must already exist on disk (uses canonicalize).
 fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let resolved = PathBuf::from(path);
-    let canonical = resolved
-        .canonicalize()
-        .map_err(|e| format!("Invalid path: {}", e))?;
-
     let root = PathBuf::from(workspace_root)
         .canonicalize()
         .map_err(|e| format!("Invalid workspace root: {}", e))?;
+
+    // The `path` argument is workspace-relative (e.g. "src/index.ts").
+    // We must join it with the workspace root before canonicalizing, otherwise
+    // PathBuf::from(path).canonicalize() resolves relative to the Tauri
+    // process's CWD (the install dir), not the user's project.
+    let resolved = root.join(path);
+    let canonical = resolved
+        .canonicalize()
+        .map_err(|e| format!("Invalid path: {}", e))?;
 
     if !canonical.starts_with(&root) {
         return Err("Path is outside workspace root".to_string());
@@ -40,11 +44,14 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
 /// We canonicalize the nearest existing ancestor directory and verify
 /// the final resolved path stays inside the workspace root.
 fn validate_path_for_write(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let resolved = PathBuf::from(path);
-
     let root = PathBuf::from(workspace_root)
         .canonicalize()
         .map_err(|e| format!("Invalid workspace root: {}", e))?;
+
+    // The `path` argument is workspace-relative. Join it with the root so
+    // downstream `.exists()` / `.canonicalize()` calls resolve against the
+    // user's project, not the app's CWD.
+    let resolved = root.join(path);
 
     // If the file already exists, canonicalize directly
     if resolved.exists() {

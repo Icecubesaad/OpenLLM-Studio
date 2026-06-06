@@ -4,6 +4,7 @@ import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
 import type { PendingEdit } from '../../lib/coding/types';
 import { normalizeLineEndings } from '../../lib/coding/diffStats';
+import { OPENLLM_DIFF_DARK_THEME } from '../../lib/monaco-setup';
 
 interface DiffViewerProps {
   edit: PendingEdit;
@@ -17,19 +18,8 @@ export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
   const handleMount = useCallback((diffEditorInstance: editor.IStandaloneDiffEditor, monacoInstance: any) => {
     editorRef.current = diffEditorInstance;
 
-    monacoInstance.editor.defineTheme('openllm-diff-dark', {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [],
-      colors: {
-        'editor.background': '#0A0A0A',
-        'editor.foreground': '#D4D4D4',
-        'editor.lineHighlightBackground': '#1C1C1C',
-        'editorLineNumber.foreground': '#858585',
-      },
-    });
-
-    monacoInstance.editor.setTheme('openllm-diff-dark');
+    // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
+    monacoInstance.editor.setTheme(OPENLLM_DIFF_DARK_THEME);
 
     diffEditorInstance.updateOptions({
       readOnly: true,

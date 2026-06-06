@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect } from 'react';
 import Editor from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
+import { OPENLLM_DARK_THEME } from '../../lib/monaco-setup';
 
 interface CodeEditorProps {
   content: string;
@@ -33,23 +34,8 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       });
     }
 
-    // Configure dark theme to match app but retain standard vs-dark syntax colors
-    monacoInstance.editor.defineTheme('openllm-dark', {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [],
-      colors: {
-        'editor.background': '#0A0A0A',
-        'editor.lineHighlightBackground': '#1A1A1A',
-        'editorLineNumber.foreground': '#555555',
-        'editorLineNumber.activeForeground': '#AAAAAA',
-        'editorIndentGuide.background': '#2A2A2A',
-        'editorIndentGuide.activeBackground': '#555555',
-        'editorCursor.foreground': '#C15F3C',
-      },
-    });
-
-    monacoInstance.editor.setTheme('openllm-dark');
+    // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
+    monacoInstance.editor.setTheme(OPENLLM_DARK_THEME);
 
     // Set editor options — Zed-inspired smoothness
     editorInstance.updateOptions({
