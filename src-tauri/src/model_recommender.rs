@@ -41,6 +41,47 @@ struct VerifiedRepoCandidate {
 }
 
 impl ModelRecommender {
+    /// Extract parameter count in billions from model name (e.g., "Qwen3-30B-A3B" → 30.0).
+    /// Picks the largest number followed by 'B' (total params for MoE).
+    fn extract_params_billions(name: &str) -> Option<f64> {
+        let lower = name.to_lowercase();
+        let bytes = lower.as_bytes();
+        let mut best: Option<f64> = None;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_digit() {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'b' {
+                    if let Ok(n) = lower[start..i].parse::<f64>() {
+                        best = Some(best.map_or(n, |b: f64| b.max(n)));
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        best
+    }
+
+    /// Apply use-case-specific filters to a list of recommendations.
+    /// Currently: coding requires >= 20B parameters (smaller models struggle with multi-file edits).
+    fn apply_use_case_filter(recs: Vec<ModelRecommendation>, use_case: &UseCase) -> Vec<ModelRecommendation> {
+        if matches!(use_case, UseCase::Coding) {
+            recs.into_iter()
+                .filter(|r| {
+                    let params = Self::extract_params_billions(&r.model_id)
+                        .or_else(|| Self::extract_params_billions(&r.model_name));
+                    params.map_or(false, |p| p >= 20.0)
+                })
+                .collect()
+        } else {
+            recs
+        }
+    }
+
     pub fn new() -> Self {
         Self
     }
@@ -81,8 +122,11 @@ impl ModelRecommender {
                     match self.get_ai_recommendations(available_ram_gb, available_vram_gb, &use_case, key, provider, model, hf_token, app_handle).await {
                         Ok(ai_recs) => {
                             let existing_ids: Vec<String> = all_models.iter().map(|c| c.model_id.clone()).collect();
+                            let existing_names: Vec<String> = all_models.iter().map(|c| c.model_name.to_lowercase()).collect();
                             for rec in ai_recs {
-                                if !existing_ids.contains(&rec.model_id) {
+                                if !existing_ids.contains(&rec.model_id)
+                                    && !existing_names.contains(&rec.model_name.to_lowercase())
+                                {
                                     all_models.push(rec);
                                 }
                             }
@@ -93,7 +137,8 @@ impl ModelRecommender {
                     }
                 }
 
-                all_models.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+                let mut all_models = Self::apply_use_case_filter(all_models, &use_case);
+                all_models.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
                 all_models.truncate(10);
                 Ok(all_models)
             }
@@ -102,8 +147,9 @@ impl ModelRecommender {
                 println!("[ModelRecommender] D1 query failed or empty, falling back to curated baseline");
                 let _ = app_handle.emit("wizard-status", "Using offline model catalog...");
 
-                let mut fallback = self.get_curated_baseline(available_memory_gb, &use_case);
-                fallback.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+                let fallback = self.get_curated_baseline(available_memory_gb, &use_case);
+                let mut fallback = Self::apply_use_case_filter(fallback, &use_case);
+                fallback.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
                 fallback.truncate(5);
                 Ok(fallback)
             }
@@ -120,7 +166,46 @@ impl ModelRecommender {
         use_case: &UseCase,
     ) -> Result<Vec<ModelRecommendation>, AppError> {
         let d1 = crate::d1_client::D1Client::new();
-        let d1_results = d1.query_compatible_models(available_ram_gb, available_vram_gb, 30).await?;
+        let mut d1_results = d1.query_compatible_models(available_ram_gb, available_vram_gb, 30).await?;
+
+        // For coding use case, only recommend models with >= 20B parameters.
+        // Smaller models tend to struggle with multi-file edits and complex refactors.
+        if matches!(use_case, UseCase::Coding) {
+            // Fallback: parse "20B", "30B", "70B" etc. from model_id when parameter_count is NULL.
+            // Picks the largest number (total params for MoE like "30B-A3B").
+            let extract_params_from_name = |id: &str| -> Option<f64> {
+                let lower = id.to_lowercase();
+                let bytes = lower.as_bytes();
+                let mut best: Option<f64> = None;
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i].is_ascii_digit() {
+                        let start = i;
+                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                            i += 1;
+                        }
+                        if i < bytes.len() && bytes[i] == b'b' {
+                            if let Ok(n) = lower[start..i].parse::<f64>() {
+                                best = Some(best.map_or(n, |b: f64| b.max(n)));
+                            }
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                best
+            };
+            let before = d1_results.len();
+            d1_results.retain(|row| {
+                let params = row.parameter_count
+                    .or_else(|| extract_params_from_name(&row.model_id));
+                params.map_or(false, |p| p >= 20.0)
+            });
+            println!(
+                "[ModelRecommender] Coding filter: {}/{} models passed >=20B threshold",
+                d1_results.len(), before
+            );
+        }
 
         let has_gpu = available_vram_gb >= 2.0;
         let mut recommendations = Vec::new();
@@ -230,7 +315,32 @@ impl ModelRecommender {
             });
         }
 
-        Ok(recommendations)
+        // Deduplicate by model_name: multiple providers/repos can host the same model
+        // (e.g. bartowski/Qwen3-8B-GGUF and Qwen/Qwen3-8B-GGUF). Keep the highest-scored.
+        let mut seen_names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (i, rec) in recommendations.iter().enumerate() {
+            let key = rec.model_name.to_lowercase();
+            match seen_names.get(&key) {
+                Some(&existing_idx) => {
+                    if rec.suitability_score > recommendations[existing_idx].suitability_score {
+                        seen_names.insert(key, i);
+                    }
+                }
+                None => {
+                    seen_names.insert(key, i);
+                }
+            }
+        }
+        let keep_indices: std::collections::HashSet<usize> = seen_names.into_values().collect();
+        let mut deduped: Vec<ModelRecommendation> = recommendations
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| keep_indices.contains(i))
+            .map(|(_, r)| r)
+            .collect();
+        deduped.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
+
+        Ok(deduped)
     }
 
     async fn get_ai_recommendations(
@@ -609,7 +719,7 @@ impl ModelRecommender {
             });
         }
 
-        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         recommendations.dedup_by(|a, b| a.model_id == b.model_id);
         recommendations.truncate(5);
 
@@ -678,7 +788,7 @@ impl ModelRecommender {
             }
         }
 
-        verified.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        verified.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         verified.dedup_by(|a, b| a.repo_id == b.repo_id);
         verified.truncate(5);
 
@@ -899,7 +1009,7 @@ impl ModelRecommender {
                     .min_by(|a, b| {
                         let a_delta = (available_memory_gb - a.estimated_ram_gb).abs();
                         let b_delta = (available_memory_gb - b.estimated_ram_gb).abs();
-                        a_delta.partial_cmp(&b_delta).unwrap()
+                        a_delta.partial_cmp(&b_delta).unwrap_or(std::cmp::Ordering::Equal)
                     })
                     .cloned()
             })
@@ -998,7 +1108,7 @@ impl ModelRecommender {
             });
         }
 
-        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        recommendations.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         recommendations.truncate(10);
         recommendations
     }
@@ -1068,7 +1178,7 @@ impl ModelRecommender {
             });
         }
 
-        candidates.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap());
+        candidates.sort_by(|a, b| b.suitability_score.partial_cmp(&a.suitability_score).unwrap_or(std::cmp::Ordering::Equal));
         Ok(candidates)
     }
 

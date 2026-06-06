@@ -33,7 +33,7 @@
 
 ---
 
-A beautiful, modern desktop application for managing and interacting with local AI models. Run AI entirely on your machine — no data leaves your computer.
+A beautiful, modern desktop application for managing and interacting with local AI models. Features an **autonomous coding agent** that can write, edit, and manage code across your entire project. Run AI entirely on your machine — no data leaves your computer.
 
 ```
 ┌─────────────────────────────────────┐
@@ -41,12 +41,14 @@ A beautiful, modern desktop application for managing and interacting with local 
 │  GPU ACCELERATION       ████████ YES │
 │  PRIVACY                ████████ 100%│
 │  OFFLINE                ████████ YES │
+│  AUTONOMOUS AGENT       ████████ YES │
 └─────────────────────────────────────┘
 ```
 
 - **Tiny installer** — 5MB download, binaries fetched on-demand
 - **GPU acceleration** — Auto-detect and download CUDA/Vulkan/Metal binaries
 - **100% private** — Everything runs locally, no data leaves your machine
+- **Autonomous coding agent** — Completes entire tasks, not just suggestions
 - **HuggingFace integration** — Search and download GGUF models directly
 - **AI-powered recommendations** — Get model suggestions based on your hardware
 
@@ -68,6 +70,31 @@ A beautiful, modern desktop application for managing and interacting with local 
 - Real-time streaming responses
 - Model switching on the fly
 - Conversation history
+
+### 💻 Coding Screen
+- **Autonomous AI Agent**: Completes entire coding tasks, not just suggestions
+- **Integrated IDE**: File explorer, multi-tab editor, and terminal
+- **Visual Diff Viewer**: Review changes before accepting
+- **Multi-File Operations**: Agent works across your entire project
+- **Command Execution**: Run npm, git, and other commands with approval
+- **Session Management**: Multiple chat sessions for different tasks
+- **Keyboard Shortcuts**: Efficient workflow with hotkeys
+- **Cross-Platform**: Works on Windows, macOS, and Linux
+
+### 🧩 MCP Marketplace (v2.0 NEW!)
+- **20 curated MCP servers** ready to install — GitHub, GitLab, Filesystem,
+  Playwright, Puppeteer, Postgres, SQLite, Brave Search, Fetch, Memory,
+  Sequential Thinking, Time, Google Maps, Slack, Google Drive, Context7,
+  Linear, Notion, Sentry, Figma.
+- **One-click install** — the form opens pre-filled with command, args, and
+  any required env vars. Path-based servers (Filesystem, SQLite) prompt for
+  the actual path in a dedicated field.
+- **Per-server start/stop** with live status, error display, and a chip list
+  of every tool the running server has advertised.
+- **Agent integration** — running MCP tools are exposed to the agent as
+  `mcp_<server>__<tool>` and listed in the system prompt. The agent can
+  call them just like built-in tools.
+- **Open with Ctrl+Shift+M**.
 
 ### ⚡ Smart Downloads
 - Automatic retry on network failures (up to 3 attempts)
@@ -185,6 +212,40 @@ If you prefer to manually download binaries, get them from the official [llama.c
 - **Windows**: `%APPDATA%\com.openllm.studio\llama-binaries\`
 - **macOS**: `~/Library/Application Support/com.openllm.studio/llama-binaries/`
 - **Linux**: `~/.config/com.openllm.studio/llama-binaries/`
+
+---
+
+## Coding Screen
+
+The Coding Screen is an integrated development environment with an autonomous AI agent that can complete entire coding tasks.
+
+### Key Features
+
+- **Autonomous Agent**: Describe what you want to build, and the agent will create it
+- **File Operations**: Read, write, edit, delete, and rename files
+- **Code Search**: Find patterns across your codebase
+- **Terminal Integration**: Execute commands with approval
+- **Diff Viewer**: Review all changes before accepting
+- **Session Persistence**: Multiple chat sessions for different tasks
+- **Keyboard Shortcuts**: `Ctrl+S` to save, `Ctrl+\`` for terminal, `Ctrl+/` for help
+
+### How It Works
+
+1. **Open a Project**: Select a folder to work in
+2. **Describe Your Task**: "Create a React component for a user profile card"
+3. **Review Changes**: See proposed changes in a visual diff viewer
+4. **Accept or Reject**: Apply changes you like, reject ones you don't
+5. **Iterate**: Continue refining until the task is complete
+
+### Example Tasks
+
+- "Create a REST API with Express and add error handling"
+- "Refactor this function to use async/await"
+- "Add TypeScript types to all components"
+- "Fix the bug in the authentication logic"
+- "Write tests for the user service"
+
+See [CODING_SCREEN_GUIDE.md](CODING_SCREEN_GUIDE.md) for detailed documentation.
 
 ---
 

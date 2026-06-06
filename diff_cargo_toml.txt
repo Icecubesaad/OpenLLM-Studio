@@ -1,0 +1,22 @@
+﻿diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index e13fce7..1cdf76d 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "openllm-studio"
+-version = "0.1.0"
++version = "0.2.0"
+ description = "A beautiful desktop application for managing and interacting with local AI models"
+ authors = ["Your Name <your.email@example.com>"]
+ license = "MIT"
+@@ -46,9 +46,6 @@ portable-pty = "0.8"
+ which = "6"
+ arboard = "3"
+ notify = "7"
+-globset = "0.4"
+-walkdir = "2"
+-ignore = "0.4"
+ 
+ [dev-dependencies]
+ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

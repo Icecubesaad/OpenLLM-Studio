@@ -45,6 +45,12 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   };
 
   const handleDeleteConversation = async (id: string) => {
+    const conversationToDelete = conversations.find((conversation) => conversation.id === id);
+    const label = conversationToDelete?.title || 'this conversation';
+    if (!window.confirm(`Delete "${label}"? This cannot be undone.`)) {
+      return;
+    }
+
     await deleteConversation(dbPath, id);
     await refreshConversations();
 
@@ -55,16 +61,24 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   };
 
   return (
-    <div className="flex flex-col h-screen bg-[#0A0A0A]">
+    <div className="flex flex-col h-full min-h-0 bg-[#141413]">
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div className="w-64 border-r border-[#2A2A2A] flex flex-col bg-[#111111]">
-          <div className="p-3">
+        <div data-testid="conversation-list" className="w-72 border-r border-[rgba(250,249,245,0.07)] flex flex-col bg-[#1a1a18]">
+          <div className="p-4 border-b border-[rgba(250,249,245,0.07)]">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.16em] text-[#7F8794]">Chats</p>
+                <h2 className="text-sm font-semibold text-white">History</h2>
+              </div>
+              <span className="rounded-full border border-[#333333] px-2 py-0.5 text-[11px] text-[#9AA3AF]">{conversations.length}</span>
+            </div>
             <button
+              data-testid="new-chat"
               onClick={createNewSession}
               disabled={installedModels.length === 0}
-              className="w-full px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_10px_28px_rgba(193,95,60,0.22)]"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -73,7 +87,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-2">
+          <div className="flex-1 overflow-y-auto px-3 py-3">
             {isLoadingConversations ? (
               <div className="text-center py-8">
                 <p className="text-[#B1ADA1] text-xs">Loading conversations...</p>
@@ -87,27 +101,35 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                 {conversations.map((conversation) => (
                   <div
                     key={conversation.id}
+                    data-testid="conversation-item"
                     className={`group relative rounded-xl transition-all ${
                       currentConversationId === conversation.id
-                        ? 'bg-[#1C1C1C] border border-[#333333]'
-                        : 'hover:bg-[#1C1C1C] border border-transparent'
+                        ? 'bg-[#1f1e1b] border border-[#333333] shadow-[0_0_0_1px_rgba(193,95,60,0.08)]'
+                        : 'hover:bg-[#1f1e1b] border border-transparent'
                     }`}
                   >
                     <button
-                      onClick={() => setCurrentConversationId(conversation.id)}
+                      onClick={() => {
+                        setCurrentConversationId(conversation.id);
+                      }}
                       className="w-full text-left px-3 py-2.5 text-sm"
                     >
                       <div className="flex items-center gap-2">
                         <svg className="w-4 h-4 text-[#B1ADA1] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
                         </svg>
-                        <span className={`${currentConversationId === conversation.id ? 'text-white' : 'text-[#B1ADA1]'} truncate`}>
+                        <span className={`${currentConversationId === conversation.id ? 'text-white' : 'text-[#B1ADA1]'} truncate font-medium`}>
                           {conversation.title}
                         </span>
+                      </div>
+                      <div className="mt-1 pl-6 text-[11px] text-[#6B6B6B] truncate">
+                        {conversation.model_name}
                       </div>
                     </button>
 
                     <button
+                      data-testid="delete-conversation"
+                      title="Delete conversation"
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleDeleteConversation(conversation.id);
@@ -124,7 +146,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
             )}
           </div>
 
-          <div className="p-3 border-t border-[#2A2A2A]">
+          <div className="p-3 border-t border-[rgba(250,249,245,0.07)]">
             <div className="flex items-center gap-2 px-2 py-1.5 text-xs text-[#B1ADA1]">
               <div className="w-2 h-2 rounded-full bg-[#5a9a6e]"></div>
               <span>{installedModels.length} models available</span>
@@ -132,7 +154,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
           </div>
         </div>
 
-        <div className="flex-1 bg-[#0A0A0A]">
+        <div className="flex-1 bg-[#141413]">
           {currentConversation ? (
             <ChatInterface
               dbPath={dbPath}

@@ -4,7 +4,6 @@
 pub mod audit_logger;
 pub mod app_logging;
 pub mod backend_router;
-pub mod coding_agent;
 pub mod coding_commands;
 pub mod commands;
 pub mod compliance;
@@ -12,15 +11,16 @@ pub mod d1_client;
 pub mod db;
 pub mod download_manager;
 pub mod error;
+pub mod file_watcher;
 pub mod gdpr_reporter;
 pub mod hardware;
 pub mod hipaa_reporter;
 pub mod huggingface;
-pub mod license;
 pub mod llama_binaries;
 pub mod local_runtime;
+pub mod lsp;
+pub mod mcp;
 pub mod loop_detector;
-pub mod lora_trainer;
 pub mod memory_optimizer;
 pub mod metrics;
 pub mod model_recommender;
@@ -28,20 +28,22 @@ pub mod model_router;
 pub mod models;
 pub mod model_store;
 pub mod optimization;
+pub mod permissions;
 pub mod personalization;
 pub mod quantization;
-pub mod rag;
 pub mod sandbox;
+pub mod search_commands;
 pub mod self_check;
-pub mod subscription;
 pub mod team_config;
 pub mod telemetry;
 pub mod terminal;
 pub mod test_generator;
+pub mod web_commands;
 
 #[cfg(test)]
 mod tests;
 
+use crate::error::AppError;
 use tauri::Manager;
 use tauri::tray::TrayIconBuilder;
 use tauri::menu::{Menu, MenuItem};
@@ -51,22 +53,26 @@ fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
+fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error> {
+    for entry in std::fs::read_dir(model_root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if path.is_file() && (name_str.ends_with(".tmp") || name_str.ends_with(".partial")) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Enable console output on Windows
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-    }
-
     let _ = rustls::crypto::ring::default_provider().install_default();
     
     println!("=== TAURI APP STARTING ===");
     
     tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -111,6 +117,24 @@ pub fn run() {
                             sql: include_str!("../migrations/006_selected_gpu_name.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 7,
+                            description: "add gpu_mode column to optimization_settings",
+                            sql: include_str!("../migrations/007_gpu_mode.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 8,
+                            description: "add brave_api_key column to optimization_settings",
+                            sql: include_str!("../migrations/008_brave_api_key.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 9,
+                            description: "add speculative_decoding and prompt_caching columns to optimization_settings",
+                            sql: include_str!("../migrations/009_opt_flags.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -118,16 +142,16 @@ pub fn run() {
         .setup(|app| {
             // Get the app data directory
             let app_data_dir = app.path().app_data_dir()
-                .expect("Failed to get app data directory");
+                .map_err(|e| AppError::RuntimeError(format!("Failed to get app data directory: {}", e)))?;
             
             // Create the directory if it doesn't exist
             std::fs::create_dir_all(&app_data_dir)
-                .expect("Failed to create app data directory");
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create app data directory: {}", e)))?;
 
             #[cfg(not(debug_assertions))]
             {
                 let (log_redirects, log_path) = app_logging::init_logging(&app_data_dir)
-                    .expect("Failed to initialize file logging");
+                    .map_err(|e| AppError::RuntimeError(format!("Failed to initialize file logging: {}", e)))?;
                 app.manage(log_redirects);
                 println!("[SETUP] Log file: {}", log_path.to_string_lossy());
             }
@@ -140,18 +164,17 @@ pub fn run() {
             // Store the database path in app state for easy access
             let db_path = app_data_dir.join("openllm_studio.db");
             println!("[SETUP] Database path: {}", db_path.to_string_lossy());
+            
+            // Enable WAL mode for better concurrency and crash resilience
+            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                let _ = conn.execute("PRAGMA journal_mode=WAL;", []);
+            }
+            
             app.manage(db_path);
-
-            // Initialize subscription state with Whop config
-            app.manage(subscription::SubscriptionState::new(
-                std::env::var("WHOP_API_KEY").unwrap_or_default(),
-                std::env::var("WHOP_APP_ID").unwrap_or_default(),
-                app_data_dir.clone(),
-            ));
 
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
-                .expect("Failed to create model root");
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create model root: {}", e)))?;
 
             let runtime_root = app.path()
                 .resource_dir()
@@ -160,6 +183,9 @@ pub fn run() {
             
             println!("[SETUP] Model root: {}", model_root.to_string_lossy());
             println!("[SETUP] Runtime root: {}", runtime_root.to_string_lossy());
+            
+            // Clean up orphaned temp files from previous sessions
+            let _ = cleanup_temp_files(&model_root);
             
             app.manage(local_runtime::RuntimeManager::new(model_root, runtime_root));
             
@@ -170,13 +196,27 @@ pub fn run() {
             // Create terminal manager
             app.manage(terminal::TerminalManager::new());
             
+            // Create file watcher manager for instant workspace sync
+            app.manage(file_watcher::FileWatcherManager::new());
+
+            // Create MCP manager for external tool integration
+            let mcp_manager = mcp::McpManager::new();
+            let _ = mcp_manager.start_all(); // auto-start configured servers
+            app.manage(mcp_manager);
+
+            // Create LSP manager for code intelligence
+            app.manage(lsp::LspManager::new());
+            
             // Setup system tray with the same icon as the titlebar
             let quit_item = MenuItem::with_id(app, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
             let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
             
+            let icon = app.default_window_icon()
+                .ok_or_else(|| AppError::RuntimeError("No default window icon available".to_string()))?
+                .clone();
             let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+                .icon(icon)
                 .tooltip("OpenLLM Studio")
                 .menu(&menu)
                 .on_menu_event(|app, event| {
@@ -209,7 +249,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             commands::get_db_path,
+            commands::set_clipboard_text,
             commands::check_ollama_health,
+            commands::fetch_release_manifest,
             commands::list_models,
             commands::get_loaded_model,
             commands::get_conversations,
@@ -236,10 +278,6 @@ pub fn run() {
             commands::save_optimization_settings,
             commands::test_ollama_registration,
             commands::ollama_chat,
-            commands::validate_license,
-            commands::is_pro_enabled,
-            commands::get_license_info,
-            commands::deactivate_license,
             commands::get_model_recommendations,
             commands::get_recommended_binary,
             commands::get_binary_statuses,
@@ -257,17 +295,44 @@ pub fn run() {
             coding_commands::list_agent_sessions,
             coding_commands::get_agent_messages,
             coding_commands::save_agent_message,
+            coding_commands::rename_agent_session,
             coding_commands::delete_agent_session,
+            coding_commands::create_workspace_directory,
+            coding_commands::delete_workspace_path,
+            coding_commands::rename_workspace_path,
             coding_commands::git_checkpoint,
             coding_commands::git_undo_checkpoint,
+            coding_commands::agent_log,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_kill,
             terminal::terminal_run_command,
-            subscription::activate_license,
-            subscription::whop_deactivate_license,
-            subscription::get_subscription_status,
+            file_watcher::start_workspace_watch,
+            file_watcher::stop_workspace_watch,
+            search_commands::glob_search,
+            search_commands::grep_search,
+            search_commands::run_tests,
+            coding_commands::load_permissions,
+            coding_commands::save_permission,
+            web_commands::web_fetch,
+            web_commands::web_search,
+            mcp::commands::mcp_list_servers,
+            mcp::commands::mcp_start_all,
+            mcp::commands::mcp_start_server,
+            mcp::commands::mcp_stop_server,
+            mcp::commands::mcp_list_tools,
+            mcp::commands::mcp_call_tool,
+            mcp::commands::mcp_get_config,
+            mcp::commands::mcp_save_config,
+            lsp::commands::lsp_start_server,
+            lsp::commands::lsp_stop_server,
+            lsp::commands::lsp_go_to_definition,
+            lsp::commands::lsp_find_references,
+            lsp::commands::lsp_hover,
+            lsp::commands::lsp_document_symbols,
+            lsp::commands::lsp_workspace_symbols,
+            lsp::commands::lsp_detect_language,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

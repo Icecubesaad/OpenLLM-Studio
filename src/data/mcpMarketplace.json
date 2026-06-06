@@ -1,0 +1,396 @@
+[
+  {
+    "id": "github",
+    "name": "GitHub",
+    "description": "Read & write repos, issues, pull requests, and search code from any GitHub account.",
+    "longDescription": "Official MCP server for GitHub. Lets the agent list repositories, read and create issues, open and review pull requests, search code, and manage files — all scoped to a personal access token.",
+    "category": "developer-tools",
+    "tags": ["git", "api", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-github"],
+    "envSchema": [
+      {
+        "key": "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "label": "GitHub Personal Access Token",
+        "required": true,
+        "secret": true,
+        "placeholder": "ghp_...",
+        "helpUrl": "https://github.com/settings/personal-access-tokens"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 98
+  },
+  {
+    "id": "gitlab",
+    "name": "GitLab",
+    "description": "Read and manage GitLab projects, merge requests, issues, and pipelines.",
+    "category": "developer-tools",
+    "tags": ["git", "api", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-gitlab"],
+    "envSchema": [
+      {
+        "key": "GITLAB_PERSONAL_ACCESS_TOKEN",
+        "label": "GitLab Personal Access Token",
+        "required": true,
+        "secret": true,
+        "placeholder": "glpat-...",
+        "helpUrl": "https://gitlab.com/-/user_settings/personal_access_tokens"
+      },
+      {
+        "key": "GITLAB_API_URL",
+        "label": "GitLab API URL",
+        "required": false,
+        "secret": false,
+        "placeholder": "https://gitlab.com/api/v4"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 72
+  },
+  {
+    "id": "filesystem",
+    "name": "Filesystem",
+    "description": "Read, write, and search local files inside a configured allowlist of directories.",
+    "longDescription": "Official filesystem MCP server. Pass one or more directories you want to expose to the agent. Anything outside those directories is invisible.",
+    "category": "developer-tools",
+    "tags": ["files", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem"],
+    "pathArgs": ["/path/to/allowed/dir"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 95
+  },
+  {
+    "id": "playwright",
+    "name": "Playwright",
+    "description": "Drive a real browser for end-to-end testing, scraping, and web automation.",
+    "longDescription": "Official Playwright MCP server. The agent can navigate pages, click, type, take screenshots, and read the accessibility tree — all through a real headless browser.",
+    "category": "browser",
+    "tags": ["browser", "automation", "testing", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@playwright/mcp@latest"],
+    "envSchema": [],
+    "homepage": "https://github.com/microsoft/playwright-mcp",
+    "official": true,
+    "popularity": 92
+  },
+  {
+    "id": "puppeteer",
+    "name": "Puppeteer",
+    "description": "Browse the web and automate page interactions through a headless Chrome instance.",
+    "category": "browser",
+    "tags": ["browser", "automation", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-puppeteer"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 68
+  },
+  {
+    "id": "postgres",
+    "name": "PostgreSQL",
+    "description": "Query, inspect schema, and run read-only analytics against any Postgres database.",
+    "longDescription": "Official Postgres MCP server. Provide a connection string and the agent gets a full SQL surface — schema inspection, query execution, and explain plans. Use a read-only user in production.",
+    "category": "data",
+    "tags": ["database", "sql", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-postgres"],
+    "envSchema": [
+      {
+        "key": "POSTGRES_CONNECTION_STRING",
+        "label": "Postgres connection string",
+        "required": true,
+        "secret": true,
+        "placeholder": "postgresql://user:pass@host:5432/db"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 86
+  },
+  {
+    "id": "sqlite",
+    "name": "SQLite",
+    "description": "Inspect and query a local SQLite database file — schema, indexes, and live data.",
+    "category": "data",
+    "tags": ["database", "sql", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-sqlite", "--db-path"],
+    "pathArgs": ["/path/to/database.db"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 74
+  },
+  {
+    "id": "brave-search",
+    "name": "Brave Search",
+    "description": "Web and local search powered by Brave's index — no tracking, no API to wire up.",
+    "category": "search",
+    "tags": ["web", "search", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+    "envSchema": [
+      {
+        "key": "BRAVE_API_KEY",
+        "label": "Brave Search API key",
+        "required": true,
+        "secret": true,
+        "placeholder": "BSA...",
+        "helpUrl": "https://brave.com/search/api/"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 88
+  },
+  {
+    "id": "fetch",
+    "name": "Fetch",
+    "description": "Fetch any URL and return the page content as clean Markdown for the agent.",
+    "longDescription": "Official fetch MCP server. Useful for documentation lookups, blog posts, and reading raw HTML. Returns Markdown instead of HTML when possible.",
+    "category": "developer-tools",
+    "tags": ["web", "http", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-fetch"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 81
+  },
+  {
+    "id": "memory",
+    "name": "Memory",
+    "description": "Persistent knowledge graph — the agent can store and recall facts across sessions.",
+    "longDescription": "Official memory MCP server backed by a local knowledge graph. The agent can write entities, relationships, and observations, then query them later. Lives at ~/.openllm/memory.json by default.",
+    "category": "ai",
+    "tags": ["memory", "knowledge", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-memory"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 78
+  },
+  {
+    "id": "sequential-thinking",
+    "name": "Sequential Thinking",
+    "description": "Step-by-step reasoning tool — helps smaller models break complex problems into parts.",
+    "longDescription": "Official sequential-thinking MCP server. Gives the agent a tool for explicit multi-step reasoning. Especially useful when running smaller local models.",
+    "category": "ai",
+    "tags": ["reasoning", "agent", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 76
+  },
+  {
+    "id": "time",
+    "name": "Time",
+    "description": "Current time, timezone conversion, and date arithmetic — useful for scheduling code.",
+    "category": "productivity",
+    "tags": ["time", "utility", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-time"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 52
+  },
+  {
+    "id": "google-maps",
+    "name": "Google Maps",
+    "description": "Geocoding, directions, place search, and distance matrix via the Google Maps API.",
+    "category": "data",
+    "tags": ["maps", "geo", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-google-maps"],
+    "envSchema": [
+      {
+        "key": "GOOGLE_MAPS_API_KEY",
+        "label": "Google Maps API key",
+        "required": true,
+        "secret": true,
+        "placeholder": "AIza...",
+        "helpUrl": "https://console.cloud.google.com/google/maps-apis/credentials"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 64
+  },
+  {
+    "id": "slack",
+    "name": "Slack",
+    "description": "List channels, read messages, and post updates to a Slack workspace.",
+    "category": "productivity",
+    "tags": ["chat", "communication", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-slack"],
+    "envSchema": [
+      {
+        "key": "SLACK_BOT_TOKEN",
+        "label": "Slack Bot Token",
+        "required": true,
+        "secret": true,
+        "placeholder": "xoxb-...",
+        "helpUrl": "https://api.slack.com/apps"
+      },
+      {
+        "key": "SLACK_TEAM_ID",
+        "label": "Slack Team ID",
+        "required": true,
+        "secret": false,
+        "placeholder": "T00000000"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 71
+  },
+  {
+    "id": "google-drive",
+    "name": "Google Drive",
+    "description": "Search, read, and create files in Google Drive. OAuth handled on first run.",
+    "longDescription": "Official Google Drive MCP server. Authenticates via OAuth the first time the agent uses it. After that, the agent can list, read, and write Drive files.",
+    "category": "productivity",
+    "tags": ["docs", "cloud", "official"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-gdrive"],
+    "envSchema": [],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": true,
+    "popularity": 69
+  },
+  {
+    "id": "context7",
+    "name": "Context7",
+    "description": "Pull up-to-date library documentation directly into the agent's context.",
+    "longDescription": "Community MCP server that fetches the latest documentation for any library the agent is using. Solves the 'model was trained before the library changed' problem.",
+    "category": "developer-tools",
+    "tags": ["docs", "context", "community"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@upstash/context7-mcp"],
+    "envSchema": [],
+    "homepage": "https://github.com/upstash/context7",
+    "official": false,
+    "popularity": 90
+  },
+  {
+    "id": "linear",
+    "name": "Linear",
+    "description": "Read and update Linear issues, projects, and cycles from the agent.",
+    "category": "productivity",
+    "tags": ["project-management", "issues", "community"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@linear/mcp-server"],
+    "envSchema": [
+      {
+        "key": "LINEAR_API_KEY",
+        "label": "Linear API key",
+        "required": true,
+        "secret": true,
+        "placeholder": "lin_api_...",
+        "helpUrl": "https://linear.app/settings/api"
+      }
+    ],
+    "homepage": "https://linear.app/docs/mcp",
+    "official": false,
+    "popularity": 80
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "description": "Search, read, and create Notion pages, databases, and blocks.",
+    "category": "productivity",
+    "tags": ["docs", "wiki", "community"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@notionhq/notion-mcp-server"],
+    "envSchema": [
+      {
+        "key": "NOTION_TOKEN",
+        "label": "Notion integration token",
+        "required": true,
+        "secret": true,
+        "placeholder": "secret_...",
+        "helpUrl": "https://www.notion.so/profile/integrations"
+      }
+    ],
+    "homepage": "https://github.com/makenotion/notion-mcp-server",
+    "official": false,
+    "popularity": 84
+  },
+  {
+    "id": "sentry",
+    "name": "Sentry",
+    "description": "Inspect Sentry issues, events, and stack traces from the agent.",
+    "category": "developer-tools",
+    "tags": ["errors", "monitoring", "community"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@sentry/mcp-server"],
+    "envSchema": [
+      {
+        "key": "SENTRY_AUTH_TOKEN",
+        "label": "Sentry auth token",
+        "required": true,
+        "secret": true,
+        "placeholder": "sntrys_...",
+        "helpUrl": "https://sentry.io/settings/auth-tokens/"
+      }
+    ],
+    "homepage": "https://github.com/getsentry/sentry-mcp",
+    "official": false,
+    "popularity": 65
+  },
+  {
+    "id": "figma",
+    "name": "Figma",
+    "description": "Read Figma file structure, components, and styles so the agent can match real designs.",
+    "category": "productivity",
+    "tags": ["design", "ui", "community"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@anthropic/figma-mcp-server"],
+    "envSchema": [
+      {
+        "key": "FIGMA_ACCESS_TOKEN",
+        "label": "Figma personal access token",
+        "required": true,
+        "secret": true,
+        "placeholder": "figd_...",
+        "helpUrl": "https://www.figma.com/developers/api#access-tokens"
+      }
+    ],
+    "homepage": "https://github.com/anthropics/figma-mcp-server",
+    "official": false,
+    "popularity": 73
+  }
+]

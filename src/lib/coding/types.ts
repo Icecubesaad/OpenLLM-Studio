@@ -20,6 +20,10 @@ export interface PendingEdit {
   original: string;
   proposed: string;
   description: string;
+  kind: 'edit' | 'create';
+  addedLines: number;
+  removedLines: number;
+  editCount: number;
   status: 'pending' | 'accepted' | 'rejected';
 }
 
@@ -52,6 +56,8 @@ export interface ToolResultItem {
   toolName: string;
   content: string;
   toolCallId: string;
+  /** Args the tool was called with — used to show file name / command / query in the result card. */
+  args?: Record<string, unknown>;
 }
 
 export interface AgentMessage {
@@ -61,6 +67,7 @@ export interface AgentMessage {
   toolCalls?: ToolCall[];
   toolResults?: ToolResultItem[];
   pendingEdits?: PendingEdit[];
+  editSummary?: { path: string; added: number; removed: number };
   createdAt: string;
 }
 

@@ -8,10 +8,35 @@ pub struct LogRedirectGuards {
     stderr_file: File,
 }
 
+const MAX_LOG_SIZE: u64 = 10 * 1024 * 1024; // 10MB
+const MAX_LOG_FILES: usize = 5;
+
+fn rotate_logs(logs_dir: &Path) -> Result<(), String> {
+    let log_path = logs_dir.join("openllm-studio.log");
+    if let Ok(metadata) = fs::metadata(&log_path) {
+        if metadata.len() > MAX_LOG_SIZE {
+            // Rotate existing backups
+            for i in (1..MAX_LOG_FILES).rev() {
+                let old_path = logs_dir.join(format!("openllm-studio.log.{}", i));
+                let new_path = logs_dir.join(format!("openllm-studio.log.{}", i + 1));
+                let _ = fs::rename(&old_path, &new_path);
+            }
+            let backup_path = logs_dir.join("openllm-studio.log.1");
+            let _ = fs::rename(&log_path, &backup_path);
+            // Clean up oldest if it exists
+            let oldest = logs_dir.join(format!("openllm-studio.log.{}", MAX_LOG_FILES + 1));
+            let _ = fs::remove_file(&oldest);
+        }
+    }
+    Ok(())
+}
+
 pub fn init_logging(app_data_dir: &Path) -> Result<(LogRedirectGuards, PathBuf), String> {
     let logs_dir = app_data_dir.join("logs");
     fs::create_dir_all(&logs_dir)
         .map_err(|e| format!("Failed to create logs directory: {}", e))?;
+
+    rotate_logs(&logs_dir)?;
 
     let log_path = logs_dir.join("openllm-studio.log");
     let stdout_file = OpenOptions::new()

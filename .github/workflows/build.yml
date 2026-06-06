@@ -1,0 +1,132 @@
+name: Build & Release Tauri Apps
+
+on:
+  push:
+    branches: [main, master]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'macos-latest'
+            args: '--target aarch64-apple-darwin'
+            label: 'macos-aarch64'
+          - platform: 'macos-latest'
+            args: '--target x86_64-apple-darwin'
+            label: 'macos-x86_64'
+          - platform: 'ubuntu-22.04'
+            args: ''
+            label: 'linux'
+          - platform: 'windows-latest'
+            args: ''
+            label: 'windows'
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies (ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Add x86_64 macOS target
+        if: matrix.label == 'macos-x86_64'
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Build Tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'OpenLLM Studio ${{ github.ref_name }}'
+          releaseBody: 'See the assets below to download the installer for your platform.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      # ─── macOS post-build: ad-hoc re-sign and (optionally) notarize ───
+      - name: Ad-hoc re-sign macOS .app (always)
+        if: matrix.label == 'macos-aarch64' || matrix.label == 'macos-x86_64'
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find src-tauri/target -name "OpenLLM Studio.app" -type d | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find .app bundle, skipping re-sign"
+            exit 0
+          fi
+          echo "Re-signing: $APP_PATH"
+          # Deep ad-hoc re-sign with the project's entitlements. This rewrites
+          # the signature in-place so the binary is structurally valid even
+          # when the build chain produces a partial signature.
+          codesign --force --deep --sign - \
+            --entitlements src-tauri/entitlements.plist \
+            --options runtime \
+            "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          echo "Re-signed OK."
+
+      - name: Notarize macOS .app (only if Apple secrets are set)
+        if: matrix.label == 'macos-aarch64' || matrix.label == 'macos-x86_64'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "Apple notarization secrets not configured — skipping notarization."
+            echo "App is ad-hoc signed. End users will need to right-click → Open the first time,"
+            echo "or run: xattr -d com.apple.quarantine '/Applications/OpenLLM Studio.app'"
+            exit 0
+          fi
+          set -euo pipefail
+          APP_PATH=$(find src-tauri/target -name "OpenLLM Studio.app" -type d | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find .app bundle, skipping notarization"
+            exit 0
+          fi
+          echo "Notarizing: $APP_PATH"
+          # Zip the .app for notarytool
+          ditto -c -k --keepParent "$APP_PATH" /tmp/openllm-notarize.zip
+          xcrun notarytool submit /tmp/openllm-notarize.zip \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          # Staple the notarization ticket
+          xcrun stapler staple "$APP_PATH"
+          echo "Notarized and stapled."
+
+      - name: Upload artifacts
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-${{ matrix.label }}
+          path: |
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.app
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.AppImage

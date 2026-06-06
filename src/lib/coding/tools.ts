@@ -1,7 +1,16 @@
+export interface ToolSystemMessageDescription {
+  /** Natural language explanation of when/how to use this tool */
+  prefix: string;
+  /** Concrete example arguments: array of [key, value] pairs */
+  exampleArgs: [string, string][];
+}
+
 export interface ToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, ToolParameter>;
+  /** Used to build the tools system message for small models that need explicit examples */
+  systemMessageDescription?: ToolSystemMessageDescription;
 }
 
 export interface ToolParameter {
@@ -14,6 +23,10 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'read_file',
     description: 'Read the contents of a file. Returns the file content as a string.',
+    systemMessageDescription: {
+      prefix: 'To read a file and see its contents, use read_file with the filepath.',
+      exampleArgs: [['path', 'src/index.ts']],
+    },
     parameters: {
       path: {
         type: 'string',
@@ -35,6 +48,10 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'list_directory',
     description: 'List files and directories at a given path. Returns a tree of FileNode objects.',
+    systemMessageDescription: {
+      prefix: 'To see what files are in a directory, use list_directory with the directory path.',
+      exampleArgs: [['path', 'src/components']],
+    },
     parameters: {
       path: {
         type: 'string',
@@ -46,7 +63,11 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'edit_file',
     description:
-      'Propose an edit to a file using search/replace. The search block must match existing code in the file. The replace block will replace the matched code. REQUIRES USER APPROVAL before applying.',
+      'Edit an existing file using search/replace. The search block must match existing code in the file. The replace block will replace the matched code. You MUST read_file before calling edit_file on any file you haven\'t read in this conversation, or the edit will fail.',
+    systemMessageDescription: {
+      prefix: 'To modify an existing file, use edit_file with the filepath, the exact code to find (search), and the replacement code (replace). Always read_file first!',
+      exampleArgs: [['path', 'src/App.tsx'], ['search', 'const count = 0'], ['replace', 'const count = 1'], ['description', 'Initialize count to 1']],
+    },
     parameters: {
       path: {
         type: 'string',
@@ -73,7 +94,11 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      'Create a new file or completely overwrite an existing file. REQUIRES USER APPROVAL before applying.',
+      'Create a NEW file only. Do NOT use this for existing files — use edit_file instead to make surgical changes. Using write_file on an existing file will FAIL.',
+    systemMessageDescription: {
+      prefix: 'To create a NEW file, use write_file with the filepath and the complete file contents.',
+      exampleArgs: [['path', 'src/utils.ts'], ['content', 'export function add(a: number, b: number) { return a + b; }'], ['description', 'Create utility file with add function']],
+    },
     parameters: {
       path: {
         type: 'string',
@@ -83,7 +108,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
       content: {
         type: 'string',
         required: true,
-        description: 'The complete content to write to the file',
+        description: 'The COMPLETE content for the new file (must include everything — headers, boilerplate, etc.)',
       },
       description: {
         type: 'string',
@@ -96,6 +121,10 @@ export const CODING_TOOLS: ToolDefinition[] = [
     name: 'search_code',
     description:
       'Search for a text pattern across files in the workspace. Returns matching lines with file paths and line numbers.',
+    systemMessageDescription: {
+      prefix: 'To find where a function or pattern is used across the codebase, use search_code with a query string.',
+      exampleArgs: [['query', 'useAuth'], ['file_pattern', 'ts,tsx']],
+    },
     parameters: {
       query: {
         type: 'string',
@@ -112,12 +141,289 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc.',
+      'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. Commands time out after 30 seconds.',
+    systemMessageDescription: {
+      prefix: 'To run a shell command (build, test, install, etc.), use run_command with the command string.',
+      exampleArgs: [['command', 'npm test']],
+    },
     parameters: {
       command: {
         type: 'string',
         required: true,
         description: 'The command to execute (e.g., "npm test", "python main.py", "ls -la")',
+      },
+    },
+  },
+  {
+    name: 'create_directory',
+    description:
+      'Create a new directory (and any parent directories) in the workspace. Use this to set up project structure.',
+    systemMessageDescription: {
+      prefix: 'To create a new folder, use create_directory with the directory path.',
+      exampleArgs: [['path', 'src/components/NewFeature']],
+    },
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Path for the new directory (relative to workspace root, or absolute)',
+      },
+    },
+  },
+  {
+    name: 'delete_path',
+    description:
+      'Delete a file or directory in the workspace. Directories are deleted recursively.',
+    systemMessageDescription: {
+      prefix: 'To delete a file or directory, use delete_path with the path.',
+      exampleArgs: [['path', 'src/old-file.ts']],
+    },
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Path to the file or directory to delete (relative to workspace root, or absolute)',
+      },
+    },
+  },
+  {
+    name: 'rename_path',
+    description:
+      'Rename or move a file or directory within the workspace.',
+    systemMessageDescription: {
+      prefix: 'To rename or move a file, use rename_path with the old and new paths.',
+      exampleArgs: [['old_path', 'src/old-name.ts'], ['new_path', 'src/new-name.ts']],
+    },
+    parameters: {
+      old_path: {
+        type: 'string',
+        required: true,
+        description: 'Current path of the file or directory (relative to workspace root, or absolute)',
+      },
+      new_path: {
+        type: 'string',
+        required: true,
+        description: 'New path for the file or directory (relative to workspace root, or absolute)',
+      },
+    },
+  },
+  {
+    name: 'glob',
+    description:
+      'Find files by glob pattern. Respects .gitignore and skips node_modules / target / build / hidden dirs. Returns up to 200 matches by default. Use this to discover files quickly without reading directory trees.',
+    systemMessageDescription: {
+      prefix: 'To find files by name pattern, use glob with a pattern like "src/**/*.ts" or "*.md".',
+      exampleArgs: [['pattern', 'src/**/*.ts']],
+    },
+    parameters: {
+      pattern: {
+        type: 'string',
+        required: true,
+        description: 'Glob pattern, or comma-separated list (e.g. "src/**/*.ts,*.md").',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Max number of matches to return (default 200, max 2000).',
+      },
+    },
+  },
+  {
+    name: 'grep',
+    description:
+      'Regex search across workspace files. Respects .gitignore. Use this for finding usages, definitions, TODOs, or any content pattern. Faster and more flexible than search_code.',
+    systemMessageDescription: {
+      prefix: 'To search file contents by regex, use grep with a pattern. Optional file_pattern narrows the search.',
+      exampleArgs: [['pattern', 'function\\s+useAuth'], ['file_pattern', '*.ts,*.tsx']],
+    },
+    parameters: {
+      pattern: {
+        type: 'string',
+        required: true,
+        description: 'Regular expression to search for.',
+      },
+      file_pattern: {
+        type: 'string',
+        required: false,
+        description: 'Optional glob to restrict files (e.g. "*.ts,*.tsx").',
+      },
+      case_insensitive: {
+        type: 'boolean',
+        required: false,
+        description: 'If true, ignore case (default false).',
+      },
+    },
+  },
+  {
+    name: 'run_tests',
+    description:
+      'Run the project test suite or type-checker (auto-detects npm test / cargo test / pytest / go test / tsc). Hard 60s timeout. Returns exit code, stdout, stderr. Call this after edits to verify nothing broke.',
+    systemMessageDescription: {
+      prefix: 'To verify your changes, call run_tests after editing. It auto-detects the framework.',
+      exampleArgs: [],
+    },
+    parameters: {
+      timeout_secs: {
+        type: 'number',
+        required: false,
+        description: 'Timeout in seconds (default 60, max 300).',
+      },
+    },
+  },
+  {
+    name: 'attempt_completion',
+    description:
+      'Signal that the ENTIRE user task is complete. Call this ONLY after all required files are created/edited correctly. The agent loop ends after this call — no more tools will run.',
+    systemMessageDescription: {
+      prefix: 'When the entire task is finished, call attempt_completion with a one-sentence summary. Do NOT keep exploring or re-listing files after the work is done.',
+      exampleArgs: [['summary', 'Fixed the bug in models/user.js by adding the missing await on db.query.']],
+    },
+    parameters: {
+      summary: {
+        type: 'string',
+        required: true,
+        description: 'One-sentence summary of what was accomplished.',
+      },
+    },
+  },
+  {
+    name: 'lsp',
+    description:
+      'Query the LSP (Language Server Protocol) for code intelligence. Supports: goToDefinition (find where a symbol is defined), findReferences (find all usages), hover (get type info and docs), documentSymbol (list symbols in a file), workspaceSymbol (search symbols across the project). Requires an LSP server (typescript-language-server for TS/JS, pylsp for Python). Serves the same purpose as Ctrl+click in an IDE but callable from the agent.',
+    systemMessageDescription: {
+      prefix: 'To query code intelligence, use lsp with operation, file_path, and depending on the operation, line, character, or query.',
+      exampleArgs: [['operation', 'hover'], ['file_path', 'src/index.ts'], ['line', '10'], ['character', '5']],
+    },
+    parameters: {
+      operation: {
+        type: 'string',
+        required: true,
+        description: 'One of: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol',
+      },
+      file_path: {
+        type: 'string',
+        required: true,
+        description: 'Path to the file (relative to workspace root, or absolute)',
+      },
+      line: {
+        type: 'number',
+        required: false,
+        description: 'Line number (0-indexed) for position-based operations',
+      },
+      character: {
+        type: 'number',
+        required: false,
+        description: 'Character offset (0-indexed) for position-based operations',
+      },
+      query: {
+        type: 'string',
+        required: false,
+        description: 'Search query for workspaceSymbol operation',
+      },
+    },
+  },
+  {
+    name: 'webfetch',
+    description:
+      'Fetch a URL and return its content as markdown. Use this to read documentation, articles, or any web page. Script, style, and navigation elements are stripped automatically. Returns up to 8000 characters by default.',
+    systemMessageDescription: {
+      prefix: 'To fetch a web page and read its content, use webfetch with the URL.',
+      exampleArgs: [['url', 'https://example.com/docs']],
+    },
+    parameters: {
+      url: {
+        type: 'string',
+        required: true,
+        description: 'The URL to fetch (must start with http:// or https://)',
+      },
+      max_chars: {
+        type: 'number',
+        required: false,
+        description: 'Maximum characters to return (default 8000, max 32000)',
+      },
+    },
+  },
+  {
+    name: 'websearch',
+    description:
+      'Search the web using Brave Search. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a Brave Search API key in Settings.',
+    systemMessageDescription: {
+      prefix: 'To search the web for information, use websearch with a search query.',
+      exampleArgs: [['query', 'Next.js 14 app router middleware']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'The search query',
+      },
+      count: {
+        type: 'number',
+        required: false,
+        description: 'Number of results to return (default 5, max 10)',
+      },
+    },
+  },
+  {
+    name: 'apply_patch',
+    description:
+      'Apply multiple search/replace hunks to a file in one call. Each hunk has a SEARCH block (the exact code to find) and a REPLACE block (the new code). Use this when you have several edits for the same file — it is more efficient than calling edit_file multiple times. The diff format is: `===search===\\n<exact code>\\n===replace===\\n<new code>` between hunks. You MUST read_file before calling apply_patch on any file you haven\'t read.',
+    systemMessageDescription: {
+      prefix: 'To apply multiple edits to the same file in one call, use apply_patch with the file path, a multi-hunk diff, and a description.',
+      exampleArgs: [['path', 'src/App.tsx'], ['diff', '===search===\nconst x = 1\n===replace===\nconst x = 2\n===search===\nfunction old()\n===replace===\nfunction new()'], ['description', 'Update constants and rename function']],
+    },
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Path to the file to patch (relative to workspace root, or absolute)',
+      },
+      diff: {
+        type: 'string',
+        required: true,
+        description: 'Multi-hunk diff. Each hunk: ===search=== followed by the exact code to find, then ===replace=== followed by the new code. Multiple hunks are concatenated.',
+      },
+      description: {
+        type: 'string',
+        required: true,
+        description: 'Human-readable description of what this patch does',
+      },
+    },
+  },
+  {
+    name: 'todowrite',
+    description:
+      'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',
+    systemMessageDescription: {
+      prefix: 'To set or update the task checklist, use todowrite with a comma-separated list of items. Prefix completed items with "[x]".',
+      exampleArgs: [['items', '[x] Fix login bug, [ ] Add validation, [ ] Write tests']],
+    },
+    parameters: {
+      items: {
+        type: 'string',
+        required: true,
+        description: 'Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"',
+      },
+    },
+  },
+  {
+    name: 'task',
+    description:
+      'Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent\'s work is committed directly — review it after.',
+    systemMessageDescription: {
+      prefix: 'To delegate a subtask, use task with the agent name and description of what to do.',
+      exampleArgs: [['agent', 'explore'], ['description', 'Find all API route files and list their endpoints']],
+    },
+    parameters: {
+      agent: {
+        type: 'string',
+        required: true,
+        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops)',
+      },
+      description: {
+        type: 'string',
+        required: true,
+        description: 'What the subtask agent should do. Be specific about the goal and expected output.',
       },
     },
   },
@@ -137,8 +443,9 @@ export function getToolDefinitionsForPrompt(): string {
 }
 
 export function formatToolsForOllama(): string {
+  const HIDDEN_TOOLS = new Set(['create_directory']);
   return JSON.stringify(
-    CODING_TOOLS.map((tool) => ({
+    CODING_TOOLS.filter((tool) => !HIDDEN_TOOLS.has(tool.name)).map((tool) => ({
       type: 'function',
       function: {
         name: tool.name,
@@ -160,8 +467,10 @@ export function formatToolsForOllama(): string {
   );
 }
 
-export function getToolsForLlamaServer(): unknown[] {
-  return CODING_TOOLS.map((tool) => ({
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task']);
+
+function toolToOpenAI(tool: ToolDefinition): unknown {
+  return {
     type: 'function',
     function: {
       name: tool.name,
@@ -179,5 +488,108 @@ export function getToolsForLlamaServer(): unknown[] {
           .map(([name]) => name),
       },
     },
-  }));
+  };
+}
+
+function mcpToolToOpenAI(tool: { namespaced_name: string; description: string; input_schema: Record<string, unknown> }): unknown {
+  const params = tool.input_schema && typeof tool.input_schema === 'object' && Object.keys(tool.input_schema).length > 0
+    ? tool.input_schema
+    : { type: 'object', properties: {}, required: [] };
+  return {
+    type: 'function',
+    function: {
+      name: tool.namespaced_name,
+      description: tool.description,
+      parameters: params,
+    },
+  };
+}
+
+export async function getPlanModeTools(): Promise<unknown[]> {
+  const HIDDEN_TOOLS = new Set(['create_directory']);
+  const base = CODING_TOOLS
+    .filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.name) && !HIDDEN_TOOLS.has(tool.name))
+    .map(toolToOpenAI);
+  return base;
+}
+
+export async function getToolsForLlamaServer(): Promise<unknown[]> {
+  // Hide create_directory — write_file creates parent dirs automatically,
+  // and small models waste steps calling it unnecessarily.
+  const HIDDEN_TOOLS = new Set(['create_directory']);
+  const base = CODING_TOOLS
+    .filter((tool) => !HIDDEN_TOOLS.has(tool.name))
+    .map(toolToOpenAI);
+  try {
+    const { mcpListTools } = await import('./tauri');
+    const mcpTools = await mcpListTools();
+    const mcpFormatted = mcpTools
+      .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
+      .map(mcpToolToOpenAI);
+    return [...base, ...mcpFormatted];
+  } catch {
+    return base;
+  }
+}
+
+function isLikelyMutating(t: { tool_name: string; description: string }): boolean {
+  const n = t.tool_name.toLowerCase();
+  const d = t.description.toLowerCase();
+  return /create|delete|update|write|send|post|put|patch|remove|add|set_|modify|mutate|run_|exec|call|invoke/.test(n)
+    || /create|delete|update|write|send|post|put|patch|remove|mutate/.test(d);
+}
+
+/**
+ * Build a compact tools system message. Only write_file and edit_file get
+ * full examples (the tools small models struggle with most). Others are
+ * one-liners to save context tokens.
+ */
+export function buildToolsSystemMessage(): string {
+  const lines: string[] = [
+    '# Tools - use tool calls, NOT code blocks in chat',
+    '',
+  ];
+
+  const HIDDEN_TOOLS = new Set(['create_directory']);
+  for (const tool of CODING_TOOLS) {
+    if (HIDDEN_TOOLS.has(tool.name)) continue;
+    const desc = tool.systemMessageDescription;
+    if (!desc) continue;
+
+    if (tool.name === 'write_file' || tool.name === 'edit_file') {
+      lines.push('## ' + tool.name);
+      lines.push(desc.prefix);
+      const argsJson = desc.exampleArgs.map(([k, v]) => "\"" + k + "\": \"" + v + "\"").join(", ");
+      lines.push('Example: {"name": "' + tool.name + '", "arguments": {' + argsJson + '}}');
+      lines.push('');
+    } else {
+      lines.push('- ' + tool.name + ': ' + desc.prefix);
+    }
+  }
+
+  lines.push('');
+  lines.push('Rules: Always use tool calls. Never paste code in chat. read_file before edit_file. write_file for new files only. One edit per step.');
+
+  return lines.join('\n');
+}
+
+export async function buildMcpToolsSystemMessage(): Promise<string> {
+  try {
+    const { mcpListTools } = await import('./tauri');
+    const mcpTools = await mcpListTools();
+    if (mcpTools.length === 0) return '';
+    const lines: string[] = [
+      '',
+      '# MCP Tools',
+      '',
+      'You have additional tools provided by MCP (Model Context Protocol) servers. Each MCP tool is namespaced as `mcp_<server>__<tool>`. Use them by emitting a tool call with the namespaced name and the tool\'s own parameters.',
+      '',
+    ];
+    for (const t of mcpTools) {
+      lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
 }

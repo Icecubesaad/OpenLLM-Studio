@@ -1,7 +1,8 @@
 import { useRef, useCallback, useEffect } from 'react';
-import Editor, { OnMount } from '@monaco-editor/react';
+import Editor from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
+import { OPENLLM_DARK_THEME } from '../../lib/monaco-setup';
 
 interface CodeEditorProps {
   content: string;
@@ -9,57 +10,43 @@ interface CodeEditorProps {
   readOnly?: boolean;
   wordWrap?: boolean;
   onChange?: (value: string) => void;
+  /** A4: emitted when the user changes selection — empty string when nothing selected. */
+  onSelectionChange?: (text: string) => void;
 }
 
-export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange }: CodeEditorProps) {
+export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange, onSelectionChange }: CodeEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
 
-  const handleMount: OnMount = useCallback((editor, monaco) => {
-    editorRef.current = editor;
+  const handleMount = useCallback((editorInstance: editor.IStandaloneCodeEditor, monacoInstance: any) => {
+    editorRef.current = editorInstance;
 
-    // Configure dark theme to match app
-    monaco.editor.defineTheme('openllm-dark', {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '6A9955' },
-        { token: 'keyword', foreground: 'C586C0' },
-        { token: 'string', foreground: 'CE9178' },
-        { token: 'number', foreground: 'B5CEA8' },
-        { token: 'type', foreground: '4EC9B0' },
-        { token: 'function', foreground: 'DCDCAA' },
-        { token: 'variable', foreground: '9CDCFE' },
-      ],
-      colors: {
-        'editor.background': '#0A0A0A',
-        'editor.foreground': '#D4D4D4',
-        'editor.lineHighlightBackground': '#1C1C1C',
-        'editor.selectionBackground': '#264F78',
-        'editorLineNumber.foreground': '#858585',
-        'editorLineNumber.activeForeground': '#C6C6C6',
-        'editor.inactiveSelectionBackground': '#3A3D41',
-        'editorIndentGuide.background': '#404040',
-        'editorIndentGuide.activeBackground': '#707070',
-        'editorBracketMatch.background': '#0064001A',
-        'editorBracketMatch.border': '#888888',
-        'scrollbar.shadow': '#000000',
-        'scrollbarSlider.background': '#79797966',
-        'scrollbarSlider.hoverBackground': '#646464B3',
-        'scrollbarSlider.activeBackground': '#BFBFBF66',
-      },
-    });
+    // A4: stream the current selection text to the parent so the agent
+    // can auto-attach it as context.
+    if (onSelectionChange) {
+      editorInstance.onDidChangeCursorSelection(() => {
+        const sel = editorInstance.getSelection();
+        if (!sel || sel.isEmpty()) {
+          onSelectionChange('');
+          return;
+        }
+        const text = editorInstance.getModel()?.getValueInRange(sel) || '';
+        onSelectionChange(text);
+      });
+    }
 
-    monaco.editor.setTheme('openllm-dark');
+    // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
+    monacoInstance.editor.setTheme(OPENLLM_DARK_THEME);
 
-    // Set editor options
-    editor.updateOptions({
-      fontSize: 13,
-      fontFamily: "'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace",
+    // Set editor options — Zed-inspired smoothness
+    editorInstance.updateOptions({
+      fontSize: 14,
+      fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
       fontLigatures: true,
-      minimap: { enabled: true, scale: 1 },
+      minimap: { enabled: true, scale: 0.5, renderCharacters: false },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
-      cursorBlinking: 'smooth',
+      cursorBlinking: 'expand',
+      cursorWidth: 2,
       cursorSmoothCaretAnimation: 'on',
       renderLineHighlight: 'all',
       padding: { top: 8 },
@@ -71,7 +58,7 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       readOnly,
       wordWrap: wordWrap ? 'on' : 'off',
     });
-  }, [readOnly, wordWrap]);
+  }, [readOnly, wordWrap, onSelectionChange]);
 
   // Dynamically toggle word wrap when the prop changes
   useEffect(() => {
@@ -93,15 +80,15 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
 
   if (!path) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#0A0A0A]">
-        <div className="text-center">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center">
+      <div className="flex items-center justify-center h-full bg-[#070707] bg-[linear-gradient(90deg,rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.025)_1px,transparent_1px)] bg-[size:28px_28px]">
+        <div className="text-center max-w-sm px-6">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#C15F3C] flex items-center justify-center shadow-[0_16px_40px_rgba(193,95,60,0.24)]">
             <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
             </svg>
           </div>
-          <h3 className="text-lg font-medium text-white mb-1">Code Editor</h3>
-          <p className="text-[#B1ADA1] text-sm">Open a folder and select a file to start editing</p>
+          <h3 className="text-lg font-semibold text-white mb-1">Ready for files</h3>
+          <p className="text-[#B1ADA1] text-sm leading-relaxed">Ask the agent to build something, or select a file from the explorer to edit it here.</p>
         </div>
       </div>
     );
@@ -115,8 +102,20 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       onChange={handleChange}
       onMount={handleMount}
       loading={
-        <div className="flex items-center justify-center h-full bg-[#0A0A0A]">
-          <p className="text-[#B1ADA1] text-sm">Loading editor...</p>
+        <div className="flex flex-col h-full bg-[#0A0A0A] p-4 gap-3">
+          <div className="flex gap-2">
+            <div className="w-8 h-4 rounded shimmer" />
+            <div className="w-12 h-4 rounded shimmer" />
+            <div className="w-10 h-4 rounded shimmer" />
+          </div>
+          <div className="flex-1 flex flex-col gap-2">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i} className="flex gap-4 items-center">
+                <div className="w-8 h-3 rounded shimmer shrink-0" />
+                <div className={`h-3 rounded shimmer ${i % 3 === 0 ? 'w-3/4' : i % 3 === 1 ? 'w-1/2' : 'w-2/3'}`} />
+              </div>
+            ))}
+          </div>
         </div>
       }
       options={{

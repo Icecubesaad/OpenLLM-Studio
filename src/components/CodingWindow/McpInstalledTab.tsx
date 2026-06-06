@@ -1,0 +1,418 @@
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  mcpListServers,
+  mcpStartAll,
+  mcpStartServer,
+  mcpStopServer,
+  mcpListTools,
+  mcpGetConfig,
+  mcpSaveConfig,
+} from '../../lib/coding/tauri';
+import type { McpServerStatus, McpDiscoveredTool } from '../../lib/coding/tauri';
+import type { McpMarketplaceEnvVar } from '../../lib/coding/mcpMarketplace';
+import {
+  McpServerForm,
+  buildMcpConfigEntry,
+  configEntryToFormValues,
+  type McpServerFormValues,
+} from './McpServerForm';
+
+interface McpConfigServer {
+  name: string;
+  transport: string;
+  command: string;
+  args: string[];
+  url: string;
+  env: Record<string, string>;
+}
+
+export interface McpInstalledTabProps {
+  pendingPrefill?: {
+    values: Partial<McpServerFormValues>;
+    envSchema?: McpMarketplaceEnvVar[];
+    autoName?: string;
+  } | null;
+  onPrefillConsumed?: () => void;
+  onShowToast?: (kind: 'info' | 'error', message: string) => void;
+  onConfigChanged?: () => void;
+}
+
+type FormState =
+  | { kind: 'closed' }
+  | { kind: 'add'; initial: Partial<McpServerFormValues>; envSchema?: McpMarketplaceEnvVar[] }
+  | { kind: 'edit'; index: number; name: string };
+
+export function McpInstalledTab({
+  pendingPrefill,
+  onPrefillConsumed,
+  onShowToast,
+  onConfigChanged,
+}: McpInstalledTabProps) {
+  const [servers, setServers] = useState<McpServerStatus[]>([]);
+  const [tools, setTools] = useState<McpDiscoveredTool[]>([]);
+  const [configServers, setConfigServers] = useState<McpConfigServer[]>([]);
+  const [form, setForm] = useState<FormState>({ kind: 'closed' });
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [busyServer, setBusyServer] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const [status, cfg, discovered] = await Promise.all([
+        mcpListServers(),
+        mcpGetConfig(),
+        mcpListTools(),
+      ]);
+      setServers(status);
+      setConfigServers((cfg?.servers || []) as McpConfigServer[]);
+      setTools(discovered);
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  // If marketplace install is requested, open the form pre-filled — but only
+  // if no edit is in progress (don't trample an in-progress form).
+  useEffect(() => {
+    if (!pendingPrefill) return;
+    setForm((prev) => {
+      if (prev.kind !== 'closed') return prev;
+      return {
+        kind: 'add',
+        initial: pendingPrefill.values,
+        envSchema: pendingPrefill.envSchema,
+      };
+    });
+    onPrefillConsumed?.();
+  }, [pendingPrefill, onPrefillConsumed]);
+
+  const startAll = useCallback(async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const started = await mcpStartAll();
+      setInfoMsg(`Started ${started.length} server${started.length === 1 ? '' : 's'}`);
+      onShowToast?.('info', `Started ${started.length} server${started.length === 1 ? '' : 's'}`);
+      await refresh();
+    } catch (err) {
+      const msg = String(err);
+      setErrorMsg(msg);
+      onShowToast?.('error', msg);
+    }
+  }, [refresh, onShowToast]);
+
+  const stopOne = useCallback(async (name: string) => {
+    setBusyServer(name);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await mcpStopServer(name);
+      setInfoMsg(`Stopped ${name}`);
+      onShowToast?.('info', `Stopped ${name}`);
+      await refresh();
+    } catch (err) {
+      const msg = String(err);
+      setErrorMsg(msg);
+      onShowToast?.('error', msg);
+    } finally {
+      setBusyServer(null);
+    }
+  }, [refresh, onShowToast]);
+
+  const startOne = useCallback(async (name: string) => {
+    setBusyServer(name);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await mcpStartServer(name);
+      setInfoMsg(`Started ${name}`);
+      onShowToast?.('info', `Started ${name}`);
+      await refresh();
+    } catch (err) {
+      const msg = String(err);
+      setErrorMsg(msg);
+      onShowToast?.('error', msg);
+    } finally {
+      setBusyServer(null);
+    }
+  }, [refresh, onShowToast]);
+
+  const beginAdd = () => {
+    setForm({ kind: 'add', initial: {} });
+    setErrorMsg(null);
+    setInfoMsg(null);
+  };
+
+  const beginEdit = (idx: number) => {
+    const entry = configServers[idx];
+    setForm({
+      kind: 'edit',
+      index: idx,
+      name: entry.name,
+    });
+    setErrorMsg(null);
+    setInfoMsg(null);
+  };
+
+  const cancelForm = () => {
+    setForm({ kind: 'closed' });
+  };
+
+  const submitForm = useCallback(
+    async (values: McpServerFormValues): Promise<string | null> => {
+      const entry = buildMcpConfigEntry(values);
+      let next: McpConfigServer[];
+      if (form.kind === 'edit') {
+        next = configServers.map((s, i) => (i === form.index ? entry : s));
+      } else {
+        next = [...configServers, entry];
+      }
+      try {
+        await mcpSaveConfig({ servers: next });
+        setInfoMsg(form.kind === 'edit' ? 'Saved.' : `Installed ${entry.name}.`);
+        setForm({ kind: 'closed' });
+        onConfigChanged?.();
+        await refresh();
+        // Auto-start after add
+        if (form.kind === 'add') {
+          try {
+            await mcpStartAll();
+            onShowToast?.('info', `Installed ${entry.name} — started successfully`);
+          } catch (err) {
+            const msg = `Installed ${entry.name} — failed to start: ${String(err)}`;
+            onShowToast?.('error', msg);
+          }
+          await refresh();
+        }
+        return null;
+      } catch (err) {
+        return String(err);
+      }
+    },
+    [form, configServers, refresh, onShowToast, onConfigChanged],
+  );
+
+  const deleteEditing = useCallback(async (): Promise<string | null> => {
+    if (form.kind !== 'edit') return null;
+    const next = configServers.filter((_, i) => i !== form.index);
+    try {
+      await mcpSaveConfig({ servers: next });
+      setInfoMsg('Deleted.');
+      setForm({ kind: 'closed' });
+      onConfigChanged?.();
+      await refresh();
+      return null;
+    } catch (err) {
+      return String(err);
+    }
+  }, [form, configServers, refresh, onConfigChanged]);
+
+  const statusByName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);
+  const toolsByServer = useMemo(() => tools.reduce<Record<string, McpDiscoveredTool[]>>((acc, t) => {
+    (acc[t.server_name] ||= []).push(t);
+    return acc;
+  }, {}), [tools]);
+
+  return (
+    <div className="flex flex-col h-full bg-transparent overflow-hidden">
+      {/* Header */}
+      <div className="px-4 py-3 flex items-center justify-between">
+        <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">Configured Servers</h2>
+        <div className="flex items-center gap-0.5">
+          <button
+            onClick={refresh}
+            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            title="Refresh status"
+            aria-label="Refresh status"
+            disabled={isLoading}
+          >
+            <svg
+              className={`w-[15px] h-[15px] ${isLoading ? 'animate-spin' : ''}`}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="23 4 23 10 17 10" />
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+          </button>
+          <button
+            onClick={startAll}
+            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            title="Start all servers"
+            aria-label="Start all servers"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+          </button>
+          <button
+            onClick={beginAdd}
+            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            title="Add server manually"
+            aria-label="Add server manually"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {/* Status banners */}
+      {errorMsg && (
+        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono break-all">
+          {errorMsg}
+        </div>
+      )}
+      {infoMsg && (
+        <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[#1f3a2a] border border-[#307a4a] text-[11px] text-[#b4ffcd] font-mono">
+          {infoMsg}
+        </div>
+      )}
+
+      {/* Form (add/edit) */}
+      {form.kind !== 'closed' && (
+        <div className="relative flex-1 min-h-0">
+          <McpServerForm
+            initialValues={
+              form.kind === 'edit'
+                ? configEntryToFormValues(configServers[form.index])
+                : form.initial
+            }
+            envSchema={form.kind === 'add' ? form.envSchema : undefined}
+            existingNames={configServers.map((s) => s.name)}
+            editingName={form.kind === 'edit' ? form.name : null}
+            onSubmit={submitForm}
+            onCancel={cancelForm}
+            onDelete={form.kind === 'edit' ? deleteEditing : undefined}
+          />
+        </div>
+      )}
+
+      {/* Server list */}
+      {form.kind === 'closed' && (
+      <div className="flex-1 overflow-y-auto py-1">
+        {configServers.length === 0 && form.kind === 'closed' && !isLoading && (
+          <div className="px-4 py-10 text-center text-[#777] text-xs leading-relaxed">
+            No MCP servers configured.<br />
+            <span className="text-[#555]">
+              Switch to the <span className="text-[#C15F3C]">Discover</span> tab to install from the
+              marketplace, or click <span className="text-[#C15F3C]">+</span> to add one manually.
+            </span>
+          </div>
+        )}
+        {configServers.map((cfg, idx) => {
+          const status = statusByName.get(cfg.name);
+          const running = status?.running ?? false;
+          const serverTools = toolsByServer[cfg.name] || [];
+          const errorText = status?.error || null;
+          return (
+            <div
+              key={cfg.name + idx}
+              className="px-3 py-2 mb-1 mx-1 rounded-md hover:bg-[#1f1e1b] transition-colors"
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                    running ? 'bg-[#7AC090]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
+                  }`}
+                  role="img"
+                  aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[12px] text-[#E0E0E0] truncate font-medium">{cfg.name}</div>
+                  <div className="text-[10px] text-[#777] font-mono truncate">
+                    {cfg.transport} ·{' '}
+                    {cfg.transport === 'stdio'
+                      ? `${cfg.command} ${(cfg.args || []).join(' ')}`.trim()
+                      : cfg.url}
+                  </div>
+                </div>
+                <button
+                  onClick={() => beginEdit(idx)}
+                  className="click-scale p-1 rounded text-[#777] hover:text-white transition-colors"
+                  title="Edit"
+                  aria-label={`Edit ${cfg.name}`}
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                  </svg>
+                </button>
+                {running ? (
+                  <button
+                    onClick={() => stopOne(cfg.name)}
+                    disabled={busyServer === cfg.name}
+                    className="click-scale p-1 rounded text-[#777] hover:text-[#e57373] transition-colors disabled:opacity-40"
+                    title="Stop"
+                    aria-label={`Stop ${cfg.name}`}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="1" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => startOne(cfg.name)}
+                    disabled={busyServer === cfg.name}
+                    className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                    title="Start"
+                    aria-label={`Start ${cfg.name}`}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              {errorText && (
+                <div className="mt-1 ml-3.5 text-[10px] text-[#e57373] font-mono break-all">
+                  {errorText}
+                </div>
+              )}
+              {running && serverTools.length > 0 && (
+                <div className="mt-1.5 ml-3.5 flex flex-wrap gap-1">
+                  {serverTools.map((t) => (
+                    <span
+                      key={t.namespaced_name}
+                      className="px-1.5 py-0.5 bg-[#252320] text-[#a09d96] rounded text-[10px] font-mono"
+                      title={t.description}
+                    >
+                      {t.tool_name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      )}
+    </div>
+  );
+}

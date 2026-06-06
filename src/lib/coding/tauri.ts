@@ -1,14 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: 'Open Folder',
-  });
-  return selected ?? null;
+  const selected = await invoke<string | null>('open_folder_dialog');
+  if (!selected) {
+    return null;
+  }
+
+  // Normalize Windows extended-length paths for downstream tools/components.
+  if (selected.startsWith('\\\\?\\')) {
+    return selected.slice(4);
+  }
+
+  return selected;
 }
 
 export async function readWorkspaceFile(
@@ -45,17 +49,35 @@ export async function applyDiff(
 export interface ChatCompletionResult {
   content: string;
   tool_calls: ToolCallResult[];
+  finish_reason?: string;
 }
 
 export async function codingAgentChat(
   modelName: string,
   messages: { role: string; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
-  tools?: unknown[]
+  tools?: unknown[],
+  apiKey?: string | null,
+  provider?: string | null,
+  forceGrammar?: boolean,
+  signal?: AbortSignal,
 ): Promise<ChatCompletionResult> {
-  return await invoke<ChatCompletionResult>('coding_agent_chat', {
+  const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,
     tools: tools ?? null,
+    apiKey: apiKey ?? null,
+    provider: provider ?? null,
+    forceGrammar: forceGrammar ?? false,
+  });
+  if (!signal) return invokePromise;
+  return new Promise<ChatCompletionResult>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    invokePromise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
 }
 
@@ -71,30 +93,6 @@ export async function searchCode(
   });
 }
 
-// ─── Subscription ───
-
-export interface LicenseInfo {
-  status: string;
-  customer_email: string | null;
-  plan_name: string | null;
-  expires_at: string | null;
-  membership_id: string | null;
-}
-
-export async function activateLicense(key: string): Promise<LicenseInfo> {
-  return await invoke<LicenseInfo>('activate_license', { key });
-}
-
-export async function deactivateLicense(): Promise<void> {
-  return await invoke<void>('whop_deactivate_license');
-}
-
-export async function getSubscriptionStatus(): Promise<LicenseInfo | null> {
-  return await invoke<LicenseInfo | null>('get_subscription_status');
-}
-
-// ─── Linter ───
-
 export interface LintIssue {
   path: string;
   line: number | null;
@@ -105,8 +103,6 @@ export interface LintIssue {
 export async function runLinter(path: string, workspaceRoot: string): Promise<LintIssue[]> {
   return await invoke<LintIssue[]>('run_linter', { path, workspaceRoot });
 }
-
-// ─── Agent Sessions ───
 
 export interface AgentSession {
   id: string;
@@ -142,11 +138,25 @@ export async function saveAgentMessage(sessionId: string, role: string, content:
   return await invoke<AgentMessageRow>('save_agent_message', { sessionId, role, content, toolCallsJson: toolCallsJson ?? null });
 }
 
+export async function renameAgentSession(sessionId: string, title: string): Promise<void> {
+  return await invoke<void>('rename_agent_session', { sessionId, title });
+}
+
 export async function deleteAgentSession(sessionId: string): Promise<void> {
   return await invoke<void>('delete_agent_session', { sessionId });
 }
 
-// ─── Git Checkpoints ───
+export async function createWorkspaceDirectory(path: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+}
+
+export async function deleteWorkspacePath(path: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('delete_workspace_path', { path, workspaceRoot });
+}
+
+export async function renameWorkspacePath(oldPath: string, newPath: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
+}
 
 export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
   return await invoke<void>('git_checkpoint', { workspaceRoot, message });
@@ -154,4 +164,200 @@ export async function gitCheckpoint(workspaceRoot: string, message: string): Pro
 
 export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
   return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
+}
+
+export async function agentLog(message: string): Promise<void> {
+  return await invoke<void>('agent_log', { message });
+}
+
+export async function startWorkspaceWatch(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('start_workspace_watch', { workspaceRoot });
+}
+
+export async function stopWorkspaceWatch(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('stop_workspace_watch', { workspaceRoot });
+}
+
+export interface GlobMatch {
+  path: string;
+  size: number;
+  is_dir: boolean;
+}
+
+export async function globSearch(
+  workspaceRoot: string,
+  pattern: string,
+  limit?: number,
+): Promise<GlobMatch[]> {
+  return await invoke<GlobMatch[]>('glob_search', { workspaceRoot, pattern, limit: limit ?? null });
+}
+
+export interface GrepMatch {
+  path: string;
+  line_number: number;
+  line_content: string;
+}
+
+export async function grepSearch(
+  workspaceRoot: string,
+  pattern: string,
+  filePattern?: string,
+  caseInsensitive?: boolean,
+  limit?: number,
+): Promise<GrepMatch[]> {
+  return await invoke<GrepMatch[]>('grep_search', {
+    workspaceRoot,
+    pattern,
+    filePattern: filePattern ?? null,
+    caseInsensitive: caseInsensitive ?? null,
+    limit: limit ?? null,
+  });
+}
+
+export interface TestRunResult {
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+  detected_framework: string;
+}
+
+export async function runTests(workspaceRoot: string, timeoutSecs?: number): Promise<TestRunResult> {
+  return await invoke<TestRunResult>('run_tests', { workspaceRoot, timeoutSecs: timeoutSecs ?? null });
+}
+
+export interface WebSearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export async function webFetch(url: string, maxChars?: number): Promise<string> {
+  return await invoke<string>('web_fetch', { url, maxChars: maxChars ?? null });
+}
+
+export async function webSearch(query: string, count?: number): Promise<WebSearchResult[]> {
+  return await invoke<WebSearchResult[]>('web_search', { query, count: count ?? null });
+}
+
+// ─── LSP Commands ───
+
+export interface LspDefinitionResult {
+  uri: string;
+  range: { start_line: number; start_char: number; end_line: number; end_char: number };
+}
+
+export interface LspReferenceItem {
+  uri: string;
+  range: { start_line: number; start_char: number; end_line: number; end_char: number };
+}
+
+export interface LspHoverResult {
+  contents: string;
+}
+
+export interface LspSymbolItem {
+  name: string;
+  kind: number;
+  detail: string | null;
+  container_name: string | null;
+  uri: string;
+  range: { start_line: number; start_char: number; end_line: number; end_char: number };
+}
+
+export interface LspLanguageInfo {
+  language: string;
+  server_command: string;
+  server_args: string[];
+}
+
+export async function lspStartServer(workspaceRoot: string, filePath: string): Promise<string> {
+  return await invoke<string>('lsp_start_server', { workspaceRoot, filePath });
+}
+
+export async function lspStopServer(workspaceRoot: string, language: string): Promise<void> {
+  return await invoke<void>('lsp_stop_server', { workspaceRoot, language });
+}
+
+export async function lspGoToDefinition(workspaceRoot: string, filePath: string, line: number, character: number): Promise<LspDefinitionResult[]> {
+  return await invoke<LspDefinitionResult[]>('lsp_go_to_definition', { workspaceRoot, filePath, line, character });
+}
+
+export async function lspFindReferences(workspaceRoot: string, filePath: string, line: number, character: number): Promise<LspReferenceItem[]> {
+  return await invoke<LspReferenceItem[]>('lsp_find_references', { workspaceRoot, filePath, line, character });
+}
+
+export async function lspHover(workspaceRoot: string, filePath: string, line: number, character: number): Promise<LspHoverResult> {
+  return await invoke<LspHoverResult>('lsp_hover', { workspaceRoot, filePath, line, character });
+}
+
+export async function lspDocumentSymbols(workspaceRoot: string, filePath: string): Promise<LspSymbolItem[]> {
+  return await invoke<LspSymbolItem[]>('lsp_document_symbols', { workspaceRoot, filePath });
+}
+
+export async function lspWorkspaceSymbols(workspaceRoot: string, query: string, filePath: string): Promise<LspSymbolItem[]> {
+  return await invoke<LspSymbolItem[]>('lsp_workspace_symbols', { workspaceRoot, query, filePath });
+}
+
+export async function lspDetectLanguage(filePath: string): Promise<LspLanguageInfo> {
+  return await invoke<LspLanguageInfo>('lsp_detect_language', { filePath });
+}
+
+// ─── MCP Commands ───
+
+export interface McpServerStatus {
+  name: string;
+  transport: string;
+  running: boolean;
+  tool_count: number;
+  error: string | null;
+}
+
+export interface McpDiscoveredTool {
+  server_name: string;
+  tool_name: string;
+  namespaced_name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}
+
+export async function mcpListServers(): Promise<McpServerStatus[]> {
+  return await invoke<McpServerStatus[]>('mcp_list_servers');
+}
+
+export async function mcpStartAll(): Promise<string[]> {
+  return await invoke<string[]>('mcp_start_all');
+}
+
+export async function mcpStartServer(name: string): Promise<void> {
+  return await invoke<void>('mcp_start_server', { name });
+}
+
+export async function mcpStopServer(name: string): Promise<void> {
+  return await invoke<void>('mcp_stop_server', { name });
+}
+
+export async function mcpListTools(): Promise<McpDiscoveredTool[]> {
+  return await invoke<McpDiscoveredTool[]>('mcp_list_tools');
+}
+
+export async function mcpCallTool(serverName: string, toolName: string, arguments_: Record<string, unknown>): Promise<string> {
+  return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
+}
+
+export async function mcpGetConfig(): Promise<{ servers: { name: string; transport: string; command: string; args: string[]; url: string; env: Record<string, string> }[] }> {
+  return await invoke('mcp_get_config');
+}
+
+export async function mcpSaveConfig(config: unknown): Promise<void> {
+  return await invoke<void>('mcp_save_config', { config });
+}
+
+export async function loadPermissions(workspaceRoot: string): Promise<Record<string, string>> {
+  return await invoke<Record<string, string>>('load_permissions', { workspaceRoot });
+}
+
+export async function savePermission(workspaceRoot: string, toolName: string, permission: string): Promise<void> {
+  return await invoke<void>('save_permission', { workspaceRoot, toolName, permission });
 }

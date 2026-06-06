@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { getOptimizationSettings, saveOptimizationSettings } from '../lib/tauri';
 import { useAppStore } from '../store/appStore';
 import type { OptimizationSettings } from '../lib/types';
-import { resolveResource } from '@tauri-apps/api/path';
+import { invoke } from '@tauri-apps/api/core';
 
 export function useOptimizationSettings() {
   const { optimizationSettings, setOptimizationSettings } = useAppStore();
@@ -14,7 +14,7 @@ export function useOptimizationSettings() {
   useEffect(() => {
     const getDbPath = async () => {
       try {
-        const path = await resolveResource('openllm_studio.db');
+        const path = await invoke<string>('get_db_path');
         setDbPath(path);
       } catch (err) {
         console.error('Failed to resolve database path:', err);

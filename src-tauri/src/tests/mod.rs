@@ -1,29 +1,78 @@
 #[cfg(test)]
 mod hardware_tests {
-    use crate::hardware::*;
+    use super::*;
+    use crate::commands::detect_hardware_cached;
 
-    #[test]
-    fn test_detect_hardware() {
-        let result = detect_hardware();
+    #[tokio::test]
+    async fn test_detect_hardware() {
+        let temp_dir = std::env::temp_dir();
+        let db_path = temp_dir.join(format!("test_hardware_{}.db", std::process::id()));
+        let db_path_str = db_path.to_string_lossy().to_string();
+
+        // Create hardware_info schema so caching works
+        let conn = rusqlite::Connection::open(&db_path_str).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS hardware_info (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                gpu_name TEXT NOT NULL,
+                gpu_backend TEXT NOT NULL,
+                vram_gb REAL NOT NULL,
+                ram_gb REAL NOT NULL,
+                cpu_cores INTEGER NOT NULL,
+                disk_space_gb REAL,
+                is_shared_memory INTEGER,
+                scanned_at INTEGER NOT NULL
+            )",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let result = detect_hardware_cached(db_path_str).await;
         assert!(result.is_ok());
-        
+
         let hw = result.unwrap();
-        assert!(hw.total_ram_gb > 0.0);
+        assert!(hw.ram_gb > 0.0);
         assert!(hw.cpu_cores > 0);
+
+        let _ = std::fs::remove_file(&db_path);
     }
 
-    #[test]
-    fn test_ram_detection() {
-        let result = detect_hardware();
+    #[tokio::test]
+    async fn test_ram_detection() {
+        let temp_dir = std::env::temp_dir();
+        let db_path = temp_dir.join(format!("test_ram_{}.db", std::process::id()));
+        let db_path_str = db_path.to_string_lossy().to_string();
+
+        let conn = rusqlite::Connection::open(&db_path_str).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS hardware_info (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                gpu_name TEXT NOT NULL,
+                gpu_backend TEXT NOT NULL,
+                vram_gb REAL NOT NULL,
+                ram_gb REAL NOT NULL,
+                cpu_cores INTEGER NOT NULL,
+                disk_space_gb REAL,
+                is_shared_memory INTEGER,
+                scanned_at INTEGER NOT NULL
+            )",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let result = detect_hardware_cached(db_path_str).await;
         assert!(result.is_ok());
-        
+
         let hw = result.unwrap();
-        assert!(hw.total_ram_gb >= hw.available_ram_gb);
+        assert!(hw.ram_gb >= 0.0);
+
+        let _ = std::fs::remove_file(&db_path);
     }
 }
 
 #[cfg(test)]
 mod model_tests {
+    use super::*;
     use crate::models::*;
 
     #[test]
@@ -40,6 +89,7 @@ mod model_tests {
 
 #[cfg(test)]
 mod download_tests {
+    use super::*;
     use crate::download_manager::*;
 
     #[test]
@@ -65,6 +115,7 @@ mod download_tests {
 
 #[cfg(test)]
 mod optimization_tests {
+    use super::*;
     use crate::optimization::*;
 
     #[test]

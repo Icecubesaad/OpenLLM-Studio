@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions } from './types';
+import type { ReleaseManifest } from './release';
 
 // Type definitions matching Rust structs
 export interface OllamaVersion {
@@ -62,6 +63,14 @@ export async function listModels(): Promise<Model[]> {
 
 export async function getLoadedModel(): Promise<LoadedModel | null> {
   return await invoke<LoadedModel | null>('get_loaded_model');
+}
+
+export async function setClipboardText(text: string): Promise<void> {
+  return await invoke<void>('set_clipboard_text', { text });
+}
+
+export async function fetchReleaseManifest(url?: string): Promise<ReleaseManifest> {
+  return await invoke<ReleaseManifest>('fetch_release_manifest', { url: url ?? null });
 }
 
 export async function getConversations(dbPath: string): Promise<Conversation[]> {
@@ -157,6 +166,44 @@ export async function saveMessage(
     conversationId,
     role,
     content,
+  });
+}
+
+export async function saveMessageWithId(
+  dbPath: string,
+  id: string,
+  conversationId: string,
+  role: string,
+  content: string
+): Promise<Message> {
+  return await invoke<Message>('save_message_with_id', {
+    dbPath,
+    id,
+    conversationId,
+    role,
+    content,
+  });
+}
+
+export async function updateMessage(
+  dbPath: string,
+  messageId: string,
+  content: string
+): Promise<Message> {
+  return await invoke<Message>('update_message', {
+    dbPath,
+    messageId,
+    content,
+  });
+}
+
+export async function deleteMessage(
+  dbPath: string,
+  messageId: string
+): Promise<void> {
+  return await invoke<void>('delete_message', {
+    dbPath,
+    messageId,
   });
 }
 

@@ -1,7 +1,28 @@
 use crate::db;
 use crate::models::{Conversation, DownloadProgress, LoadedModel, Message, Model, OllamaVersion};
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseManifest {
+    pub latest_version: String,
+    pub download_url: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SupabaseVersion {
+    version: String,
+    download_url: String,
+    download_url_mac: Option<String>,
+    download_url_linux: Option<String>,
+    notes: Option<String>,
+}
+
+const SUPABASE_URL: &str = "https://jrhlzmbmasoszszthobk.supabase.co";
+const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpyaGx6bWJtYXNvc3pzenRob2JrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYxNjYzNTIsImV4cCI6MjA5MTc0MjM1Mn0.jhLFVWw2EkVa3u61J72NFqgx0kZ47I7zjCvpWg9iUqA";
 
 fn get_selected_gpu_name_from_conn(conn: &Connection) -> Option<String> {
     conn.query_row(
@@ -52,6 +73,94 @@ pub async fn get_db_path(app_handle: tauri::AppHandle) -> Result<String, String>
     
     println!("[CMD] get_db_path returning: {}", db_path.to_string_lossy());
     Ok(db_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn set_clipboard_text(text: String) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| format!("Failed to access clipboard: {}", e))?;
+
+    clipboard
+        .set_text(text)
+        .map_err(|e| format!("Failed to write clipboard text: {}", e))
+}
+
+fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
+        .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
+
+    let mut has_selected_gpu_name = false;
+    let mut has_gpu_mode = false;
+    let mut pragma_stmt = conn
+        .prepare("PRAGMA table_info(optimization_settings)")
+        .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
+    let pragma_rows = pragma_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read optimization settings schema: {}", e))?;
+
+    for column_name in pragma_rows {
+        let column_name = column_name
+            .map_err(|e| format!("Failed to parse optimization settings schema: {}", e))?;
+        if column_name == "selected_gpu_name" {
+            has_selected_gpu_name = true;
+        }
+        if column_name == "gpu_mode" {
+            has_gpu_mode = true;
+        }
+    }
+
+    if !has_selected_gpu_name {
+        conn.execute_batch(include_str!("../migrations/006_selected_gpu_name.sql"))
+            .map_err(|e| format!("Failed to add selected_gpu_name column: {}", e))?;
+    }
+
+    if !has_gpu_mode {
+        conn.execute_batch(include_str!("../migrations/007_gpu_mode.sql"))
+            .map_err(|e| format!("Failed to add gpu_mode column: {}", e))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn fetch_release_manifest(_url: Option<String>) -> Result<ReleaseManifest, String> {
+    let query_url = format!("{}/rest/v1/app_versions?select=version,download_url,download_url_mac,download_url_linux,notes&is_active=eq.true&limit=1", SUPABASE_URL);
+
+    let response = reqwest::Client::new()
+        .get(&query_url)
+        .header("apikey", SUPABASE_ANON_KEY)
+        .header("Authorization", format!("Bearer {}", SUPABASE_ANON_KEY))
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch from Supabase: {}", e))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Supabase request failed with status {}", response.status()));
+    }
+
+    let versions: Vec<SupabaseVersion> = response
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Supabase response: {}", e))?;
+
+    let active = versions.into_iter().next()
+        .ok_or("No active version found in Supabase")?;
+
+    // Pick OS-specific download URL
+    let os = std::env::consts::OS;
+    let download_url = match os {
+        "macos" => active.download_url_mac.unwrap_or(active.download_url),
+        "linux" => active.download_url_linux.unwrap_or(active.download_url),
+        _ => active.download_url,
+    };
+
+    Ok(ReleaseManifest {
+        latest_version: active.version,
+        download_url,
+        notes: active.notes,
+    })
 }
 
 /// Detect hardware specifications with caching
@@ -132,7 +241,15 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
             now,
         ],
     ).map_err(|e| format!("Failed to cache hardware info: {}", e))?;
-    
+
+    // Also derive and persist optimization settings so that downstream
+    // commands (coding_agent_chat, ollama_chat, etc.) read correct values
+    // (e.g. num_gpu = 0 for CPU-only) instead of stale hardcoded fallbacks.
+    let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+    ensure_optimization_settings_schema(&conn)?;
+    db::save_optimization_settings(&conn, &opt_settings)
+        .map_err(|e| format!("Failed to save optimization settings: {}", e))?;
+
     Ok(info)
 }
 
@@ -517,31 +634,50 @@ pub async fn send_chat_message(
     
     let mut token_count = 0;
     let result = runtime_manager
-        .stream_chat_completion(&model_name, &messages, options.as_ref(), None, |token| {
-            token_count += 1;
+        .stream_chat_completion(
+            &model_name,
+            &messages,
+            options.as_ref(),
+            None,
+            false, // force_grammar — not used for regular chat
+            |token| {
+                token_count += 1;
 
-            let token_event = serde_json::json!({
-                "conversation_id": conversation_id,
-                "content": token,
-                "seq": token_count,
-            });
+                let token_event = serde_json::json!({
+                    "conversation_id": conversation_id,
+                    "content": token,
+                    "seq": token_count,
+                });
 
-            app_handle
-                .emit("chat-token", &token_event)
-                .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
-        })
+                app_handle
+                    .emit("chat-token", &token_event)
+                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+            },
+            |_delta| Ok(()),
+        )
         .await
         .map_err(|e| e.to_string())?;
     
     // Save assistant response to database
-    db::save_message(
+    let message = db::save_message(
         &mut conn,
         &conversation_id,
         "assistant",
         &result.content,
     )
     .map_err(|e| e.to_string())?;
-    
+
+    // Emit inference metrics and save to message metadata
+    if let Some(metrics) = &result.metrics {
+        let metrics_json = serde_json::to_string(metrics).unwrap_or_default();
+        let _ = db::update_message_metadata(&conn, &message.id, &metrics_json);
+        let _ = app_handle.emit("chat-metrics", serde_json::json!({
+            "conversation_id": conversation_id,
+            "message_id": message.id,
+            "metrics": metrics,
+        }));
+    }
+
     Ok(result.content)
 }
 
@@ -610,20 +746,103 @@ pub async fn save_message(
         .map_err(|e| e.to_string())
 }
 
+/// Save a message with a specific ID (for optimistic updates)
+///
+/// This command allows saving a message with a pre-generated ID,
+/// useful for optimistic UI updates where the frontend generates
+/// the ID before the backend confirms the save.
+///
+/// # Arguments
+/// * `db_path` - Path to the SQLite database file
+/// * `id` - Pre-generated UUID for the message
+/// * `conversation_id` - UUID of the conversation
+/// * `role` - Message role ("user" or "assistant")
+/// * `content` - Message content
+///
+/// # Returns
+/// - `Ok(Message)` containing the saved message
+/// - `Err(String)` if the database operation fails
+#[tauri::command]
+pub async fn save_message_with_id(
+    db_path: String,
+    id: String,
+    conversation_id: String,
+    role: String,
+    content: String,
+) -> Result<Message, String> {
+    let mut conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+    
+    db::save_message_with_id(&mut conn, &id, &conversation_id, &role, &content)
+        .map_err(|e| e.to_string())
+}
+
+/// Update a message's content
+///
+/// This command updates an existing message's content.
+/// Used for editing messages.
+///
+/// # Arguments
+/// * `db_path` - Path to the SQLite database file
+/// * `message_id` - UUID of the message to update
+/// * `content` - New message content
+///
+/// # Returns
+/// - `Ok(Message)` containing the updated message
+/// - `Err(String)` if the database operation fails
+#[tauri::command]
+pub async fn update_message(
+    db_path: String,
+    message_id: String,
+    content: String,
+) -> Result<Message, String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+    
+    db::update_message(&conn, &message_id, &content)
+        .map_err(|e| e.to_string())
+}
+
+/// Delete a message
+///
+/// This command deletes a message from the database.
+///
+/// # Arguments
+/// * `db_path` - Path to the SQLite database file
+/// * `message_id` - UUID of the message to delete
+///
+/// # Returns
+/// - `Ok(())` if successful
+/// - `Err(String)` if the database operation fails
+#[tauri::command]
+pub async fn delete_message(
+    db_path: String,
+    message_id: String,
+) -> Result<(), String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+    
+    db::delete_message(&conn, &message_id)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AppError;
     use rusqlite::Connection;
     use std::fs;
     use uuid::Uuid;
 
-    fn setup_test_db() -> String {
+    fn setup_test_db() -> Result<String, AppError> {
         // Create a temporary database file for testing
         let temp_dir = std::env::temp_dir();
         let db_path = temp_dir.join(format!("test_commands_{}.db", Uuid::new_v4()));
-        let db_path_str = db_path.to_str().unwrap().to_string();
+        let db_path_str = db_path.to_str()
+            .ok_or_else(|| AppError::DatabaseError("Invalid temp path".to_string()))?
+            .to_string();
         
-        let conn = Connection::open(&db_path_str).unwrap();
+        let conn = Connection::open(&db_path_str).map_err(|e| AppError::DatabaseError(format!("Failed to open test db: {}", e)))?;
         
         // Create schema
         conn.execute(
@@ -635,7 +854,7 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create conversations table: {}", e)))?;
 
         conn.execute(
             "CREATE TABLE messages (
@@ -647,10 +866,10 @@ mod tests {
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create messages table: {}", e)))?;
 
         drop(conn);
-        db_path_str
+        Ok(db_path_str)
     }
 
     fn cleanup_test_db(db_path: &str) {
@@ -673,8 +892,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_conversation() {
-        let db_path = setup_test_db();
+    async fn test_create_conversation() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         let result = create_conversation(
             db_path.clone(),
@@ -683,67 +902,71 @@ mod tests {
         ).await;
         
         assert!(result.is_ok());
-        let conversation = result.unwrap();
+        let conversation = result.map_err(|e| AppError::DatabaseError(e))?;
         assert!(!conversation.id.is_empty());
         assert_eq!(conversation.model_name, "llama3.2:1b");
         assert_eq!(conversation.title, "Test Conversation");
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_get_conversations() {
-        let db_path = setup_test_db();
+    async fn test_get_conversations() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         // Create a conversation first
         create_conversation(
             db_path.clone(),
             "llama3.2:1b".to_string(),
             "Test Conversation".to_string(),
-        ).await.unwrap();
+        ).await.map_err(|e| AppError::DatabaseError(e))?;
         
         let result = get_conversations(db_path.clone()).await;
         
         assert!(result.is_ok());
-        let conversations = result.unwrap();
+        let conversations = result.map_err(|e| AppError::DatabaseError(e))?;
         assert_eq!(conversations.len(), 1);
         assert_eq!(conversations[0].title, "Test Conversation");
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_get_messages_empty() {
-        let db_path = setup_test_db();
+    async fn test_get_messages_empty() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         // Create a conversation first
         let conversation = create_conversation(
             db_path.clone(),
             "llama3.2:1b".to_string(),
             "Test Conversation".to_string(),
-        ).await.unwrap();
+        ).await.map_err(|e| AppError::DatabaseError(e))?;
         
         let result = get_messages(db_path.clone(), conversation.id).await;
         
         assert!(result.is_ok());
-        let messages = result.unwrap();
+        let messages = result.map_err(|e| AppError::DatabaseError(e))?;
         assert_eq!(messages.len(), 0);
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_get_messages_nonexistent_conversation() {
-        let db_path = setup_test_db();
+    async fn test_get_messages_nonexistent_conversation() -> Result<(), AppError> {
+        let db_path = setup_test_db()?;
         
         let result = get_messages(db_path.clone(), "nonexistent-id".to_string()).await;
         
         // Should succeed but return empty list
         assert!(result.is_ok());
-        let messages = result.unwrap();
+        let messages = result.map_err(|e| AppError::DatabaseError(e))?;
         assert_eq!(messages.len(), 0);
         
         cleanup_test_db(&db_path);
+        Ok(())
     }
 
     #[tokio::test]
@@ -779,10 +1002,20 @@ pub async fn detect_hardware(app_handle: tauri::AppHandle) -> Result<crate::mode
         .and_then(|conn| get_selected_gpu_name_from_conn(&conn));
 
     let detector = crate::hardware::HardwareDetector::new();
-    detector
+    let info = detector
         .detect_with_preference(selected_gpu_name.as_deref())
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+
+    // Persist derived optimization settings so that downstream commands read
+    // correct values (e.g. num_gpu = 0 for CPU-only) instead of stale defaults.
+    if let Ok(conn) = Connection::open(&db_path) {
+        let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+        let _ = ensure_optimization_settings_schema(&conn);
+        let _ = db::save_optimization_settings(&conn, &opt_settings);
+    }
+
+    Ok(info)
 }
 
 /// Search for GGUF models on HuggingFace
@@ -978,6 +1211,8 @@ pub async fn get_optimization_settings(
 ) -> Result<crate::models::OptimizationSettings, String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_optimization_settings_schema(&conn)?;
     
     db::get_optimization_settings(&conn)
         .map_err(|e| e.to_string())
@@ -1003,6 +1238,8 @@ pub async fn save_optimization_settings(
 ) -> Result<(), String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_optimization_settings_schema(&conn)?;
     
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())
@@ -1029,8 +1266,6 @@ pub async fn test_ollama_registration(file_path: String, model_name: String) -> 
     Ok(format!("GGUF file is ready for local runtime registration: {}", model_name))
 }
 
-use serde::{Deserialize, Serialize};
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OllamaChatResponse {
     pub response: String,
@@ -1042,151 +1277,54 @@ pub struct OllamaChatResponse {
 pub async fn ollama_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
 ) -> Result<OllamaChatResponse, String> {
+    let db_settings = rusqlite::Connection::open(db_path.as_path())
+        .ok()
+        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+
+    let is_gpu_intensive = db_settings
+        .as_ref()
+        .map(|s| s.gpu_mode.as_str())
+        .unwrap_or("balanced")
+        == "gpu_intensive";
+
     let options = crate::models::ChatOptions {
         temperature: Some(0.7),
-        num_ctx: Some(2048),
+        num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(2048)),
         num_predict: Some(512),
-        num_gpu: None,
-        num_batch: None,
-        num_thread: None,
+        num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
+        num_batch: Some(if is_gpu_intensive { 1024 } else { db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512) }),
+        num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
+        flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
+        speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
+        prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
     };
     
     let result = runtime_manager
-        .stream_chat_completion(&model_name, &messages, Some(&options), None, |token| {
-            let token_event = serde_json::json!({
-                "content": token,
-            });
+        .stream_chat_completion(
+            &model_name,
+            &messages,
+            Some(&options),
+            None,
+            false, // force_grammar — not used for regular chat
+            |token| {
+                let token_event = serde_json::json!({
+                    "content": token,
+                });
 
-            app_handle
-                .emit("chat-token", &token_event)
-                .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
-        })
+                app_handle
+                    .emit("chat-token", &token_event)
+                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+            },
+            |_delta| Ok(()),
+        )
         .await
         .map_err(|e| format!("Failed to send chat message: {}", e))?;
     
     Ok(OllamaChatResponse { response: result.content })
-}
-
-// ============================================================================
-// License Management Commands
-// ============================================================================
-
-/// Validate and activate a license key
-///
-/// This command validates a license key using Ed25519 cryptographic signatures
-/// and stores it in the database if valid. The validation is performed offline
-/// without requiring internet connectivity.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-/// * `license_key` - The license key string to validate
-///
-/// # Returns
-/// * `Result<crate::license::LicenseInfo, String>` - License info if valid, error message otherwise
-#[tauri::command]
-pub async fn validate_license(
-    db_path: String,
-    license_key: String,
-) -> Result<crate::license::LicenseInfo, String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    // Validate the license key
-    let license_info = license_manager
-        .validate_license(&license_key)
-        .map_err(|e| format!("Invalid license key: {}", e))?;
-
-    // Check if the license is valid (not expired)
-    if !license_info.is_valid {
-        return Err("License has expired".to_string());
-    }
-
-    // Store the validated license in the database
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    license_manager
-        .store_license(&conn, &license_key, &license_info)
-        .map_err(|e| format!("Failed to store license: {}", e))?;
-
-    Ok(license_info)
-}
-
-/// Check if Pro tier is enabled
-///
-/// This command checks if a valid Pro license exists in the database.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-///
-/// # Returns
-/// * `Result<bool, String>` - True if Pro is enabled, false otherwise
-#[tauri::command]
-pub async fn is_pro_enabled(db_path: String) -> Result<bool, String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    Ok(license_manager.is_pro_enabled(&conn))
-}
-
-/// Get current license information
-///
-/// This command retrieves the current license information from the database.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-///
-/// # Returns
-/// * `Result<Option<crate::license::LicenseInfo>, String>` - License info if exists, None otherwise
-#[tauri::command]
-pub async fn get_license_info(
-    db_path: String,
-) -> Result<Option<crate::license::LicenseInfo>, String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    license_manager
-        .get_license_info(&conn)
-        .map_err(|e| format!("Failed to get license info: {}", e))
-}
-
-/// Deactivate the current license
-///
-/// This command removes the current license from the database, disabling Pro features.
-///
-/// # Arguments
-/// * `db_path` - Path to the SQLite database
-///
-/// # Returns
-/// * `Result<(), String>` - Success or error message
-#[tauri::command]
-pub async fn deactivate_license(db_path: String) -> Result<(), String> {
-    use crate::license::LicenseManager;
-
-    let license_manager = LicenseManager::new()
-        .map_err(|e| format!("Failed to initialize license manager: {}", e))?;
-
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open database: {}", e))?;
-
-    license_manager
-        .deactivate_license(&conn)
-        .map_err(|e| format!("Failed to deactivate license: {}", e))
 }
 
 /// Get AI-powered model recommendations based on hardware and use case
@@ -1333,81 +1471,4 @@ pub async fn is_binary_installed(
     
     let manager = crate::llama_binaries::LlamaBinaryManager::new(app_data_dir);
     Ok(manager.is_installed(&variant).await)
-}
-
-#[cfg(test)]
-mod license_tests {
-    use super::*;
-
-    fn setup_test_license_db() -> String {
-        let temp_dir = std::env::temp_dir();
-        let db_path = temp_dir
-            .join(format!("test_license_{}.db", uuid::Uuid::new_v4()))
-            .to_str()
-            .unwrap()
-            .to_string();
-
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-
-        // Create licenses table
-        conn.execute(
-            "CREATE TABLE licenses (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                key_hash TEXT NOT NULL UNIQUE,
-                license_type TEXT NOT NULL CHECK(license_type IN ('subscription', 'lifetime')),
-                expiration_date INTEGER,
-                created_at INTEGER NOT NULL,
-                validated_at INTEGER NOT NULL
-            )",
-            [],
-        )
-        .unwrap();
-
-        db_path
-    }
-
-    fn cleanup_test_license_db(db_path: &str) {
-        let _ = std::fs::remove_file(db_path);
-    }
-
-    #[tokio::test]
-    async fn test_is_pro_enabled_no_license() {
-        let db_path = setup_test_license_db();
-
-        let result = is_pro_enabled(db_path.clone()).await.unwrap();
-        assert!(!result);
-
-        cleanup_test_license_db(&db_path);
-    }
-
-    #[tokio::test]
-    async fn test_validate_license_invalid_format() {
-        let db_path = setup_test_license_db();
-
-        let result = validate_license(db_path.clone(), "invalid".to_string()).await;
-        assert!(result.is_err());
-
-        cleanup_test_license_db(&db_path);
-    }
-
-    #[tokio::test]
-    async fn test_get_license_info_no_license() {
-        let db_path = setup_test_license_db();
-
-        let result = get_license_info(db_path.clone()).await.unwrap();
-        assert!(result.is_none());
-
-        cleanup_test_license_db(&db_path);
-    }
-
-    #[tokio::test]
-    async fn test_deactivate_license() {
-        let db_path = setup_test_license_db();
-
-        // Deactivating when no license exists should succeed
-        let result = deactivate_license(db_path.clone()).await;
-        assert!(result.is_ok());
-
-        cleanup_test_license_db(&db_path);
-    }
 }

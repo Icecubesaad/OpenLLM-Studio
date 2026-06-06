@@ -1,22 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useModels } from '../../hooks/useModels';
-import { invoke } from '@tauri-apps/api/core';
+import * as tauri from '../../lib/tauri';
+import { useAppStore } from '../../store/appStore';
 
-vi.mock('@tauri-apps/api/core');
+vi.mock('../../lib/tauri', () => ({
+  listModels: vi.fn(),
+}));
+
+const mockModels = [
+  { name: 'llama2:7b', size: 3825819519, modified_at: '2024-01-01' },
+  { name: 'mistral:7b', size: 4109865159, modified_at: '2024-01-01' },
+];
 
 describe('useModels', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useAppStore.setState({ installedModels: [] });
   });
 
   it('fetches models on mount', async () => {
-    const mockModels = [
-      { name: 'llama2:7b', size: 3825819519, modified_at: '2024-01-01', digest: 'abc' },
-      { name: 'mistral:7b', size: 4109865159, modified_at: '2024-01-01', digest: 'def' },
-    ];
-
-    vi.mocked(invoke).mockResolvedValue(mockModels);
+    vi.mocked(tauri.listModels).mockResolvedValue(mockModels as any);
 
     const { result } = renderHook(() => useModels());
 
@@ -27,11 +31,11 @@ describe('useModels', () => {
     });
 
     expect(result.current.installedModels).toEqual(mockModels);
-    expect(invoke).toHaveBeenCalledWith('list_models');
+    expect(tauri.listModels).toHaveBeenCalled();
   });
 
   it('handles fetch error', async () => {
-    vi.mocked(invoke).mockRejectedValue(new Error('Failed to fetch'));
+    vi.mocked(tauri.listModels).mockRejectedValue(new Error('Failed to fetch'));
 
     const { result } = renderHook(() => useModels());
 
@@ -44,8 +48,7 @@ describe('useModels', () => {
   });
 
   it('refreshes models when refreshModels is called', async () => {
-    const mockModels = [{ name: 'llama2:7b', size: 3825819519, modified_at: '2024-01-01', digest: 'abc' }];
-    vi.mocked(invoke).mockResolvedValue(mockModels);
+    vi.mocked(tauri.listModels).mockResolvedValue(mockModels as any);
 
     const { result } = renderHook(() => useModels());
 
@@ -53,10 +56,10 @@ describe('useModels', () => {
       expect(result.current.isLoading).toBe(false);
     });
 
-    vi.mocked(invoke).mockClear();
-    
+    vi.mocked(tauri.listModels).mockClear();
+
     await result.current.refreshModels();
 
-    expect(invoke).toHaveBeenCalledWith('list_models');
+    expect(tauri.listModels).toHaveBeenCalled();
   });
 });

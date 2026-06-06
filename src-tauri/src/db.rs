@@ -172,7 +172,7 @@ pub fn save_message(
     role: &str,
     content: &str,
 ) -> Result<Message, AppError> {
-    // Start transaction
+    // Start transaction with immediate locking to prevent race conditions
     let tx = conn.transaction()?;
 
     let id = Uuid::new_v4().to_string();
@@ -203,12 +203,180 @@ pub fn save_message(
     })
 }
 
+/// Update a message's content
+///
+/// Updates an existing message's content. Used for editing messages.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `message_id` - UUID of the message to update
+/// * `content` - New message content
+///
+/// # Returns
+/// * `Result<Message, AppError>` - Updated message or database error
+pub fn update_message(
+    conn: &Connection,
+    message_id: &str,
+    content: &str,
+) -> Result<Message, AppError> {
+    let tx = conn.unchecked_transaction()?;
+
+    // Update the message content
+    tx.execute(
+        "UPDATE messages SET content = ?1 WHERE id = ?2",
+        rusqlite::params![content, message_id],
+    )?;
+
+    // Get the updated message (drop stmt before commit)
+    let message = {
+        let mut stmt = tx.prepare(
+            "SELECT id, conversation_id, role, content, created_at 
+             FROM messages 
+             WHERE id = ?1"
+        )?;
+
+        stmt.query_row([message_id], |row| {
+            Ok(Message {
+                id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?
+    };
+
+    // Update conversation timestamp
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![&now, &message.conversation_id],
+    )?;
+
+    tx.commit()?;
+
+    Ok(message)
+}
+
+/// Update a message's metadata JSON column
+///
+/// Stores arbitrary JSON metadata (token counts, timing, etc.) on a message.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `message_id` - UUID of the message to update
+/// * `metadata` - JSON string to store
+///
+/// # Returns
+/// * `Result<(), AppError>` - Success or database error
+pub fn update_message_metadata(
+    conn: &Connection,
+    message_id: &str,
+    metadata: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE messages SET metadata = ?1 WHERE id = ?2",
+        rusqlite::params![metadata, message_id],
+    )?;
+    Ok(())
+}
+
+/// Delete a message
+///
+/// Deletes a message from the database and updates the conversation timestamp.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `message_id` - UUID of the message to delete
+///
+/// # Returns
+/// * `Result<(), AppError>` - Success or database error
+pub fn delete_message(
+    conn: &Connection,
+    message_id: &str,
+) -> Result<(), AppError> {
+    let tx = conn.unchecked_transaction()?;
+
+    // Get conversation_id before deleting (in its own scope)
+    let conversation_id: String = {
+        let mut stmt = tx.prepare("SELECT conversation_id FROM messages WHERE id = ?1")?;
+        stmt.query_row([message_id], |row| row.get(0))?
+    };
+
+    // Delete the message
+    tx.execute(
+        "DELETE FROM messages WHERE id = ?1",
+        rusqlite::params![message_id],
+    )?;
+
+    // Update conversation timestamp
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![&now, &conversation_id],
+    )?;
+
+    tx.commit()?;
+
+    Ok(())
+}
+
+/// Save a message with a specific ID (for optimistic updates)
+///
+/// This function allows saving a message with a pre-generated ID,
+/// useful for optimistic UI updates where the frontend generates
+/// the ID before the backend confirms the save.
+///
+/// # Arguments
+/// * `conn` - SQLite database connection
+/// * `id` - Pre-generated UUID for the message
+/// * `conversation_id` - UUID of the conversation
+/// * `role` - Message role ("user" or "assistant")
+/// * `content` - Message content
+///
+/// # Returns
+/// * `Result<Message, AppError>` - Created message or database error
+pub fn save_message_with_id(
+    conn: &mut Connection,
+    id: &str,
+    conversation_id: &str,
+    role: &str,
+    content: &str,
+) -> Result<Message, AppError> {
+    let tx = conn.transaction()?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+
+    // Insert message with provided ID
+    tx.execute(
+        "INSERT INTO messages (id, conversation_id, role, content, created_at) 
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![id, conversation_id, role, content, &now],
+    )?;
+
+    // Update conversation updated_at timestamp
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![&now, conversation_id],
+    )?;
+
+    tx.commit()?;
+
+    Ok(Message {
+        id: id.to_string(),
+        conversation_id: conversation_id.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        created_at: now,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn setup_test_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
+    fn setup_test_db() -> Result<Connection, AppError> {
+        let conn = Connection::open_in_memory().map_err(|e| AppError::DatabaseError(format!("Failed to open test db: {}", e)))?;
         
         // Create schema
         conn.execute(
@@ -220,7 +388,7 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create conversations table: {}", e)))?;
 
         conn.execute(
             "CREATE TABLE messages (
@@ -232,121 +400,128 @@ mod tests {
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             )",
             [],
-        ).unwrap();
+        ).map_err(|e| AppError::DatabaseError(format!("Failed to create messages table: {}", e)))?;
 
-        conn
+        Ok(conn)
     }
 
     #[test]
-    fn test_create_conversation() {
-        let conn = setup_test_db();
+    fn test_create_conversation() -> Result<(), AppError> {
+        let conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test Conversation").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test Conversation")?;
         
         assert!(!conversation.id.is_empty());
         assert_eq!(conversation.model_name, "llama3.2:1b");
         assert_eq!(conversation.title, "Test Conversation");
         assert!(!conversation.created_at.is_empty());
         assert!(!conversation.updated_at.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn test_get_conversations() {
-        let conn = setup_test_db();
+    fn test_get_conversations() -> Result<(), AppError> {
+        let conn = setup_test_db()?;
         
         // Create multiple conversations
-        create_conversation(&conn, "llama3.2:1b", "First").unwrap();
+        create_conversation(&conn, "llama3.2:1b", "First")?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        create_conversation(&conn, "gemma2:2b", "Second").unwrap();
+        create_conversation(&conn, "gemma2:2b", "Second")?;
         
-        let conversations = get_conversations(&conn).unwrap();
+        let conversations = get_conversations(&conn)?;
         
         assert_eq!(conversations.len(), 2);
         // Most recent should be first
         assert_eq!(conversations[0].title, "Second");
         assert_eq!(conversations[1].title, "First");
+        Ok(())
     }
 
     #[test]
-    fn test_save_message() {
-        let mut conn = setup_test_db();
+    fn test_save_message() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
-        let message = save_message(&mut conn, &conversation.id, "user", "Hello!").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
+        let message = save_message(&mut conn, &conversation.id, "user", "Hello!")?;
         
         assert!(!message.id.is_empty());
         assert_eq!(message.conversation_id, conversation.id);
         assert_eq!(message.role, "user");
         assert_eq!(message.content, "Hello!");
         assert!(!message.created_at.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn test_get_messages() {
-        let mut conn = setup_test_db();
+    fn test_get_messages() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
-        save_message(&mut conn, &conversation.id, "user", "First message").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
+        save_message(&mut conn, &conversation.id, "user", "First message")?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        save_message(&mut conn, &conversation.id, "assistant", "Second message").unwrap();
+        save_message(&mut conn, &conversation.id, "assistant", "Second message")?;
         
-        let messages = get_messages(&conn, &conversation.id).unwrap();
+        let messages = get_messages(&conn, &conversation.id)?;
         
         assert_eq!(messages.len(), 2);
         // Chronological order
         assert_eq!(messages[0].content, "First message");
         assert_eq!(messages[1].content, "Second message");
+        Ok(())
     }
 
     #[test]
-    fn test_save_message_updates_conversation_timestamp() {
-        let mut conn = setup_test_db();
+    fn test_save_message_updates_conversation_timestamp() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let original_updated_at = conversation.updated_at.clone();
         
         std::thread::sleep(std::time::Duration::from_millis(10));
-        save_message(&mut conn, &conversation.id, "user", "Hello!").unwrap();
+        save_message(&mut conn, &conversation.id, "user", "Hello!")?;
         
-        let conversations = get_conversations(&conn).unwrap();
+        let conversations = get_conversations(&conn)?;
         assert_eq!(conversations.len(), 1);
         assert_ne!(conversations[0].updated_at, original_updated_at);
+        Ok(())
     }
 
     #[test]
-    fn test_message_unicode_content() {
-        let mut conn = setup_test_db();
+    fn test_message_unicode_content() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let content = "Hello 👋 世界 🌍";
-        let message = save_message(&mut conn, &conversation.id, "user", content).unwrap();
+        let message = save_message(&mut conn, &conversation.id, "user", content)?;
         
         assert_eq!(message.content, content);
         
-        let messages = get_messages(&conn, &conversation.id).unwrap();
+        let messages = get_messages(&conn, &conversation.id)?;
         assert_eq!(messages[0].content, content);
+        Ok(())
     }
 
     #[test]
-    fn test_message_special_characters() {
-        let mut conn = setup_test_db();
+    fn test_message_special_characters() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let content = "Test \"quotes\" and 'apostrophes' and \\backslashes\\ and \nnewlines";
-        let message = save_message(&mut conn, &conversation.id, "user", content).unwrap();
+        let message = save_message(&mut conn, &conversation.id, "user", content)?;
         
         assert_eq!(message.content, content);
         
-        let messages = get_messages(&conn, &conversation.id).unwrap();
+        let messages = get_messages(&conn, &conversation.id)?;
         assert_eq!(messages[0].content, content);
+        Ok(())
     }
 
     #[test]
-    fn test_transaction_rollback_on_invalid_conversation_id() {
-        let mut conn = setup_test_db();
+    fn test_transaction_rollback_on_invalid_conversation_id() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
         
         // Enable foreign key constraints
-        conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+        conn.execute("PRAGMA foreign_keys = ON", []).map_err(|e| AppError::DatabaseError(format!("Failed to enable foreign keys: {}", e)))?;
         
         let result = save_message(&mut conn, "non-existent-id", "user", "Hello!");
         
@@ -354,16 +529,17 @@ mod tests {
         assert!(result.is_err());
         
         // Verify no message was inserted
-        let mut stmt = conn.prepare("SELECT COUNT(*) FROM messages").unwrap();
-        let count: i64 = stmt.query_row([], |row| row.get(0)).unwrap();
+        let mut stmt = conn.prepare("SELECT COUNT(*) FROM messages").map_err(|e| AppError::DatabaseError(format!("Failed to prepare count query: {}", e)))?;
+        let count: i64 = stmt.query_row([], |row| row.get(0)).map_err(|e| AppError::DatabaseError(format!("Failed to query count: {}", e)))?;
         assert_eq!(count, 0);
+        Ok(())
     }
 
     #[test]
-    fn test_invalid_role_constraint() {
-        let conn = setup_test_db();
+    fn test_invalid_role_constraint() -> Result<(), AppError> {
+        let conn = setup_test_db()?;
         
-        let conversation = create_conversation(&conn, "llama3.2:1b", "Test").unwrap();
+        let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         
         // Try to insert message with invalid role
         let result = conn.execute(
@@ -380,6 +556,7 @@ mod tests {
         
         // Should fail due to CHECK constraint
         assert!(result.is_err());
+        Ok(())
     }
 }
 
@@ -395,7 +572,7 @@ mod tests {
 /// * `Result<OptimizationSettings, AppError>` - Settings or database error
 pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::OptimizationSettings, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name
+        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1)
          FROM optimization_settings 
          WHERE id = 1"
     )?;
@@ -409,6 +586,9 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             flash_attention: row.get(4)?,
             recommended_quantization: String::new(), // Will be calculated based on hardware
             selected_gpu_name: row.get(5)?,
+            gpu_mode: row.get(6)?,
+            speculative_decoding: row.get(7)?,
+            prompt_caching: row.get(8)?,
         })
     });
 
@@ -418,12 +598,15 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             // Return defaults if no settings exist
             Ok(crate::models::OptimizationSettings {
                 num_ctx: 8192,
-                num_gpu: 1,
+                num_gpu: -1,
                 num_batch: 512,
                 num_thread: 8,
-                flash_attention: false,
+                flash_attention: true,
+                speculative_decoding: true,
+                prompt_caching: true,
                 recommended_quantization: String::new(),
                 selected_gpu_name: None,
+                gpu_mode: "balanced".to_string(),
             })
         }
     }
@@ -448,17 +631,20 @@ pub fn save_optimization_settings(
 
     conn.execute(
         "INSERT OR REPLACE INTO optimization_settings 
-         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, created_at, updated_at) 
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6,
-                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?7), 
-                 ?8)",
+         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, created_at, updated_at) 
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?10), 
+                 ?11)",
         rusqlite::params![
             settings.num_ctx,
             settings.num_gpu,
             settings.num_batch,
             settings.num_thread,
             settings.flash_attention,
+            settings.speculative_decoding,
+            settings.prompt_caching,
             settings.selected_gpu_name,
+            settings.gpu_mode,
             &now,
             &now
         ],

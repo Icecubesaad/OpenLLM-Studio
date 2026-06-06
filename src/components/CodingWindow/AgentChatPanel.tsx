@@ -1,69 +1,139 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { stopChatGeneration } from '../../lib/tauri';
-import { codingAgentChat, readWorkspaceFile, type ChatCompletionResult } from '../../lib/coding/tauri';
+import {
+  codingAgentChat,
+  readWorkspaceFile,
+  listWorkspaceFiles,
+  agentLog,
+  createAgentSession,
+  listAgentSessions,
+  getAgentMessages,
+  saveAgentMessage,
+  renameAgentSession,
+  deleteAgentSession,
+  type ChatCompletionResult,
+} from '../../lib/coding/tauri';
+import { loadPermissions } from '../../lib/coding/permissions';
+import { useAppStore } from '../../store/appStore';
+import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
-import { getToolsForLlamaServer } from '../../lib/coding/tools';
+import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
+import { getToolsForLlamaServer, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
+import { captureEnvironment, buildEnvBlock, estimateMessagesTokens } from '../../lib/coding/environment';
+import { globSearch } from '../../lib/coding/tauri';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
-import { getFileIcon, getFileColor } from '../../lib/coding/types';
+import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
 import { ChatSessionTabs } from './ChatSessionTabs';
-
-/** Minimal file badge like Windsurf — colored pill with extension label */
-function FileBadge({ name }: { name: string }) {
-  const label = getFileIcon(name);
-  const { bg, text } = getFileColor(name);
-  return (
-    <span
-      className="inline-flex items-center justify-center rounded font-bold leading-none select-none flex-shrink-0"
-      style={{
-        backgroundColor: bg,
-        color: text,
-        fontSize: '10px',
-        minWidth: '22px',
-        height: '16px',
-        padding: '1px 4px',
-        letterSpacing: '0.02em',
-      }}
-      title={name}
-    >
-      {label}
-    </span>
-  );
-}
+import { AgentErrorBoundary } from './AgentErrorBoundary';
 
 interface AgentChatPanelProps {
   workspaceRoot: string;
-  availableModels: string[];
+  categorizedModels: CategorizedModels;
   pendingEdits: PendingEdit[];
   onAcceptEdit: (id: string) => void;
   onRejectEdit: (id: string) => void;
   onEditsUpdate: (edits: PendingEdit[]) => void;
   onFileSelect: (path: string) => void;
+  onFileExplorerRefresh: () => void;
+  /** Called with (resolvedPath, decodedContentSoFar) as write_file streams */
+  onStreamingWrite?: (path: string, content: string) => void;
+  /** Called when the write_file tool call finishes executing */
+  onStreamingWriteDone?: () => void;
+  /** Called when a tool writes or edits a file so the editor can refresh */
+  onFileModified?: (path: string) => void;
+  /** A4: workspace-relative path of the active editor file (auto-context). */
+  activeFilePath?: string | null;
+  /** A4: currently-selected text in the editor (auto-context). */
+  activeSelection?: string | null;
 }
 
-const SYSTEM_PROMPT = `You are a coding assistant with access to the user's codebase. You can read files, search code, and propose edits using the provided tools.
+import {
+  MAX_AGENT_STEPS,
+  SYSTEM_PROMPT,
+  PLAN_PROMPT,
+  MAX_PLAN_STEPS,
+  ACTION_HINT_PROMPT,
+  ACTION_HINT_PROMPT_SMALL,
+  FIRST_TOOL_DIRECTIVE,
+  MAX_TEXT_RETRIES,
+  MAX_TEXT_RETRIES_SMALL,
+  REREAD_COOLDOWN_STEPS,
+  FAILED_EDIT_THRESHOLD,
+  COMPLETION_PATTERNS,
+  looksLikeCodingTask,
+  isSmallLocalModel,
+} from '../../lib/coding/agentConstants';
+import { getPlanModeTools } from '../../lib/coding/tools';
 
-Paths can be relative to the workspace root (e.g. "src/main.ts") or absolute.
+/** Strip fenced code blocks from a summary — keeps inline code. */
+function stripFencedCodeBlocks(content: string): string {
+  // Remove ```lang\n...\n``` fences but preserve surrounding text
+  return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
 
-Important rules:
-- ALWAYS read a file before editing it so you know the exact content to search for
-- The search field must be an EXACT copy of the code in the file
-- Keep edits minimal and focused
-- You can call multiple tools in one response
-- After using tools, briefly summarize what you did in 1-2 sentences. Do NOT include code in your summary — the user can see the diff. Just describe what changed and why.`;
+// Throttle streaming parse to avoid re-parsing full text on every token
+const MIN_PARSE_INTERVAL = 50; // ms — skip parse if less time has elapsed
+const MIN_PARSE_DELTA = 30; // chars — skip parse if fewer new chars added
+
+/** N6: live token counter + A4: auto-context chips. Sits above the chat input. */
+function ContextStatusBar({
+  messages,
+  activeFilePath,
+  activeSelection,
+}: {
+  messages: AgentMessage[];
+  activeFilePath?: string | null;
+  activeSelection?: string | null;
+}) {
+  const tokens = useMemo(() => {
+    const flat = messages.map((m) => ({ role: m.role, content: m.content || '' }));
+    return estimateMessagesTokens(flat);
+  }, [messages]);
+  // Coding agent uses 32768 effective ctx (see coding_commands.rs).
+  const budget = 32768;
+  const pct = Math.min(100, Math.round((tokens / budget) * 100));
+  const danger = pct >= 85;
+  const warn = pct >= 70 && !danger;
+  const tokenColor = danger ? 'text-red-400' : warn ? 'text-yellow-400' : 'text-[#a09d96]';
+  const selBytes = activeSelection ? activeSelection.length : 0;
+  const showChips = !!activeFilePath || selBytes > 0;
+  if (!showChips && tokens === 0) return null;
+  return (
+    <div className="flex items-center gap-2 mb-2 flex-wrap text-[10px]">
+      {activeFilePath && (
+        <span
+          className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1] flex items-center gap-1"
+          title={`Active file (auto-context): ${activeFilePath}`}
+        >
+          <span className="text-[#C15F3C]">@</span>
+          <span className="truncate max-w-[180px]">{activeFilePath.split(/[\\/]/).pop()}</span>
+        </span>
+      )}
+      {selBytes > 0 && (
+        <span
+          className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1]"
+          title="Current selection (auto-context)"
+        >
+          selection ({selBytes}b)
+        </span>
+      )}
+      <span className={`ml-auto font-mono ${tokenColor}`} title="Estimated context tokens">
+        {tokens.toLocaleString()} / {budget.toLocaleString()} ({pct}%)
+      </span>
+    </div>
+  );
+}
 
 function ThinkingIndicator() {
   return (
-    <div className="flex items-center gap-2 px-3 py-1.5">
-      <div className="relative w-4 h-4">
-        <div className="absolute inset-0 rounded-full bg-[#C15F3C]/30 animate-ping" />
-        <div className="absolute inset-1 rounded-full bg-[#C15F3C]" />
-      </div>
-      <span className="text-[11px] text-[#888] font-medium">AI is working...</span>
+    <div className="flex items-center gap-2 px-1 py-1.5">
+      <Spinner className="w-3.5 h-3.5 text-[#5B6D86]" />
+      <span className="text-[13px] text-[#5B6D86] font-medium">Thinking...</span>
     </div>
   );
 }
@@ -89,15 +159,30 @@ interface ParsedToolCall {
   description: string;
 }
 
+/** Stable key for deduplicating tool calls while streaming.
+ *  write_file content grows token-by-token, so JSON.stringify changes every
+ *  time and causes duplicate "Creating..." cards. We key by path/command/query
+ *  instead so the SAME file operation maps to ONE card during streaming. */
+function getToolDedupKey(call: { tool: string; args: Record<string, unknown> }): string {
+  const { tool, args } = call;
+  const path = (args.path as string) || (args.file as string) || (args.old_path as string) || '';
+  const command = (args.command as string) || '';
+  const query = (args.query as string) || '';
+  const newPath = (args.new_path as string) || '';
+
+  if (path) {
+    if (newPath) return `${tool}:${path}\u2192${newPath}`;
+    return `${tool}:${path}`;
+  }
+  if (command) return `${tool}:${command}`;
+  if (query) return `${tool}:${query}`;
+  return `${tool}:${JSON.stringify(args)}`;
+}
+
 /** Extract tool call info from a raw tool_call JSON block */
 function parseToolCallInfo(raw: string): ParsedToolCall | null {
-  try {
-    const parsed = JSON.parse(raw.trim());
-    if (!parsed) return null;
-    
-    const toolName: string = (parsed.name || parsed.tool || '') as string;
-    const args = (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, string>;
-    const path: string = args.path || args.file || '';
+  const buildInfo = (toolName: string, args: Record<string, string>): ParsedToolCall => {
+    const path: string = args.path || args.file || args.old_path || '';
     const fileName = path ? (path.split(/[\\/]/).pop() || path) : '';
     const desc: string = args.description || '';
 
@@ -108,6 +193,9 @@ function parseToolCallInfo(raw: string): ParsedToolCall | null {
       search_code: 'Searching',
       list_directory: 'Listing',
       run_command: 'Running',
+      create_directory: 'Creating folder',
+      delete_path: 'Deleting',
+      rename_path: 'Renaming',
     };
 
     let displayName = fileName;
@@ -115,6 +203,8 @@ function parseToolCallInfo(raw: string): ParsedToolCall | null {
       displayName = args.command || 'command';
     } else if (toolName === 'search_code') {
       displayName = args.query || 'code';
+    } else if (toolName === 'create_directory') {
+      displayName = path || args.name || 'folder';
     } else if (!displayName) {
       displayName = toolName;
     }
@@ -122,11 +212,29 @@ function parseToolCallInfo(raw: string): ParsedToolCall | null {
     return {
       tool: toolName,
       fileName: displayName,
-      action: actionMap[toolName] || 'Running',
+      action: actionMap[toolName] || 'Working',
       description: desc || (toolName === 'run_command' ? args.command || '' : ''),
     };
+  };
+
+  try {
+    const parsed = JSON.parse(raw.trim());
+    if (!parsed) return null;
+
+    const toolName: string = (parsed.name || parsed.tool || '') as string;
+    const args = (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, string>;
+    return buildInfo(toolName, args);
   } catch {
-    return null;
+    const toolName = raw.match(/["'](?:name|tool)["']\s*:\s*["']([^"']+)/)?.[1]
+      || raw.match(/\b(read_file|write_file|edit_file|create_directory|list_directory|search_code|run_command|delete_path|rename_path)\b/)?.[1]
+      || '';
+    if (!toolName) return null;
+    const args: Record<string, string> = {};
+    for (const key of ['path', 'file', 'old_path', 'new_path', 'command', 'query', 'description']) {
+      const match = raw.match(new RegExp(`["']${key}["']\\s*:\\s*["']([^"']*)`));
+      if (match) args[key] = match[1];
+    }
+    return buildInfo(toolName, args);
   }
 }
 
@@ -136,113 +244,489 @@ interface ContentSegment {
   toolCall?: ParsedToolCall;
 }
 
-/** Split raw streaming / message text into text segments and tool-call card segments */
+/** Split raw streaming / message text into text segments and tool-call card segments.
+ *  Covers: XML tags, fenced blocks, AND bare JSON objects that local models emit. */
 function splitContentSegments(text: string): ContentSegment[] {
   const segments: ContentSegment[] = [];
-  // Match complete tool calls (xml tags, ```tool_call fences, and ```json fences with tool-call-like content)
-  const regex = /(?:<tool_call>([\s\S]*?)<\/tool_call>|```(?:tool_call|json)\n([\s\S]*?)\n```)/g;
+  const fencedRegex = /(?:<tool_call>([\s\S]*?)<\/tool_call>|\`\`\`(?:tool_call|json)\n([\s\S]*?)\n\`\`\`)/g;
+  // Match ANY tool name, not just KNOWN_TOOLS, to prevent typos from leaking raw JSON
+  const bareStartRegex = /\{\s*"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_-]+)"/;
+  const toolRanges: Array<{ start: number; end: number; raw: string; complete: boolean }> = [];
+  let fencedMatch: RegExpExecArray | null;
+  while ((fencedMatch = fencedRegex.exec(text)) !== null) {
+    const raw = fencedMatch[1] || fencedMatch[2];
+    toolRanges.push({ start: fencedMatch.index, end: fencedRegex.lastIndex, raw, complete: true });
+  }
+  let searchFrom = 0;
+  while (true) {
+    const slice = text.slice(searchFrom);
+    const match = slice.match(bareStartRegex);
+    if (!match || match.index === undefined) break;
+    const start = searchFrom + match.index;
+    const overlaps = toolRanges.some(r => start >= r.start && start < r.end);
+    if (overlaps) { searchFrom = start + 1; continue; }
+    const end = findBalancedEnd(text, start);
+    if (end !== -1) {
+      toolRanges.push({ start, end, raw: text.slice(start, end), complete: true });
+      searchFrom = end;
+    } else {
+      toolRanges.push({ start, end: text.length, raw: text.slice(start), complete: false });
+      searchFrom = text.length;
+    }
+  }
+  toolRanges.sort((a, b) => a.start - b.start);
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(text)) !== null) {
-    // Text before this tool call
-    if (match.index > lastIndex) {
-      const before = text.slice(lastIndex, match.index).trim();
+  for (const range of toolRanges) {
+    if (range.start > lastIndex) {
+      const before = text.slice(lastIndex, range.start).trim();
       if (before) segments.push({ type: 'text', content: before });
     }
-    const raw = match[1] || match[2];
-    const info = parseToolCallInfo(raw);
-    // Always show a card — even if parsing fails, show a generic one
+    const info = parseToolCallInfo(range.raw);
     segments.push({
-      type: 'tool_call',
-      content: raw,
-      toolCall: info || { tool: 'unknown', fileName: 'Tool Call', action: 'Running', description: '' },
+      type: range.complete ? 'tool_call' : 'partial_tool_call',
+      content: range.raw,
+      toolCall: info || { tool: 'unknown', fileName: range.complete ? 'Tool Call' : 'Processing...', action: 'Running', description: '' },
     });
-    lastIndex = regex.lastIndex;
+    lastIndex = range.end;
   }
-
-  // Remaining text after last match
-  const remaining = text.slice(lastIndex);
-
-  // Check for a partial / in-progress tool call at the end
-  const partialXmlMatch = remaining.match(/<tool_call>[\s\S]*$/);
-  const partialFenceMatch = remaining.match(/```(?:tool_call|json)\n[\s\S]*$/);
-
-  if (partialXmlMatch) {
-    const before = remaining.slice(0, partialXmlMatch.index).trim();
-    if (before) segments.push({ type: 'text', content: before });
-    const partialContent = partialXmlMatch[0].replace('<tool_call>', '').trim();
-    const info = parseToolCallInfo(partialContent);
-    segments.push({
-      type: 'partial_tool_call',
-      content: partialContent,
-      toolCall: info || { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' },
-    });
-  } else if (partialFenceMatch) {
-    const before = remaining.slice(0, partialFenceMatch.index).trim();
-    if (before) segments.push({ type: 'text', content: before });
-    const partialContent = partialFenceMatch[0].replace(/```(?:tool_call|json)\n/, '').trim();
-    const info = parseToolCallInfo(partialContent);
-    segments.push({
-      type: 'partial_tool_call',
-      content: partialContent,
-      toolCall: info || { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' },
-    });
-  } else {
-    const trimmed = remaining.trim();
-    if (trimmed) segments.push({ type: 'text', content: trimmed });
+  if (lastIndex < text.length) {
+    const remaining = text.slice(lastIndex).trimStart();
+    if (remaining) {
+      // Predictive hiding: if the remaining text looks like the very beginning
+      // of a bare JSON tool call, hide it as a partial call to prevent UI flicker.
+      // This matches prefixes like '{', '{"name"', '{\n  "name": "wr'
+      const isPredictiveTool = /^\{\s*(?:"[a-zA-Z0-9_]*"?(?:\s*:\s*)?(?:"[a-zA-Z0-9_]*"?)?)?$/.test(remaining);
+      if (isPredictiveTool) {
+        segments.push({
+          type: 'partial_tool_call',
+          content: remaining,
+          toolCall: { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' }
+        });
+      } else {
+        segments.push({ type: 'text', content: remaining });
+      }
+    }
   }
-
   return segments;
 }
 
-/** Styled tool-call card – shows file icon, name, action, and an animated spinner */
-function ToolCallCard({ toolCall, isComplete }: { toolCall: ParsedToolCall; isComplete: boolean }) {
-  const actionColors: Record<string, { bg: string; text: string; border: string }> = {
-    Creating: { bg: 'bg-[#1a2f1a]', text: 'text-[#7AC090]', border: 'border-[#2a4a2a]' },
-    Editing:  { bg: 'bg-[#2a2510]', text: 'text-[#D4A843]', border: 'border-[#3a3520]' },
-    Reading:  { bg: 'bg-[#1a1a2f]', text: 'text-[#7A9AC0]', border: 'border-[#2a2a4a]' },
-    Searching:{ bg: 'bg-[#2a1a2a]', text: 'text-[#C07AB0]', border: 'border-[#3a2a3a]' },
-    Listing:  { bg: 'bg-[#1a2a2a]', text: 'text-[#7AC0B0]', border: 'border-[#2a3a3a]' },
-    Running:  { bg: 'bg-[#2a1a10]', text: 'text-[#C15F3C]', border: 'border-[#3a2a1a]' },
-  };
 
-  const colors = actionColors[toolCall.action] || actionColors.Running;
+/** Unified tool card — used both during live execution and in chat history.
+ *  Shows ONE card per tool call with filename, action, and line info.
+ *  No separate "processing" / "done" boxes — just one card that transitions. */
+function UnifiedToolCard({
+  toolName,
+  args,
+  status,
+  resultContent,
+  onOpenFile,
+}: {
+  toolName: string;
+  args: Record<string, unknown>;
+  status: 'pending' | 'executing' | 'completed' | 'failed';
+  resultContent?: string;
+  onOpenFile?: (path: string, args: Record<string, unknown>) => void;
+}) {
+  const actionMap: Record<string, { active: string; past: string }> = {
+    read_file: { active: 'Reading', past: 'Read' },
+    write_file: { active: 'Creating', past: 'Created' },
+    edit_file: { active: 'Editing', past: 'Edited' },
+    list_directory: { active: 'Listing', past: 'Listed' },
+    search_code: { active: 'Searching', past: 'Searched' },
+    run_command: { active: 'Running', past: 'Ran' },
+    create_directory: { active: 'Creating folder', past: 'Created folder' },
+    delete_path: { active: 'Deleting', past: 'Deleted' },
+    rename_path: { active: 'Renaming', past: 'Renamed' },
+  };
+  const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
+
+  // Extract path/filename from args (handles both parsed and raw streaming args)
+  const rawArgs = (args.__raw as string | undefined) || '';
+  const extractFromRaw = (key: string): string => {
+    const re = new RegExp(`["']${key}["']\\s*:\\s*["']([^"']*)`);
+    const m = rawArgs.match(re);
+    return m ? m[1] : '';
+  };
+  const pathKeys = ['path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source'];
+  let path = '';
+  for (const k of pathKeys) {
+    const v = args[k];
+    if (typeof v === 'string' && v) { path = v; break; }
+  }
+  if (!path) {
+    for (const k of pathKeys) {
+      const v = extractFromRaw(k);
+      if (v) { path = v; break; }
+    }
+  }
+  const command = (args.command as string) || extractFromRaw('command') || '';
+  const query = (args.query as string) || extractFromRaw('query') || '';
+  const cleanedPath = typeof path === 'string' ? path.replace(/^[{[\s"'`]+|[}\]\s"'`]+$/g, '') : '';
+  const isFileTool = ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path'].includes(toolName);
+  const fileName = cleanedPath
+    ? (cleanedPath.split(/[\\/]/).pop() || cleanedPath)
+    : isFileTool
+      ? (status === 'pending' || status === 'executing' ? '…' : 'file')
+      : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
+
+  // Auto-detect error/pending from result content
+  const effectiveFailed = status === 'failed' || 
+    (status === 'completed' && resultContent && (
+      resultContent.trimStart().startsWith('Error') ||
+      resultContent.includes('Error:')
+    ));
+
+  const isDone = status === 'completed' && !effectiveFailed;
+  const isFailed = effectiveFailed;
+  const isInProgress = status === 'pending' || status === 'executing';
+
+  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
+
+  // Prefer exact diff stats captured by the executor once the edit is computed.
+  const totalLineMatch = resultContent?.match(/\((\d+)\s+lines\)/i);
+  const totalLines = totalLineMatch ? Number(totalLineMatch[1]) : null;
+  let lineBadge: string | null = null;
+  const diffAdded = typeof args.__diffAdded === 'number' ? (args.__diffAdded as number) : null;
+  const diffRemoved = typeof args.__diffRemoved === 'number' ? (args.__diffRemoved as number) : null;
+  const editKind = typeof args.__editKind === 'string' ? String(args.__editKind) : null;
+  if (diffAdded !== null && diffRemoved !== null && editKind === 'edit') {
+    lineBadge = `+${diffAdded} -${diffRemoved}`;
+  } else if (toolName === 'write_file') {
+    if (typeof args.content === 'string') {
+      lineBadge = `+${(args.content as string).split('\n').length} -0`;
+    } else {
+      const contentMatch = rawArgs.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)/);
+      const rawContent = contentMatch ? contentMatch[1] : '';
+      const lines = (rawContent.match(/\\n/g) || []).length + (rawContent ? 1 : 0);
+      lineBadge = `+${lines} -0`;
+    }
+  } else if (toolName === 'edit_file') {
+    const newStr = (args.replace as string) || extractFromRaw('replace') || '';
+    const oldStr = (args.search as string) || extractFromRaw('search') || '';
+    const added = newStr ? newStr.split('\n').length : 0;
+    const removed = oldStr ? oldStr.split('\n').length : 0;
+    lineBadge = `+${added} -${removed}`;
+  } else if (toolName === 'read_file' && totalLines !== null) {
+    lineBadge = `${totalLines} lines`;
+  }
+
+  const displayAction = typeof args.__displayAction === 'string'
+    ? String(args.__displayAction)
+    : (isDone || isFailed ? actionInfo.past : actionInfo.active);
+  const reviewCount = typeof args.__reviewCount === 'number' ? (args.__reviewCount as number) : null;
+  const readOffset = typeof args.offset === 'number' ? (args.offset as number) : 1;
+  const readLimit = typeof args.limit === 'number' ? (args.limit as number) : null;
+  const readStart = readOffset > 0 ? readOffset : 1;
+  const readEnd = readLimit !== null
+    ? readStart + Math.max(readLimit, 1) - 1
+    : totalLines;
+
+  const label = toolName === 'search_code'
+    ? `Searched for regex ${query}`
+    : `${displayAction} ${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`;
+
+  const handleOpen = cleanedPath && onOpenFile ? () => onOpenFile(cleanedPath, args) : undefined;
 
   return (
-    <div className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border ${colors.bg} ${colors.border} transition-all`}>
-      {/* File icon / tool icon */}
+    <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 max-w-full overflow-hidden">
       <span className="flex-shrink-0">
-        {toolCall.tool === 'run_command' ? (
+        {toolName === 'run_command' ? (
           <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        ) : toolCall.tool === 'search_code' ? (
-          <svg className="w-3.5 h-3.5 text-[#C07AB0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-        ) : toolCall.tool === 'list_directory' ? (
-          <svg className="w-3.5 h-3.5 text-[#7AC0B0]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        ) : toolName === 'search_code' ? (
+          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
+          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        ) : toolName === 'read_file' ? (
+          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
         ) : (
-          <FileBadge name={toolCall.fileName} />
+          <FileIcon name={fileName} size={14} />
         )}
       </span>
-
-      {/* File name */}
-      <span className="text-[11px] text-[#D4D4D4] truncate flex-1">{toolCall.fileName}</span>
-
-      {/* Action badge */}
-      <span className={`text-[10px] font-medium uppercase tracking-wider ${colors.text} flex items-center gap-1 flex-shrink-0`}>
-        {!isComplete && <Spinner className="w-2.5 h-2.5" />}
-        {isComplete && (
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-        {isComplete ? 'Done' : toolCall.action}
-      </span>
+      {handleOpen ? (
+        <button
+          onClick={handleOpen}
+          className={`click-scale text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline ${statusColor}`}
+          title={cleanedPath}
+        >
+          {label}
+        </button>
+      ) : (
+        <span className={`text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis ${statusColor}`}>
+          {label}
+        </span>
+      )}
+      {lineBadge && (
+        <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap flex items-center gap-1 flex-shrink-0">
+          {lineBadge.split(' ').map((part, i) => (
+            <span
+              key={i}
+              className={
+                part.startsWith('+')
+                  ? 'text-[#7AC090]'
+                  : part.startsWith('-')
+                  ? 'text-[#E07070]'
+                  : 'text-[#5B6D86]'
+              }
+            >
+              {part}
+            </span>
+          ))}
+        </span>
+      )}
+      {toolName === 'read_file' && readEnd !== null && (
+        <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap text-[#8FA1B8]">
+          L{readStart}-L{readEnd}
+        </span>
+      )}
+      {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
+      {isDone && <svg className="w-3 h-3 text-[#7AC090] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
+      {isFailed && <svg className="w-3 h-3 text-[#E07070] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
     </div>
   );
 }
 
-/** Renders streaming/message content, replacing tool_call blocks with styled cards */
-function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+
+/** Command/file-op approval card with Allow / Skip buttons */
+function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; onAllow: () => void; onSkip: () => void }) {
+  // Detect file operations vs shell commands for better labels
+  const isDelete = command.startsWith('__DELETE__');
+  const isRename = command.startsWith('__RENAME__');
+  const displayCommand = isDelete
+    ? command.slice('__DELETE__'.length)
+    : isRename
+    ? (() => {
+        const rest = command.slice('__RENAME__'.length);
+        const sep = rest.indexOf('::');
+        if (sep === -1) return rest;
+        return `${rest.slice(0, sep)} → ${rest.slice(sep + 2)}`;
+      })()
+    : command;
+
+  const label = isDelete ? 'Delete' : isRename ? 'Rename' : 'Run';
+  const shellLabel = isDelete ? 'file/folder' : isRename ? 'paths' : 'shell';
+  const warningColor = isDelete ? 'text-[#E07070]' : 'text-[#D4A843]';
+
+  return (
+    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden">
+      {/* Header */}
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
+        <svg className={`w-3.5 h-3.5 ${warningColor}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          {isDelete ? (
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+          ) : isRename ? (
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+          ) : (
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+          )}
+        </svg>
+        <span className="text-[11px] text-[#B1ADA1] font-medium">{label}</span>
+        <span className={`text-[11px] ${warningColor} font-mono bg-[#2A2510] px-1.5 py-0.5 rounded`}>{shellLabel}</span>
+        <span className="text-[11px] text-[#B1ADA1]">{isDelete ? '?' : isRename ? '?' : 'command?'}</span>
+      </div>
+      {/* Command text */}
+      <div className="px-3 py-2 bg-[#141413]">
+        <code className="text-[11px] text-[#e8e4dc] font-mono">{displayCommand}</code>
+      </div>
+      {/* Actions */}
+      <div className="flex items-center gap-2 px-3 py-2">
+        <button
+          onClick={onAllow}
+          className={`click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg transition-all ${
+            isDelete
+              ? 'bg-[#E07070]/20 hover:bg-[#E07070]/30 text-[#E07070]'
+              : 'bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090]'
+          }`}
+        >
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+          </svg>
+          {isDelete ? 'Delete' : 'Allow'}
+        </button>
+        <button
+          onClick={onSkip}
+          className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+        >
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Rich command execution card — shown instead of UnifiedToolCard for run_command.
+ *  Displays the command, workspace path, and (after approval) terminal output. */
+function CommandRunCard({
+  command,
+  workspaceRoot,
+  status,
+  output,
+  isPendingApproval,
+  onRun,
+  onSkip,
+}: {
+  command: string;
+  workspaceRoot: string;
+  status: 'pending' | 'executing' | 'completed' | 'failed';
+  output?: string;
+  isPendingApproval?: boolean;
+  onRun?: () => void;
+  onSkip?: () => void;
+}) {
+  const isFailed = status === 'failed';
+  const isDone = status === 'completed';
+  const isInProgress = status === 'executing';
+  const [showFullOutput, setShowFullOutput] = useState(false);
+
+  // Truncate output to last 100 lines by default to prevent browser freezes
+  const MAX_DISPLAY_LINES = 100;
+  const outputLines = output ? output.split('\n') : [];
+  const truncated = outputLines.length > MAX_DISPLAY_LINES && !showFullOutput;
+  const displayOutput = truncated ? outputLines.slice(-MAX_DISPLAY_LINES).join('\n') : output;
+
+  const handleCopy = () => {
+    if (!command) return;
+    navigator.clipboard.writeText(command).catch(() => {});
+  };
+
+  return (
+    <div className="rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full">
+      {/* Header */}
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
+        <svg className="w-3.5 h-3.5 text-[#D4A843] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/>
+        </svg>
+        <span className="text-[11px] text-[#B1ADA1] font-medium">Command</span>
+        <span className="text-[10px] text-[#5B6D86] font-mono truncate flex-1 min-w-0" title={workspaceRoot}>
+          {workspaceRoot}
+        </span>
+        <button onClick={handleCopy} className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0" title="Copy command">
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+          </svg>
+        </button>
+      </div>
+
+      {/* Command text */}
+      <div className="px-3 py-2 bg-[#141413]">
+        <code className="text-[11px] text-[#e8e4dc] font-mono whitespace-pre-wrap break-words">{command}</code>
+      </div>
+
+      {/* Pending approval buttons */}
+      {isPendingApproval && (
+        <div className="flex items-center gap-2 px-3 py-2 border-t border-[rgba(250,249,245,0.07)]">
+          <button
+            onClick={onRun}
+            className="click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+            Run
+          </button>
+          <button
+            onClick={onSkip}
+            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+            Skip
+          </button>
+        </div>
+      )}
+
+      {/* Waiting / Executing state */}
+      {status === 'pending' && !isPendingApproval && (
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
+          <Spinner className="w-3 h-3 text-[#5B6D86]" />
+          <span className="text-[10px] text-[#5B6D86]">Waiting...</span>
+        </div>
+      )}
+      {isInProgress && (
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
+          <Spinner className="w-3 h-3 text-[#D4A843]" />
+          <span className="text-[10px] text-[#D4A843]">Running...</span>
+        </div>
+      )}
+
+      {/* Output */}
+      {isDone && output && (
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
+          <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{displayOutput}</pre>
+          {truncated && (
+            <button
+              onClick={() => setShowFullOutput(true)}
+              className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
+            >
+              Show all {outputLines.length} lines
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Failed state */}
+      {isFailed && (
+        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
+          <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{displayOutput || 'Command failed or was skipped'}</pre>
+          {truncated && output && (
+            <button
+              onClick={() => setShowFullOutput(true)}
+              className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
+            >
+              Show all {outputLines.length} lines
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Strip bare tool-call JSON blocks from plain text.  Uses brace-balancing
+ *  (not regex) so it correctly handles nested objects / braces inside file
+ *  content strings that local models frequently emit unescaped. */
+function stripToolCallsFromText(text: string): string {
+  // Match ANY tool name, not just KNOWN_TOOLS, to prevent typos from leaking raw JSON
+  const startRegex = /\{\s*"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_-]+)"/;
+
+  const ranges: Array<[number, number]> = [];
+  let searchFrom = 0;
+
+  while (true) {
+    const slice = text.slice(searchFrom);
+    const match = slice.match(startRegex);
+    if (!match || match.index === undefined) break;
+
+    const start = searchFrom + match.index;
+    const end = findBalancedEnd(text, start);
+    if (end !== -1) {
+      ranges.push([start, end]);
+      searchFrom = end;
+    } else {
+      searchFrom = start + 1;
+    }
+  }
+
+  if (ranges.length === 0) return text;
+
+  const pieces: string[] = [];
+  let lastEnd = 0;
+  for (const [start, end] of ranges) {
+    pieces.push(text.slice(lastEnd, start));
+    lastEnd = end;
+  }
+  pieces.push(text.slice(lastEnd));
+  return pieces.join('').trim();
+}
+
+/** Renders streaming/message content — text as markdown, tool_call segments
+ *  as UnifiedToolCard. Since the model outputs tool calls as text JSON
+ *  (not structured tool_calls), this is the primary way tool cards appear. */
+function SmartContent({ text }: { text: string }) {
   const segments = useMemo(() => splitContentSegments(text), [text]);
 
   if (segments.length === 0) return null;
@@ -251,29 +735,21 @@ function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolea
     <div className="space-y-2">
       {segments.map((seg, i) => {
         if (seg.type === 'text') {
+          const cleaned = stripToolCallsFromText(seg.content);
+          if (!cleaned) return null;
           return (
-            <div key={i} className="rounded-xl px-3.5 py-2.5 bg-[#1C1C1C] border border-[#2A2A2A]">
-              <MarkdownContent content={seg.content} />
+            <div key={i} className="text-[#A3B3C9] text-[13px] leading-relaxed">
+              <MarkdownContent content={cleaned} />
             </div>
           );
         }
+        // tool_call or partial_tool_call → DON'T render cards here
+        // These are just the model's OUTPUT, not actual execution results.
+        // Tool execution cards are shown separately via executingTools state.
+        // Showing them here causes the "CREATED but not actually created" bug
+        // because the card appears with a green checkmark before the tool runs.
         if ((seg.type === 'tool_call' || seg.type === 'partial_tool_call') && seg.toolCall) {
-          return (
-            <ToolCallCard
-              key={i}
-              toolCall={seg.toolCall}
-              isComplete={seg.type === 'tool_call' && !isStreaming}
-            />
-          );
-        }
-        // Partial tool call without parseable info – show spinner
-        if (seg.type === 'partial_tool_call') {
-          return (
-            <div key={i} className="flex items-center gap-3 px-3 py-2.5 rounded-lg border bg-[#1C1C1C] border-[#333]">
-              <Spinner className="w-3.5 h-3.5 text-[#C15F3C]" />
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#B1ADA1]">Preparing...</span>
-            </div>
-          );
+          return null; // Skip - actual execution is shown via executingTools
         }
         return null;
       })}
@@ -281,102 +757,733 @@ function SmartContent({ text, isStreaming }: { text: string; isStreaming: boolea
   );
 }
 
-function MarkdownContent({ content }: { content: string }) {
+/** A fenced code block in chat with a hover-revealed copy button. */
+function ChatCodeBlock({ language, children }: { language?: string; children: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const codeRef = useRef<HTMLElement>(null);
+
+  const handleCopy = async () => {
+    const text = codeRef.current?.innerText ?? '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback: select + execCommand for older webviews
+      const sel = window.getSelection();
+      const range = document.createRange();
+      if (codeRef.current) {
+        range.selectNodeContents(codeRef.current);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        try { document.execCommand('copy'); } catch { /* give up */ }
+        sel?.removeAllRanges();
+      }
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
   return (
-    <div className="prose-invert text-xs leading-relaxed break-words [&_pre]:bg-[#0A0A0A] [&_pre]:border [&_pre]:border-[#333] [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_code]:text-[#C15F3C] [&_code]:before:content-[''] [&_code]:after:content-[''] [&_pre>_code]:text-[#D4D4D4] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:my-0.5 [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs [&_strong]:text-white [&_a]:text-[#C15F3C] [&_blockquote]:border-l-2 [&_blockquote]:border-[#C15F3C] [&_blockquote]:pl-3 [&_blockquote]:text-[#999] [&_table]:text-[11px] [&_th]:bg-[#1C1C1C] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#333] [&_th]:border [&_th]:border-[#333]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+    <div className="group relative my-2">
+      <pre className="bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-lg p-3 overflow-x-auto select-text">
+        <code ref={codeRef} className={`text-[#e8e4dc] select-text ${language ? `language-${language}` : ''}`}>
+          {children}
+        </code>
+      </pre>
+      <button
+        onClick={handleCopy}
+        title={copied ? 'Copied!' : 'Copy code'}
+        className="click-scale absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1f1e1b]/90 hover:bg-[#252320] border border-[rgba(250,249,245,0.10)] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+      >
+        {copied ? (
+          <>
+            <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+            </svg>
+            Copied
+          </>
+        ) : (
+          <>
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            Copy
+          </>
+        )}
+      </button>
     </div>
   );
 }
 
+function MarkdownContent({ content }: { content: string }) {
+  return (
+    <div className="prose-invert break-words select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          // Intercept <pre> tags (which wrap block-level code in react-markdown)
+          // and render our ChatCodeBlock.
+          pre({ children, ...props }: any) {
+            // Check if the children of <pre> is a <code> element
+            if (React.isValidElement(children) && children.type === 'code') {
+              const codeProps = children.props as any;
+              const match = /language-(\w+)/.exec(codeProps.className || '');
+              return <ChatCodeBlock language={match?.[1]}>{codeProps.children}</ChatCodeBlock>;
+            }
+            // Fallback for other <pre> contents
+            return <pre {...props}>{children}</pre>;
+          },
+          // Inline `code` keeps the default styling defined in the prose classes.
+          code({ className, children, ...props }: any) {
+            return <code className={className} {...props}>{children}</code>;
+          },
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+/* ─── Zed-inspired feel: add click-scale to interactive elements ─── */
+
 export function AgentChatPanel({
   workspaceRoot,
-  availableModels,
+  categorizedModels,
   onAcceptEdit,
   onRejectEdit,
   onEditsUpdate,
   onFileSelect,
+  onFileExplorerRefresh: onFileExplorerRefreshProp,
+  onStreamingWrite,
+  onStreamingWriteDone,
+  onFileModified,
+  pendingEdits,
+  activeFilePath,
+  activeSelection,
 }: AgentChatPanelProps) {
+  // Data-testid constants for E2E testing
+  const TEST_IDS = {
+    container: 'agent-chat-panel',
+    modelSelector: 'agent-model-selector',
+    sessionTabs: 'agent-session-tabs',
+    newSessionBtn: 'agent-new-session-btn',
+    messagesContainer: 'agent-messages',
+    messageUser: 'agent-message-user',
+    messageAssistant: 'agent-message-assistant',
+    toolResultCard: 'agent-tool-result',
+    toolExecutionCard: 'agent-tool-executing',
+    pendingBar: 'agent-pending-bar',
+    pendingFile: 'agent-pending-file',
+    acceptAllBtn: 'agent-accept-all-btn',
+    rejectAllBtn: 'agent-reject-all-btn',
+    autoModeToggle: 'agent-auto-mode-toggle',
+    inputField: 'agent-input',
+    sendBtn: 'agent-send-btn',
+    stopBtn: 'agent-stop-btn',
+    thinkingIndicator: 'agent-thinking',
+    stepIndicator: 'agent-step',
+    jumpToLatest: 'agent-jump-to-latest',
+    diffViewer: 'agent-diff-viewer',
+    commandApproval: 'agent-command-approval',
+    allowBtn: 'agent-allow-btn',
+    skipBtn: 'agent-skip-btn',
+  } as const;
+
+  // ─── External AI keys ───
+  const { openRouterApiKey, claudeApiKey, openAiApiKey } = useAppStore();
+
   // ─── Session management ───
-  const [sessions, setSessions] = useState<ChatSession[]>(() => {
-    const initial: ChatSession = {
-      id: `session-${Date.now()}`,
-      title: 'New Chat',
-      messages: [],
-      modelName: availableModels[0] || '',
-      createdAt: new Date().toISOString(),
-      lastActiveAt: new Date().toISOString(),
-    };
-    return [initial];
-  });
-  const [activeSessionId, setActiveSessionId] = useState<string>(sessions[0].id);
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [visibleTabIds, setVisibleTabIds] = useState<string[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  // Track temp→DB ID promotions so lookups always resolve during async gaps
+  const sessionIdMapRef = useRef<Record<string, string>>({});
+  const resolveSessionId = useCallback((id: string): string => {
+    return sessionIdMapRef.current[id] || id;
+  }, []);
+  const activeSession = sessions.find((s) => s.id === resolveSessionId(activeSessionId)) || sessions.find((s) => s.id === activeSessionId) || null;
+  const activeMessages = activeSession?.messages ?? [];
+
+  useEffect(() => {
+    setSessionsLoaded(false);
+  }, [workspaceRoot]);
+
+  // Load sessions from DB on mount (or create default)
+  useEffect(() => {
+    if (sessionsLoaded) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const dbSessions = await listAgentSessions(workspaceRoot);
+        if (cancelled) return;
+        if (dbSessions.length === 0) {
+          // Create a default session in the DB
+          const defaultDb = await createAgentSession('New Chat', allModelIds[0] || '', workspaceRoot);
+          if (cancelled) return;
+          setSessions([{
+            id: defaultDb.id,
+            title: defaultDb.title,
+            messages: [],
+            modelName: defaultDb.model_name,
+            createdAt: defaultDb.created_at,
+            lastActiveAt: defaultDb.updated_at,
+          }]);
+          setActiveSessionId(defaultDb.id);
+          setVisibleTabIds([defaultDb.id]);
+          setSelectedModel(defaultDb.model_name);
+          setSessionsLoaded(true);
+          return;
+        }
+        const loaded: ChatSession[] = [];
+        for (const dbSess of dbSessions) {
+          const dbMessages = await getAgentMessages(dbSess.id);
+          loaded.push({
+            id: dbSess.id,
+            title: dbSess.title,
+            messages: dbMessages.map((m) => {
+              // Hydrate structured payloads (toolResults, pendingEdits, editSummary)
+              // that we serialize into tool_calls_json on save. Older messages
+              // may have null or only `toolCalls` — handle both shapes.
+              let extra: Partial<AgentMessage> = {};
+              if (m.tool_calls_json) {
+                try {
+                  const parsed = JSON.parse(m.tool_calls_json);
+                  if (parsed && typeof parsed === 'object') {
+                    if (Array.isArray(parsed)) {
+                      extra = { toolCalls: parsed };
+                    } else {
+                      extra = {
+                        toolCalls: parsed.toolCalls,
+                        toolResults: parsed.toolResults,
+                        pendingEdits: parsed.pendingEdits,
+                        editSummary: parsed.editSummary,
+                      };
+                    }
+                  }
+                } catch { /* ignore malformed json */ }
+              }
+              return {
+                id: m.id,
+                role: m.role as 'user' | 'assistant' | 'tool',
+                content: m.content,
+                createdAt: m.created_at,
+                ...extra,
+              };
+            }),
+            modelName: dbSess.model_name,
+            createdAt: dbSess.created_at,
+            lastActiveAt: dbSess.updated_at,
+          });
+        }
+        if (!cancelled) {
+          setSessions(loaded);
+          setActiveSessionId(loaded[0].id);
+          setVisibleTabIds([loaded[0].id]);
+          setSelectedModel(loaded[0].modelName);
+          setSessionsLoaded(true);
+        }
+      } catch {
+        // Fallback: in-memory only
+        if (!cancelled) {
+          const fallback: ChatSession = {
+            id: `session-${Date.now()}`,
+            title: 'New Chat',
+            messages: [],
+            modelName: allModelIds[0] || '',
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          };
+          setSessions([fallback]);
+          setActiveSessionId(fallback.id);
+          setVisibleTabIds([fallback.id]);
+          setSelectedModel(fallback.modelName);
+          setSessionsLoaded(true);
+        }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot]);
 
   // ─── Per-session state ───
   const [input, setInput] = useState('');
+  // A3: @-mention picker state
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionResults, setMentionResults] = useState<string[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const inputRefA3 = useRef<HTMLTextAreaElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
-  const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [agentMode, setAgentMode] = useState<'plan' | 'build' | 'auto'>('build');
+  const [latestPlan, setLatestPlan] = useState<string | null>(null);
+  const [autoConfirmed, setAutoConfirmed] = useState(false);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
-  const [autoMode, setAutoMode] = useState(false);
   const [showPendingBar, setShowPendingBar] = useState(false);
+  const [showAcceptMenu, setShowAcceptMenu] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  // Sticky-bottom scrolling: only auto-scroll while the user is at/near the
+  // bottom of the chat. If they scroll up to read earlier content, we stop
+  // forcing scroll on every new token and instead show a "jump to latest"
+  // affordance. This is what the tester complained about — being unable to
+  // scroll up while a long response was streaming.
+  const isAtBottomRef = useRef(true);
+  const [isAtBottom, setIsAtBottom] = useState(true);
   const streamSeqRef = useRef<number>(0);
   const stopRequestedRef = useRef(false);
+  const isStreamingRef = useRef(false);
+  const streamingContentRef = useRef('');
+  // Tracks whether we've shown a placeholder card for an in-flight tool call
+  // so raw JSON doesn't flash on screen before parseToolCallsFromResponse
+  // can assemble the complete object.
+  const pendingToolPlaceholderRef = useRef(false);
+  // Phase 2: Prevent concurrent agent loops
+  const runLockRef = useRef<Promise<void> | null>(null);
+
+  // Track which edits we've already processed via executor so we don't
+  // double-apply when CodingWindow fires accept/reject callbacks.
+  const processedEditIdsRef = useRef<Set<string>>(new Set());
+
+  // Clear processed edit IDs when switching sessions to avoid cross-session collisions
+  useEffect(() => {
+    processedEditIdsRef.current.clear();
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!showAcceptMenu) return;
+    const handleWindowClick = () => setShowAcceptMenu(false);
+    window.addEventListener('click', handleWindowClick);
+    return () => window.removeEventListener('click', handleWindowClick);
+  }, [showAcceptMenu]);
+
+  // Watch pendingEdits prop for status changes coming from CodingWindow's
+  // DiffViewer (main editor). When the user clicks Accept/Reject there,
+  // CodingWindow updates local state — this effect sees the change and
+  // calls the executor to actually write/revert the file.
+  useEffect(() => {
+    const executor = getToolExecutor(activeSessionId);
+    const currentIds = new Set(pendingEdits.map((e) => e.id));
+    // Clean up IDs for edits that have left the pending list
+    for (const id of processedEditIdsRef.current) {
+      if (!currentIds.has(id)) processedEditIdsRef.current.delete(id);
+    }
+    for (const edit of pendingEdits) {
+      if (edit.status === 'accepted' && !processedEditIdsRef.current.has(edit.id)) {
+        processedEditIdsRef.current.add(edit.id);
+        executor.acceptEdit(edit.id).then(({ lintIssues }) => {
+          onEditsUpdate(executor.getPendingEdits());
+          onFileModified?.(edit.path);
+          if (lintIssues && lintIssues.length > 0) {
+            const lintMsg = lintIssues
+              .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
+              .join('\n');
+            const lintNotif: AgentMessage = {
+              id: `lint-${Date.now()}`,
+              role: 'assistant',
+              content: `Lint issues detected after accepting edit:\n${lintMsg}\n\nYou can ask me to fix these issues.`,
+              createdAt: new Date().toISOString(),
+            };
+            updateSessionMessages(activeSessionId, (prev) => [...prev, lintNotif]);
+            dbSaveMessage(activeSessionId, lintNotif);
+          }
+        });
+      } else if (edit.status === 'rejected' && !processedEditIdsRef.current.has(edit.id)) {
+        processedEditIdsRef.current.add(edit.id);
+        executor.rejectEdit(edit.id).then((success) => {
+          if (success) {
+            onEditsUpdate(executor.getPendingEdits());
+            onFileModified?.(edit.path);
+          }
+        });
+      }
+    }
+  }, [pendingEdits, activeSessionId, onEditsUpdate, onFileModified]);
+
+  // ─── File tree cache ───
+  // Built once per workspace open and invalidated when the file explorer
+  // refreshes. Avoids a full 2-level directory walk on every message send.
+  const fileTreeCacheRef = useRef<{ workspaceRoot: string; tree: string } | null>(null);
+
+  // Rebuild the file tree cache eagerly — extracted so it can be called
+  // both on refresh and during send without duplication.
+  const rebuildFileTreeCache = useCallback(async () => {
+    try {
+      const rootNodes = await listWorkspaceFiles(workspaceRoot, workspaceRoot);
+      const treeLines: string[] = [];
+      for (const node of rootNodes) {
+        if (node.name.startsWith('.') && node.name !== '.env') continue;
+        if (node.name === 'node_modules' || node.name === 'target' || node.name === 'dist' || node.name === 'build') continue;
+        const prefix = node.type === 'directory' ? '\uD83D\uDCC1' : '\uD83D\uDCC4';
+        treeLines.push(`${prefix} ${node.name}`);
+        if (node.type === 'directory') {
+          try {
+            const childPath = node.path || node.name;
+            const children = await listWorkspaceFiles(childPath, workspaceRoot);
+            for (const child of children.slice(0, 20)) {
+              if (child.name.startsWith('.')) continue;
+              const childPrefix = child.type === 'directory' ? '\uD83D\uDCC1' : '\uD83D\uDCC4';
+              treeLines.push(`  ${childPrefix} ${child.name}`);
+            }
+            if (children.length > 20) treeLines.push(`  ... +${children.length - 20} more`);
+          } catch { /* permission error, skip */ }
+        }
+      }
+      const tree = treeLines.length > 0
+        ? '\n\nFile tree:\n' + treeLines.join('\n')
+        : '\n\nThis workspace is EMPTY — no files found. Use write_file to create new files. Do NOT try to read_file or edit_file, as there are no existing files.';
+      fileTreeCacheRef.current = { workspaceRoot, tree };
+    } catch { /* ignore */ }
+  }, [workspaceRoot]);
+
+  // Wrap the prop so every refresh also busts AND eagerly rebuilds the cache.
+  const onFileExplorerRefresh = useCallback(() => {
+    fileTreeCacheRef.current = null;
+    void rebuildFileTreeCache();
+    onFileExplorerRefreshProp();
+  }, [onFileExplorerRefreshProp, rebuildFileTreeCache]);
+
+  // ─── Live tool execution display ───
+  const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed' }>>([]);
+
+  // ─── Command approval queue ───
+  const [pendingApproval, setPendingApproval] = useState<{ command: string; toolCallId: string } | null>(null);
+  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; command: string; toolCallId: string }>>([]);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
 
   const getToolExecutor = useCallback((sessionId: string): ToolExecutor => {
     if (!toolExecutorsRef.current[sessionId]) {
-      toolExecutorsRef.current[sessionId] = new ToolExecutor(workspaceRoot);
+      const executor = new ToolExecutor(workspaceRoot, selectedModel);
+      // Load persisted permission overrides from .openllm/permissions.json
+      loadPermissions(workspaceRoot).then((perms) => {
+        if (perms && Object.keys(perms).length > 0) {
+          executor.setPermissions(perms);
+        }
+      }).catch(() => { /* file may not exist yet */ });
+      toolExecutorsRef.current[sessionId] = executor;
+    } else {
+      // Keep model name in sync so §4.3 truncation picks the right cap
+      toolExecutorsRef.current[sessionId].setModelName(selectedModel);
     }
+    // Forward API key so subagent `task` tool works with cloud models
+    const detectProvider = (modelId: string): string => {
+      if (modelId.includes('/')) return 'openrouter';
+      if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+      if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-')) return 'openai';
+      return 'openrouter';
+    };
+    const prov = detectProvider(selectedModel);
+    const resolvedKey = prov === 'openai' ? (openAiApiKey ?? null)
+      : prov === 'claude' ? (claudeApiKey ?? null)
+      : (openRouterApiKey ?? null);
+    toolExecutorsRef.current[sessionId].setApiKey(resolvedKey);
+    // Sync abort signal so subagents can be cancelled
+    toolExecutorsRef.current[sessionId].setAbortSignal(abortControllerRef.current?.signal ?? null);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey]);
 
-  // Reset executors when workspace changes
+  // Reset executors and file tree cache when workspace changes
   useEffect(() => {
     toolExecutorsRef.current = {};
+    fileTreeCacheRef.current = null;
   }, [workspaceRoot]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
 
-  // ─── Sync edits ───
-  const syncEdits = useCallback(() => {
-    onEditsUpdate(toolExecutor.getPendingEdits());
-  }, [onEditsUpdate, toolExecutor]);
 
-  // ─── Streaming listener ───
+  // ─── Streaming write tracking ───
+  // As tokens arrive, we scan for a write_file tool call and extract the
+  // content field incrementally so the editor can show it live.
+  const streamingWriteStateRef = useRef<{
+    active: boolean;
+    path: string;
+    rawContent: string; // accumulated raw (JSON-escaped) content string
+    inContentValue: boolean; // true once we've passed `"content":"`
+  }>({ active: false, path: '', rawContent: '', inContentValue: false });
+
+  // ─── Streaming tool-call detection for local text-based models ───
+  // Local models that don't emit structured tool_calls via SSE still output
+  // raw JSON like {"name":"write_file","arguments":{...}}. We detect these
+  // as tokens arrive so the UI shows "Creating..." cards DURING streaming
+  // (matching OpenRouter's chat-tool-delta behavior) instead of only after.
+  const streamingToolsRef = useRef<Array<{ id: string; name: string; args: string }>>([]);
+  // Throttle incremental parse to avoid re-parsing the full text on every token
+  const lastStreamParseTimeRef = useRef(0);
+  const lastStreamParsedLengthRef = useRef(0);
+
+  // ─── Streaming listener (always active, uses ref to gate) ───
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     const setup = async () => {
       unlisten = await listen<{ content: string; seq?: number }>('chat-token', (event) => {
-        if (!isStreaming) return;
+        if (!isStreamingRef.current) return;
         const { content, seq } = event.payload;
         if (!content) return;
         if (seq !== undefined) {
           if (seq <= streamSeqRef.current) return;
           streamSeqRef.current = seq;
         }
-        setStreamingContent((prev) => prev + content);
+        streamingContentRef.current += content;
+        setStreamingContent(streamingContentRef.current);
+
+        const fullText = streamingContentRef.current;
+
+        // ─── Early tool-call-start detection ───
+        // Show a placeholder card as soon as the model starts emitting a JSON
+        // object that looks like a tool call, so raw `{` text doesn't flash.
+        if (!pendingToolPlaceholderRef.current) {
+          const hasToolCallStart = /{\s*"/.test(fullText) && /"name"\s*:/.test(fullText);
+          if (hasToolCallStart) {
+            pendingToolPlaceholderRef.current = true;
+            setExecutingTools((prev) => {
+              if (prev.some((t) => t.id === 'pending-tool')) return prev;
+              return [...prev, { id: 'pending-tool', name: '__pending__', args: {}, status: 'pending' as const }];
+            });
+          }
+        }
+
+        // ─── Live streaming tool-call detection (text-based local models) ───
+        // Detect bare JSON tool calls as they stream in so we can show cards
+        // immediately instead of waiting for the full response to finish.
+        // Uses the same parser as post-stream recovery so it handles nested
+        // braces and escaped characters correctly.
+        // Throttled: only re-parse if enough new text or time has passed.
+        const now = Date.now();
+        const textDelta = fullText.length - lastStreamParsedLengthRef.current;
+        const timeDelta = now - lastStreamParseTimeRef.current;
+        let detectedCalls: ReturnType<typeof parseToolCallsFromResponse> = [];
+        if (textDelta >= MIN_PARSE_DELTA || timeDelta >= MIN_PARSE_INTERVAL) {
+          lastStreamParseTimeRef.current = now;
+          lastStreamParsedLengthRef.current = fullText.length;
+          detectedCalls = parseToolCallsFromResponse(fullText);
+        }
+        for (let i = 0; i < detectedCalls.length; i++) {
+          const call = detectedCalls[i];
+          const rawJson = JSON.stringify(call);
+          const slotId = `stream-tool-local-${i}`;
+          setExecutingTools((prev) => {
+            const existing = prev.find((t) => t.id === slotId);
+            if (existing) {
+              return prev.map((t) => t.id === slotId ? { ...t, name: call.tool, args: { ...call.args, __raw: rawJson } } : t);
+            }
+            // Replace placeholder with real parsed call
+            const withoutPlaceholder = prev.filter((t) => t.id !== 'pending-tool');
+            return [...withoutPlaceholder, { id: slotId, streamIndex: i, name: call.tool, args: { ...call.args, __raw: rawJson }, status: 'pending' as const }];
+          });
+        }
+
+        // ─── Live streaming write detection ───
+        // Parse write_file path + content incrementally from the token stream
+        // so the editor shows the file being written in real-time.
+        const ws = streamingWriteStateRef.current;
+
+        if (!ws.active) {
+          // Look for write_file tool call starting — detect the path first
+          const pathMatch = fullText.match(
+            /["']name["']\s*:\s*["']write_file["'][\s\S]*?["']path["']\s*:\s*["']([^"']+)["']/
+          );
+          if (pathMatch) {
+            ws.active = true;
+            ws.path = pathMatch[1];
+            ws.rawContent = '';
+            ws.inContentValue = false;
+          }
+        }
+
+        if (ws.active && !ws.inContentValue) {
+          // Look for the start of the "content": "..." value
+          const contentKeyIdx = fullText.indexOf('"content"');
+          if (contentKeyIdx !== -1) {
+            // Find the opening quote of the value after "content":
+            const afterKey = fullText.slice(contentKeyIdx + '"content"'.length);
+            const colonQuoteMatch = afterKey.match(/^\s*:\s*"/);
+            if (colonQuoteMatch) {
+              ws.inContentValue = true;
+              // rawContent starts after the opening quote
+              const valueStart = contentKeyIdx + '"content"'.length + colonQuoteMatch[0].length;
+              ws.rawContent = fullText.slice(valueStart);
+            }
+          }
+        } else if (ws.active && ws.inContentValue) {
+          // Accumulate: rawContent is everything after the opening quote of "content"
+          // Re-derive from fullText each time (simpler than incremental tracking)
+          const contentKeyIdx = fullText.indexOf('"content"');
+          if (contentKeyIdx !== -1) {
+            const afterKey = fullText.slice(contentKeyIdx + '"content"'.length);
+            const colonQuoteMatch = afterKey.match(/^\s*:\s*"/);
+            if (colonQuoteMatch) {
+              const valueStart = contentKeyIdx + '"content"'.length + colonQuoteMatch[0].length;
+              ws.rawContent = fullText.slice(valueStart);
+            }
+          }
+        }
+
+        // If we have a path and some raw content, decode and push to editor
+        if (ws.active && ws.inContentValue && ws.path && ws.rawContent && onStreamingWrite) {
+          // Strip any trailing closing characters that aren't part of the content
+          // (e.g. `"` that closes the JSON string, or `}` closing the object).
+          // We do a best-effort unescape of what we have so far.
+          let raw = ws.rawContent;
+          // Remove trailing unescaped quote (end of JSON string) if present
+          const trailingQuoteIdx = raw.search(/(?<!\\)"/);
+          if (trailingQuoteIdx !== -1) {
+            raw = raw.slice(0, trailingQuoteIdx);
+          }
+          if (raw.length > 0) {
+            const decoded = raw
+              .replace(/\\n/g, '\n')
+              .replace(/\\r/g, '\r')
+              .replace(/\\t/g, '\t')
+              .replace(/\\"/g, '"')
+              .replace(/\\\\/g, '\\');
+            onStreamingWrite(ws.path, decoded);
+          }
+        }
       });
     };
     setup();
     return () => { if (unlisten) unlisten(); };
-  }, [isStreaming]);
+  }, [onStreamingWrite]);
 
-  // Auto-scroll
+  // ─── Live tool-call delta listener ───
+  // The runtime emits `chat-tool-delta` events as the model streams tool
+  // calls (incrementally building up the function name and JSON arguments).
+  // We surface them as pending cards in `executingTools` so the UI shows
+  // what the agent is about to do BEFORE the full call is parsed and run.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeSession.messages, streamingContent]);
+    let unlisten: (() => void) | undefined;
+    const setup = async () => {
+      unlisten = await listen<{
+        index: number;
+        id?: string | null;
+        name?: string | null;
+        arguments_delta?: string | null;
+      }>('chat-tool-delta', (event) => {
+        if (!isStreamingRef.current) return;
+        const { index, id, name, arguments_delta } = event.payload;
+        const slotId = id || `tool-stream-${index}`;
+        setExecutingTools((prev) => {
+          const existing = prev.find((t) => t.id === id || t.streamIndex === index || (!id && t.id === `tool-stream-${index}`));
+          if (existing) {
+            // Accumulate streamed argument fragments and try to parse JSON
+            const prevArgsRaw = (existing.args.__raw as string | undefined) || '';
+            const newArgsRaw = arguments_delta ? prevArgsRaw + arguments_delta : prevArgsRaw;
+            let parsedArgs: Record<string, unknown> = { __raw: newArgsRaw };
+            try {
+              const parsed = JSON.parse(newArgsRaw);
+              if (parsed && typeof parsed === 'object') {
+                parsedArgs = { ...parsed, __raw: newArgsRaw };
+              }
+            } catch {
+              // Try to extract path with regex for nicer UI while streaming
+              const partialArgs: Record<string, unknown> = { __raw: newArgsRaw };
+              const pathMatch = newArgsRaw.match(/"path"\s*:\s*"([^"\\]*)/);
+              if (pathMatch) partialArgs.path = pathMatch[1];
+              const cmdMatch = newArgsRaw.match(/"command"\s*:\s*"([^"\\]*)/);
+              if (cmdMatch) partialArgs.command = cmdMatch[1];
+              const queryMatch = newArgsRaw.match(/"query"\s*:\s*"([^"\\]*)/);
+              if (queryMatch) partialArgs.query = queryMatch[1];
+              parsedArgs = partialArgs;
+            }
+            return prev.map((t) =>
+              t === existing
+                ? { ...t, id: id || t.id, name: name || t.name, args: parsedArgs }
+                : t,
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: slotId,
+              streamIndex: index,
+              name: name || 'tool',
+              args: { __raw: arguments_delta || '' },
+              status: 'pending' as const,
+            },
+          ];
+        });
+      });
+    };
+    setup();
+    return () => { if (unlisten) unlisten(); };
+  }, []);
 
-  // Update model when available models change
+  // Flag to distinguish programmatic scroll from user scroll.
+  // Prevents the scroll listener from flipping isAtBottomRef while we
+  // auto-scroll, which causes the "acts up when I slide while generating" bug.
+  const isProgrammaticScroll = useRef(false);
+  const userScrollTimeRef = useRef(0);
+
+  // Sticky-bottom auto-scroll: only auto-scroll if the user was already at
+  // the bottom of the chat and hasn't manually scrolled in the last 150ms.
+  // Uses direct scrollTop instead of scrollIntoView to avoid fighting the
+  // browser during active user scroll gestures (touchpad, mouse wheel).
   useEffect(() => {
-    if (availableModels.length > 0 && !selectedModel) {
-      setSelectedModel(availableModels[0]);
+    if (!isAtBottomRef.current) return;
+    // Respect recent user scroll to prevent fighting their gesture
+    if (Date.now() - userScrollTimeRef.current < 150) return;
+
+    const container = messagesContainerRef.current;
+    if (!container) return;
+
+    isProgrammaticScroll.current = true;
+    container.scrollTop = container.scrollHeight - container.clientHeight;
+    // Clear flag after the browser has processed the scroll
+    requestAnimationFrame(() => {
+      isProgrammaticScroll.current = false;
+    });
+  }, [activeMessages, streamingContent]);
+
+  // Track whether the user is at/near the bottom of the message list.
+  // Threshold: within 80px of the bottom counts as "at bottom".
+  // Ignores scroll events triggered by the auto-scroll effect above.
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const onScroll = () => {
+      if (isProgrammaticScroll.current) return;
+      const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+      const atBottom = distanceFromBottom < 80;
+      isAtBottomRef.current = atBottom;
+      setIsAtBottom(atBottom);
+      userScrollTimeRef.current = Date.now();
+    };
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => container.removeEventListener('scroll', onScroll);
+  }, [sessionsLoaded]);
+
+  const jumpToLatest = useCallback(() => {
+    isAtBottomRef.current = true;
+    setIsAtBottom(true);
+    const container = messagesContainerRef.current;
+    if (container) {
+      isProgrammaticScroll.current = true;
+      container.scrollTop = container.scrollHeight - container.clientHeight;
+      requestAnimationFrame(() => {
+        isProgrammaticScroll.current = false;
+      });
     }
-  }, [availableModels, selectedModel]);
+  }, []);
+
+  // Update model when categorized models change
+  const allModelIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const m of categorizedModels.local) ids.push(m);
+    for (const m of categorizedModels.openrouter) ids.push(m.id);
+    for (const m of categorizedModels.openai) ids.push(m.id);
+    for (const m of categorizedModels.claude) ids.push(m.id);
+    return ids;
+  }, [categorizedModels]);
+  useEffect(() => {
+    if (allModelIds.length > 0 && !selectedModel) {
+      setSelectedModel(allModelIds[0]);
+    }
+  }, [allModelIds, selectedModel]);
 
   // Ctrl+Shift+N for new session
   useEffect(() => {
@@ -397,9 +1504,54 @@ export function AgentChatPanel({
     );
   }, []);
 
+  // Fire-and-forget DB persistence for a single message.
+  // We pack any structured payloads (toolCalls, toolResults, pendingEdits,
+  // editSummary) into the existing tool_calls_json column so reloads can
+  // restore the chat exactly as it was — including which files were proposed
+  // for edit, the per-tool result cards, and the diff summary chips.
+  const dbSaveMessage = useCallback(async (sessionId: string, msg: AgentMessage) => {
+    try {
+      const hasStructured =
+        msg.toolCalls || msg.toolResults || msg.pendingEdits || msg.editSummary;
+      const toolCallsJson = hasStructured
+        ? JSON.stringify({
+            toolCalls: msg.toolCalls,
+            toolResults: msg.toolResults,
+            pendingEdits: msg.pendingEdits,
+            editSummary: msg.editSummary,
+          })
+        : undefined;
+      await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson);
+    } catch { /* ignore DB write errors — state is the source of truth */ }
+  }, []);
+
+  const persistStoppedPartial = useCallback((sessionId: string) => {
+    const partial = streamingContentRef.current.trim();
+    if (!partial) return false;
+
+    const stoppedMessage: AgentMessage = {
+      id: `msg-${Date.now()}-stopped`,
+      role: 'assistant',
+      content: `${streamingContentRef.current}\n\n_Generation stopped._`,
+      createdAt: new Date().toISOString(),
+    };
+    updateSessionMessages(sessionId, (prev) => [...prev, stoppedMessage]);
+    dbSaveMessage(sessionId, stoppedMessage);
+    return true;
+  }, [dbSaveMessage, updateSessionMessages]);
+
   const createNewSession = useCallback(() => {
+    // 1. Only 1 empty chat at a time — check visible tabs only so hidden
+    //    sessions from closed tabs don't block creation.
+    const existingEmpty = sessions.find(s => s.messages.length === 0 && visibleTabIds.includes(s.id));
+    if (existingEmpty) {
+      setActiveSessionId(existingEmpty.id);
+      return;
+    }
+
+    const tempId = `temp-${Date.now()}`;
     const newSession: ChatSession = {
-      id: `session-${Date.now()}`,
+      id: tempId,
       title: 'New Chat',
       messages: [],
       modelName: selectedModel,
@@ -407,39 +1559,96 @@ export function AgentChatPanel({
       lastActiveAt: new Date().toISOString(),
     };
     setSessions((prev) => [...prev, newSession]);
-    setActiveSessionId(newSession.id);
+    setVisibleTabIds((prev) => [...prev, tempId]);
+    setActiveSessionId(tempId);
     setInput('');
     setShowDiff(null);
-  }, [selectedModel]);
+  }, [sessions, selectedModel, visibleTabIds]);
 
-  const deleteSession = useCallback((id: string) => {
+  const handleSelectSession = useCallback((id: string) => {
+    // Resolve any temp→DB ID mappings
+    const resolvedId = resolveSessionId(id);
+    setVisibleTabIds(prev => prev.includes(resolvedId) ? prev : [...prev, resolvedId]);
+    setActiveSessionId(resolvedId);
+  }, [resolveSessionId]);
+
+  const handleCloseTab = useCallback((id: string) => {
+    const resolvedId = resolveSessionId(id);
+    // If closing a temp (un-persisted) session, remove it entirely
+    if (resolvedId.startsWith('temp-')) {
+      setSessions(prev => prev.filter(s => s.id !== resolvedId));
+      delete toolExecutorsRef.current[resolvedId];
+    }
+    setVisibleTabIds(prev => {
+      const next = prev.filter(tabId => tabId !== resolvedId);
+      if (activeSessionId === resolvedId || resolveSessionId(activeSessionId) === resolvedId) {
+        if (next.length > 0) {
+          setActiveSessionId(next[next.length - 1]);
+        } else {
+          // All tabs closed — create a fresh empty session
+          const freshId = `temp-${Date.now()}`;
+          const fresh: ChatSession = {
+            id: freshId,
+            title: 'New Chat',
+            messages: [],
+            modelName: selectedModel,
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          };
+          setSessions(prev => [...prev, fresh]);
+          setActiveSessionId(freshId);
+          return [freshId];
+        }
+      }
+      return next;
+    });
+    // Reset streaming/diff state when switching away
+    setShowDiff(null);
+  }, [activeSessionId, selectedModel, resolveSessionId]);
+
+  const deleteSession = useCallback(async (id: string) => {
+    if (!id.startsWith('temp-')) {
+      try { await deleteAgentSession(id); } catch { /* ignore DB errors */ }
+    }
     setSessions((prev) => {
       const filtered = prev.filter((s) => s.id !== id);
       if (filtered.length === 0) {
+        const fallbackId = `session-${Date.now()}`;
         const fallback: ChatSession = {
-          id: `session-${Date.now()}`,
+          id: fallbackId,
           title: 'New Chat',
           messages: [],
           modelName: selectedModel,
           createdAt: new Date().toISOString(),
           lastActiveAt: new Date().toISOString(),
         };
+        setActiveSessionId(fallbackId);
+        setVisibleTabIds([fallbackId]);
         return [fallback];
+      }
+      
+      const nextVisible = visibleTabIds.filter(tid => tid !== id);
+      setVisibleTabIds(nextVisible);
+      if (activeSessionId === id) {
+        if (nextVisible.length > 0) {
+          setActiveSessionId(nextVisible[nextVisible.length - 1]);
+        } else {
+          setActiveSessionId(filtered[filtered.length - 1].id);
+          setVisibleTabIds([filtered[filtered.length - 1].id]);
+        }
       }
       return filtered;
     });
-    if (activeSessionId === id) {
-      setSessions((prev) => {
-        setActiveSessionId(prev[prev.length - 1].id);
-        return prev;
-      });
-    }
-    // Clean up executor
     delete toolExecutorsRef.current[id];
-  }, [activeSessionId, selectedModel]);
+  }, [activeSessionId, selectedModel, visibleTabIds]);
 
-  const renameSession = useCallback((id: string, title: string) => {
+  const renameSession = useCallback(async (id: string, title: string) => {
     setSessions((prev) => prev.map((s) => s.id === id ? { ...s, title } : s));
+    try {
+      await renameAgentSession(id, title);
+    } catch {
+      // Best-effort: UI already updated, DB may retry next time
+    }
   }, []);
 
   // ─── Core agent loop ───
@@ -451,93 +1660,987 @@ export function AgentChatPanel({
     const executor = getToolExecutor(sessionId);
     let chatMessages = [...initialMessages];
     let step = 0;
-    const tools = getToolsForLlamaServer();
+    const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
+    const filesRead = new Set<string>(); // track files read via read_file for read-before-edit enforcement
+    const recentReads = new Map<string, number>(); // path → step of last read (for cooldown)
+    const recentEdits = new Map<string, number>(); // path → step of last successful edit (invalidates cooldown)
+    const failedEditsPerFile = new Map<string, number>(); // path → consecutive failed/dedup edit count
+    let textOnlyRetries = 0;
+    let consecutiveNonUsefulTurns = 0;
+    let successfulEdits = 0;
+    let saturationOverrideUsed = false;
+    let completionSignaled = false;
+    let completionSummary = '';
+    const isPlanMode = agentMode === 'plan';
+    const tools = await (isPlanMode ? getPlanModeTools() : getToolsForLlamaServer());
+    // Grammar mode is now disabled for local models — native llama.cpp
+    // function-calling (via the tools field) is used instead, which avoids
+    // SSE stream stalls on large grammar-constrained outputs. The frontend
+    // text-recovery parsers (parseToolCallsFromResponse) handle models that
+    // output tool calls as text instead of native tool_calls chunks.
+    const grammarAlwaysOn = false;
 
     while (!stopRequestedRef.current) {
       step++;
       setAgentStep(step);
+      // A7: track edits made during this step so Stop can roll them back
+      executor.beginStep();
+      isStreamingRef.current = true;
       setIsStreaming(true);
+      streamingContentRef.current = '';
       setStreamingContent('');
       streamSeqRef.current = 0;
+      setExecutingTools([]);
+      pendingToolPlaceholderRef.current = false;
+      // Reset streaming write state for each new step
+      streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
+      streamingToolsRef.current = [];
+
+      // Step cap: prevent infinite loops
+      const maxSteps = isPlanMode ? MAX_PLAN_STEPS : MAX_AGENT_STEPS;
+      if (step > maxSteps) {
+        const capMessage: AgentMessage = {
+          id: `msg-${Date.now()}-cap`,
+          role: 'assistant',
+          content: `Reached maximum step limit (${maxSteps}). Stopping to prevent infinite loops. You can continue by sending another message.`,
+          createdAt: new Date().toISOString(),
+        };
+        updateSessionMessages(sessionId, (prev) => [...prev, capMessage]);
+        dbSaveMessage(sessionId, capMessage);
+        break;
+      }
+
+      // Context window management: graduated compaction to prevent context overflow
+      // Both local (llama.cpp) and cloud models support large context windows (~200k tokens).
+      // 500 messages ≈ 200k tokens at average message length.
+      const MAX_MESSAGES = 500;
+      const KEEP_RECENT = 400;
+
+      if (chatMessages.length > MAX_MESSAGES) {
+        const systemMsgs = chatMessages.filter(m => m.role === 'system');
+        const nonSystemMsgs = chatMessages.filter(m => m.role !== 'system');
+
+        // Always preserve the first user message (original request)
+        const firstUserMsg = nonSystemMsgs.find(m => m.role === 'user');
+        const restNonSystem = firstUserMsg ? nonSystemMsgs.filter(m => m !== firstUserMsg) : nonSystemMsgs;
+
+        // Keep last KEEP_RECENT messages from the rest
+        const recentMsgs = restNonSystem.slice(-KEEP_RECENT);
+
+        // Truncate long tool results in kept messages (1500 char cap)
+        const truncatedRecent = recentMsgs.map(m => {
+          if (m.role === 'tool' && m.content.length > 1500) {
+            return { ...m, content: m.content.slice(0, 1500) + '\n...[truncated for context window]' };
+          }
+          return m;
+        });
+
+        const omittedCount = restNonSystem.length - recentMsgs.length;
+        // Build a useful summary of what was omitted
+        const omittedUserMsgs = restNonSystem.slice(0, omittedCount).filter(m => m.role === 'user');
+        const omittedSummary = omittedUserMsgs.length > 0
+          ? ` Earlier user messages: ${omittedUserMsgs.map(m => `"${m.content.slice(0, 80)}"`).join('; ')}`
+          : '';
+
+        if (omittedCount > 0) {
+          const summaryMsg = { role: 'system' as const, content: `[Context: ${omittedCount} earlier messages omitted to save context window.${omittedSummary}]` };
+          chatMessages = firstUserMsg
+            ? [...systemMsgs, firstUserMsg, summaryMsg, ...truncatedRecent]
+            : [...systemMsgs, summaryMsg, ...truncatedRecent];
+        } else {
+          chatMessages = firstUserMsg
+            ? [...systemMsgs, firstUserMsg, ...truncatedRecent]
+            : [...systemMsgs, ...truncatedRecent];
+        }
+
+        // Drop orphaned tool messages — every role:tool message must be preceded
+        // by a role:assistant message with tool_calls. If the assistant message
+        // was dropped by compaction, the tool message becomes orphaned and will
+        // cause API errors, so remove it.
+        const compacted: typeof chatMessages = [];
+        for (let i = 0; i < chatMessages.length; i++) {
+          const msg = chatMessages[i];
+          if (msg.role === 'tool') {
+            // Check if the preceding message is an assistant with tool_calls
+            const prev = compacted[compacted.length - 1];
+            if (prev && prev.role === 'assistant' && prev.tool_calls && prev.tool_calls.length > 0) {
+              compacted.push(msg);
+            }
+            // else: orphaned tool message — skip it
+          } else {
+            compacted.push(msg);
+          }
+        }
+        chatMessages = compacted;
+      }
+
+      // Ensure the first message is always our system prompt — if context
+      // compaction or any other logic drops it, Rust will inject a generic
+      // "You are a helpful assistant" fallback, which breaks tool usage.
+      if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
+        const systemPrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
+        chatMessages.unshift({ role: 'system' as const, content: systemPrompt });
+      }
 
       try {
-        const result: ChatCompletionResult = await codingAgentChat(selectedModel, chatMessages, tools);
+        let result: ChatCompletionResult | undefined;
+        let lastErr: unknown;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const detectProvider = (modelId: string): string => {
+              if (modelId.includes('/')) return 'openrouter';
+              if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+              if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-')) return 'openai';
+              return 'openrouter';
+            };
+            const prov = detectProvider(selectedModel);
+            const apiKey = prov === 'openai' ? openAiApiKey
+              : prov === 'claude' ? claudeApiKey
+              : prov === 'openrouter' ? openRouterApiKey
+              : undefined;
+            // Phase 2: Check stop before each API call (not just after)
+            if (stopRequestedRef.current) break;
+            const signal = abortControllerRef.current?.signal;
+            const provParam = selectedModel.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
+            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, provParam, grammarAlwaysOn, signal);
+            // ─── Raw LLM output logging for debugging (visible in terminal) ───
+            const logData = {
+              content: result.content?.slice(0, 500),
+              tool_calls: result.tool_calls?.map(tc => ({
+                name: tc.function.name,
+                args: tc.function.arguments?.slice(0, 200),
+              })),
+              has_tool_calls: result.tool_calls.length > 0,
+            };
+            agentLog(`Step ${step} | Content: ${logData.content}`).catch(() => {});
+            if (logData.tool_calls && logData.tool_calls.length > 0) {
+              agentLog(`Step ${step} | Tool calls: ${logData.tool_calls.map(tc => `${tc.name}(${tc.args})`).join(', ')}`).catch(() => {});
+            } else {
+              agentLog(`Step ${step} | No tool calls (text-only response)`).catch(() => {});
+            }
+            break; // success
+          } catch (err) {
+            // Break immediately on abort (stop requested)
+            if (err instanceof DOMException && err.name === 'AbortError') break;
+            lastErr = err;
+            if (attempt < 2 && !stopRequestedRef.current) {
+              // Wait before retrying (exponential backoff: 500ms, 1000ms)
+              await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            }
+          }
+        }
+        if (!result) {
+          // If stop was requested, don't throw — just break the outer loop
+          if (stopRequestedRef.current) break;
+          throw lastErr;
+        }
 
-        setStreamingContent('');
-        setIsStreaming(false);
+        // Stop accumulating tokens but keep streaming UI active for tool execution
+        isStreamingRef.current = false;
         streamSeqRef.current = 0;
 
-        if (stopRequestedRef.current) break;
+        if (stopRequestedRef.current) {
+          persistStoppedPartial(sessionId);
+          setIsStreaming(false);
+          streamingContentRef.current = '';
+          setStreamingContent('');
+          break;
+        }
 
-        // Execute structured tool calls from the backend
-        const toolCalls = result.tool_calls;
+        // Execute structured tool calls from the backend. Some local coder
+        // models ignore function-calling metadata and instead print tool JSON
+        // into the message body, so recover those calls before falling back to
+        // a corrective turn.
+        let toolCalls = result.tool_calls;
+        if (toolCalls.length === 0) {
+          const parsedTextCalls = parseToolCallsFromResponse(result.content);
+          if (parsedTextCalls.length > 0) {
+            agentLog(`Step ${step} | Recovered tool calls from text: ${parsedTextCalls.map(c => c.tool).join(', ')}`).catch(() => {});
+            toolCalls = parsedTextCalls.map((call, index) => ({
+              id: `text-tool-${Date.now()}-${index}`,
+              type: 'function',
+              function: {
+                name: call.tool,
+                arguments: JSON.stringify(call.args),
+              },
+            }));
+          }
+
+          // ─── Last-resort fallback for local models ───
+          // If the complex parser chain failed but the content clearly IS a
+          // tool call (starts with {"name": "...), extract with simple string
+          // ops. Local models frequently output malformed JSON that trips up
+          // the regex-based parsers but is still perfectly usable.
+          if (toolCalls.length === 0) {
+            const trimmed = result.content.trim();
+            const nameMatch = trimmed.match(/^\{\s*"(?:name|tool)"\s*:\s*"(\w+)"/);
+            if (nameMatch) {
+              const toolName = nameMatch[1];
+              const fallbackArgs: Record<string, unknown> = {};
+              // Extract path
+              const pathMatch = trimmed.match(/"path"\s*:\s*"([^"]+)"/);
+              if (pathMatch) fallbackArgs.path = pathMatch[1];
+              // Extract content (everything between "content": " and the end)
+              const contentStart = trimmed.indexOf('"content"');
+              if (contentStart !== -1) {
+                const afterKey = trimmed.slice(contentStart);
+                const valStart = afterKey.indexOf(': "');
+                if (valStart !== -1) {
+                  let raw = afterKey.slice(valStart + 3);
+                  // Strip trailing JSON scaffolding if present
+                  raw = raw.replace(/"\s*\}\s*\}\s*$/, '');
+                  fallbackArgs.content = raw
+                    .replace(/\\n/g, '\n').replace(/\\r/g, '\r')
+                    .replace(/\\t/g, '\t').replace(/\\"/g, '"')
+                    .replace(/\\\\/g, '\\');
+                  fallbackArgs.__truncated = true;
+                }
+              }
+              // Extract search/replace for edit_file
+              const searchMatch = trimmed.match(/"search"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (searchMatch) fallbackArgs.search = searchMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              const replaceMatch = trimmed.match(/"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (replaceMatch) fallbackArgs.replace = replaceMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              // Extract command
+              const cmdMatch = trimmed.match(/"command"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              if (cmdMatch) fallbackArgs.command = cmdMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+
+              if (Object.keys(fallbackArgs).length > 0) {
+                agentLog(`Step ${step} | Last-resort extraction: ${toolName}(${fallbackArgs.path || fallbackArgs.command || ''})`).catch(() => {});
+                toolCalls = [{
+                  id: `fallback-tool-${Date.now()}`,
+                  type: 'function',
+                  function: { name: toolName, arguments: JSON.stringify(fallbackArgs) },
+                }];
+              }
+            }
+          }
+        }
+
+        // Sanitize tool call names: small models (especially Gemma) sometimes
+        // leak chat-template special tokens like <|channel|>commentary into
+        // the function name during streaming. Strip them so the tool executor
+        // recognizes the call.
+        toolCalls = toolCalls.map((tc) => ({
+          ...tc,
+          function: {
+            ...tc.function,
+            name: tc.function.name.replace(/<\|[^>]*\|>[^<]*/g, '').trim(),
+          },
+        }));
+
+        // ─── Truncation detection (AFTER recovery attempt) ───
+        // If the model was truncated AND we couldn't recover any tool calls,
+        // inject a corrective nudge. If we DID recover calls, execute them
+        // (even if partial — a partial file is better than no file).
+        const hasUnclosedJsonBlock = result.content.includes('```json') &&
+          (result.content.match(/```json/g) || []).length >
+          (result.content.match(/\n```/g) || []).length;
+        const isTruncated = result.finish_reason === 'length' || hasUnclosedJsonBlock;
+
+        if (isTruncated && toolCalls.length === 0) {
+          agentLog(`Step ${step} | Truncation detected with no recoverable calls (finish_reason=${result.finish_reason})`).catch(() => {});
+          chatMessages.push(
+            { role: 'assistant' as const, content: result.content },
+            {
+              role: 'system' as const,
+              content: 'Your previous response was TRUNCATED — you ran out of output tokens and your tool call was too incomplete to recover. IMPORTANT: Do NOT put the entire file content in one write_file call. Instead: 1) Create a minimal skeleton with write_file (just the basic structure, 10-20 lines). 2) Then use edit_file to add content section by section. Try again now with a minimal skeleton.',
+            },
+          );
+          continue;
+        }
+
+        // If no tool calls and the model gave a text-only response, check for
+        // corrective re-prompt below (after display message is persisted)
         const newEdits: PendingEdit[] = [];
+        const pendingEditByToolCallId = new Map<string, PendingEdit>();
         const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
 
-        for (const call of toolCalls) {
+        // Populate live tool execution display — for both structured API tool_calls
+        // and text-recovered calls from local models. Cards transition from
+        // "pending" → "executing" → "completed" so the user sees what's happening.
+        const allToolCalls = toolCalls.length > 0 ? toolCalls : result.tool_calls;
+        if (allToolCalls.length > 0) {
+          setExecutingTools(allToolCalls.map((call) => ({
+            id: call.id || `text-tool-${Date.now()}-${call.function.name}`,
+            name: call.function.name,
+            args: (() => { try { return JSON.parse(call.function.arguments || '{}'); } catch { return {}; } })(),
+            status: 'pending' as const,
+          })));
+        } else {
+          setExecutingTools([]);
+        }
+
+        // ─── Parallel read-only + sequential write tool execution ───
+        // Classify tools: read-only tools can run in parallel; write/dangerous
+        // tools must run sequentially (order matters, may need approval).
+        const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_code']);
+
+        // Helper to execute a single tool call and return its result
+        async function executeOneToolCall(call: ToolCallResult): Promise<{
+          toolCallId: string;
+          content: string;
+          pendingEdit?: PendingEdit;
+          needsRefresh?: boolean;
+        }> {
+          // Robust card matching: backend local-runtime sometimes sends empty call.id,
+          // so fallback to tool name + path when exact ID doesn't match.
+          const matchesCard = (t: typeof executingTools[0]): boolean => {
+            if (t.id === call.id) return true;
+            if (!call.id && t.name === call.function.name) {
+              try {
+                const callArgs = JSON.parse(call.function.arguments || '{}');
+                const callPath = String(callArgs.path || callArgs.file || callArgs.old_path || '');
+                const tPath = String(t.args.path || t.args.file || t.args.old_path || '');
+                if (callPath && tPath === callPath) return true;
+              } catch { /* ignore */ }
+            }
+            return false;
+          };
+
           let args: Record<string, unknown> = {};
           try {
             args = JSON.parse(call.function.arguments);
           } catch {
-            // If arguments can't be parsed, skip this tool call
-            toolResultMessages.push({
-              role: 'tool',
-              content: `Error: Could not parse tool arguments: ${call.function.arguments}`,
-              tool_call_id: call.id,
-            });
-            continue;
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
+            // Detect truncation: if the JSON looks incomplete (doesn't end with }),
+            // the model's output was likely cut off by num_predict limit.
+            const rawArgs = call.function.arguments;
+            const trimmed = rawArgs.trimEnd();
+            const looksTruncated = trimmed.length > 50 && !trimmed.endsWith('}');
+            const truncationHint = looksTruncated
+              ? ' Your output was likely TRUNCATED — the JSON is incomplete. Break your task into smaller steps: create the file with a minimal skeleton first, then add content with edit_file.'
+              : ' Make sure your arguments are valid JSON with all required fields.';
+            return {
+              toolCallId: call.id,
+              content: `Error: Could not parse tool arguments for ${call.function.name}.${truncationHint} First 200 chars: ${rawArgs.slice(0, 200)}`,
+            };
           }
 
-          const { result: toolResult, pendingEdit } = await executor.executeTool(call.function.name, args);
-          if (pendingEdit) newEdits.push(pendingEdit);
-          toolResultMessages.push({
-            role: 'tool',
-            content: toolResult,
-            tool_call_id: call.id,
-          });
+          setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'executing' as const } : t));
+
+          // ─── attempt_completion: explicit done signal ──
+          if (call.function.name === 'attempt_completion') {
+            completionSignaled = true;
+            completionSummary = String(args.summary || args.result || 'Task complete');
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'completed' as const } : t));
+            return { toolCallId: call.id, content: `__COMPLETION__: ${completionSummary}` };
+          }
+
+          // ─── Read-before-edit enforcement ───
+          // Track files read via read_file or created via write_file; reject edit_file on unread files
+          const filePath = String(args.path || '');
+          if (call.function.name === 'read_file' && filePath) {
+            // ─── Re-read cooldown ──
+            // Block re-reading the same file section within N steps unless it
+            // was edited since the last read. Partial reads (with offset/limit)
+            // target different sections, so key by filepath + offset.
+            const readOffset = typeof args.offset === 'number' ? args.offset : 0;
+            const cooldownKey = readOffset > 0 ? `${filePath}:${readOffset}` : filePath;
+            const lastReadStep = recentReads.get(cooldownKey);
+            const lastEditStep = recentEdits.get(filePath) || 0;
+            const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
+            if (lastReadStep && (step - lastReadStep) < REREAD_COOLDOWN_STEPS && !wasEditedSinceRead) {
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
+              return {
+                toolCallId: call.id,
+                content: `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know — call edit_file with the next change.`,
+              };
+            }
+            filesRead.add(filePath);
+            recentReads.set(cooldownKey, step);
+          }
+          if (call.function.name === 'write_file' && filePath) {
+            filesRead.add(filePath); // newly created files are "known" — edit_file is allowed on them
+          }
+          if (call.function.name === 'edit_file' && filePath && !filesRead.has(filePath)) {
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
+            return {
+              toolCallId: call.id,
+              content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first. Call read_file, then retry edit_file.`,
+            };
+          }
+
+          // ─── write_file overwrite fallback ──
+          // When edit_file has failed/dedup'd repeatedly on this file, the
+          // SYSTEM hint we inject tells the model to use write_file. Honor that
+          // by forcing overwrite=true so the executor's "already exists" guard
+          // doesn't reject the rescue write.
+          if (
+            call.function.name === 'write_file' &&
+            filePath &&
+            (failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD &&
+            args.overwrite !== true
+          ) {
+            args = { ...args, overwrite: true };
+          }
+
+          const { result: toolResult, pendingEdit, needsApproval, command: cmd } = await executor.executeToolWithLimits(call.function.name, args);
+
+          // ─── Post-execution file tracking ───
+          // If edit_file failed, keep the file marked as read. The error result
+          // already includes the current file content, and forcing another read
+          // is what causes local models to spiral into read loops.
+          // If write_file failed because file exists, mark it as read so
+          // edit_file is allowed on the next attempt.
+          if (toolResult.trimStart().startsWith('Error')) {
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
+            if (call.function.name === 'edit_file' && filePath) {
+              filesRead.add(filePath);
+              recentReads.set(filePath, step);
+              const failCount = (failedEditsPerFile.get(filePath) || 0) + 1;
+              failedEditsPerFile.set(filePath, failCount);
+            }
+            if (call.function.name === 'write_file' && filePath) {
+              filesRead.add(filePath); // file exists, allow edit_file
+            }
+          } else {
+            // Successful tool — track edits for re-read invalidation + counters
+            if ((call.function.name === 'edit_file' || call.function.name === 'write_file') && filePath) {
+              recentEdits.set(filePath, step);
+              successfulEdits++;
+              failedEditsPerFile.set(filePath, 0); // reset on success
+              onFileModified?.(filePath);
+            }
+          }
+
+          // ─── Command/file-op approval pause ───
+          if (needsApproval && cmd) {
+            setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'pending' as const } : t));
+            const approved = agentMode === 'auto' ? true : await new Promise<boolean>((resolve) => {
+              approvalQueueRef.current.push({ resolve, command: cmd, toolCallId: call.id });
+              // Show the pending approval if it's the front of the queue
+              if (approvalQueueRef.current.length === 1) {
+                setPendingApproval({ command: cmd, toolCallId: call.id });
+              }
+            });
+            setPendingApproval(null);
+            // Dequeue — if more approvals are queued, show the next one
+            approvalQueueRef.current.shift();
+            if (approvalQueueRef.current.length > 0) {
+              const next = approvalQueueRef.current[0];
+              setPendingApproval({ command: next.command, toolCallId: next.toolCallId });
+            }
+
+            let resultContent: string;
+            if (approved) {
+              const output = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
+                ? await executor.runApprovedFileOperation(cmd)
+                : await executor.runApprovedCommand(cmd);
+              resultContent = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
+                ? output
+                : `Command: ${cmd}\n${output}`;
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'completed' as const } : t));
+              if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+                onFileExplorerRefresh();
+                // Extract path from the encoded command and notify editor
+                const encodedPath = cmd.replace(/^__(DELETE|RENAME)__/, '');
+                if (encodedPath) onFileModified?.(encodedPath);
+              }
+            } else {
+              resultContent = cmd.startsWith('__DELETE__')
+                ? `Deletion skipped by user`
+                : cmd.startsWith('__RENAME__')
+                ? `Rename skipped by user`
+                : `Command skipped by user: ${cmd}`;
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'failed' as const } : t));
+            }
+            return { toolCallId: call.id, content: resultContent };
+          }
+
+          if (pendingEdit) {
+            newEdits.push(pendingEdit);
+            pendingEditByToolCallId.set(call.id, pendingEdit);
+            onStreamingWriteDone?.();
+          }
+          setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? {
+            ...t,
+            status: 'completed' as const,
+            args: pendingEdit
+                ? {
+                  ...t.args,
+                  __editKind: pendingEdit.kind,
+                  __diffAdded: pendingEdit.addedLines,
+                  __diffRemoved: pendingEdit.removedLines,
+                  __pendingEditId: pendingEdit.id,
+                  __reviewCount: pendingEdit.editCount,
+                }
+              : t.args,
+          } : t));
+          const needsRefresh = ['create_directory', 'write_file', 'edit_file'].includes(call.function.name);
+          if (needsRefresh) onFileExplorerRefresh();
+          const resultPreview = toolResult.startsWith('Error') ? `ERROR: ${toolResult.slice(0, 200)}` : `OK: ${toolResult.slice(0, 120)}`;
+          agentLog(`Step ${step} | ${call.function.name} result → ${resultPreview}${toolResult.length > 200 ? '...' : ''}`).catch(() => {});
+          return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
+        }
+
+        // Split into parallel (read-only) and sequential (write/dangerous) groups
+        const parallelCalls = toolCalls.filter(c => READ_ONLY_TOOLS.has(c.function.name));
+        let sequentialCalls = toolCalls.filter(c => !READ_ONLY_TOOLS.has(c.function.name));
+
+        const WRITE_TOOLS = new Set(['edit_file', 'write_file', 'create_directory']);
+
+        // ─── Deduplicate write tools across steps ───
+        // If the model tries to edit the same file with the same search string
+        // it already used, skip it and tell the model to move on.
+        // Key includes searchHash so different edits to the same file are allowed.
+        for (const call of [...sequentialCalls]) {
+          if (!WRITE_TOOLS.has(call.function.name)) continue;
+          try {
+            const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            const path = String(args.path || '');
+            const search = String(args.search || '');
+            const searchHash = search.slice(0, 80);
+            // Check if this exact edit (same file + same search string) was already attempted
+            const alreadyDone = loopHistory.some(h =>
+              h.toolName === call.function.name && h.primaryArg === path && h.searchHash === searchHash && !h.wasError
+            );
+            if (alreadyDone && search) {
+              // Remove from sequentialCalls and add a skip result
+              sequentialCalls = sequentialCalls.filter(c => c.id !== call.id);
+              toolResultMessages.push({
+                role: 'tool',
+                content: `Skipped: You already edited ${path} with the same search string in a previous step. Try a different search string or use write_file to replace the whole file. If the task is complete, call attempt_completion.`,
+                tool_call_id: call.id,
+              });
+              // Count dedup-block toward the write_file fallback threshold
+              const failCount = (failedEditsPerFile.get(path) || 0) + 1;
+              failedEditsPerFile.set(path, failCount);
+              if (failCount >= FAILED_EDIT_THRESHOLD) {
+                chatMessages.push({
+                  role: 'system' as const,
+                  content: `[SYSTEM: edit_file has failed/dedup-blocked ${failCount} times on "${path}". Stop retrying edit_file. Use write_file to overwrite the entire file with the corrected content — overwrite is now permitted for this file.]`,
+                });
+              }
+            }
+          } catch { /* ignore parse errors */ }
+        }
+
+        // Execute read-only tools in parallel
+        if (parallelCalls.length > 0) {
+          const parallelResults = await Promise.all(parallelCalls.map(c => executeOneToolCall(c)));
+          for (const r of parallelResults) {
+            toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          }
+        }
+
+        // Execute write/dangerous tools sequentially with UI stagger
+        const stagger = sequentialCalls.length > 1 ? 180 : 0;
+        for (const call of sequentialCalls) {
+          const r = await executeOneToolCall(call);
+          toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
+        }
+
+        // ─── Non-useful turn detection ───
+        // Increment counter on failed tool calls (malformed JSON, empty results, etc.)
+        // so the model doesn't oscillate: text → malformed call → text → malformed call
+        if (toolCalls.length > 0) {
+          const allErrors = toolResultMessages.length === 0 || toolResultMessages.every(r => r.content.toLowerCase().startsWith('error'));
+          if (allErrors) {
+            consecutiveNonUsefulTurns++;
+          }
+        }
+
+        setExecutingTools([]);
+
+        // ─── Generic loop detection ───
+        // Track (toolName, primaryArg, searchHash, wasError) for each tool call this step.
+        // primaryArg is the first useful string arg (path, command, query, etc.)
+        // — no hardcoded tool names or regex patterns.
+        // Build a Map from toolResultMessages by tool_call_id so we can look up
+        // results correctly even after one-write-per-step filtering changes indices.
+        const resultMap = new Map(toolResultMessages.map(r => [r.tool_call_id, r]));
+        for (let i = 0; i < toolCalls.length; i++) {
+          const call = toolCalls[i];
+          let primaryArg = '';
+          let searchHash = '';
+          try {
+            const a = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            primaryArg = String(a.path || a.command || a.query || a.search || '');
+            // Differentiate read_file offsets so reading different chunks of a
+            // large file doesn't trigger the loop detector.
+            if (call.function.name === 'read_file' && typeof a.offset === 'number') {
+              primaryArg += `:${a.offset}`;
+            }
+            searchHash = String(a.search || '').slice(0, 80);
+          } catch { /* empty */ }
+          const resultMsg = resultMap.get(call.id);
+          const wasError = resultMsg ? resultMsg.content.toLowerCase().startsWith('error') : false;
+          loopHistory.push({ toolName: call.function.name, primaryArg, searchHash, wasError });
+        }
+
+        if (step > 1) {
+          // ─── Loop detection: exact repeat + oscillation ───
+          // Scope this to the recent window. Using the whole run kept surfacing
+          // stale loop keys even after the model moved on to other files.
+          const recentLoopWindow = loopHistory.slice(-6);
+
+          // Exact repeat: same (toolName + primaryArg) appeared 3+ times recently.
+          const seen = new Map<string, number>();
+          let duplicateKey = '';
+          for (const entry of recentLoopWindow) {
+            // For edit_file, include the searchHash so different edits to the
+            // same file are NOT treated as loops. Only identical edits (same
+            // file + same search string) should count as repeated.
+            const key = entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
+              ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
+              : `${entry.toolName}::${entry.primaryArg}`;
+            const count = (seen.get(key) || 0) + 1;
+            seen.set(key, count);
+            if (count >= 3 && entry.primaryArg) { duplicateKey = key; break; }
+          }
+
+          // Oscillation: any key repeats >= 3 times across the full window
+          // (catches A→B→A→B→A patterns that the exact-repeat check misses
+          // because it only fires when the same key appears 3 times in a row).
+          let oscillationKey = '';
+          if (!duplicateKey && recentLoopWindow.length >= 6) {
+            const allCounts = new Map<string, number>();
+            for (const entry of recentLoopWindow) {
+              if (!entry.primaryArg) continue;
+              const key = entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
+                ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
+                : `${entry.toolName}::${entry.primaryArg}`;
+              const count = (allCounts.get(key) || 0) + 1;
+              allCounts.set(key, count);
+              if (count >= 3) { oscillationKey = key; break; }
+            }
+          }
+
+          // Detect: 3+ consecutive errors on WRITE tools at the end of history.
+          // Read-only tools (read_file, list_directory, search_code) don't count
+          // — they're exploratory, not signs of a stuck loop.
+          const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'delete_path', 'rename_path', 'run_command']);
+          let consecutiveErrors = 0;
+          for (let i = loopHistory.length - 1; i >= 0; i--) {
+            if (loopHistory[i].wasError && WRITE_TOOLS.has(loopHistory[i].toolName)) consecutiveErrors++;
+            else break;
+          }
+
+          const loopKey = duplicateKey || oscillationKey;
+          if (loopKey || consecutiveErrors >= 3) {
+            const reason = loopKey
+              ? `You have called the same tool on the same target multiple times (${loopKey.split('::').join(' on ')}).`
+              : `Your last ${consecutiveErrors} tool calls all returned errors.`;
+            agentLog(`Step ${step} | LOOP DETECTED: ${reason} Injecting nudge.`).catch(() => {});
+            chatMessages.push({
+              role: 'system' as const,
+              content: `SYSTEM ERROR: ${reason} You are stuck in a loop. **DO NOT call this tool again with the same arguments.** Explain step-by-step why the previous call failed, and formulate a completely new approach.`,
+            });
+          }
+
+          // ─── Guard-saturation override ──
+          // If recent tool results are dominated by "Skipped:" / re-read blocks
+          // and no successful edits have happened yet, the model is stuck in a
+          // read→blocked ping-pong. Force a one-shot pivot to edit_file before
+          // giving up. (Only triggers once per task.)
+          const last6Results = toolResultMessages.slice(-6);
+          if (!saturationOverrideUsed && successfulEdits === 0 && last6Results.length >= 6) {
+            const blockedCount = last6Results.filter(r =>
+              r.content.startsWith('Skipped:') || r.content.startsWith('Error: You must read_file')
+            ).length;
+            if (blockedCount >= 4) {
+              saturationOverrideUsed = true;
+              recentReads.clear();
+              agentLog(`Step ${step} | Guard-saturation override: forcing pivot (no edits yet)`).catch(() => {});
+              chatMessages.push({
+                role: 'system' as const,
+                content: `[SYSTEM: STOP calling read_file. The file content is already in your context above. Call edit_file NOW with one specific change. Do not read_file or list_directory again until at least one edit succeeds.]`,
+              });
+            }
+          }
         }
 
         // Build display content from the text portion of the response
-        // Build structured tool results for display
-        const toolResultItems = toolResultMessages.map((r, i) => {
-          const call = toolCalls[i];
-          return {
-            toolName: call?.function.name || 'unknown',
-            content: r.content,
-            toolCallId: r.tool_call_id,
-          };
-        });
+        // Build structured tool results for display (match by tool_call_id, not index)
+        // Filter out attempt_completion — its summary is shown as plain text, not a tool card.
+        const toolResultItems = toolResultMessages
+          .filter((r) => {
+            const call = allToolCalls.find(c => c.id === r.tool_call_id);
+            return call?.function.name !== 'attempt_completion';
+          })
+          .map((r) => {
+            const call = allToolCalls.find(c => c.id === r.tool_call_id);
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (call) {
+              const rawArgs = call.function.arguments || '';
+              try {
+                parsedArgs = JSON.parse(rawArgs);
+              } catch {
+                // Strict parse failed (e.g. unescaped newlines in `replace`/`content`).
+                // Fall back to regex extraction of common keys so the tool card
+                // still shows the file name instead of the literal "file" placeholder.
+                const fallback: Record<string, unknown> = {};
+                const keyRegex = (k: string) => new RegExp(`"${k}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`);
+                for (const k of ['path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source', 'command', 'query']) {
+                  const m = rawArgs.match(keyRegex(k));
+                  if (m) fallback[k] = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+                }
+                if (Object.keys(fallback).length > 0) parsedArgs = fallback;
+              }
+            }
+            const pendingEdit = pendingEditByToolCallId.get(r.tool_call_id);
+            return {
+              toolName: call?.function.name || 'unknown',
+              content: r.content,
+              toolCallId: r.tool_call_id,
+              args: pendingEdit
+                ? {
+                    ...(parsedArgs || {}),
+                    __editKind: pendingEdit.kind,
+                    __diffAdded: pendingEdit.addedLines,
+                    __diffRemoved: pendingEdit.removedLines,
+                    __pendingEditId: pendingEdit.id,
+                    __reviewCount: pendingEdit.editCount,
+                  }
+                : parsedArgs,
+            };
+          });
 
-        const assistantContent = result.content || (newEdits.length > 0 ? 'I\'ve proposed the following changes:' : '');
+        const groupedToolResultItems = toolResultItems.reduce<typeof toolResultItems>((acc, item) => {
+          const path = typeof item.args?.path === 'string' ? item.args.path : '';
+          if (item.toolName !== 'edit_file' || !path) {
+            acc.push(item);
+            return acc;
+          }
+
+          const existing = acc.find((candidate) => candidate.toolName === 'edit_file' && candidate.args?.path === path);
+          if (!existing) {
+            acc.push({
+              ...item,
+              args: {
+                ...(item.args || {}),
+                __displayAction: 'Edited',
+                __reviewCount: typeof item.args?.__reviewCount === 'number' ? item.args.__reviewCount : 1,
+              },
+            });
+            return acc;
+          }
+
+          const existingCount = typeof existing.args?.__reviewCount === 'number' ? existing.args.__reviewCount : 1;
+          const incomingCount = typeof item.args?.__reviewCount === 'number' ? item.args.__reviewCount : 1;
+          existing.content = item.content;
+          existing.args = {
+            ...(item.args || {}),
+            __displayAction: 'Edited',
+            __reviewCount: Math.max(existingCount, incomingCount),
+          };
+          return acc;
+        }, []);
+
+        // If edits were proposed, strip fenced code blocks from the summary text —
+        // the diff viewer already shows the code. This prevents duplication.
+        // Also strip tool-call JSON blocks when tool results exist — they're shown
+        // as UnifiedToolCard via msg.toolResults, so showing them in SmartContent
+        // too would create duplicate cards.
+        const rawContent = result.content || '';
+        let cleanedContent = newEdits.length > 0 ? stripFencedCodeBlocks(rawContent) : rawContent;
+        // Strip tool-call JSON blocks whenever tool calls were executed —
+        // whether native (structured tool_calls) or text-recovered.
+        // They're already shown as UnifiedToolCards via msg.toolResults,
+        // so leaving them in SmartContent creates duplicate cards.
+        if (toolCalls.length > 0) {
+          cleanedContent = cleanedContent
+            .replace(/```(?:tool_call|json)\n[\s\S]*?\n```/g, '')
+            .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
+            // Strip Hermes/ChatML function-call format
+            .replace(/<function=\w+>[\s\S]*?<\/function>/g, '')
+            // Also strip trailing </tool_call> or </function> tags without openers
+            .replace(/<\/(?:tool_call|function)>/g, '')
+            // Also strip bare JSON tool call objects that weren't fenced
+            .replace(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        }
+        // Prefer: completion summary > cleaned LLM text > empty (tool cards speak for themselves)
+        const assistantContent = completionSummary || cleanedContent;
+
+        const uniqueNewEdits = Array.from(new Map(newEdits.map((edit) => [edit.id, edit])).values());
 
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
           role: 'assistant',
-          content: assistantContent || (newEdits.length > 0 ? 'I\'ve proposed the following changes:' : 'Done.'),
-          toolResults: toolResultItems.length > 0 ? toolResultItems : undefined,
-          pendingEdits: newEdits.length > 0 ? newEdits : undefined,
+          content: assistantContent || '',
+          toolResults: groupedToolResultItems.length > 0 ? groupedToolResultItems : undefined,
+          pendingEdits: uniqueNewEdits.length > 0 ? uniqueNewEdits : undefined,
           createdAt: new Date().toISOString(),
         };
 
         updateSessionMessages(sessionId, (prev) => [...prev, assistantMessage]);
-        syncEdits();
+        dbSaveMessage(sessionId, assistantMessage);
+        onEditsUpdate(toolExecutor.getPendingEdits());
 
-        // If no tool calls were made, the agent is done — exit loop
-        if (toolCalls.length === 0) break;
+        // Step complete — clear streaming UI now that the message is in chat
+        setIsStreaming(false);
+        streamingContentRef.current = '';
+        setStreamingContent('');
+
+        // --- Text-only response handling (no tool calls) ---
+        // The model returned text without tool calls. Several scenarios:
+        //   A) Explicit completion signals (COMPLETION_PATTERNS, <summary>) -> done
+        //   B) Conversational response on step 1 -> done (no coding task)
+        //   C) Text between tool calls (common for local models that explain
+        //      before acting) -> nudge to continue with tools
+        //   D) Repeated text-only turns after nudging -> treat as done
+        if (toolCalls.length === 0 && result.content) {
+          // Detect small model for adjusted behavior
+          const smallModel = isSmallLocalModel(selectedModel);
+          const effectiveMaxRetries = smallModel ? MAX_TEXT_RETRIES_SMALL : MAX_TEXT_RETRIES;
+
+          // Extract original user message for task classification
+          const userMessages = chatMessages.filter(m => m.role === 'user');
+          const originalUserMessage = userMessages.length > 0 ? userMessages[0].content : '';
+          const isCodingTask = looksLikeCodingTask(originalUserMessage);
+
+          // Explicit completion signals - always respect these
+          const looksComplete = COMPLETION_PATTERNS.some(re => re.test(result.content));
+          const hasSummaryTag = /<summary>/i.test(result.content);
+          if (looksComplete || hasSummaryTag) {
+            agentLog(`Step ${step} | Text signals completion - treating as done`).catch(() => {});
+            break;
+          }
+
+          // Conversational response: plain text, no code blocks, no tool refs, step 1
+          // BUT: if the user's message is clearly a coding task, don't break —
+          // the model is planning instead of acting. Nudge it to use tools.
+          const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
+          const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(result.content);
+          if (step === 1 && !hasCodeBlock && !hasToolRef && !isCodingTask) {
+            agentLog(`Step ${step} | Conversational response detected - no tool usage needed`).catch(() => {});
+            break;
+          }
+
+          // Combined counter: text-only responses AND malformed tool call turns
+          // both count as "non-useful" to prevent oscillation.
+          const effectiveNonUsefulTurns = textOnlyRetries + consecutiveNonUsefulTurns;
+
+          // After successful edits, a text-only response COULD mean the model
+          // is done, but for multi-file projects the model often explains
+          // between tool calls. Only break if we've already nudged it and it
+          // still produced text (effectiveNonUsefulTurns >= effectiveMaxRetries), which
+          // means it genuinely has nothing left to do.
+          if (successfulEdits > 0 && effectiveNonUsefulTurns >= effectiveMaxRetries) {
+            agentLog(`Step ${step} | Repeated text-only after ${successfulEdits} edit(s) and ${effectiveNonUsefulTurns} non-useful turns - treating as done`).catch(() => {});
+            break;
+          }
+
+          // Nudge the model to use tools instead of just explaining.
+          // This applies both before any edits (planning instead of working)
+          // and between edits (explaining instead of continuing).
+          // Small models get a simpler, more forceful nudge.
+          if (effectiveNonUsefulTurns < effectiveMaxRetries) {
+            textOnlyRetries++;
+            agentLog(`Step ${step} | Corrective re-prompt ${effectiveNonUsefulTurns + 1}/${effectiveMaxRetries}: model output text without tools${smallModel ? ' (small model boost)' : ''}`).catch(() => {});
+
+            const actionHint = smallModel ? ACTION_HINT_PROMPT_SMALL : ACTION_HINT_PROMPT;
+            chatMessages.push(
+              { role: 'assistant' as const, content: result.content },
+              {
+                role: 'system' as const,
+                content: hasCodeBlock
+                  ? `${actionHint} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
+                  : `${actionHint}`,
+              },
+            );
+            continue;
+          }
+
+          // Exhausted retries — model keeps producing non-useful output, treat as done
+          agentLog(`Step ${step} | Max retries exhausted (${effectiveNonUsefulTurns}) - treating as done`).catch(() => {});
+          break;
+        } else if (toolCalls.length > 0) {
+          // Reset non-useful turn counters on any successful tool turn
+          textOnlyRetries = 0;
+          consecutiveNonUsefulTurns = 0;
+        }
+
+        // attempt_completion - agent is done
+        if (completionSignaled) break;
+
+        // --- Empty response handling (no tool calls, no text) ---
+        // Empty responses can mean the model is done, but they can also mean
+        // the model hit a token limit or glitched. Only treat as done if we've
+        // already done edits AND the truncation handler hasn't already kicked
+        // in (isTruncated is handled earlier with its own continue logic).
+        if (toolCalls.length === 0 && !result.content) {
+          if (successfulEdits > 0) {
+            agentLog(`Step ${step} | Empty response after ${successfulEdits} edit(s) - model is done`).catch(() => {});
+            const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
+            const doneMessage: AgentMessage = {
+              id: `msg-${Date.now()}-autocomplete`,
+              role: 'assistant',
+              content: autoSummary,
+              createdAt: new Date().toISOString(),
+            };
+            updateSessionMessages(sessionId, (prev) => [...prev, doneMessage]);
+            dbSaveMessage(sessionId, doneMessage);
+          }
+          break;
+        }
 
         // Feed tool results back as proper role: "tool" messages
-        chatMessages = [
-          ...chatMessages,
+        // When tool calls were recovered from text (not native API tool_calls),
+        // the model doesn't understand the tool role, so convert results to
+        // role: "user" messages instead — modeled on Continue.dev's approach.
+        const usedNativeToolCalls = result.tool_calls.length > 0;
+        const feedbackMessages = usedNativeToolCalls
+          ? toolResultMessages
+          : toolResultMessages.map(r => {
+              // Find the matching tool call to include the tool name in the
+              // feedback — small models need explicit context about which tool
+              // produced this result, otherwise they can't self-correct.
+              const matchingCall = toolCalls.find(c => c.id === r.tool_call_id);
+              const toolLabel = matchingCall?.function.name || 'tool';
+              return {
+                role: 'user' as const,
+                content: `[Result of ${toolLabel}]: ${r.content}`,
+              };
+            });
+
+        const editRecoveryMessages = toolResultMessages.flatMap((r) => {
+          if (!r.content.startsWith('Error: Search string not found')) return [];
+          const matchingCall = toolCalls.find(c => c.id === r.tool_call_id);
+          if (matchingCall?.function.name !== 'edit_file') return [];
+          let path = 'the file';
+          try {
+            const args = JSON.parse(matchingCall.function.arguments || '{}') as Record<string, unknown>;
+            path = String(args.path || path);
+          } catch {
+            // Keep generic path.
+          }
+          return [{
+            role: 'system' as const,
+            content: `Recovery instruction: the failed edit result already contains the current contents of "${path}". Do not call read_file for "${path}" again. Copy the exact block from the tool result and call edit_file once with a smaller search/replace. If you cannot identify the exact block, call attempt_completion with what is already done.`,
+          }];
+        });
+
+        // When tool calls were recovered from text (not native function calling),
+        // strip the ```json blocks from the assistant message. Otherwise the model
+        // sees its own ```json output on the next step and tries to redo it,
+        // causing the "write_file again on an existing file" loop.
+        const cleanedAssistantContent = usedNativeToolCalls
+          ? result.content
+          : stripFencedCodeBlocks(result.content || '') || '';
+
+        chatMessages.push(
           {
             role: 'assistant' as const,
-            content: result.content,
-            tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+            content: cleanedAssistantContent,
+            tool_calls: usedNativeToolCalls ? toolCalls : undefined,
           },
-          ...toolResultMessages,
-        ];
+          ...feedbackMessages,
+          ...editRecoveryMessages,
+        );
       } catch (err) {
-        setStreamingContent('');
+        isStreamingRef.current = false;
         setIsStreaming(false);
+        if (stopRequestedRef.current) {
+          persistStoppedPartial(sessionId);
+        }
+        streamingContentRef.current = '';
+        setStreamingContent('');
+        setExecutingTools([]);
         const errorMessage: AgentMessage = {
           id: `msg-${Date.now()}-err`,
           role: 'assistant',
@@ -545,17 +2648,107 @@ export function AgentChatPanel({
           createdAt: new Date().toISOString(),
         };
         updateSessionMessages(sessionId, (prev) => [...prev, errorMessage]);
+        dbSaveMessage(sessionId, errorMessage);
         break;
       }
     }
 
     setAgentStep(0);
+    setExecutingTools([]);
     stopRequestedRef.current = false;
-  }, [selectedModel, getToolExecutor, updateSessionMessages, syncEdits]);
+    isStreamingRef.current = false;
+    setIsStreaming(false);
+  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
+
+  // ─── A3: @-mention picker ───
+  // Detect a trailing "@..." token in the input and fetch matching files via
+  // glob search. The dropdown is rendered just above the textarea.
+  useEffect(() => {
+    if (mentionQuery === null) return;
+    let cancelled = false;
+    const q = mentionQuery.trim();
+    const pattern = q.length === 0 ? '**/*' : `**/*${q}*`;
+    (async () => {
+      try {
+        const matches = await globSearch(workspaceRoot, pattern, 12);
+        if (cancelled) return;
+        setMentionResults(matches.filter((m) => !m.is_dir).slice(0, 8).map((m) => m.path));
+        setMentionIndex(0);
+      } catch {
+        if (!cancelled) setMentionResults([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [mentionQuery, workspaceRoot]);
+
+  /** Detect trailing "@token" in the cursor position. Returns null if none. */
+  const detectMentionTrigger = (text: string, caret: number): string | null => {
+    const before = text.slice(0, caret);
+    const m = before.match(/@([\w.\-/]*)$/);
+    return m ? m[1] : null;
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    const caret = e.target.selectionStart || val.length;
+    const trigger = detectMentionTrigger(val, caret);
+    setMentionQuery(trigger);
+  };
+
+  const insertMention = (path: string) => {
+    const ta = inputRefA3.current;
+    const caret = ta?.selectionStart || input.length;
+    const before = input.slice(0, caret);
+    const after = input.slice(caret);
+    const replaced = before.replace(/@([\w.\-/]*)$/, `@${path} `);
+    setInput(replaced + after);
+    setMentionQuery(null);
+    setMentionResults([]);
+    requestAnimationFrame(() => {
+      ta?.focus();
+      const pos = (replaced).length;
+      ta?.setSelectionRange(pos, pos);
+    });
+  };
+
+  /** Resolve @path mentions in `text` to attached file blocks appended after.
+   *  Returns the original text plus an "<attached_files>" section. */
+  const resolveMentions = useCallback(
+    async (text: string): Promise<string> => {
+      const re = /@([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)/g;
+      const seen = new Set<string>();
+      const matches: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) {
+        if (!seen.has(m[1])) {
+          seen.add(m[1]);
+          matches.push(m[1]);
+        }
+      }
+      if (matches.length === 0) return text;
+      const blocks: string[] = [];
+      for (const path of matches) {
+        try {
+          const content = await readWorkspaceFile(path, workspaceRoot);
+          const trimmed = content.length > 6000 ? content.slice(0, 6000) + '\n... (truncated)' : content;
+          blocks.push(`<file path="${path}">\n${trimmed}\n</file>`);
+        } catch { /* file missing — ignore */ }
+      }
+      if (blocks.length === 0) return text;
+      return `${text}\n\n<attached_files>\n${blocks.join('\n\n')}\n</attached_files>`;
+    },
+    [workspaceRoot]
+  );
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
-    if (!input.trim() || isStreaming || !selectedModel) return;
+    if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
+    // Phase 2: Prevent concurrent agent loops via run lock
+    if (runLockRef.current) return;
+
+    let targetSessionId = resolveSessionId(activeSessionId);
+    let localMessages = activeMessages;
 
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
@@ -563,16 +2756,71 @@ export function AgentChatPanel({
       content: input,
       createdAt: new Date().toISOString(),
     };
-
-    const currentInput = input;
-    updateSessionMessages(activeSessionId, (prev) => [...prev, userMessage]);
+    // A3: resolve @-mentions to attached file blocks before sending.
+    const currentInput = await resolveMentions(input);
     setInput('');
+    setMentionQuery(null);
+    setMentionResults([]);
     stopRequestedRef.current = false;
+    abortControllerRef.current = new AbortController();
 
-    // Auto-title from first message
-    if (activeSession.messages.length === 0) {
-      const title = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
-      renameSession(activeSessionId, title);
+    // Auto-title from first user message
+    const autoTitle = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
+
+    // Lazy create DB session for new chats
+    if (targetSessionId.startsWith('temp-')) {
+      try {
+        const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
+        const newId = dbSession.id;
+        const oldTempId = targetSessionId;
+
+        // Track mapping so any in-flight references to the temp ID still resolve
+        sessionIdMapRef.current[oldTempId] = newId;
+        
+        // Do the ID swap, title, and message insertion in ONE state update
+        setSessions(prev => {
+          // Remove any orphaned temp sessions (no messages, not the one being promoted)
+          const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== oldTempId));
+          let found = false;
+          const next = cleaned.map(s => {
+            if (s.id === oldTempId) {
+              found = true;
+              return { ...s, id: newId, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
+            }
+            return s;
+          });
+          if (!found) {
+            return [...cleaned, {
+              id: newId,
+              title: autoTitle,
+              messages: [userMessage],
+              modelName: selectedModel,
+              createdAt: new Date().toISOString(),
+              lastActiveAt: new Date().toISOString()
+            }];
+          }
+          return next;
+        });
+        setVisibleTabIds(prev => prev.map(id => id === oldTempId ? newId : id));
+        setActiveSessionId(newId);
+        targetSessionId = newId;
+
+        // Persist title to DB (fire-and-forget, UI is already updated)
+        renameAgentSession(newId, autoTitle).catch(() => {});
+        dbSaveMessage(newId, userMessage);
+      } catch (err) {
+        console.error('Failed to create db session', err);
+        return;
+      }
+    } else {
+      // Auto-title existing sessions on their first message
+      const session = sessions.find(s => s.id === targetSessionId);
+      if (session && session.messages.length === 0 && session.title === 'New Chat') {
+        setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, title: autoTitle } : s));
+        renameAgentSession(targetSessionId, autoTitle).catch(() => {});
+      }
+      updateSessionMessages(targetSessionId, (prev) => [...prev, userMessage]);
+      dbSaveMessage(targetSessionId, userMessage);
     }
 
     // Detect project context for system prompt
@@ -582,71 +2830,168 @@ export function AgentChatPanel({
       projectContextStr = buildProjectContextPrompt(ctx);
     } catch { /* ignore */ }
 
-    // Load OPENLLM.md project memory if it exists
+    // Read file tree from eager cache (rebuilt on refresh, never stale).
+    let fileTreeStr = fileTreeCacheRef.current?.workspaceRoot === workspaceRoot
+      ? fileTreeCacheRef.current.tree
+      : '';
+
+    // Load OPENLLM.md project memory if it exists (§4.2)
     let projectMemory = '';
     try {
       projectMemory = await readWorkspaceFile('OPENLLM.md', workspaceRoot);
-    } catch { /* file doesn't exist — that's fine */ }
+    } catch {
+      try {
+        projectMemory = await readWorkspaceFile('.openllm.md', workspaceRoot);
+      } catch { /* file doesn't exist — that's fine */ }
+    }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${projectContextStr ? '\n' + projectContextStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
+    // §1.7 Environment injection (cwd, OS, date, git branch + dirty count)
+    let envBlock = '';
+    try {
+      const env = await captureEnvironment(workspaceRoot);
+      envBlock = '\n\n' + buildEnvBlock(env);
+    } catch { /* ignore */ }
 
-    const chatMessages = [
-      { role: 'system' as const, content: SYSTEM_PROMPT },
-      { role: 'system' as const, content: workspaceInfo },
-      ...activeSession.messages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
-      { role: 'user' as const, content: currentInput },
-    ];
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
 
-    await runAgentLoop(activeSessionId, chatMessages, activeSession.messages);
-  }, [input, isStreaming, selectedModel, activeSessionId, activeSession, workspaceRoot, updateSessionMessages, renameSession, runAgentLoop]);
+    // A4: Auto-inject active file + selection into the user message so the
+    // model has immediate context without spending a read_file turn.
+    let autoContextSuffix = '';
+    if (activeFilePath || (activeSelection && activeSelection.trim())) {
+      const parts: string[] = [];
+      if (activeFilePath) parts.push(`<current_file>${activeFilePath}</current_file>`);
+      if (activeSelection && activeSelection.trim()) {
+        const sel = activeSelection.length > 4000
+          ? activeSelection.slice(0, 4000) + '\n... (truncated)'
+          : activeSelection;
+        parts.push(`<selection>\n${sel}\n</selection>`);
+      }
+      autoContextSuffix = '\n\n' + parts.join('\n');
+    }
+
+    // ─── Small model fix: merge system messages and omit verbose tool text ───
+    // Small models (3B/7B) parrot natural-language tool descriptions from
+    // buildToolsSystemMessage() instead of calling tools. Rely on the native
+    // 'tools' field (llama-server formats them via the chat template) and
+    // the frontend text-recovery parsers instead. Large models keep the
+    // original separate-system-message behaviour completely unchanged.
+    const smallModel = isSmallLocalModel(selectedModel);
+    const isCodingTask = looksLikeCodingTask(currentInput);
+    const workspaceIsEmpty = fileTreeStr.includes('EMPTY');
+    const isPlanMode = agentMode === 'plan';
+    const basePrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
+    const mcpSystemMessage = await buildMcpToolsSystemMessage();
+
+    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = smallModel
+      ? (() => {
+          let systemContent = basePrompt + '\n\n' + workspaceInfo + mcpSystemMessage;
+          if (!isPlanMode && isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
+            systemContent += '\n\n' + FIRST_TOOL_DIRECTIVE;
+          }
+          return [
+            { role: 'system' as const, content: systemContent },
+            ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+            { role: 'user' as const, content: currentInput + autoContextSuffix },
+          ];
+        })()
+      : [
+          { role: 'system' as const, content: basePrompt },
+          ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage() + mcpSystemMessage } as const]),
+          { role: 'system' as const, content: workspaceInfo },
+          ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+          { role: 'user' as const, content: currentInput + autoContextSuffix },
+        ];
+
+    const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
+    runLockRef.current = loopPromise;
+    try {
+      await loopPromise;
+    } finally {
+      runLockRef.current = null;
+    }
+
+    // Plan mode: capture the final assistant message as the plan
+    if (agentMode === 'plan') {
+      const sess = sessions.find((s: ChatSession) => s.id === targetSessionId);
+      if (sess) {
+        const assistantMsgs = sess.messages.filter((m: AgentMessage) => m.role === 'assistant' && m.content);
+        const lastAssistant = assistantMsgs[assistantMsgs.length - 1];
+        if (lastAssistant) {
+          setLatestPlan(lastAssistant.content);
+        }
+      }
+    }
+  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
+
+  const handleBuildFromPlan = useCallback(() => {
+    if (!latestPlan) return;
+    setAgentMode('build');
+    // Set the input to include the plan and focus the textarea
+    setInput(`Build this plan:\n\n${latestPlan}`);
+    setTimeout(() => {
+      inputRefA3.current?.focus();
+    }, 100);
+  }, [latestPlan]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
+    isStreamingRef.current = false;
+    // Abort any in-flight API call immediately
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     try { await stopChatGeneration(); } catch { /* ignore */ }
+    // Phase 2: Wait for the in-flight run loop to actually exit
+    if (runLockRef.current) {
+      try { await runLockRef.current; } catch { /* ignore */ }
+    }
+    // A7: roll back any pending edits the agent applied during the in-flight
+    // step. Edits already accepted by the user remain. This keeps the
+    // workspace consistent if the agent was killed mid-write.
+    if (activeSessionId) {
+      try {
+        const exec = toolExecutorsRef.current[activeSessionId];
+        if (exec) {
+          const reverted = await exec.rollbackCurrentStepEdits();
+          if (reverted > 0) {
+            onEditsUpdate(exec.getPendingEdits());
+            onFileExplorerRefresh();
+          }
+        }
+      } catch { /* ignore */ }
+      persistStoppedPartial(activeSessionId);
+    }
     setIsStreaming(false);
+    streamingContentRef.current = '';
     setStreamingContent('');
     streamSeqRef.current = 0;
     setAgentStep(0);
-  }, []);
+    setExecutingTools([]);
+    // Drain any pending command approvals so the loop exits
+    if (approvalQueueRef.current.length > 0) {
+      for (const entry of approvalQueueRef.current) {
+        entry.resolve(false);
+      }
+      approvalQueueRef.current = [];
+      setPendingApproval(null);
+    }
+  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh]);
 
   const handleAcceptEdit = useCallback(
-    async (id: string) => {
-      const { success, lintIssues } = await toolExecutor.acceptEdit(id);
-      if (success) {
-        syncEdits();
-        onAcceptEdit(id);
-        setShowDiff(null);
-
-        // Feed lint issues back to the agent as a tool result
-        if (lintIssues && lintIssues.length > 0) {
-          const lintMsg = lintIssues
-            .map((i) => `${i.severity}: ${i.path}${i.line ? `:${i.line}` : ''} — ${i.message}`)
-            .join('\n');
-          updateSessionMessages(activeSessionId, (prev) => [
-            ...prev,
-            {
-              id: `lint-${Date.now()}`,
-              role: 'tool',
-              content: `Lint issues found after edit:\n${lintMsg}\nPlease fix these issues.`,
-              createdAt: new Date().toISOString(),
-            },
-          ]);
-        }
-      } else {
-        console.error(`Accept failed for edit ${id}`);
-      }
+    (id: string) => {
+      onAcceptEdit(id);
+      setShowDiff(null);
+      setShowAcceptMenu(false);
     },
-    [toolExecutor, syncEdits, onAcceptEdit, activeSessionId, updateSessionMessages]
+    [onAcceptEdit]
   );
 
   const handleRejectEdit = useCallback(
     (id: string) => {
-      toolExecutor.rejectEdit(id);
-      syncEdits();
       onRejectEdit(id);
       setShowDiff(null);
+      setShowAcceptMenu(false);
     },
-    [toolExecutor, syncEdits, onRejectEdit]
+    [onRejectEdit]
   );
 
   const activeDiffEdit = useMemo(() => {
@@ -654,53 +2999,179 @@ export function AgentChatPanel({
     return toolExecutor.getAllEdits().find((e) => e.id === showDiff);
   }, [showDiff, toolExecutor]);
 
-  // Auto-approve: when autoMode is on, accept all pending edits automatically
   const pendingEditsList = toolExecutor.getPendingEdits();
+  const activePendingIndex = pendingEditsList.findIndex((edit) => edit.id === showDiff);
+
+  const handleAcceptAllEdits = useCallback(async () => {
+    const acceptedPaths = pendingEditsList.map((edit) => edit.path);
+    await toolExecutor.acceptAllPending();
+    onEditsUpdate(toolExecutor.getPendingEdits());
+    for (const path of acceptedPaths) {
+      onFileModified?.(path);
+    }
+    onFileExplorerRefresh();
+    setShowAcceptMenu(false);
+    setShowDiff(null);
+  }, [pendingEditsList, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
+
+  const handleRejectAllEdits = useCallback(async () => {
+    const rejectedPaths = pendingEditsList.map((edit) => edit.path);
+    await toolExecutor.rejectAllPending();
+    onEditsUpdate(toolExecutor.getPendingEdits());
+    for (const path of rejectedPaths) {
+      onFileModified?.(path);
+    }
+    onFileExplorerRefresh();
+    setShowAcceptMenu(false);
+    setShowDiff(null);
+  }, [pendingEditsList, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
+
+  const handleOpenToolFile = useCallback((path: string, args: Record<string, unknown>) => {
+    onFileSelect(path);
+    const pendingEditId = typeof args.__pendingEditId === 'string' ? String(args.__pendingEditId) : null;
+    if (pendingEditId) {
+      setShowDiff(pendingEditId);
+    }
+  }, [onFileSelect]);
+
+  // Auto-expand the pending changes bar the first time edits show up so the
+  // user actually notices files require approval. The tester reported they
+  // thought files were "Created" but nothing landed on disk because they
+  // never opened the bar to click Accept.
+  const prevPendingCountRef = useRef(0);
   useEffect(() => {
-    if (!autoMode || pendingEditsList.length === 0) return;
-    const timer = setTimeout(() => {
-      for (const edit of pendingEditsList) {
-        handleAcceptEdit(edit.id);
-      }
-    }, 300); // small delay so user can see the edit appear briefly
-    return () => clearTimeout(timer);
-  }, [autoMode, pendingEditsList.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (pendingEditsList.length > prevPendingCountRef.current && pendingEditsList.length > 0) {
+      setShowPendingBar(true);
+    }
+    if (pendingEditsList.length === 0) {
+      setShowAcceptMenu(false);
+    }
+    prevPendingCountRef.current = pendingEditsList.length;
+  }, [pendingEditsList.length]);
 
   return (
-    <div className="flex flex-col h-full bg-[#0A0A0A]">
-      {/* Model selector */}
-      <div className="px-3 py-2 border-b border-[#2A2A2A] bg-[#111111]">
+    <AgentErrorBoundary>
+    <div className="flex flex-col h-full bg-[#141413] relative overflow-hidden">
+      {!sessionsLoaded ? (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : (
+      <>
+      {/* Model selector + mode toggle */}
+      <div className="px-3 py-3 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#a09d96]">Agent</p>
+            <div className="flex items-center gap-1 bg-[#1f1e1b] rounded-lg p-0.5 border border-[rgba(250,249,245,0.08)]">
+            <button
+              onClick={() => { setAgentMode('plan'); setLatestPlan(null); }}
+              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+                agentMode === 'plan'
+                  ? 'bg-[#C15F3C] text-white shadow-sm'
+                  : 'text-[#a09d96] hover:text-white'
+              }`}
+            >
+              Plan
+            </button>
+            <button
+              onClick={() => setAgentMode('build')}
+              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+                agentMode === 'build'
+                  ? 'bg-[#C15F3C] text-white shadow-sm'
+                  : 'text-[#a09d96] hover:text-white'
+              }`}
+            >
+              Build
+            </button>
+            <button
+              data-testid={TEST_IDS.autoModeToggle}
+              onClick={() => {
+                if (agentMode === 'auto') return;
+                if (!autoConfirmed) {
+                  const ok = window.confirm('Auto mode lets the AI modify files and run commands without asking for permission. Are you sure?');
+                  if (!ok) return;
+                  setAutoConfirmed(true);
+                }
+                setAgentMode('auto');
+              }}
+              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+                agentMode === 'auto'
+                  ? 'bg-[#B33A3A] text-white shadow-sm'
+                  : 'text-[#a09d96] hover:text-white'
+              }`}
+            >
+              Auto
+            </button>
+            </div>
+          </div>
+          <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-[#C15F3C]' : 'bg-[#5a9a6e]'}`} />
+        </div>
         <select
+          data-testid={TEST_IDS.modelSelector}
           value={selectedModel}
           onChange={(e) => setSelectedModel(e.target.value)}
-          className="w-full bg-[#1C1C1C] border border-[#333333] text-white text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-[#C15F3C]"
+          className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
         >
-          {availableModels.map((model) => (
-            <option key={model} value={model}>{model}</option>
-          ))}
+          {categorizedModels.local.length > 0 && (
+            <optgroup label="Local Models">
+              {categorizedModels.local.map((model) => (
+                <option key={model} value={model}>{model}</option>
+              ))}
+            </optgroup>
+          )}
+          {categorizedModels.openrouter.length > 0 && (
+            <optgroup label="OpenRouter">
+              {categorizedModels.openrouter.map((model) => (
+                <option key={model.id} value={model.id}>{model.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {categorizedModels.openai.length > 0 && (
+            <optgroup label="OpenAI">
+              {categorizedModels.openai.map((model) => (
+                <option key={model.id} value={model.id}>{model.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {categorizedModels.claude.length > 0 && (
+            <optgroup label="Claude">
+              {categorizedModels.claude.map((model) => (
+                <option key={model.id} value={model.id}>{model.name}</option>
+              ))}
+            </optgroup>
+          )}
         </select>
       </div>
 
       {/* Session tabs */}
-      <ChatSessionTabs
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        onSelectSession={setActiveSessionId}
-        onCreateSession={createNewSession}
-        onDeleteSession={deleteSession}
-        onRenameSession={renameSession}
-      />
+      <div className="shrink-0">
+        <ChatSessionTabs
+          sessions={sessions}
+          visibleTabIds={visibleTabIds}
+          activeSessionId={activeSessionId}
+          onSelectSession={handleSelectSession}
+          onCreateSession={createNewSession}
+          onCloseTab={handleCloseTab}
+          onDeleteSession={deleteSession}
+          onRenameSession={renameSession}
+        />
+      </div>
 
       {/* Diff viewer overlay */}
       {activeDiffEdit && (
-        <div className="absolute inset-0 z-10 bg-[#0A0A0A] flex flex-col">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-[#2A2A2A] bg-[#111111]">
-            <span className="text-xs text-[#D4D4D4]">
+        <div
+          className="absolute inset-0 z-10 bg-[#141413] flex flex-col animate-rise-in"
+          tabIndex={-1}
+          onKeyDown={(e) => { if (e.key === 'Escape') setShowDiff(null); }}
+        >
+          <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18]">
+            <span className="text-xs text-[#e8e4dc]">
               {activeDiffEdit.path.split(/[\\/]/).pop()} — {activeDiffEdit.description}
             </span>
             <button
               onClick={() => setShowDiff(null)}
-              className="p-1.5 bg-[#2A2A2A] hover:bg-[#3A3A3A] rounded-lg text-[#B1ADA1] hover:text-white transition-all"
+              className="click-scale p-1.5 bg-[#252320] hover:bg-[#2c2a26] rounded-lg text-[#B1ADA1] hover:text-white transition-all"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -714,8 +3185,8 @@ export function AgentChatPanel({
       )}
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-3">
-        {activeSession.messages.length === 0 && !isStreaming && (
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0">
+        {activeMessages.length === 0 && !isStreaming && (
           <div className="text-center py-12">
             <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center shadow-lg shadow-[#C15F3C]/20">
               <svg className="w-7 h-7 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -723,13 +3194,13 @@ export function AgentChatPanel({
               </svg>
             </div>
             <h3 className="text-sm font-semibold text-white mb-1">Coding Agent</h3>
-            <p className="text-[#888] text-xs mb-4">Ask me to read, search, or edit code</p>
+            <p className="text-[#a09d96] text-xs mb-4">Ask me to read, search, or edit code</p>
             <div className="flex flex-wrap gap-1.5 justify-center max-w-[240px] mx-auto">
               {['Read a file', 'Search code', 'Fix a bug', 'Run a command'].map((hint) => (
                 <button
                   key={hint}
                   onClick={() => setInput(hint)}
-                  className="px-2.5 py-1 bg-[#1C1C1C] border border-[#333] rounded-full text-[10px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
+                  className="click-scale px-2.5 py-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-full text-[10px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all"
                 >
                   {hint}
                 </button>
@@ -738,165 +3209,320 @@ export function AgentChatPanel({
           </div>
         )}
 
-        {activeSession.messages.map((msg) => (
-          <div key={msg.id}>
+        {activeMessages.map((msg) => (
+          <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
             {msg.role === 'user' ? (
-              <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-xs leading-relaxed">
+              <div className="flex justify-end mb-2">
+                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words shadow-[0_8px_22px_-8px_rgba(193,95,60,0.55)]">
                   {msg.content}
                 </div>
               </div>
             ) : msg.role === 'tool' ? (
-              // Tool results are internal — don't show in chat
-              null
+              <div data-testid={TEST_IDS.toolResultCard} className="text-[11px] text-[#a09d96] px-2 py-1 bg-[#1a1a18] rounded-md border border-[rgba(250,249,245,0.07)]">
+                <span className="font-medium text-[#B1ADA1]">Tool result:</span> {msg.content.slice(0, 200)}{msg.content.length > 200 ? '…' : ''}
+              </div>
             ) : (
               <div className="space-y-2">
                 {msg.content && (
-                  <SmartContent text={msg.content} isStreaming={false} />
+                  <SmartContent text={msg.content} />
+                )}
+                {msg.toolResults && msg.toolResults.length > 0 && (
+                  <div className="space-y-1">
+                    {msg.toolResults.map((tr) =>
+                      tr.toolName === 'run_command' ? (
+                        <CommandRunCard
+                          key={tr.toolCallId}
+                          command={String(tr.args?.command || '')}
+                          workspaceRoot={workspaceRoot}
+                          status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
+                          output={tr.content}
+                        />
+                      ) : (
+                        <UnifiedToolCard
+                          key={tr.toolCallId}
+                          toolName={tr.toolName}
+                          args={tr.args || {}}
+                          status="completed"
+                          resultContent={tr.content}
+                          onOpenFile={handleOpenToolFile}
+                        />
+                      )
+                    )}
+                  </div>
                 )}
               </div>
             )}
           </div>
         ))}
 
+        {/* Plan display + Build from Plan button */}
+        {latestPlan && !isStreaming && (
+          <div className="animate-rise-in space-y-3 px-1">
+            <div className="rounded-xl border border-[rgba(250,249,245,0.10)] bg-[#1a1a18] overflow-hidden">
+              <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1f1e1b]">
+                <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                <span className="text-[11px] font-semibold text-[#e8e4dc]">Generated Plan</span>
+              </div>
+              <div className="p-3 text-[13px] text-[#e8e4dc] leading-relaxed whitespace-pre-wrap">
+                <SmartContent text={latestPlan} />
+              </div>
+            </div>
+            <button
+              onClick={handleBuildFromPlan}
+              className="click-scale w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-[13px] font-medium rounded-xl transition-all shadow-lg"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+              </svg>
+              Build from Plan
+            </button>
+          </div>
+        )}
+
         {isStreaming && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-testid="agent-streaming">
             {agentStep > 0 && (
-              <div className="flex items-center gap-1.5 px-2 py-1">
+              <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
                 <Spinner className="w-3 h-3 text-[#C15F3C]" />
                 <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
               </div>
             )}
             {streamingContent ? (
-              <SmartContent text={streamingContent} isStreaming={true} />
-            ) : (
-              <ThinkingIndicator />
-            )}
+              <SmartContent text={streamingContent} />
+            ) : executingTools.length === 0 ? (
+              <div data-testid={TEST_IDS.thinkingIndicator}>
+                <ThinkingIndicator />
+              </div>
+            ) : null}
+            {/* Live executing tool cards */}
+            {/* Filter out stale placeholder entries that haven't received a real tool name yet */}
+            {(() => {
+              const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
+              // Deduplicate by stable key — prevents duplicate cards when the parser
+              // finds nested matches inside file content or both streaming listeners fire.
+              const seenKeys = new Set<string>();
+              const uniqueTools = realTools.filter((t) => {
+                const key = getToolDedupKey({ tool: t.name, args: t.args });
+                if (seenKeys.has(key)) return false;
+                seenKeys.add(key);
+                return true;
+              });
+              return uniqueTools.length > 0 ? (
+                <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
+                  {uniqueTools.map((tool) => (
+                    <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
+                      {tool.name === '__pending__' ? (
+                      <div className="flex items-center gap-2 px-3 py-2 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg">
+                        <Spinner className="w-3 h-3 text-[#C15F3C]" />
+                        <span className="text-[11px] text-[#8FA1B8]">Preparing tool call…</span>
+                      </div>
+                    ) : tool.name === 'run_command' ? (
+                      <CommandRunCard
+                        command={String(tool.args.command || '')}
+                        workspaceRoot={workspaceRoot}
+                        status={tool.status}
+                        isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
+                        onRun={() => approvalQueueRef.current[0]?.resolve(true)}
+                        onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
+                      />
+                    ) : (
+                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
+                    )}
+                    </div>
+                  ))}
+                </div>
+              ) : null;
+            })()}
+          </div>
+        )}
+
+        {/* Pending file-op approval card (commands use inline CommandRunCard) */}
+        {pendingApproval && (pendingApproval.command.startsWith('__DELETE__') || pendingApproval.command.startsWith('__RENAME__')) && (
+          <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
+            <CommandApprovalCard
+              command={pendingApproval.command}
+              onAllow={() => approvalQueueRef.current[0]?.resolve(true)}
+              onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
+            />
           </div>
         )}
 
         <div ref={messagesEndRef} />
+
+        {/* Jump-to-latest pill — appears only when the user has scrolled up
+            from the bottom while content is being added. Clicking re-arms
+            sticky-bottom scrolling so subsequent tokens follow the latest. */}
+        {!isAtBottom && (
+          <button
+            data-testid={TEST_IDS.jumpToLatest}
+            onClick={jumpToLatest}
+            className="click-scale sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1f1e1b] border border-[#C15F3C]/40 text-[11px] text-[#e8e4dc] hover:border-[#C15F3C] hover:bg-[#252320] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
+            style={{ width: 'fit-content', display: 'flex' }}
+            title="Jump to latest"
+          >
+            <svg className="w-3 h-3 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+            </svg>
+            <span>Jump to latest</span>
+          </button>
+        )}
       </div>
 
-      {/* Pending changes bar (Windsurf-style) */}
+      {/* Pending edit review bar */}
       {pendingEditsList.length > 0 && (
-        <div className="border-t border-[#2A2A2A] bg-[#111111]">
-          {/* Compact bar */}
+        <div className="border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0" data-testid={TEST_IDS.pendingBar}>
           <div className="flex items-center gap-2 px-3 py-1.5">
             <button
+              data-testid="agent-toggle-pending-bar"
               onClick={() => setShowPendingBar(!showPendingBar)}
-              className="flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
+              className="click-scale flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
             >
               <svg className={`w-3 h-3 transition-transform ${showPendingBar ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
               </svg>
-              <span>{pendingEditsList.length} change{pendingEditsList.length !== 1 ? 's' : ''} pending</span>
+              <span>
+                {pendingEditsList.length} pending edit{pendingEditsList.length !== 1 ? 's' : ''}
+              </span>
             </button>
+            {pendingEditsList.length > 0 && (
+              <button
+                onClick={() => setShowDiff((current) => current || pendingEditsList[0].id)}
+                className="click-scale text-[11px] text-[#8FA1B8] hover:text-white transition-colors truncate max-w-[220px]"
+                title={pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0]?.path}
+              >
+                {(() => {
+                  const currentEdit = pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0];
+                  const fileName = currentEdit?.path.split(/[\\/]/).pop() || currentEdit?.path || '';
+                  return fileName ? `Reviewing ${fileName}` : '';
+                })()}
+              </button>
+            )}
             <div className="flex-1" />
-            {/* Auto mode toggle */}
+            {pendingEditsList.length > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => {
+                    const currentIndex = activePendingIndex >= 0 ? activePendingIndex : 0;
+                    const nextIndex = (currentIndex - 1 + pendingEditsList.length) % pendingEditsList.length;
+                    setShowDiff(pendingEditsList[nextIndex].id);
+                  }}
+                  className="click-scale p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
+                  title="Previous pending file"
+                >
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                  </svg>
+                </button>
+                <button
+                  onClick={() => {
+                    const currentIndex = activePendingIndex >= 0 ? activePendingIndex : -1;
+                    const nextIndex = (currentIndex + 1) % pendingEditsList.length;
+                    setShowDiff(pendingEditsList[nextIndex].id);
+                  }}
+                  className="click-scale p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
+                  title="Next pending file"
+                >
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </button>
+              </div>
+            )}
             <button
-              onClick={() => setAutoMode(!autoMode)}
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all ${
-                autoMode ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'text-[#888] hover:text-[#B1ADA1]'
-              }`}
-              title={autoMode ? 'Auto-approve ON — edits accepted automatically' : 'Auto-approve OFF — manual approval required'}
+              data-testid={TEST_IDS.rejectAllBtn}
+              onClick={handleRejectAllEdits}
+              className="click-scale px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#252320] text-[#e8e4dc] hover:bg-[#383838] transition-all"
+              title="Reject all pending edits"
             >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                {autoMode ? (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                ) : (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                )}
-              </svg>
-              Auto
+              Reject all
             </button>
-            {/* Accept all / Reject all */}
-            <button
-              onClick={async () => {
-                const ids = pendingEditsList.map(e => e.id);
-                for (const id of ids) await handleAcceptEdit(id);
+            <div className="relative">
+              <div className="flex items-center overflow-hidden rounded-md">
+                <button
+                  data-testid={TEST_IDS.acceptAllBtn}
+                  onClick={handleAcceptAllEdits}
+                  className="click-scale px-3 py-1 text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all"
+                  title="Accept all pending edits"
+                >
+                  Accept all
+                </button>
+                <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowAcceptMenu((prev) => !prev);
               }}
-              className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#5a9a6e]/20 text-[#7AC090] hover:bg-[#5a9a6e]/40 transition-all"
-            >
-              Accept All
-            </button>
-            <button
-              onClick={() => {
-                const ids = pendingEditsList.map(e => e.id);
-                for (const id of ids) handleRejectEdit(id);
-              }}
-              className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#E07070]/20 text-[#E07070] hover:bg-[#E07070]/40 transition-all"
-            >
-              Reject All
-            </button>
+              className="click-scale px-2 py-1 bg-[#1976D2] hover:bg-[#1667b6] text-white border-l border-white/10 transition-all"
+              title="More accept actions"
+                >
+                  <svg className={`w-3 h-3 transition-transform ${showAcceptMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+              </div>
+              {showAcceptMenu && (
+                <div className="absolute right-0 bottom-full mb-1 min-w-[160px] rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#151515] py-1 shadow-xl z-20">
+                  <button
+                    onClick={handleAcceptAllEdits}
+                    className="click-scale flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
+                  >
+                    <svg className="w-3.5 h-3.5 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                    Accept all edits
+                  </button>
+                  <button
+                    onClick={handleRejectAllEdits}
+                    className="click-scale flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
+                  >
+                    <svg className="w-3 h-3 text-[#E07070]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                    Reject all edits
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Expanded file list */}
           {showPendingBar && (
             <div className="px-3 pb-2 space-y-1 max-h-[200px] overflow-y-auto">
-              {toolExecutor.getAllEdits().map((edit) => {
+              {pendingEditsList.map((edit) => {
                 const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
-                const isNewFile = !edit.original;
-                const isPending = edit.status === 'pending';
-                const isAccepted = edit.status === 'accepted';
-                const isRejected = edit.status === 'rejected';
+                const addedLines = typeof edit.addedLines === 'number' ? edit.addedLines : 0;
+                const removedLines = typeof edit.removedLines === 'number' ? edit.removedLines : 0;
                 return (
                   <div
                     key={edit.id}
-                    className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-[11px] transition-all ${
-                      isAccepted
-                        ? 'border-[#5a9a6e]/30 bg-[#5a9a6e]/10'
-                        : isRejected
-                        ? 'border-[#666]/20 bg-[#1C1C1C]/50 opacity-50'
-                        : 'border-[#333] bg-[#1C1C1C] hover:border-[#C15F3C]/40'
-                    }`}
+                    className="flex items-center gap-2 px-2 py-1.5 rounded-lg border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] hover:border-[#C15F3C]/40 text-[11px] transition-all"
                   >
-                    <span className="flex-shrink-0"><FileBadge name={fileName} /></span>
+                    <span className="flex-shrink-0"><FileIcon name={fileName} size={14} /></span>
                     <span
-                      className={`truncate flex-1 cursor-pointer ${isAccepted ? 'text-[#7AC090]' : isRejected ? 'text-[#888] line-through' : 'text-[#D4D4D4]'}`}
-                      onClick={() => onFileSelect(edit.path)}
+                      className="truncate flex-1 cursor-pointer text-[#e8e4dc]"
+                      onClick={() => {
+                        onFileSelect(edit.path);
+                        setShowDiff(edit.id);
+                      }}
                     >
                       {fileName}
                     </span>
-                    <span className={`px-1 py-0.5 rounded text-[9px] font-medium uppercase tracking-wider flex items-center gap-0.5 ${
-                      isAccepted ? 'bg-[#5a9a6e]/20 text-[#7AC090]' :
-                      isRejected ? 'bg-[#666]/20 text-[#888]' :
-                      isNewFile ? 'bg-[#C15F3C]/20 text-[#C15F3C]' : 'bg-[#D4A843]/20 text-[#D4A843]'
-                    }`}>
-                      {isPending && isStreaming && <Spinner className="w-2 h-2" />}
-                      {isAccepted ? (isNewFile ? 'Created' : 'Edited') : isRejected ? 'Rejected' : isNewFile ? 'Creating' : 'Editing'}
+                    <span className="px-1 py-0.5 rounded text-[9px] font-medium uppercase tracking-wider bg-[#D4A843]/20 text-[#D4A843]">
+                      {edit.editCount > 1 ? `${edit.editCount} edits` : 'Edited'}
                     </span>
-                    {isPending && (
-                      <div className="flex items-center gap-0.5 flex-shrink-0">
-                        <button
-                          onClick={() => setShowDiff(edit.id)}
-                          className="p-0.5 text-[#888] hover:text-white transition-colors"
-                          title="View diff"
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
-                          </svg>
-                        </button>
-                        <button
-                          onClick={() => handleRejectEdit(edit.id)}
-                          className="p-0.5 text-[#888] hover:text-[#E07070] transition-colors"
-                          title="Reject"
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        </button>
-                        <button
-                          onClick={() => handleAcceptEdit(edit.id)}
-                          className="p-0.5 text-[#888] hover:text-[#7AC090] transition-colors"
-                          title="Accept"
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                          </svg>
-                        </button>
-                      </div>
-                    )}
+                    <span className="text-[10px] font-mono bg-[#1A2536] px-1.5 py-0.5 rounded whitespace-nowrap">
+                      <span className="text-[#7AC090]">+{addedLines}</span>{' '}
+                      <span className="text-[#E07070]">-{removedLines}</span>
+                    </span>
+                    <button
+                      onClick={() => setShowDiff(edit.id)}
+                      className="click-scale p-0.5 text-[#a09d96] hover:text-white transition-colors flex-shrink-0"
+                      title="View diff"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
+                      </svg>
+                    </button>
                   </div>
                 );
               })}
@@ -906,27 +3532,81 @@ export function AgentChatPanel({
       )}
 
       {/* Input */}
-      <div className="px-3 py-3 border-t border-[#2A2A2A] bg-[#111111]">
-        <div className="relative">
-          <input
-            type="text"
+      <div className="px-3 py-3 border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
+        {/* N6 token counter + A4 auto-context chips */}
+        <ContextStatusBar
+          messages={activeMessages}
+          activeFilePath={activeFilePath}
+          activeSelection={activeSelection}
+        />
+        {/* A3: @-mention picker dropdown */}
+        {mentionQuery !== null && mentionResults.length > 0 && (
+          <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-[#2A303A] bg-[#11161D] shadow-lg">
+            {mentionResults.map((path, idx) => (
+              <button
+                key={path}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); insertMention(path); }}
+                className={`click-scale w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
+                  idx === mentionIndex ? 'bg-[#1F2A3A] text-[#F2D7CB]' : 'text-[#B1ADA1] hover:bg-[#1A2028]'
+                }`}
+              >
+                <span className="text-[#C15F3C]">@</span>{path}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="flex items-end gap-2">
+          <textarea
+            data-testid={TEST_IDS.inputField}
+            ref={inputRefA3}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={handleInputChange}
             onKeyDown={(e) => {
+              // A3: keyboard nav for mention picker
+              if (mentionQuery !== null && mentionResults.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % mentionResults.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i - 1 + mentionResults.length) % mentionResults.length);
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault();
+                  insertMention(mentionResults[mentionIndex]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionQuery(null);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();
               }
             }}
-            placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent...'}
-            disabled={isStreaming || availableModels.length === 0}
-            className="w-full bg-[#1C1C1C] border border-[#333333] text-white text-sm rounded-xl pl-3 pr-10 py-2.5 focus:outline-none focus:border-[#C15F3C] placeholder-[#555] disabled:opacity-50 transition-all"
+            placeholder={allModelIds.length === 0 ? 'No models available' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
+            disabled={isStreaming || !!pendingApproval || allModelIds.length === 0}
+            rows={1}
+            className="flex-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#6c6a64] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
+            onInput={(e) => {
+              const target = e.target as HTMLTextAreaElement;
+              target.style.height = 'auto';
+              target.style.height = Math.min(target.scrollHeight, 140) + 'px';
+            }}
           />
-          {isStreaming ? (
+          {isStreaming || !!pendingApproval ? (
             <button
+              data-testid={TEST_IDS.stopBtn}
               onClick={handleStop}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all"
-              title="Stop"
+              className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
+              title={!!pendingApproval ? 'Cancel' : 'Stop'}
             >
               <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
                 <rect x="6" y="6" width="12" height="12" rx="1" />
@@ -934,9 +3614,10 @@ export function AgentChatPanel({
             </button>
           ) : (
             <button
+              data-testid={TEST_IDS.sendBtn}
               onClick={handleSend}
-              disabled={!input.trim() || availableModels.length === 0}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed"
+              disabled={!input.trim() || !!pendingApproval || allModelIds.length === 0}
+              className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
               title="Send"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -946,6 +3627,9 @@ export function AgentChatPanel({
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
+    </AgentErrorBoundary>
   );
 }

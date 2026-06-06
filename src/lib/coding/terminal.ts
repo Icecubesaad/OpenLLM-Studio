@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-export type ShellType = 'PowerShell' | 'Cmd' | 'GitBash';
+export type ShellType = 'PowerShell' | 'Cmd' | 'GitBash' | 'Bash' | 'Zsh' | 'Sh';
 
 export interface TerminalOutput {
   id: string;
@@ -29,11 +29,36 @@ export async function terminalResize(id: string, cols: number, rows: number): Pr
 
 /** List available shell types */
 export function getAvailableShells(): { id: ShellType; label: string }[] {
+  const platform = navigator.platform.toLowerCase();
+  const userAgent = navigator.userAgent.toLowerCase();
+  const isWindows = platform.includes('win') || userAgent.includes('windows');
+  const isMac = platform.includes('mac') || userAgent.includes('mac os');
+
+  if (isWindows) {
+    return [
+      { id: 'PowerShell', label: 'PowerShell' },
+      { id: 'Cmd', label: 'Command Prompt' },
+      { id: 'GitBash', label: 'Git Bash' },
+    ];
+  }
+
+  if (isMac) {
+    return [
+      { id: 'Zsh', label: 'Zsh' },
+      { id: 'Bash', label: 'Bash' },
+      { id: 'Sh', label: 'sh' },
+    ];
+  }
+
   return [
-    { id: 'PowerShell', label: 'PowerShell' },
-    { id: 'Cmd', label: 'Command Prompt' },
-    { id: 'GitBash', label: 'Git Bash' },
+    { id: 'Bash', label: 'Bash' },
+    { id: 'Zsh', label: 'Zsh' },
+    { id: 'Sh', label: 'sh' },
   ];
+}
+
+export function getDefaultShell(): ShellType {
+  return getAvailableShells()[0]?.id || 'Sh';
 }
 
 /** Kill a terminal session */

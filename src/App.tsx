@@ -7,12 +7,14 @@ import { SettingsPage } from './pages/SettingsPage';
 import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
 import { BinaryDownloadPrompt } from './components/BinaryDownloadPrompt';
+import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
+import { fetchReleaseManifest } from './lib/tauri';
 
 type Page = 'library' | 'chat' | 'coding' | 'settings';
 
 function App() {
   useOllamaHealth();
-  const { toasts, removeToast } = useAppStore();
+  const { toasts, removeToast, addToast, setReleaseUpdate, releaseUpdate } = useAppStore();
   const [currentPage, setCurrentPage] = useState<Page>('library');
   const [dbPath, setDbPath] = useState<string>('');
   const [showBinaryPrompt, setShowBinaryPrompt] = useState(false);
@@ -64,103 +66,177 @@ function App() {
     return () => window.removeEventListener('navigate-to-chat', handleNavigateToChat);
   }, []);
 
+  useEffect(() => {
+    const checkForUpdate = async () => {
+      try {
+        const manifest = await fetchReleaseManifest(RELEASE_MANIFEST_URL);
+        if (isRemoteVersionNewer(APP_VERSION, manifest.latestVersion)) {
+          setReleaseUpdate({
+            ...manifest,
+            detectedAt: new Date().toISOString(),
+          });
+          addToast(`Update ${manifest.latestVersion} is available`, 'info');
+        } else {
+          setReleaseUpdate(null);
+        }
+      } catch {
+        // Silently ignore — endpoint may not be set up yet
+      }
+    };
+
+    checkForUpdate();
+  }, [addToast, setReleaseUpdate]);
+
   if (!dbPath) {
     return (
-      <div className="flex items-center justify-center h-screen bg-dark-bg">
-        <p className="text-dark-text">Loading...</p>
+      <div className="flex items-center justify-center h-full bg-[#141413]">
+        <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
+          <img src="/logo.png" alt="OpenLLM Studio" className="w-10 h-10 rounded-md object-contain animate-pulse-glow" />
+          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
+          <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="h-screen bg-dark-bg">
+    <div className="h-full overflow-hidden bg-[#141413]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       
       {showBinaryPrompt && (
         <BinaryDownloadPrompt onBinaryReady={() => setShowBinaryPrompt(false)} />
       )}
       
-      <div className="flex h-full">
-        <nav className="w-16 bg-dark-surface border-r border-dark-border flex flex-col items-center py-4 gap-4">
-          <button
-            onClick={() => setCurrentPage('library')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'library'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Model Library"
-            aria-label="Model Library"
-            aria-current={currentPage === 'library' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={() => setCurrentPage('chat')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'chat'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Chat"
-            aria-label="Chat"
-            aria-current={currentPage === 'chat' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={() => setCurrentPage('coding')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'coding'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Code Editor"
-            aria-label="Code Editor"
-            aria-current={currentPage === 'coding' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-            </svg>
-          </button>
-          
-          <button
-            onClick={() => setCurrentPage('settings')}
-            className={`w-12 h-12 rounded-lg flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent ${
-              currentPage === 'settings'
-                ? 'bg-dark-accent text-white'
-                : 'text-dark-text-secondary hover:bg-dark-bg'
-            }`}
-            title="Settings"
-            aria-label="Settings"
-            aria-current={currentPage === 'settings' ? 'page' : undefined}
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-          </button>
-        </nav>
+      <div className="flex h-full overflow-hidden">
+        <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
         
-        <div className="flex-1">
-          {currentPage === 'library' ? (
+        <div className="flex-1 min-h-0">
+          <div className="h-full" style={{ display: currentPage === 'library' ? 'contents' : 'none' }}>
             <ModelLibraryPage />
-          ) : currentPage === 'chat' ? (
+          </div>
+          <div className="h-full" style={{ display: currentPage === 'chat' ? 'contents' : 'none' }}>
             <ChatPage dbPath={dbPath} />
-          ) : currentPage === 'coding' ? (
+          </div>
+          <div className="h-full" style={{ display: currentPage === 'coding' ? 'contents' : 'none' }}>
             <CodingPage />
-          ) : (
+          </div>
+          <div className="h-full" style={{ display: currentPage === 'settings' ? 'contents' : 'none' }}>
             <SettingsPage />
-          )}
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+interface NavItem {
+  id: Page;
+  label: string;
+  icon: React.ReactNode;
+}
+
+function SideNav({
+  currentPage,
+  onNavigate,
+  updateAvailable,
+}: {
+  currentPage: Page;
+  onNavigate: (p: Page) => void;
+  updateAvailable: boolean;
+}) {
+  const topItems: NavItem[] = [
+    {
+      id: 'library',
+      label: 'Models',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5v-9Z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h8M8 14h5" />
+        </svg>
+      ),
+    },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.86 9.86 0 0 1-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'coding',
+      label: 'Code',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14" />
+        </svg>
+      ),
+    },
+  ];
+
+  const bottomItems: NavItem[] = [
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+          <circle cx="12" cy="12" r="3" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ),
+    },
+  ];
+
+  const renderItem = (item: NavItem) => {
+    const active = currentPage === item.id;
+    const showUpdateDot = item.id === 'settings' && updateAvailable;
+    return (
+      <button
+        key={item.id}
+        onClick={() => onNavigate(item.id)}
+        className={`group relative w-full overflow-hidden flex flex-col items-center justify-center gap-1 py-3 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus:outline-none active:scale-[0.97] ${
+          active
+            ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft'
+            : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'
+        }`}
+        title={item.label}
+        aria-label={item.label}
+        aria-current={active ? 'page' : undefined}
+      >
+        <span
+          className={`absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r-full bg-[#C15F3C] transition-all duration-300 ease-editorial ${
+            active ? 'opacity-100 scale-y-100 shadow-glow-sm' : 'opacity-0 scale-y-50'
+          }`}
+        />
+        {showUpdateDot && (
+          <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#C15F3C] ring-2 ring-[#1a1a18] animate-pulse-glow" />
+        )}
+        <span className={`transition-transform duration-300 ease-editorial ${active ? 'scale-110' : 'group-hover:scale-105'}`}>
+          {item.icon}
+        </span>
+        <span className={`text-[10px] font-medium tracking-wide transition-colors duration-200 ${active ? 'text-[#faf9f5]' : 'text-[#4a4844] group-hover:text-[#a09d96]'}`}>
+          {item.label}
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <nav className="w-[72px] bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] flex flex-col items-stretch py-4 px-2 gap-1.5 relative">
+      {/* Brand mark at the top — anchors the rail */}
+      <div className="flex items-center justify-center pb-3 mb-1">
+        <img
+          src="/logo.png"
+          alt="OpenLLM Studio"
+          className="w-10 h-10 rounded-md object-contain"
+        />
+      </div>
+      <div className="absolute left-2 right-2 top-[44px] h-px bg-[rgba(250,249,245,0.07)]" />
+      {topItems.map(renderItem)}
+      <div className="flex-1" />
+      {bottomItems.map(renderItem)}
+    </nav>
   );
 }
 

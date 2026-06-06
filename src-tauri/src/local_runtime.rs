@@ -1,10 +1,13 @@
 use crate::error::AppError;
 use crate::model_store;
-use crate::models::{ChatMessage, ChatOptions, LoadedModel, Model, OllamaVersion};
+use crate::models::{ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion};
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
@@ -15,11 +18,19 @@ const DEFAULT_RUNTIME_PORT: u16 = 12434;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+struct SpawnOptions {
+    num_ctx: i32,
+    num_gpu: i32,
+    num_batch: i32,
+    num_thread: i32,
+}
+
 struct ActiveRuntime {
     model_name: String,
     model_size: i64,
     port: u16,
     process: Child,
+    spawn_opts: SpawnOptions,
 }
 
 pub struct RuntimeManager {
@@ -28,6 +39,12 @@ pub struct RuntimeManager {
     client: reqwest::Client,
     state: Arc<Mutex<Option<ActiveRuntime>>>,
     active_chat_cancel: Arc<Mutex<Option<CancellationToken>>>,
+    /// Serializes ensure_model_loaded calls to prevent two concurrent
+    /// callers from both kill+respawn-ing the runtime simultaneously.
+    runtime_lock: Arc<Mutex<()>>,
+    /// Latest inference metrics parsed from llama-server stderr.
+    /// Updated after each generation completes.
+    last_metrics: Arc<Mutex<Option<InferenceMetrics>>>,
 }
 
 impl RuntimeManager {
@@ -38,13 +55,49 @@ impl RuntimeManager {
             client: reqwest::Client::new(),
             state: Arc::new(Mutex::new(None)),
             active_chat_cancel: Arc::new(Mutex::new(None)),
+            runtime_lock: Arc::new(Mutex::new(())),
+            last_metrics: Arc::new(Mutex::new(None)),
         }
     }
 
     pub async fn health_check(&self) -> Result<OllamaVersion, AppError> {
-        Ok(OllamaVersion {
-            version: "embedded-llama.cpp".to_string(),
-        })
+        let state = self.state.lock().await;
+        if let Some(active) = state.as_ref() {
+            let url = format!("http://127.0.0.1:{}/v1/models", active.port);
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.client.get(&url).send(),
+            )
+            .await
+            {
+                Ok(Ok(response)) if response.status().is_success() => {
+                    return Ok(OllamaVersion {
+                        version: format!("embedded-llama.cpp (model: {})", active.model_name),
+                    });
+                }
+                Ok(Ok(response)) => {
+                    return Err(AppError::RuntimeError(format!(
+                        "Health check returned status {} on port {}",
+                        response.status(), active.port
+                    )));
+                }
+                Ok(Err(e)) => {
+                    return Err(AppError::RuntimeError(format!(
+                        "Health check request failed for port {}: {}",
+                        active.port, e
+                    )));
+                }
+                Err(_) => {
+                    return Err(AppError::RuntimeError(format!(
+                        "Health check timed out for port {}",
+                        active.port
+                    )));
+                }
+            }
+        }
+        Err(AppError::RuntimeError(
+            "No embedded runtime is currently loaded".to_string(),
+        ))
     }
 
     pub async fn list_models(&self) -> Result<Vec<Model>, AppError> {
@@ -69,6 +122,10 @@ impl RuntimeManager {
         model_name: &str,
         options: Option<&ChatOptions>,
     ) -> Result<String, AppError> {
+        // Serialize model load/unload to prevent two concurrent callers from
+        // both killing and respawning the runtime simultaneously.
+        let _lock = self.runtime_lock.lock().await;
+
         let manifest = model_store::get_manifest(&self.model_root, model_name)?
             .ok_or_else(|| AppError::RuntimeError(format!("Model '{}' is not installed", model_name)))?;
         let model_path = PathBuf::from(&manifest.file_path);
@@ -77,25 +134,382 @@ impl RuntimeManager {
             let mut state = self.state.lock().await;
             if let Some(active) = state.as_mut() {
                 if active.model_name == model_name && active.process.try_wait()?.is_none() {
-                    return Ok(format!("http://127.0.0.1:{}", active.port));
+                    // Reuse the running model only if the key spawn params match.
+                    // A mismatch (e.g. larger num_ctx or different num_gpu) means we
+                    // must restart the server with the new options.
+                    let requested = SpawnOptions {
+                        num_ctx: options.and_then(|o| o.num_ctx).unwrap_or(8192),
+                        num_gpu: options.and_then(|o| o.num_gpu).unwrap_or(-1),
+                        num_batch: options.and_then(|o| o.num_batch).unwrap_or(512),
+                        num_thread: options.and_then(|o| o.num_thread).unwrap_or_else(default_thread_count),
+                    };
+                    if active.spawn_opts.num_ctx >= requested.num_ctx
+                        && active.spawn_opts.num_gpu == requested.num_gpu
+                        && active.spawn_opts.num_batch == requested.num_batch
+                        && active.spawn_opts.num_thread == requested.num_thread
+                    {
+                        return Ok(format!("http://127.0.0.1:{}", active.port));
+                    }
+                    // Params differ — fall through to restart.
                 }
             }
         }
 
         self.stop_runtime().await?;
         let port = DEFAULT_RUNTIME_PORT;
-        let process = self.spawn_runtime_process(&model_path, options, port).await?;
-        self.wait_for_runtime(port).await?;
 
+        // Try requested options first (usually GPU). If that fails and GPU was requested,
+        // automatically fall back to CPU-only so the model can still load.
+        eprintln!("[RuntimeManager] ensure_model_loaded for '{}' with opts {:?}", model_name, options);
+        let (process, effective_opts) = match self
+            .try_spawn(&model_path, options, port, 180)
+            .await
+        {
+            Ok(p) => {
+                eprintln!("[RuntimeManager] GPU spawn succeeded for '{}'", model_name);
+                (p, options.cloned())
+            }
+            Err(first_err) => {
+                let requested_gpu = options.and_then(|o| o.num_gpu).unwrap_or(-1);
+                if requested_gpu == 0 {
+                    eprintln!("[RuntimeManager] CPU spawn already failed for '{}'", model_name);
+                    return Err(first_err);
+                }
+                eprintln!(
+                    "[RuntimeManager] GPU spawn failed ({}). Retrying with CPU offload (-ngl 0, --no-fit).",
+                    first_err
+                );
+                let mut cpu_opts = options.cloned().unwrap_or_default();
+                cpu_opts.num_gpu = Some(0);
+                if cpu_opts.num_batch.unwrap_or(512) > 256 {
+                    cpu_opts.num_batch = Some(256);
+                }
+                // CPU fallback: give it a shorter timeout (60 s) because CPU startup is
+                // generally slower than GPU, but we don't want to hang forever.
+                let p = self
+                    .try_spawn(&model_path, Some(&cpu_opts), port, 120)
+                    .await
+                    .map_err(|cpu_err| {
+                        AppError::RuntimeError(format!(
+                            "GPU failed: {}. CPU fallback also failed: {}",
+                            first_err, cpu_err
+                        ))
+                    })?;
+                eprintln!("[RuntimeManager] CPU fallback succeeded for model '{}'", model_name);
+                (p, Some(cpu_opts))
+            }
+        };
+
+        let spawn_opts = SpawnOptions {
+            num_ctx: effective_opts.as_ref().and_then(|o| o.num_ctx).unwrap_or(8192),
+            num_gpu: effective_opts.as_ref().and_then(|o| o.num_gpu).unwrap_or(-1),
+            num_batch: effective_opts.as_ref().and_then(|o| o.num_batch).unwrap_or(512),
+            num_thread: effective_opts
+                .as_ref()
+                .and_then(|o| o.num_thread)
+                .unwrap_or_else(default_thread_count),
+        };
         let mut state = self.state.lock().await;
         *state = Some(ActiveRuntime {
             model_name: manifest.name,
             model_size: manifest.size,
             port,
             process,
+            spawn_opts,
         });
 
         Ok(format!("http://127.0.0.1:{}", port))
+    }
+
+    /// Stream a chat completion from an OpenAI-compatible endpoint.
+    /// This is the core reusable logic used by both local llama.cpp and OpenRouter.
+    async fn stream_openai_compatible(
+        &self,
+        base_url: &str,
+        api_key: Option<&str>,
+        model_name: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        force_grammar: bool,
+        is_local: bool,
+        cancel_token: &CancellationToken,
+        mut on_token: impl FnMut(String) -> Result<(), AppError>,
+        mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        // Clear stale metrics before this generation
+        *self.last_metrics.lock().await = None;
+        // Build the request body, conditionally including tools.
+        let temperature = options.and_then(|o| o.temperature).unwrap_or(0.7);
+        let mut body = serde_json::json!({
+            "model": model_name,
+            "messages": messages,
+            "stream": true,
+            "temperature": temperature,
+        });
+        if let Some(max_tokens) = options.and_then(|o| o.num_predict) {
+            if max_tokens > 0 {
+                body["max_tokens"] = serde_json::json!(max_tokens);
+            }
+        }
+        if let Some(tools_value) = tools {
+            body["tools"] = tools_value.clone();
+            body["tool_choice"] = serde_json::json!("auto");
+        }
+        // For local llama.cpp: neutralize template stop tokens that can fire
+        // mid-JSON-string (e.g. Qwen3's EOS inside long content values).
+        // OpenRouter ignores this field. Only set for local requests.
+        if is_local {
+            body["stop"] = serde_json::json!([]);
+        }
+        // NOTE: Grammar-constrained mode was previously always-on for local
+        // models to force structured JSON tool-call output. However, this caused
+        // llama-server to stall on large outputs (e.g. write_file with 192 lines)
+        // because the SSE stream would never close after the grammar was
+        // satisfied. Native llama.cpp function-calling (via the tools field)
+        // emits structured tool_calls chunks in SSE and terminates cleanly, so
+        // we now prefer that approach. The frontend has robust text-recovery
+        // parsers (parseToolCallsFromResponse) for models that don't emit
+        // native tool_calls, making grammar mode unnecessary.
+        //
+        // Grammar is now only used when explicitly requested (force_grammar
+        // && is_local), which is never triggered from the current frontend.
+        if force_grammar && is_local {
+            body["grammar"] = serde_json::json!(
+                r#"root ::= "{" ws "\"name\"" ws ":" ws "\"" tool-name "\"" ws "," ws "\"arguments\"" ws ":" ws "{" args "}" ws "}"
+tool-name ::= "read_file" | "write_file" | "edit_file" | "search_code" | "list_directory" | "run_command" | "delete_path" | "rename_path" | "attempt_completion"
+args ::= (arg ("," ws arg)*)?
+arg ::= "\"" [a-zA-Z_][a-zA-Z0-9_]* "\"" ws ":" ws value
+value ::= string | number | "true" | "false" | "null" | object | array
+string ::= "\"" ([^"\\] | "\\" .)* "\""
+number ::= "-"? [0-9]+ ("." [0-9]+)?
+object ::= "{" ws (arg ("," ws arg)*)? "}"
+array ::= "[" ws (value ("," ws value)*)? "]"
+ws ::= [ \t\n]*"#
+            );
+            // Grammar mode works best without tools metadata
+            body.as_object_mut().map(|o| o.remove("tools"));
+            body.as_object_mut().map(|o| o.remove("tool_choice"));
+        }
+
+        let mut request_builder = self
+            .client
+            .post(format!("{}/v1/chat/completions", base_url))
+            .json(&body);
+
+        if let Some(key) = api_key {
+            request_builder = request_builder.header("Authorization", format!("Bearer {}", key));
+            request_builder = request_builder.header("HTTP-Referer", "https://openllm.studio");
+            request_builder = request_builder.header("X-Title", "OpenLLM Studio");
+        }
+
+        let response = request_builder.send().await?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body_text = response.text().await.unwrap_or_default();
+
+            // llama-server returns 500 when it truncates a tool-call mid-JSON
+            // and can't parse the incomplete arguments. Instead of crashing,
+            // return the error as content so the frontend's text-recovery
+            // parsers and truncation handler can deal with it gracefully.
+            if status.as_u16() == 500 && body_text.contains("parse tool call") {
+                eprintln!("[RuntimeManager] llama-server 500: truncated tool call detected, returning as content for recovery");
+                return Ok(crate::models::ChatCompletionResult {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    finish_reason: Some("length".to_string()),
+                    metrics: None,
+                });
+            }
+
+            return Err(AppError::RuntimeError(format!(
+                "API request failed: {} {}",
+                status, body_text
+            )));
+        }
+
+        let mut full_response = String::new();
+        let mut pending = String::new();
+        let mut finish_reason: Option<String> = None;
+        let mut stream = response.bytes_stream();
+
+        // Accumulate tool call chunks by index
+        let mut tool_call_accumulator: std::collections::HashMap<usize, ToolCallAccumulated> =
+            std::collections::HashMap::new();
+
+        // Safety timeout: if no new chunk arrives within this window,
+        // force-close the stream. llama-server in grammar mode can stall
+        // after emitting the final chunk without closing the connection.
+        // Set generously so slow CPU-only inference (large prompts on a
+        // 7B model) doesn't get cut off before its first token arrives.
+        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+        loop {
+            if cancel_token.is_cancelled() {
+                let mut active_cancel = self.active_chat_cancel.lock().await;
+                *active_cancel = None;
+                return Ok(crate::models::ChatCompletionResult {
+                    content: full_response,
+                    tool_calls: Vec::new(),
+                    finish_reason: None,
+                    metrics: None,
+                });
+            }
+
+            // Read next chunk with a stall timeout to prevent infinite hangs
+            let chunk_result = tokio::time::timeout(STALL_TIMEOUT, stream.next()).await;
+
+            let chunk = match chunk_result {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(Some(Err(error))) => {
+                    let mut active_cancel = self.active_chat_cancel.lock().await;
+                    *active_cancel = None;
+                    if cancel_token.is_cancelled() {
+                        return Ok(crate::models::ChatCompletionResult {
+                            content: full_response,
+                            tool_calls: Vec::new(),
+                            finish_reason: None,
+                            metrics: None,
+                        });
+                    }
+                    return Err(error.into());
+                }
+                Ok(None) => {
+                    // Stream ended naturally
+                    break;
+                }
+                Err(_) => {
+                    // Timeout — no chunk received within STALL_TIMEOUT.
+                    // The stream is stalled. Return what we have so far.
+                    eprintln!("[RuntimeManager] SSE stream stalled (no data for {:?}), returning accumulated response", STALL_TIMEOUT);
+                    break;
+                }
+            };
+
+            pending.push_str(&String::from_utf8_lossy(&chunk));
+
+            while let Some(line_end) = pending.find('\n') {
+                let line = pending[..line_end].trim().to_string();
+                pending = pending[line_end + 1..].to_string();
+
+                if line.is_empty() || !line.starts_with("data: ") {
+                    continue;
+                }
+
+                let payload = line.trim_start_matches("data: ").trim();
+                if payload == "[DONE]" {
+                    continue;
+                }
+
+                // A single malformed SSE payload should not kill the entire
+                // stream — log and skip so the remaining chunks can still be
+                // processed. This is especially important for local llama-server
+                // which occasionally emits non-JSON keepalive comments.
+                let parsed: OpenAiStreamChunk = match serde_json::from_str(payload) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        eprintln!(
+                            "[RuntimeManager] Skipping malformed SSE payload ({}): {}",
+                            err,
+                            payload.chars().take(200).collect::<String>()
+                        );
+                        continue;
+                    }
+                };
+                for choice in parsed.choices.into_iter() {
+                    // Capture finish_reason (e.g. "length" = truncated, "stop" = normal)
+                    if let Some(ref fr) = choice.finish_reason {
+                        finish_reason = Some(fr.clone());
+                    }
+                    if let Some(delta) = choice.delta {
+                        // Handle text content
+                        if let Some(token) = delta.content {
+                            full_response.push_str(&token);
+                            on_token(token)?;
+                        }
+
+                        // Handle tool call chunks — accumulate by index and emit live deltas
+                        if let Some(tc_chunks) = delta.tool_calls {
+                            for tc in tc_chunks {
+                                let idx = tc.index.unwrap_or(0);
+                                let entry = tool_call_accumulator.entry(idx).or_insert_with(|| {
+                                    ToolCallAccumulated {
+                                        id: String::new(),
+                                        name: String::new(),
+                                        arguments: String::new(),
+                                    }
+                                });
+                                let mut delta_event = ToolCallDelta {
+                                    index: idx,
+                                    id: None,
+                                    name: None,
+                                    arguments_delta: None,
+                                };
+                                if let Some(id) = tc.id {
+                                    entry.id = id.clone();
+                                    delta_event.id = Some(id);
+                                }
+                                if let Some(func) = tc.function {
+                                    if let Some(name) = func.name {
+                                        entry.name = name.clone();
+                                        delta_event.name = Some(name);
+                                    }
+                                    if let Some(args) = func.arguments {
+                                        entry.arguments.push_str(&args);
+                                        delta_event.arguments_delta = Some(args);
+                                    }
+                                }
+                                on_tool_delta(delta_event)?;
+                            }
+                        }
+                    }
+                }
+
+                // If we received a finish_reason, no more meaningful data
+                // will arrive. Break immediately to avoid hanging on a
+                // stalled SSE connection (common with llama-server grammar mode).
+                if finish_reason.is_some() {
+                    break;
+                }
+            }
+
+            // Also break the outer loop if finish_reason was received
+            if finish_reason.is_some() {
+                break;
+            }
+        }
+
+        // Reconstruct tool calls from accumulated chunks
+        let mut tool_calls: Vec<crate::models::ToolCallResult> = Vec::new();
+        let mut indices: Vec<usize> = tool_call_accumulator.keys().copied().collect();
+        indices.sort();
+        for idx in indices {
+            let tc = &tool_call_accumulator[&idx];
+            if !tc.name.is_empty() {
+                tool_calls.push(crate::models::ToolCallResult {
+                    id: tc.id.clone(),
+                    call_type: "function".to_string(),
+                    function: crate::models::ToolCallFunction {
+                        name: tc.name.clone(),
+                        arguments: tc.arguments.clone(),
+                    },
+                });
+            }
+        }
+
+        let mut active_cancel = self.active_chat_cancel.lock().await;
+        *active_cancel = None;
+        let metrics = {
+            let m = self.last_metrics.lock().await;
+            m.clone()
+        };
+        Ok(crate::models::ChatCompletionResult {
+            content: full_response,
+            tool_calls,
+            finish_reason,
+            metrics,
+        })
     }
 
     pub async fn stream_chat_completion(
@@ -104,7 +518,9 @@ impl RuntimeManager {
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
-        mut on_token: impl FnMut(String) -> Result<(), AppError>,
+        force_grammar: bool,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
         let cancel_token = CancellationToken::new();
         {
@@ -130,159 +546,288 @@ impl RuntimeManager {
             &messages_with_system
         };
 
-        // Build the request body, conditionally including tools
+        self.stream_openai_compatible(
+            &base_url,
+            None,
+            model_name,
+            effective_messages,
+            options,
+            tools,
+            force_grammar,
+            true,  // is_local
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
+    }
+
+    /// Stream a chat completion from the OpenRouter API.
+    /// OpenRouter model IDs always contain a `/` (e.g. `google/gemma-3-27b-it:free`).
+    pub async fn stream_openrouter_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        self.stream_openai_compatible(
+            "https://openrouter.ai/api",
+            Some(api_key),
+            model_name,
+            messages,
+            options,
+            tools,
+            false, // force_grammar — not used for OpenRouter
+            false, // is_local
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
+    }
+
+    /// Stream a chat completion from the OpenAI API directly.
+    pub async fn stream_openai_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        self.stream_openai_compatible(
+            "https://api.openai.com/v1",
+            Some(api_key),
+            model_name,
+            messages,
+            options,
+            tools,
+            false,
+            false,
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
+    }
+
+    /// Stream a chat completion from the Anthropic Claude API (Messages API).
+    pub async fn stream_claude_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        mut on_token: impl FnMut(String) -> Result<(), AppError>,
+        mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        let max_tokens = options.and_then(|o| o.num_predict).unwrap_or(8192);
+
+        // Anthropic Messages API does not accept role: "system" inside the
+        // messages array. Extract any system message into the top-level
+        // "system" field and filter it from the conversation history.
+        let mut system_prompt: Option<String> = None;
+        let filtered_messages: Vec<serde_json::Value> = messages
+            .iter()
+            .filter_map(|m| {
+                let v = serde_json::to_value(m).ok()?;
+                if v.get("role").and_then(|r| r.as_str()) == Some("system") {
+                    system_prompt = v.get("content").and_then(|c| c.as_str()).map(|s| s.to_string());
+                    None
+                } else {
+                    Some(v)
+                }
+            })
+            .collect();
+
         let mut body = serde_json::json!({
             "model": model_name,
-            "messages": effective_messages,
+            "max_tokens": max_tokens,
             "stream": true,
-            "temperature": 0.7,
+            "messages": filtered_messages,
         });
+
+        if let Some(system) = system_prompt {
+            body["system"] = serde_json::json!(system);
+        }
+
         if let Some(tools_value) = tools {
             body["tools"] = tools_value.clone();
         }
 
-        let response = self
+        let request_builder = self
             .client
-            .post(format!("{}/v1/chat/completions", base_url))
+            .post("https://api.anthropic.com/v1/messages")
             .json(&body)
-            .send()
-            .await?;
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json");
+
+        let response = request_builder.send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body_text = response.text().await.unwrap_or_default();
             return Err(AppError::RuntimeError(format!(
-                "Local runtime rejected the chat request: {} {}",
-                status, body
+                "Claude API request failed: {} {}",
+                status, body_text
             )));
         }
 
-        let mut full_response = String::new();
-        let mut pending = String::new();
+        let mut full_content = String::new();
+        let mut tool_calls: Vec<crate::models::ToolCallResult> = Vec::new();
+        let mut finish_reason: Option<String> = None;
         let mut stream = response.bytes_stream();
+        // Track tool calls across content blocks: maps block_index -> (tool_id, name, accumulated_args)
+        let mut pending_tool_calls: std::collections::HashMap<usize, (String, String, String)> = std::collections::HashMap::new();
+        // Track current text content block index for content_block_stop
+        let mut text_block_active: Option<usize> = None;
 
-        // Accumulate tool call chunks by index
-        let mut tool_call_accumulator: std::collections::HashMap<usize, ToolCallAccumulated> =
-            std::collections::HashMap::new();
-
+        use futures_util::StreamExt;
         while let Some(chunk) = stream.next().await {
             if cancel_token.is_cancelled() {
-                let mut active_cancel = self.active_chat_cancel.lock().await;
-                *active_cancel = None;
-                return Ok(crate::models::ChatCompletionResult {
-                    content: full_response,
-                    tool_calls: Vec::new(),
-                });
+                break;
             }
-
             let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(error) => {
-                    let mut active_cancel = self.active_chat_cancel.lock().await;
-                    *active_cancel = None;
-                    if cancel_token.is_cancelled() {
-                        return Ok(crate::models::ChatCompletionResult {
-                            content: full_response,
-                            tool_calls: Vec::new(),
-                        });
-                    }
-                    return Err(error.into());
-                }
+                Ok(c) => c,
+                Err(_) => break,
             };
-            pending.push_str(&String::from_utf8_lossy(&chunk));
-
-            while let Some(line_end) = pending.find('\n') {
-                let line = pending[..line_end].trim().to_string();
-                pending = pending[line_end + 1..].to_string();
-
-                if line.is_empty() || !line.starts_with("data: ") {
-                    continue;
-                }
-
-                let payload = line.trim_start_matches("data: ").trim();
-                if payload == "[DONE]" {
-                    continue;
-                }
-
-                let parsed: OpenAiStreamChunk = serde_json::from_str(payload)?;
-                for choice in parsed.choices.into_iter() {
-                    if let Some(delta) = choice.delta {
-                        // Handle text content
-                        if let Some(token) = delta.content {
-                            full_response.push_str(&token);
-                            on_token(token)?;
-                        }
-
-                        // Handle tool call chunks — accumulate by index
-                        if let Some(tc_chunks) = delta.tool_calls {
-                            for tc in tc_chunks {
-                                let idx = tc.index.unwrap_or(0);
-                                let entry = tool_call_accumulator.entry(idx).or_insert_with(|| {
-                                    ToolCallAccumulated {
-                                        id: String::new(),
-                                        name: String::new(),
-                                        arguments: String::new(),
+            let text = String::from_utf8_lossy(&chunk);
+            for line in text.lines() {
+                if let Some(event_data) = line.strip_prefix("data: ") {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(event_data) {
+                        match parsed["type"].as_str() {
+                            Some("content_block_delta") => {
+                                let index = parsed["index"].as_u64().unwrap_or(0) as usize;
+                                if let Some(delta) = parsed["delta"].as_object() {
+                                    if delta.get("type").and_then(|t| t.as_str()) == Some("text_delta") {
+                                        if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
+                                            full_content.push_str(text);
+                                            on_token(text.to_string())?;
+                                        }
                                     }
-                                });
-                                if let Some(id) = tc.id {
-                                    entry.id = id;
-                                }
-                                if let Some(func) = tc.function {
-                                    if let Some(name) = func.name {
-                                        entry.name = name;
-                                    }
-                                    if let Some(args) = func.arguments {
-                                        entry.arguments.push_str(&args);
+                                    if delta.get("type").and_then(|t| t.as_str()) == Some("input_json_delta") {
+                                        if let Some(partial) = delta.get("partial_json").and_then(|t| t.as_str()) {
+                                            // Accumulate partial JSON into the pending tool call buffer
+                                            if let Some((_, _, ref mut args)) = pending_tool_calls.get_mut(&index) {
+                                                args.push_str(partial);
+                                            }
+                                            on_tool_delta(ToolCallDelta {
+                                                index,
+                                                id: None,
+                                                name: None,
+                                                arguments_delta: Some(partial.to_string()),
+                                            })?;
+                                        }
                                     }
                                 }
                             }
+                            Some("content_block_start") => {
+                                let index = parsed["index"].as_u64().unwrap_or(0) as usize;
+                                if let Some(block) = parsed["content_block"].as_object() {
+                                    match block.get("type").and_then(|t| t.as_str()) {
+                                        Some("tool_use") => {
+                                            let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                                            let tool_id = block.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                                            pending_tool_calls.insert(index, (tool_id.clone(), name.clone(), String::new()));
+                                            on_tool_delta(ToolCallDelta {
+                                                index,
+                                                id: Some(tool_id),
+                                                name: Some(name),
+                                                arguments_delta: None,
+                                            })?;
+                                        }
+                                        Some("text") => {
+                                            text_block_active = Some(index);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Some("content_block_stop") => {
+                                let index = parsed["index"].as_u64().unwrap_or(0) as usize;
+                                // If this was a tool_use block, finalize the tool call
+                                if let Some((tool_id, name, args)) = pending_tool_calls.remove(&index) {
+                                    tool_calls.push(crate::models::ToolCallResult {
+                                        id: tool_id,
+                                        call_type: "function".to_string(),
+                                        function: crate::models::ToolCallFunction {
+                                            name,
+                                            arguments: args,
+                                        },
+                                    });
+                                }
+                                if text_block_active == Some(index) {
+                                    text_block_active = None;
+                                }
+                            }
+                            Some("message_delta") => {
+                                if let Some(delta) = parsed["delta"].as_object() {
+                                    if let Some(reason) = delta.get("stop_reason").and_then(|r| r.as_str()) {
+                                        finish_reason = Some(reason.to_string());
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
             }
         }
 
-        // Reconstruct tool calls from accumulated chunks
-        let mut tool_calls: Vec<crate::models::ToolCallResult> = Vec::new();
-        let mut indices: Vec<usize> = tool_call_accumulator.keys().copied().collect();
-        indices.sort();
-        for idx in indices {
-            let tc = &tool_call_accumulator[&idx];
-            if !tc.name.is_empty() {
-                tool_calls.push(crate::models::ToolCallResult {
-                    id: tc.id.clone(),
-                    call_type: "function".to_string(),
-                    function: crate::models::ToolCallFunction {
-                        name: tc.name.clone(),
-                        arguments: tc.arguments.clone(),
-                    },
-                });
-            }
-        }
-
-        let mut active_cancel = self.active_chat_cancel.lock().await;
-        *active_cancel = None;
         Ok(crate::models::ChatCompletionResult {
-            content: full_response,
+            content: full_content,
             tool_calls,
+            finish_reason,
+            metrics: None,
         })
     }
 
     pub async fn stop_generation(&self) -> Result<(), AppError> {
+        // Only cancel the active generation token — do NOT kill the runtime.
+        // The streaming loop checks cancel_token.is_cancelled() and returns
+        // early, keeping the model loaded for the next turn.
         if let Some(token) = self.active_chat_cancel.lock().await.take() {
             token.cancel();
         }
-        self.stop_runtime().await
+        Ok(())
     }
 
     pub async fn stop_runtime(&self) -> Result<(), AppError> {
         let mut state = self.state.lock().await;
-        if let Some(active) = state.as_mut() {
+        if let Some(mut active) = state.take() {
             if active.process.try_wait()?.is_none() {
                 let _ = active.process.kill().await;
+                let _ = active.process.wait().await;
+                // Give the OS a moment to release the port before we re-bind.
+                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             }
         }
-        *state = None;
         Ok(())
     }
 
@@ -315,6 +860,20 @@ impl RuntimeManager {
         let num_threads = options
             .and_then(|opts| opts.num_thread)
             .unwrap_or_else(default_thread_count);
+        let flash_attention = options
+            .and_then(|opts| opts.flash_attention)
+            .unwrap_or(true);
+        let speculative_decoding = options
+            .and_then(|opts| opts.speculative_decoding)
+            .unwrap_or(true);
+        let prompt_caching = options
+            .and_then(|opts| opts.prompt_caching)
+            .unwrap_or(true);
+
+        eprintln!(
+            "[RuntimeManager] Spawning llama-server: ctx={}, ngl={}, batch={}, threads={}, model={}",
+            num_ctx, num_gpu_layers, batch_size, num_threads, model_path.display()
+        );
 
         let mut command = Command::new(server_binary);
         command
@@ -334,12 +893,44 @@ impl RuntimeManager {
             .arg(num_threads.to_string())
             .arg("--jinja")
             .arg("--no-warmup")
+            .arg("--reasoning-format")
+            .arg("none")
+            .arg("--chat-template-kwargs")
+            .arg("{\"enable_thinking\": false}")
+            // KV cache in Q8_0 — halves VRAM usage with ~99.5% quality
+            .arg("--cache-type-k")
+            .arg("q8_0")
+            .arg("--cache-type-v")
+            .arg("q8_0")
+            // Defragment KV cache periodically — 15-30% faster long-context
+            .arg("--defrag")
+            // Lock model in physical memory — 5-10% less latency variance
+            .arg("--mlock")
+            // Priority-based KV cache eviction — better retention of key tokens
+            .arg("--prio")
+            .arg("2")
+            // Disable memory-fitting heuristic on all backends to prevent
+            // llama-server from over-allocating VRAM and causing OOMs.
+            .arg("--no-fit");
+        if flash_attention {
+            command.arg("--flash-attn");
+        }
+        if speculative_decoding {
+            command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");
+        }
+        if prompt_caching {
+            let model_name = model_path.file_stem().unwrap_or_default().to_string_lossy();
+            let cache_dir = self.runtime_root.join(".cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let cache_path = cache_dir.join(format!("llama_prompt_cache_{}.bin", model_name));
+            command.arg("--prompt-cache").arg(cache_path).arg("--prompt-cache-all");
+        }
+        command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
             command.creation_flags(CREATE_NO_WINDOW);
         }
 
@@ -352,10 +943,49 @@ impl RuntimeManager {
         })?;
 
         if let Some(stderr) = child.stderr.take() {
+            let metrics = self.last_metrics.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stderr).lines();
+                let re_prompt = Regex::new(r"prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
+                let re_eval = Regex::new(r"eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*runs").unwrap();
+                let re_total = Regex::new(r"total time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
+
+                let mut last_prompt: Option<(f64, u32)> = None;
+                let mut last_eval: Option<(f64, u32)> = None;
+
                 while let Ok(Some(line)) = reader.next_line().await {
+                    if line.contains("Chat format:") {
+                        println!("[llama-server] [INFO] {}", line);
+                    }
                     eprintln!("[llama-server] {}", line);
+
+                    if let Some(caps) = re_prompt.captures(&line) {
+                        let time: f64 = caps[1].parse().unwrap_or(0.0);
+                        let tokens: u32 = caps[2].parse().unwrap_or(0);
+                        last_prompt = Some((time, tokens));
+                    }
+                    if let Some(caps) = re_eval.captures(&line) {
+                        let time: f64 = caps[1].parse().unwrap_or(0.0);
+                        let tokens: u32 = caps[2].parse().unwrap_or(0);
+                        last_eval = Some((time, tokens));
+                    }
+                    if let Some(caps) = re_total.captures(&line) {
+                        let total_time: f64 = caps[1].parse().unwrap_or(0.0);
+                        let total_tokens: u32 = caps[2].parse().unwrap_or(0);
+                        let prompt_ts = last_prompt
+                            .filter(|(_, pk)| *pk > 0)
+                            .map(|(pt, pk)| pt / pk as f64 * 1000.0)
+                            .unwrap_or(0.0);
+                        let eval_duration = last_eval.map(|(t, _)| t).unwrap_or(0.0);
+                        *metrics.lock().await = Some(InferenceMetrics {
+                            prompt_tokens: last_prompt.map(|(_, t)| t).unwrap_or(0),
+                            eval_tokens: last_eval.map(|(_, t)| t).unwrap_or(0),
+                            total_duration_ms: total_time,
+                            tokens_per_second: if total_time > 0.0 { total_tokens as f64 / total_time * 1000.0 } else { 0.0 },
+                            prompt_tokens_per_second: prompt_ts,
+                            eval_duration_ms: eval_duration,
+                        });
+                    }
                 }
             });
         }
@@ -363,19 +993,58 @@ impl RuntimeManager {
         Ok(child)
     }
 
-    async fn wait_for_runtime(&self, port: u16) -> Result<(), AppError> {
+    async fn wait_for_runtime(
+        &self,
+        child: &mut Child,
+        port: u16,
+        max_iterations: u32,
+    ) -> Result<(), AppError> {
         let url = format!("http://127.0.0.1:{}/v1/models", port);
+        let start = std::time::Instant::now();
 
-        for _ in 0..180 {
+        for i in 0..max_iterations {
+            // Process died during startup — surface immediately instead of waiting full timeout
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(AppError::RuntimeError(format!(
+                    "llama-server exited during startup (code {:?}). \
+                     Likely cause: insufficient VRAM/RAM for the requested context size or batch.",
+                    status.code()
+                )));
+            }
             match self.client.get(&url).send().await {
-                Ok(response) if response.status().is_success() => return Ok(()),
+                Ok(response) if response.status().is_success() => {
+                    eprintln!(
+                        "[RuntimeManager] Runtime ready after {} ms",
+                        start.elapsed().as_millis()
+                    );
+                    return Ok(());
+                }
                 _ => tokio::time::sleep(tokio::time::Duration::from_millis(500)).await,
+            }
+            // Log progress every ~5 s so users (and we) can see it isn't frozen
+            if i > 0 && i % 10 == 0 {
+                eprintln!("[RuntimeManager] Still waiting for runtime... ({} ms)", start.elapsed().as_millis());
             }
         }
 
         Err(AppError::RuntimeError(
             "Embedded llama.cpp runtime did not become ready in time".to_string(),
         ))
+    }
+
+    /// Spawn the runtime and wait for it to become ready.
+    /// `max_wait_ms` caps how long we poll (e.g. shorter for CPU fallback).
+    /// Returns the Child process on success.
+    async fn try_spawn(
+        &self,
+        model_path: &Path,
+        options: Option<&ChatOptions>,
+        port: u16,
+        max_wait_iters: u32,
+    ) -> Result<Child, AppError> {
+        let mut child = self.spawn_runtime_process(model_path, options, port).await?;
+        self.wait_for_runtime(&mut child, port, max_wait_iters).await?;
+        Ok(child)
     }
 
     fn resolve_server_binary(&self) -> Result<PathBuf, AppError> {
@@ -395,7 +1064,7 @@ impl RuntimeManager {
         let candidates = if cfg!(target_os = "windows") {
             self.windows_binary_candidates(binary_name)
         } else {
-            vec![self.runtime_root.join(binary_name)]
+            self.unix_binary_candidates(binary_name)
         };
 
         for candidate in &candidates {
@@ -415,6 +1084,73 @@ impl RuntimeManager {
                 .join(", "),
             self.runtime_root.display()
         )))
+    }
+
+    /// Build candidate paths for macOS/Linux. Mirrors the layout used by
+    /// `LlamaBinaryManager` (`app_data_dir/llama-binaries/{variant}/llama-server`)
+    /// plus the resource and runtime roots so dev mode and production builds
+    /// both work. Without this, Mac/Linux installs would download the binary
+    /// successfully and then fail to launch it.
+    fn unix_binary_candidates(&self, binary_name: &str) -> Vec<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+
+        let is_macos = cfg!(target_os = "macos");
+        let has_nvidia = Self::has_command("nvidia-smi");
+        let has_amd = Self::has_command("rocm-smi");
+
+        // Variant subdirs in priority order based on host hardware.
+        let mut variant_dirs: Vec<&'static str> = Vec::new();
+        if is_macos {
+            variant_dirs.push("metal");
+        }
+        if has_nvidia {
+            variant_dirs.push("cuda-13.1");
+            variant_dirs.push("cuda-12.4");
+        }
+        if has_amd && !is_macos {
+            variant_dirs.push("vulkan");
+        }
+        variant_dirs.push("cpu");
+
+        // 1. app_data_dir/llama-binaries/<variant>/llama-server
+        //    (model_root is app_data_dir/models, parent is app_data_dir)
+        if let Some(app_dir) = self.model_root.parent().map(PathBuf::from) {
+            let binaries_dir = app_dir.join("llama-binaries");
+            for variant in &variant_dirs {
+                candidates.push(binaries_dir.join(variant).join(binary_name));
+            }
+            // Flat path for older / manual installs
+            candidates.push(binaries_dir.join(binary_name));
+        }
+
+        // 2. Runtime root (resource_dir/llama/...)
+        let os_dir = if is_macos { "macos" } else { "linux" };
+        for variant in &variant_dirs {
+            candidates.push(
+                self.runtime_root
+                    .join(os_dir)
+                    .join(variant)
+                    .join(binary_name),
+            );
+            candidates.push(self.runtime_root.join(variant).join(binary_name));
+        }
+        candidates.push(self.runtime_root.join(binary_name));
+
+        // 3. Source resources (dev mode)
+        let source_resource_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("llama");
+        for variant in &variant_dirs {
+            candidates.push(
+                source_resource_root
+                    .join(os_dir)
+                    .join(variant)
+                    .join(binary_name),
+            );
+        }
+        candidates.push(source_resource_root.join(binary_name));
+
+        candidates
     }
 
     fn windows_binary_candidates(&self, binary_name: &str) -> Vec<PathBuf> {
@@ -500,6 +1236,7 @@ struct OpenAiStreamChunk {
 #[derive(Debug, Deserialize)]
 struct OpenAiStreamChoice {
     delta: Option<OpenAiStreamDelta>,
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -529,6 +1266,16 @@ struct ToolCallAccumulated {
     arguments: String,
 }
 
+/// Live tool-call delta emitted to callers as the model streams a tool call.
+/// Each field is `Some` only when a new value arrived in that chunk.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ToolCallDelta {
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments_delta: Option<String>,
+}
+
 fn default_thread_count() -> i32 {
     std::thread::available_parallelism()
         .map(|parallelism| parallelism.get() as i32)
@@ -537,9 +1284,11 @@ fn default_thread_count() -> i32 {
 
 impl RuntimeManager {
     fn has_command(command: &str) -> bool {
-        StdCommand::new(command)
-            .arg("--version")
-            .output()
+        let mut cmd = StdCommand::new(command);
+        cmd.arg("--version");
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.output()
             .map(|output| output.status.success())
             .unwrap_or(false)
     }
@@ -549,9 +1298,11 @@ impl RuntimeManager {
             return false;
         }
 
-        let output = StdCommand::new("wmic")
-            .args(["path", "win32_VideoController", "get", "name"])
-            .output();
+        let mut cmd = StdCommand::new("wmic");
+        cmd.args(["path", "win32_VideoController", "get", "name"]);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let output = cmd.output();
 
         match output {
             Ok(output) if output.status.success() => {

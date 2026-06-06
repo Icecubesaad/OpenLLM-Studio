@@ -1,10 +1,10 @@
 /**
  * Format bytes to human-readable size
  * @param bytes - Number of bytes
- * @param decimals - Number of decimal places (default: 2)
- * @returns Formatted string (e.g., "1.23 GB")
+ * @param decimals - Number of decimal places (default: 1)
+ * @returns Formatted string (e.g., "1.2 GB")
  */
-export function formatBytes(bytes: number, decimals: number = 2): string {
+export function formatBytes(bytes: number, decimals: number = 1): string {
   if (bytes === 0) return '0 Bytes';
 
   const k = 1024;

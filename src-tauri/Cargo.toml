@@ -1,8 +1,8 @@
 [package]
 name = "openllm-studio"
-version = "1.0.0"
+version = "2.0.0"
 description = "A beautiful desktop application for managing and interacting with local AI models"
-authors = ["Your Name <your.email@example.com>"]
+authors = ["OpenLLM Studio Contributors"]
 license = "MIT"
 edition = "2021"
 
@@ -26,7 +26,7 @@ tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-store = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots"] }
 attohttpc = { version = "0.30", default-features = false, features = ["json", "tls-rustls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
@@ -44,11 +44,13 @@ hex = "0.4"
 zip = "2"
 portable-pty = "0.8"
 which = "6"
-tauri-plugin-process = "2"
+arboard = "3"
+notify = "7"
+globset = "0.4"
+walkdir = "2"
+ignore = "0.4"
+html2md = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rand = "0.8"
-
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-updater = "2"

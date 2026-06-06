@@ -1,7 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use tauri::Emitter;
 use rusqlite::Connection;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileNode {
@@ -15,14 +20,18 @@ pub struct FileNode {
 /// Validate that a path is within the allowed workspace root.
 /// The file/dir must already exist on disk (uses canonicalize).
 fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let resolved = PathBuf::from(path);
-    let canonical = resolved
-        .canonicalize()
-        .map_err(|e| format!("Invalid path: {}", e))?;
-
     let root = PathBuf::from(workspace_root)
         .canonicalize()
         .map_err(|e| format!("Invalid workspace root: {}", e))?;
+
+    // The `path` argument is workspace-relative (e.g. "src/index.ts").
+    // We must join it with the workspace root before canonicalizing, otherwise
+    // PathBuf::from(path).canonicalize() resolves relative to the Tauri
+    // process's CWD (the install dir), not the user's project.
+    let resolved = root.join(path);
+    let canonical = resolved
+        .canonicalize()
+        .map_err(|e| format!("Invalid path: {}", e))?;
 
     if !canonical.starts_with(&root) {
         return Err("Path is outside workspace root".to_string());
@@ -35,11 +44,14 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
 /// We canonicalize the nearest existing ancestor directory and verify
 /// the final resolved path stays inside the workspace root.
 fn validate_path_for_write(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let resolved = PathBuf::from(path);
-
     let root = PathBuf::from(workspace_root)
         .canonicalize()
         .map_err(|e| format!("Invalid workspace root: {}", e))?;
+
+    // The `path` argument is workspace-relative. Join it with the root so
+    // downstream `.exists()` / `.canonicalize()` calls resolve against the
+    // user's project, not the app's CWD.
+    let resolved = root.join(path);
 
     // If the file already exists, canonicalize directly
     if resolved.exists() {
@@ -244,49 +256,290 @@ pub async fn apply_diff(
     Ok(new_content)
 }
 
+/// Create a directory (and any parent directories) within the workspace
+#[tauri::command]
+pub async fn create_workspace_directory(
+    path: String,
+    workspace_root: String,
+) -> Result<(), String> {
+    let validated = validate_path_for_write(&path, &workspace_root)?;
+
+    tokio::fs::create_dir_all(&validated)
+        .await
+        .map_err(|e| format!("Failed to create directory: {}", e))
+}
+
+/// Delete a file or directory within the workspace
+#[tauri::command]
+pub async fn delete_workspace_path(
+    path: String,
+    workspace_root: String,
+) -> Result<(), String> {
+    let validated = validate_path(&path, &workspace_root)?;
+
+    // Safety: refuse to delete the workspace root itself
+    let root = PathBuf::from(workspace_root)
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    if validated == root {
+        return Err("Cannot delete the workspace root directory".to_string());
+    }
+
+    if validated.is_dir() {
+        tokio::fs::remove_dir_all(&validated)
+            .await
+            .map_err(|e| format!("Failed to delete directory: {}", e))
+    } else if validated.is_file() {
+        tokio::fs::remove_file(&validated)
+            .await
+            .map_err(|e| format!("Failed to delete file: {}", e))
+    } else {
+        Err(format!("Path does not exist: {}", validated.display()))
+    }
+}
+
+/// Rename or move a file/directory within the workspace
+#[tauri::command]
+pub async fn rename_workspace_path(
+    old_path: String,
+    new_path: String,
+    workspace_root: String,
+) -> Result<(), String> {
+    let validated_old = validate_path(&old_path, &workspace_root)?;
+    let validated_new = validate_path_for_write(&new_path, &workspace_root)?;
+
+    // Ensure the new path's parent directory exists
+    if let Some(parent) = validated_new.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create parent directory: {}", e))?;
+    }
+
+    tokio::fs::rename(&validated_old, &validated_new)
+        .await
+        .map_err(|e| format!("Failed to rename: {}", e))
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
-    subscription: tauri::State<'_, crate::subscription::SubscriptionState>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
+    api_key: Option<String>,
+    provider: Option<String>,
+    _force_grammar: Option<bool>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
-    // Pro feature gating: tools require an active Pro subscription (bypassed in dev mode)
-    #[cfg(not(debug_assertions))]
-    {
-        if tools.is_some() && !subscription.is_pro().await {
-            return Err("AI Agent requires OpenLLM Pro. Get a license at whop.com/openllm".to_string());
-        }
-    }
-    #[cfg(debug_assertions)]
-    let _ = &subscription; // suppress unused warning in dev
+    let provider = provider.as_deref().unwrap_or("");
+    let is_openrouter = provider == "openrouter" || (provider.is_empty() && model_name.contains('/'));
+    let is_openai = provider == "openai";
+    let is_claude = provider == "claude";
 
-    let options = crate::models::ChatOptions {
-        temperature: Some(0.3),
-        num_ctx: Some(8192),
-        num_predict: Some(4096),
-        num_gpu: None,
-        num_batch: None,
-        num_thread: None,
+    let options = if is_openrouter || is_openai || is_claude {
+        // OpenRouter doesn't need local GPU / batch settings.
+        crate::models::ChatOptions {
+            temperature: Some(0.1),
+            num_ctx: Some(32768),
+            num_predict: Some(16384),
+            num_gpu: None,
+            num_batch: None,
+            num_thread: None,
+            flash_attention: None,
+            speculative_decoding: None,
+            prompt_caching: None,
+        }
+    } else {
+        // Read the user's optimization settings from the DB so GPU layers,
+        // thread count, batch size, etc. are honoured. Fall back to sensible
+        // defaults if the DB read fails (first-run, corrupt DB, etc.).
+        let db_settings = Connection::open(db_path.as_path())
+            .ok()
+            .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+
+        // The coding agent's system prompt + tool definitions require ~2500
+        // tokens just for the instructions, and each agent step adds ~200-500
+        // tokens of conversation history. With 8192 context, the agent runs
+        // out of space by step 12-13, causing llama-server to truncate the
+        // output mid-JSON and return HTTP 500. Enforce a minimum of 32768
+        // which allows ~40+ agent steps comfortably.
+        let raw_ctx = db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768);
+        let coding_min_ctx = 32768;
+        let effective_ctx = std::cmp::max(raw_ctx, coding_min_ctx);
+
+        // Ensure batch size is at least 256 for reasonable throughput.
+        // CPU-only optimization may set it to 128, which is very slow for
+        // the long prompts the coding agent sends.
+        let raw_batch = db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512);
+        let effective_batch = std::cmp::max(raw_batch, 256);
+
+        // Determine GPU layer strategy:
+        // - Dedicated GPU: use DB setting (typically -1 = auto)
+        // - Shared-memory / integrated GPU: force CPU-only (0) because 32K
+        //   context KV cache doesn't fit in shared VRAM
+        // - CPU-only: force 0
+        // Read hardware info from DB to detect shared memory
+        let hw_info = Connection::open(db_path.as_path())
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT gpu_backend, is_shared_memory, vram_gb FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
+                    [],
+                    |row| {
+                        let backend: String = row.get(0)?;
+                        let shared: Option<bool> = row.get(1).ok().flatten();
+                        let vram: f64 = row.get::<_, f64>(2).unwrap_or(0.0);
+                        Ok((backend, shared, vram))
+                    },
+                ).ok()
+            });
+
+        let effective_gpu = {
+            let db_gpu = db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1);
+            match &hw_info {
+                Some((backend, shared, vram)) => {
+                    let is_cpu_only = backend == "cpu_only";
+                    let is_shared_low_vram = shared.unwrap_or(false) && *vram <= 2.0;
+                    if is_cpu_only || is_shared_low_vram {
+                        0 // Force CPU inference — no VRAM for 32K KV cache
+                    } else {
+                        db_gpu
+                    }
+                }
+                None => db_gpu, // DB read failed — trust the optimization settings
+            }
+        };
+
+        crate::models::ChatOptions {
+            temperature: Some(0.1),
+            num_ctx: Some(effective_ctx),
+            num_predict: Some(16384),
+            num_gpu: Some(effective_gpu),
+            num_batch: Some(effective_batch),
+            num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
+            flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
+            speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
+            prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+        }
     };
 
     let mut token_count = 0;
-    let result = runtime_manager
-        .stream_chat_completion(&model_name, &messages, Some(&options), tools.as_ref(), |token| {
-            token_count += 1;
-            let token_event = serde_json::json!({
-                "content": token,
-                "seq": token_count,
-            });
-            app_handle
-                .emit("chat-token", &token_event)
-                .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
-        })
-        .await
-        .map_err(|e| format!("Chat failed: {}", e))?;
+    let app_handle_tc = app_handle.clone();
+
+    let result = if is_openrouter {
+        let key = api_key.ok_or_else(|| "OpenRouter API key is required for cloud models. Set it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_openrouter_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else if is_openai {
+        let key = api_key.ok_or_else(|| "OpenAI API key is required. Set it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_openai_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else if is_claude {
+        let key = api_key.ok_or_else(|| "Claude API key is required. Set it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_claude_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else {
+        runtime_manager
+            .stream_chat_completion(
+                &model_name,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                false,  // force_grammar disabled — native function calling via
+                        // the tools field works reliably with llama-server and
+                        // avoids SSE stream stalls on large grammar-constrained
+                        // outputs. Frontend text-recovery parsers handle models
+                        // that don't emit native tool_calls.
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    };
 
     Ok(result)
 }
@@ -332,10 +585,12 @@ pub async fn run_linter(
 
     match ext.as_str() {
         "ts" | "tsx" | "js" | "jsx" => {
-            let output = std::process::Command::new("npx")
-                .args(["tsc", "--noEmit", "--pretty", "false"])
-                .current_dir(&workspace_root)
-                .output()
+            let mut cmd = std::process::Command::new("npx");
+            cmd.args(["tsc", "--noEmit", "--pretty", "false"])
+                .current_dir(&workspace_root);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd.output()
                 .map_err(|e| format!("Failed to run tsc: {}", e))?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -358,10 +613,12 @@ pub async fn run_linter(
             }
         }
         "py" => {
-            let output = std::process::Command::new("python")
-                .args(["-m", "py_compile", abs_path.to_str().unwrap_or("")])
-                .current_dir(&workspace_root)
-                .output()
+            let mut cmd = std::process::Command::new("python");
+            cmd.args(["-m", "py_compile", abs_path.to_str().unwrap_or("")])
+                .current_dir(&workspace_root);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd.output()
                 .map_err(|e| format!("Failed to run py_compile: {}", e))?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -377,10 +634,12 @@ pub async fn run_linter(
             }
         }
         "rs" => {
-            let output = std::process::Command::new("cargo")
-                .args(["check", "--message-format=short"])
-                .current_dir(&workspace_root)
-                .output()
+            let mut cmd = std::process::Command::new("cargo");
+            cmd.args(["check", "--message-format=short"])
+                .current_dir(&workspace_root);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd.output()
                 .map_err(|e| format!("Failed to run cargo check: {}", e))?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -415,6 +674,33 @@ fn extract_line_number(s: &str) -> Option<u32> {
     caps.get(1)?.as_str().parse().ok()
 }
 
+/// Ensure agent_sessions and agent_messages tables exist
+fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS agent_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+        [],
+    ).map_err(|e| format!("Create agent_sessions error: {}", e))?;
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS agent_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            tool_calls_json TEXT,
+            created_at TEXT NOT NULL
+        )",
+        [],
+    ).map_err(|e| format!("Create agent_messages error: {}", e))?;
+    Ok(())
+}
+
 // ─── Agent Session Persistence ───
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -446,6 +732,7 @@ pub async fn create_agent_session(
 ) -> Result<AgentSession, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -462,8 +749,9 @@ pub async fn list_agent_sessions(
 ) -> Result<Vec<AgentSession>, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let mut stmt = conn.prepare(
-        "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE workspace_root = ?1 ORDER BY updated_at DESC"
+        "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/')) ORDER BY updated_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
     let rows = stmt.query_map(rusqlite::params![workspace_root], |row| {
         Ok(AgentSession {
@@ -485,6 +773,7 @@ pub async fn get_agent_messages(
 ) -> Result<Vec<AgentMessageRow>, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let mut stmt = conn.prepare(
         "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
     ).map_err(|e| format!("Query error: {}", e))?;
@@ -511,6 +800,7 @@ pub async fn save_agent_message(
 ) -> Result<AgentMessageRow, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -526,12 +816,30 @@ pub async fn save_agent_message(
 }
 
 #[tauri::command]
+pub async fn rename_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    title: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE agent_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        rusqlite::params![title, now, session_id],
+    ).map_err(|e| format!("Update title error: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn delete_agent_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
     session_id: String,
 ) -> Result<(), String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
+    ensure_agent_tables(&conn)?;
     conn.execute("DELETE FROM agent_messages WHERE session_id = ?1", rusqlite::params![session_id])
         .map_err(|e| format!("Delete messages error: {}", e))?;
     conn.execute("DELETE FROM agent_sessions WHERE id = ?1", rusqlite::params![session_id])
@@ -546,20 +854,24 @@ pub async fn git_checkpoint(
     workspace_root: String,
     message: String,
 ) -> Result<(), String> {
-    let output = std::process::Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(&workspace_root)
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["add", "-A"])
+        .current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd.output()
         .map_err(|e| format!("Failed to run git add: {}", e))?;
 
     if !output.status.success() {
         return Err(format!("git add failed: {}", String::from_utf8_lossy(&output.stderr)));
     }
 
-    let output = std::process::Command::new("git")
-        .args(["commit", "-m", &format!("checkpoint: {}", message), "--allow-empty"])
-        .current_dir(&workspace_root)
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["commit", "-m", &format!("checkpoint: {}", message), "--allow-empty"])
+        .current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd.output()
         .map_err(|e| format!("Failed to run git commit: {}", e))?;
 
     if !output.status.success() {
@@ -573,10 +885,12 @@ pub async fn git_checkpoint(
 pub async fn git_undo_checkpoint(
     workspace_root: String,
 ) -> Result<(), String> {
-    let output = std::process::Command::new("git")
-        .args(["reset", "--hard", "HEAD~1"])
-        .current_dir(&workspace_root)
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["reset", "--hard", "HEAD~1"])
+        .current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd.output()
         .map_err(|e| format!("Failed to run git reset: {}", e))?;
 
     if !output.status.success() {
@@ -888,4 +1202,30 @@ mod tests {
         });
         assert_eq!(nodes[0].node_type, "directory");
     }
+}
+
+// ─── Permissions ───
+
+#[tauri::command]
+pub async fn load_permissions(
+    workspace_root: String,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    crate::permissions::load_permissions(&workspace_root)
+}
+
+#[tauri::command]
+pub async fn save_permission(
+    workspace_root: String,
+    tool_name: String,
+    permission: String,
+) -> Result<(), String> {
+    crate::permissions::save_permission(&workspace_root, tool_name, permission)
+}
+
+/// Log a message from the frontend agent to the terminal (dev mode).
+/// This bridges React console.log → Rust println so agent steps appear
+/// in the `npm run tauri dev` terminal output.
+#[tauri::command]
+pub fn agent_log(message: String) {
+    println!("[AGENT] {}", message);
 }
