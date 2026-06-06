@@ -1,6 +1,6 @@
 {
   "productName": "OpenLLM Studio",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "identifier": "com.openllm.studio",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -34,7 +34,10 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "signingIdentity": "-",
+      "entitlements": "entitlements.plist",
+      "minimumSystemVersion": "11.0",
+      "exceptionDomain": "localhost"
     }
   }
 }

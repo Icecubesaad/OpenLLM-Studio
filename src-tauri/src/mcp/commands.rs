@@ -16,6 +16,14 @@ pub fn mcp_start_all(
 }
 
 #[tauri::command]
+pub fn mcp_start_server(
+    manager: tauri::State<'_, McpManager>,
+    name: String,
+) -> Result<(), String> {
+    manager.start_one(&name)
+}
+
+#[tauri::command]
 pub fn mcp_stop_server(
     manager: tauri::State<'_, McpManager>,
     name: String,

@@ -1,0 +1,133 @@
+import { useState, useEffect } from 'react';
+
+export interface CloudModelInfo {
+  id: string;
+  name: string;
+  provider: 'openrouter' | 'openai' | 'claude';
+}
+
+export interface CategorizedModels {
+  local: string[];
+  openrouter: CloudModelInfo[];
+  openai: CloudModelInfo[];
+  claude: CloudModelInfo[];
+}
+
+export function useCloudModels(
+  openRouterKey: string | null,
+  openAiKey: string | null,
+  claudeKey: string | null,
+  localModels: string[]
+): { models: CategorizedModels; loading: boolean } {
+  const [openRouterModels, setOpenRouterModels] = useState<CloudModelInfo[]>([]);
+  const [openAiModels, setOpenAiModels] = useState<CloudModelInfo[]>([]);
+  const [claudeModels, setClaudeModels] = useState<CloudModelInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const fetchAll = async () => {
+      setLoading(true);
+
+      const promises: Promise<void>[] = [
+        fetchOpenRouterModels().then((models) => {
+          if (!cancelled) setOpenRouterModels(models);
+        }),
+      ];
+
+      if (openAiKey) {
+        promises.push(
+          fetchOpenAiModels(openAiKey).then((models) => {
+            if (!cancelled) setOpenAiModels(models);
+          })
+        );
+      } else {
+        if (!cancelled) setOpenAiModels([]);
+      }
+
+      if (claudeKey) {
+        promises.push(
+          fetchClaudeModels(claudeKey).then((models) => {
+            if (!cancelled) setClaudeModels(models);
+          })
+        );
+      } else {
+        if (!cancelled) setClaudeModels([]);
+      }
+
+      await Promise.allSettled(promises);
+      if (!cancelled) setLoading(false);
+    };
+
+    fetchAll();
+
+    return () => { cancelled = true; };
+  }, [openRouterKey, openAiKey, claudeKey]);
+
+  return {
+    models: {
+      local: localModels,
+      openrouter: openRouterModels,
+      openai: openAiModels,
+      claude: claudeModels,
+    },
+    loading,
+  };
+}
+
+async function fetchOpenRouterModels(): Promise<CloudModelInfo[]> {
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/models');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.data || []).map((m: { id: string; name?: string }) => ({
+      id: m.id,
+      name: m.name || m.id,
+      provider: 'openrouter' as const,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchOpenAiModels(apiKey: string): Promise<CloudModelInfo[]> {
+  try {
+    const res = await fetch('https://api.openai.com/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.data || [])
+      .filter((m: { id: string }) =>
+        m.id.startsWith('gpt-') || m.id.startsWith('o1-') || m.id.startsWith('o3-')
+      )
+      .map((m: { id: string }) => ({
+        id: m.id,
+        name: m.id,
+        provider: 'openai' as const,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchClaudeModels(apiKey: string): Promise<CloudModelInfo[]> {
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/models', {
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.data || []).map((m: { id: string; name?: string }) => ({
+      id: m.id,
+      name: m.name || m.id,
+      provider: 'claude' as const,
+    }));
+  } catch {
+    return [];
+  }
+}

@@ -91,7 +91,7 @@ function App() {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
         <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
-          <span className="spike-mark text-[#C15F3C] text-2xl animate-pulse-glow" aria-hidden="true" />
+          <img src="/logo.png" alt="OpenLLM Studio" className="w-10 h-10 rounded-md object-contain animate-pulse-glow" />
           <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
         </div>
@@ -226,10 +226,10 @@ function SideNav({
     <nav className="w-[72px] bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] flex flex-col items-stretch py-4 px-2 gap-1.5 relative">
       {/* Brand mark at the top — anchors the rail */}
       <div className="flex items-center justify-center pb-3 mb-1">
-        <span
-          className="spike-mark text-[#C15F3C] text-[18px] transition-transform duration-300 ease-editorial hover:scale-110"
-          aria-label="OpenLLM Studio"
-          title="OpenLLM Studio"
+        <img
+          src="/logo.png"
+          alt="OpenLLM Studio"
+          className="w-10 h-10 rounded-md object-contain"
         />
       </div>
       <div className="absolute left-2 right-2 top-[44px] h-px bg-[rgba(250,249,245,0.07)]" />

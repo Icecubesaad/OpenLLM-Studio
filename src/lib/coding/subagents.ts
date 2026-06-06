@@ -188,9 +188,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     // Call API with mutex
     const response = await callWithMutex(async () => {
       if (apiKey) {
-        return await codingAgentChat(modelName, apiMessages, toolDefs, apiKey, undefined, signal);
+        return await codingAgentChat(modelName, apiMessages, toolDefs, apiKey, null, undefined, signal);
       }
-      return await codingAgentChat(modelName, apiMessages, toolDefs, undefined, undefined, signal);
+      return await codingAgentChat(modelName, apiMessages, toolDefs, undefined, null, undefined, signal);
     });
 
     stepsUsed++;
@@ -306,10 +306,24 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       }
     }
 
-    // Check for completion via attempt_completion marker
-    if (content.includes('__COMPLETION__')) {
-      const match = content.match(/__COMPLETION__:\s*(.+)/);
-      lastResult = match ? match[1].trim() : content.replace('__COMPLETION__:', '').trim();
+    // Check for completion via attempt_completion tool call.
+    // The previous implementation checked response.content for "__COMPLETION__"
+    // but that marker lives in the tool result, not the LLM's text output,
+    // so the check never fired — causing an extra API call where the model
+    // would ramble/hallucinate after seeing the completion marker in context.
+    const hadAttemptCompletion = toolCalls.some(tc => tc.function?.name === 'attempt_completion');
+    if (hadAttemptCompletion) {
+      const attemptCall = toolCalls.find(tc => tc.function?.name === 'attempt_completion');
+      let summary = 'Task complete';
+      if (attemptCall) {
+        try {
+          const args = JSON.parse(attemptCall.function.arguments || '{}');
+          summary = String(args.summary || args.result || 'Task complete');
+        } catch {
+          // Fall back to default summary if arguments are malformed.
+        }
+      }
+      lastResult = summary;
       completed = true;
       break;
     }

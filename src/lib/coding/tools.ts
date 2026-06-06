@@ -469,11 +469,8 @@ export function formatToolsForOllama(): string {
 
 const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task']);
 
-export function getPlanModeTools(): unknown[] {
-  const HIDDEN_TOOLS = new Set(['create_directory']);
-  return CODING_TOOLS
-    .filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.name) && !HIDDEN_TOOLS.has(tool.name))
-    .map((tool) => ({
+function toolToOpenAI(tool: ToolDefinition): unknown {
+  return {
     type: 'function',
     function: {
       name: tool.name,
@@ -491,34 +488,55 @@ export function getPlanModeTools(): unknown[] {
           .map(([name]) => name),
       },
     },
-  }));
+  };
 }
 
-export function getToolsForLlamaServer(): unknown[] {
+function mcpToolToOpenAI(tool: { namespaced_name: string; description: string; input_schema: Record<string, unknown> }): unknown {
+  const params = tool.input_schema && typeof tool.input_schema === 'object' && Object.keys(tool.input_schema).length > 0
+    ? tool.input_schema
+    : { type: 'object', properties: {}, required: [] };
+  return {
+    type: 'function',
+    function: {
+      name: tool.namespaced_name,
+      description: tool.description,
+      parameters: params,
+    },
+  };
+}
+
+export async function getPlanModeTools(): Promise<unknown[]> {
+  const HIDDEN_TOOLS = new Set(['create_directory']);
+  const base = CODING_TOOLS
+    .filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.name) && !HIDDEN_TOOLS.has(tool.name))
+    .map(toolToOpenAI);
+  return base;
+}
+
+export async function getToolsForLlamaServer(): Promise<unknown[]> {
   // Hide create_directory — write_file creates parent dirs automatically,
   // and small models waste steps calling it unnecessarily.
   const HIDDEN_TOOLS = new Set(['create_directory']);
-  return CODING_TOOLS
+  const base = CODING_TOOLS
     .filter((tool) => !HIDDEN_TOOLS.has(tool.name))
-    .map((tool) => ({
-    type: 'function',
-    function: {
-      name: tool.name,
-      description: tool.description,
-      parameters: {
-        type: 'object',
-        properties: Object.fromEntries(
-          Object.entries(tool.parameters).map(([name, param]) => [
-            name,
-            { type: param.type, description: param.description },
-          ])
-        ),
-        required: Object.entries(tool.parameters)
-          .filter(([, param]) => param.required)
-          .map(([name]) => name),
-      },
-    },
-  }));
+    .map(toolToOpenAI);
+  try {
+    const { mcpListTools } = await import('./tauri');
+    const mcpTools = await mcpListTools();
+    const mcpFormatted = mcpTools
+      .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
+      .map(mcpToolToOpenAI);
+    return [...base, ...mcpFormatted];
+  } catch {
+    return base;
+  }
+}
+
+function isLikelyMutating(t: { tool_name: string; description: string }): boolean {
+  const n = t.tool_name.toLowerCase();
+  const d = t.description.toLowerCase();
+  return /create|delete|update|write|send|post|put|patch|remove|add|set_|modify|mutate|run_|exec|call|invoke/.test(n)
+    || /create|delete|update|write|send|post|put|patch|remove|mutate/.test(d);
 }
 
 /**
@@ -553,4 +571,25 @@ export function buildToolsSystemMessage(): string {
   lines.push('Rules: Always use tool calls. Never paste code in chat. read_file before edit_file. write_file for new files only. One edit per step.');
 
   return lines.join('\n');
+}
+
+export async function buildMcpToolsSystemMessage(): Promise<string> {
+  try {
+    const { mcpListTools } = await import('./tauri');
+    const mcpTools = await mcpListTools();
+    if (mcpTools.length === 0) return '';
+    const lines: string[] = [
+      '',
+      '# MCP Tools',
+      '',
+      'You have additional tools provided by MCP (Model Context Protocol) servers. Each MCP tool is namespaced as `mcp_<server>__<tool>`. Use them by emitting a tool call with the namespaced name and the tool\'s own parameters.',
+      '',
+    ];
+    for (const t of mcpTools) {
+      lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
 }

@@ -596,6 +596,218 @@ ws ::= [ \t\n]*"#
         .await
     }
 
+    /// Stream a chat completion from the OpenAI API directly.
+    pub async fn stream_openai_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        self.stream_openai_compatible(
+            "https://api.openai.com/v1",
+            Some(api_key),
+            model_name,
+            messages,
+            options,
+            tools,
+            false,
+            false,
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
+    }
+
+    /// Stream a chat completion from the Anthropic Claude API (Messages API).
+    pub async fn stream_claude_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        mut on_token: impl FnMut(String) -> Result<(), AppError>,
+        mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        let max_tokens = options.and_then(|o| o.num_predict).unwrap_or(8192);
+
+        // Anthropic Messages API does not accept role: "system" inside the
+        // messages array. Extract any system message into the top-level
+        // "system" field and filter it from the conversation history.
+        let mut system_prompt: Option<String> = None;
+        let filtered_messages: Vec<serde_json::Value> = messages
+            .iter()
+            .filter_map(|m| {
+                let v = serde_json::to_value(m).ok()?;
+                if v.get("role").and_then(|r| r.as_str()) == Some("system") {
+                    system_prompt = v.get("content").and_then(|c| c.as_str()).map(|s| s.to_string());
+                    None
+                } else {
+                    Some(v)
+                }
+            })
+            .collect();
+
+        let mut body = serde_json::json!({
+            "model": model_name,
+            "max_tokens": max_tokens,
+            "stream": true,
+            "messages": filtered_messages,
+        });
+
+        if let Some(system) = system_prompt {
+            body["system"] = serde_json::json!(system);
+        }
+
+        if let Some(tools_value) = tools {
+            body["tools"] = tools_value.clone();
+        }
+
+        let request_builder = self
+            .client
+            .post("https://api.anthropic.com/v1/messages")
+            .json(&body)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json");
+
+        let response = request_builder.send().await?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body_text = response.text().await.unwrap_or_default();
+            return Err(AppError::RuntimeError(format!(
+                "Claude API request failed: {} {}",
+                status, body_text
+            )));
+        }
+
+        let mut full_content = String::new();
+        let mut tool_calls: Vec<crate::models::ToolCallResult> = Vec::new();
+        let mut finish_reason: Option<String> = None;
+        let mut stream = response.bytes_stream();
+        // Track tool calls across content blocks: maps block_index -> (tool_id, name, accumulated_args)
+        let mut pending_tool_calls: std::collections::HashMap<usize, (String, String, String)> = std::collections::HashMap::new();
+        // Track current text content block index for content_block_stop
+        let mut text_block_active: Option<usize> = None;
+
+        use futures_util::StreamExt;
+        while let Some(chunk) = stream.next().await {
+            if cancel_token.is_cancelled() {
+                break;
+            }
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(_) => break,
+            };
+            let text = String::from_utf8_lossy(&chunk);
+            for line in text.lines() {
+                if let Some(event_data) = line.strip_prefix("data: ") {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(event_data) {
+                        match parsed["type"].as_str() {
+                            Some("content_block_delta") => {
+                                let index = parsed["index"].as_u64().unwrap_or(0) as usize;
+                                if let Some(delta) = parsed["delta"].as_object() {
+                                    if delta.get("type").and_then(|t| t.as_str()) == Some("text_delta") {
+                                        if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
+                                            full_content.push_str(text);
+                                            on_token(text.to_string())?;
+                                        }
+                                    }
+                                    if delta.get("type").and_then(|t| t.as_str()) == Some("input_json_delta") {
+                                        if let Some(partial) = delta.get("partial_json").and_then(|t| t.as_str()) {
+                                            // Accumulate partial JSON into the pending tool call buffer
+                                            if let Some((_, _, ref mut args)) = pending_tool_calls.get_mut(&index) {
+                                                args.push_str(partial);
+                                            }
+                                            on_tool_delta(ToolCallDelta {
+                                                index,
+                                                id: None,
+                                                name: None,
+                                                arguments_delta: Some(partial.to_string()),
+                                            })?;
+                                        }
+                                    }
+                                }
+                            }
+                            Some("content_block_start") => {
+                                let index = parsed["index"].as_u64().unwrap_or(0) as usize;
+                                if let Some(block) = parsed["content_block"].as_object() {
+                                    match block.get("type").and_then(|t| t.as_str()) {
+                                        Some("tool_use") => {
+                                            let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                                            let tool_id = block.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                                            pending_tool_calls.insert(index, (tool_id.clone(), name.clone(), String::new()));
+                                            on_tool_delta(ToolCallDelta {
+                                                index,
+                                                id: Some(tool_id),
+                                                name: Some(name),
+                                                arguments_delta: None,
+                                            })?;
+                                        }
+                                        Some("text") => {
+                                            text_block_active = Some(index);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Some("content_block_stop") => {
+                                let index = parsed["index"].as_u64().unwrap_or(0) as usize;
+                                // If this was a tool_use block, finalize the tool call
+                                if let Some((tool_id, name, args)) = pending_tool_calls.remove(&index) {
+                                    tool_calls.push(crate::models::ToolCallResult {
+                                        id: tool_id,
+                                        call_type: "function".to_string(),
+                                        function: crate::models::ToolCallFunction {
+                                            name,
+                                            arguments: args,
+                                        },
+                                    });
+                                }
+                                if text_block_active == Some(index) {
+                                    text_block_active = None;
+                                }
+                            }
+                            Some("message_delta") => {
+                                if let Some(delta) = parsed["delta"].as_object() {
+                                    if let Some(reason) = delta.get("stop_reason").and_then(|r| r.as_str()) {
+                                        finish_reason = Some(reason.to_string());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(crate::models::ChatCompletionResult {
+            content: full_content,
+            tool_calls,
+            finish_reason,
+            metrics: None,
+        })
+    }
+
     pub async fn stop_generation(&self) -> Result<(), AppError> {
         // Only cancel the active generation token — do NOT kill the runtime.
         // The streaming loop checks cancel_token.is_cancelled() and returns

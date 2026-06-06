@@ -5,9 +5,12 @@ import { DiffViewer } from './DiffViewer';
 import { AgentChatPanel } from './AgentChatPanel';
 import { InlineEditModal } from './InlineEditModal';
 import { TerminalPanel } from './TerminalPanel';
+import { SearchPanel } from './SearchPanel';
+import { McpPage } from './McpPage';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
 import type { PendingEdit } from '../../lib/coding/types';
+import type { CategorizedModels } from '../../hooks/useCloudModels';
 
 function computeDefaultAgentWidth(): number {
   const available = Math.max(400, window.innerWidth - 68);
@@ -15,10 +18,10 @@ function computeDefaultAgentWidth(): number {
 }
 
 interface CodingWindowProps {
-  availableModels: string[];
+  categorizedModels: CategorizedModels;
 }
 
-export function CodingWindow({ availableModels }: CodingWindowProps) {
+export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
@@ -31,6 +34,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const [showTerminal, setShowTerminal] = useState(false);
   const [unsavedChanges, setUnsavedChanges] = useState<Record<string, string>>({});
   const [activeActivity, setActiveActivity] = useState('explorer');
+  const [mcpPageOpen, setMcpPageOpen] = useState(false);
   const [explorerWidth, setExplorerWidth] = useState(220);
   const [agentWidth, setAgentWidth] = useState(computeDefaultAgentWidth());
   const [terminalHeight, setTerminalHeight] = useState(220);
@@ -51,8 +55,8 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   const agentDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: computeDefaultAgentWidth() });
   const explorerDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: 220 });
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
-  const latestRef = useRef({ explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot });
-  latestRef.current = { explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot };
+  const latestRef = useRef({ explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot, mcpPageOpen });
+  latestRef.current = { explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot, mcpPageOpen };
 
   const ACTIVITY_BAR_WIDTH = 52;
   const RESIZE_HANDLE_WIDTH = 12;
@@ -70,19 +74,20 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     return Math.max(safeMin, Math.min(value, safeMax));
   }, []);
 
-  const clampWidths = useCallback((rawExplorer: number, rawAgent: number, ws: string | null, activity: string, showAgent: boolean) => {
+  const clampWidths = useCallback((rawExplorer: number, rawAgent: number, ws: string | null, activity: string, showAgent: boolean, mcpOpen: boolean) => {
     const W = getContainerWidth();
-    const explorerVisible = !!ws && activity === 'explorer';
+    // Explorer and Search are side panels. MCP now opens a full-page view.
+    const sidePanelVisible = !!ws && !mcpOpen && (activity === 'explorer' || activity === 'search');
     const agentVisible = !!ws && showAgent;
     const activityW = ws ? ACTIVITY_BAR_WIDTH : 0;
-    const handlesW = (explorerVisible ? RESIZE_HANDLE_WIDTH : 0) + (agentVisible ? RESIZE_HANDLE_WIDTH : 0);
+    const handlesW = (sidePanelVisible ? RESIZE_HANDLE_WIDTH : 0) + (agentVisible ? RESIZE_HANDLE_WIDTH : 0);
     const budget = Math.max(0, W - activityW - handlesW - MIN_EDITOR_WIDTH);
 
-    if (!explorerVisible && !agentVisible) return { explorerWidth: 0, agentWidth: 0 };
-    if (explorerVisible && !agentVisible) {
+    if (!sidePanelVisible && !agentVisible) return { explorerWidth: 0, agentWidth: 0 };
+    if (sidePanelVisible && !agentVisible) {
       return { explorerWidth: clampPanelWidth(rawExplorer, MIN_EXPLORER_WIDTH, budget), agentWidth: 0 };
     }
-    if (!explorerVisible && agentVisible) {
+    if (!sidePanelVisible && agentVisible) {
       return { explorerWidth: 0, agentWidth: clampPanelWidth(rawAgent, MIN_AGENT_WIDTH, budget) };
     }
 
@@ -100,10 +105,10 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
   useLayoutEffect(() => {
     const recalc = () => {
       const s = latestRef.current;
-      const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel);
-      const explorerVisible = !!s.workspaceRoot && s.activeActivity === 'explorer';
+      const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel, s.mcpPageOpen);
+      const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search');
       const agentVisible = !!s.workspaceRoot && s.showAgentPanel;
-      if (explorerVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
+      if (sidePanelVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
       if (agentVisible && s.agentWidth !== next.agentWidth) setAgentWidth(next.agentWidth);
     };
     recalc();
@@ -120,9 +125,9 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       window.removeEventListener('resize', recalc);
       observer?.disconnect();
     };
-  }, [workspaceRoot, activeActivity, showAgentPanel, clampWidths]);
+  }, [workspaceRoot, activeActivity, showAgentPanel, mcpPageOpen, clampWidths]);
 
-  const safePanelWidths = clampWidths(explorerWidth, agentWidth, workspaceRoot, activeActivity, showAgentPanel);
+  const safePanelWidths = clampWidths(explorerWidth, agentWidth, workspaceRoot, activeActivity, showAgentPanel, mcpPageOpen);
 
   useEffect(() => {
     try {
@@ -186,6 +191,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
     setUnsavedChanges({});
     setStreamingWritePath(null);
     setAgentWidth(computeDefaultAgentWidth());
+    setMcpPageOpen(false);
   }, []);
 
   const handleOpenProjectClick = useCallback(async () => {
@@ -337,6 +343,14 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         e.preventDefault();
         setShowShortcuts((prev) => !prev);
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'F' || e.key === 'f')) {
+        e.preventDefault();
+        if (workspaceRoot) setActiveActivity((prev) => prev === 'search' ? '' : 'search');
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'M' || e.key === 'm')) {
+        e.preventDefault();
+        if (workspaceRoot) setMcpPageOpen((prev) => !prev);
+      }
       // A2: Ctrl+K opens the inline-edit modal when an editor is focused.
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         if (activeFile && workspaceRoot) {
@@ -344,14 +358,19 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
           setInlineEditOpen(true);
         }
       }
-      if (e.key === 'Escape' && showShortcuts) {
-        e.preventDefault();
-        setShowShortcuts(false);
+      if (e.key === 'Escape') {
+        if (mcpPageOpen) {
+          e.preventDefault();
+          setMcpPageOpen(false);
+        } else if (showShortcuts) {
+          e.preventDefault();
+          setShowShortcuts(false);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave, showShortcuts, activeFile, workspaceRoot]);
+  }, [handleSave, showShortcuts, activeFile, workspaceRoot, mcpPageOpen]);
 
   // Resize handlers
   const handleExplorerDragStart = useCallback((e: React.MouseEvent) => {
@@ -388,7 +407,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
       }
       if (isDraggingAgent) {
         const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
-        const explorerW = s.workspaceRoot && s.activeActivity === 'explorer' ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
+        const explorerW = s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search') ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
         const maxW = W - activityW - explorerW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
         const delta = agentDragStartRef.current.x - e.clientX;
         setAgentWidth(clampPanelWidth(agentDragStartRef.current.width + delta, MIN_AGENT_WIDTH, maxW));
@@ -459,10 +478,38 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         <div className="w-[44px] flex-shrink-0 flex flex-col items-center gap-2 z-10 pt-3 shadow-[inset_-1px_0_0_rgba(250,249,245,0.04)] bg-[#1a1a18]">
           <button
             title="Explorer"
-            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'explorer' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-            onClick={() => setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer')}
+            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'explorer' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            onClick={() => {
+              setMcpPageOpen(false);
+              setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer');
+            }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button
+            title="Search (Ctrl+Shift+F)"
+            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'search' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            onClick={() => {
+              setMcpPageOpen(false);
+              setActiveActivity(prev => prev === 'search' ? '' : 'search');
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.35-4.35" />
+            </svg>
+          </button>
+          <button
+            title="MCP Servers (Ctrl+Shift+M)"
+            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            onClick={() => setMcpPageOpen((prev) => !prev)}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="3" width="7" height="7" rx="1" />
+              <rect x="3" y="14" width="7" height="7" rx="1" />
+              <rect x="14" y="14" width="7" height="7" rx="1" />
+            </svg>
           </button>
           {/* Spacer pushes back button to bottom */}
           <div className="flex-1" />
@@ -479,6 +526,8 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               setUnsavedChanges({});
               setStreamingWritePath(null);
               setShowTerminal(false);
+              setActiveActivity('');
+              setMcpPageOpen(false);
             }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -489,20 +538,28 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
         </div>
       )}
 
-        {/* File Explorer Container */}
-        {workspaceRoot && activeActivity === 'explorer' && (
+        {/* Side Panel — Explorer / Search (mutually exclusive). MCP opens a full-page view. */}
+        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search') && (
           <>
             <div style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col">
-              <FileExplorer
-                ref={fileExplorerRef}
-                workspaceRoot={workspaceRoot}
-                activeFile={activeFile}
-                onFileSelect={handleFileSelect}
-                onFolderOpen={handleFolderOpen}
-              />
+              {activeActivity === 'explorer' && (
+                <FileExplorer
+                  ref={fileExplorerRef}
+                  workspaceRoot={workspaceRoot}
+                  activeFile={activeFile}
+                  onFileSelect={handleFileSelect}
+                  onFolderOpen={handleFolderOpen}
+                />
+              )}
+              {activeActivity === 'search' && (
+                <SearchPanel
+                  workspaceRoot={workspaceRoot}
+                  onFileSelect={handleFileSelect}
+                />
+              )}
             </div>
 
-            {/* Explorer resize handle */}
+            {/* Side panel resize handle */}
             <div
               className="w-[12px] flex-shrink-0 bg-transparent cursor-col-resize transition-colors relative group"
               onMouseDown={handleExplorerDragStart}
@@ -512,8 +569,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
           </>
         )}
 
-        {/* Main editor area */}
+        {/* Main editor area — replaced by McpPage when MCP full-page is open */}
         <div className="flex-1 flex flex-col min-w-0 bg-[#0B0B0B]" ref={editorAreaRef}>
+          {mcpPageOpen ? (
+            <McpPage onClose={() => setMcpPageOpen(false)} />
+          ) : (
+          <>
           {/* Tab bar — compact, Zed-inspired */}
           {openFiles.length > 0 && (
             <div className="flex items-center h-[34px] bg-[#0F0F0F] overflow-x-auto">
@@ -659,9 +720,10 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                     }}
                   />
                   <div className="max-w-[520px] w-full px-6 flex flex-col items-center relative z-10 animate-fade-in-soft">
-                    <span
-                      className="spike-mark text-[#C15F3C] text-[28px] mb-6"
-                      aria-hidden="true"
+                    <img
+                      src="/logo.png"
+                      alt="OpenLLM Studio"
+                      className="w-14 h-14 mb-6 rounded-xl object-contain"
                     />
                     <h1 className="font-display text-[44px] leading-[1.05] text-[#faf9f5] tracking-display-tight text-center mb-3">
                       Open a project to begin
@@ -776,7 +838,7 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               <div style={{ width: safePanelWidths.agentWidth, minWidth: MIN_AGENT_WIDTH, maxWidth: `calc(100% - ${MIN_EDITOR_WIDTH}px)` }} className="shrink bg-[#0B0B0B] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden shadow-[-8px_0_32px_rgba(0,0,0,0.4)]">
                 <AgentChatPanel
                   workspaceRoot={workspaceRoot}
-                  availableModels={availableModels}
+                  categorizedModels={categorizedModels}
                   pendingEdits={pendingEdits}
                   onAcceptEdit={handleAcceptEdit}
                   onRejectEdit={handleRejectEdit}
@@ -792,15 +854,17 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
 
       {/* A2: Inline Edit (Ctrl+K) */}
-      {inlineEditOpen && activeFile && workspaceRoot && availableModels.length > 0 && (
+      {inlineEditOpen && activeFile && workspaceRoot && (
         <InlineEditModal
           workspaceRoot={workspaceRoot}
           filePath={activeFile}
           selection={editorSelection}
-          selectedModel={availableModels[0]}
+          selectedModel={categorizedModels.local[0] || categorizedModels.openrouter[0]?.id || ''}
           onClose={() => setInlineEditOpen(false)}
           onApplied={(p) => handleFileModified(p)}
         />
@@ -838,6 +902,12 @@ export function CodingWindow({ availableModels }: CodingWindowProps) {
                 <span className="text-[#B1ADA1] text-sm">Toggle word wrap</span>
                 <kbd className="px-2 py-1 bg-[#0A0A0A] border border-[#333] rounded text-xs font-mono text-[#D4D4D4]">
                   Alt+Z
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between py-2 border-b border-[#2A2A2A]">
+                <span className="text-[#B1ADA1] text-sm">Toggle MCP servers</span>
+                <kbd className="px-2 py-1 bg-[#0A0A0A] border border-[#333] rounded text-xs font-mono text-[#D4D4D4]">
+                  Ctrl+Shift+M
                 </kbd>
               </div>
               <div className="flex items-center justify-between py-2">

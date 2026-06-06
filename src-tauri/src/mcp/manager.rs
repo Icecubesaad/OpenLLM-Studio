@@ -71,6 +71,25 @@ impl McpManager {
         Ok(started)
     }
 
+    /// Start a single server by name. If the server is already running, returns Ok without doing anything.
+    pub fn start_one(&self, name: &str) -> Result<(), String> {
+        let config = load_config()?;
+        let server_cfg = config
+            .servers
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("MCP server '{}' is not configured", name))?
+            .clone();
+
+        let mut instances = self.servers.lock().map_err(|e| format!("Lock error: {}", e))?;
+        if instances.contains_key(name) {
+            return Ok(());
+        }
+        let instance = self.start_single(&server_cfg)?;
+        instances.insert(name.to_string(), instance);
+        Ok(())
+    }
+
     /// Initialize a server and discover its tools, returning a fully initialized instance
     fn start_single(&self, config: &McpServerConfig) -> Result<McpServerInstance, String> {
         let mut transport = McpTransport::connect(config)?;
@@ -80,8 +99,8 @@ impl McpManager {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
             "clientInfo": {
-                "name": "openllm-studio",
-                "version": "0.2.0"
+            "name": "openllm-studio",
+            "version": "2.0.0"
             }
         });
         let init_resp = self.runtime.block_on(async {

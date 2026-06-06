@@ -319,6 +319,7 @@ pub fn run() {
             web_commands::web_search,
             mcp::commands::mcp_list_servers,
             mcp::commands::mcp_start_all,
+            mcp::commands::mcp_start_server,
             mcp::commands::mcp_stop_server,
             mcp::commands::mcp_list_tools,
             mcp::commands::mcp_call_tool,

@@ -71,7 +71,7 @@ A beautiful, modern desktop application for managing and interacting with local 
 - Model switching on the fly
 - Conversation history
 
-### 💻 Coding Screen (NEW!)
+### 💻 Coding Screen
 - **Autonomous AI Agent**: Completes entire coding tasks, not just suggestions
 - **Integrated IDE**: File explorer, multi-tab editor, and terminal
 - **Visual Diff Viewer**: Review changes before accepting
@@ -80,6 +80,21 @@ A beautiful, modern desktop application for managing and interacting with local 
 - **Session Management**: Multiple chat sessions for different tasks
 - **Keyboard Shortcuts**: Efficient workflow with hotkeys
 - **Cross-Platform**: Works on Windows, macOS, and Linux
+
+### 🧩 MCP Marketplace (v2.0 NEW!)
+- **20 curated MCP servers** ready to install — GitHub, GitLab, Filesystem,
+  Playwright, Puppeteer, Postgres, SQLite, Brave Search, Fetch, Memory,
+  Sequential Thinking, Time, Google Maps, Slack, Google Drive, Context7,
+  Linear, Notion, Sentry, Figma.
+- **One-click install** — the form opens pre-filled with command, args, and
+  any required env vars. Path-based servers (Filesystem, SQLite) prompt for
+  the actual path in a dedicated field.
+- **Per-server start/stop** with live status, error display, and a chip list
+  of every tool the running server has advertised.
+- **Agent integration** — running MCP tools are exposed to the agent as
+  `mcp_<server>__<tool>` and listed in the system prompt. The agent can
+  call them just like built-in tools.
+- **Open with Ctrl+Shift+M**.
 
 ### ⚡ Smart Downloads
 - Automatic retry on network failures (up to 3 attempts)

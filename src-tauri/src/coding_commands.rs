@@ -323,11 +323,15 @@ pub async fn coding_agent_chat(
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
     api_key: Option<String>,
+    provider: Option<String>,
     _force_grammar: Option<bool>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
-    let is_openrouter = model_name.contains('/');
+    let provider = provider.as_deref().unwrap_or("");
+    let is_openrouter = provider == "openrouter" || (provider.is_empty() && model_name.contains('/'));
+    let is_openai = provider == "openai";
+    let is_claude = provider == "claude";
 
-    let options = if is_openrouter {
+    let options = if is_openrouter || is_openai || is_claude {
         // OpenRouter doesn't need local GPU / batch settings.
         crate::models::ChatOptions {
             temperature: Some(0.1),
@@ -421,6 +425,60 @@ pub async fn coding_agent_chat(
         let key = api_key.ok_or_else(|| "OpenRouter API key is required for cloud models. Set it in Settings > AI Providers.".to_string())?;
         runtime_manager
             .stream_openrouter_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else if is_openai {
+        let key = api_key.ok_or_else(|| "OpenAI API key is required. Set it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_openai_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                |token| {
+                    token_count += 1;
+                    let token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                |delta| {
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else if is_claude {
+        let key = api_key.ok_or_else(|| "Claude API key is required. Set it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_claude_chat_completion(
                 &model_name,
                 &key,
                 &messages,

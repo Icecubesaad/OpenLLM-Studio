@@ -57,6 +57,7 @@ export async function codingAgentChat(
   messages: { role: string; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
   tools?: unknown[],
   apiKey?: string | null,
+  provider?: string | null,
   forceGrammar?: boolean,
   signal?: AbortSignal,
 ): Promise<ChatCompletionResult> {
@@ -65,6 +66,7 @@ export async function codingAgentChat(
     messages,
     tools: tools ?? null,
     apiKey: apiKey ?? null,
+    provider: provider ?? null,
     forceGrammar: forceGrammar ?? false,
   });
   if (!signal) return invokePromise;
@@ -326,6 +328,10 @@ export async function mcpListServers(): Promise<McpServerStatus[]> {
 
 export async function mcpStartAll(): Promise<string[]> {
   return await invoke<string[]>('mcp_start_all');
+}
+
+export async function mcpStartServer(name: string): Promise<void> {
+  return await invoke<void>('mcp_start_server', { name });
 }
 
 export async function mcpStopServer(name: string): Promise<void> {

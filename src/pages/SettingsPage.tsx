@@ -545,11 +545,11 @@ export function SettingsPage() {
                 </div>
 
                 <div className="glass rounded-2xl p-8 text-center">
-                  <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center glow-crail">
-                    <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                    </svg>
-                  </div>
+                  <img
+                    src="/logo.png"
+                    alt="OpenLLM Studio"
+                    className="w-16 h-16 mx-auto mb-4 rounded-2xl object-contain"
+                  />
                   <h3 className="text-xl font-semibold text-white mb-1">OpenLLM Studio</h3>
                   <p className="text-[#B1ADA1] text-sm mb-4">Version {APP_VERSION}</p>
                   <p className="text-[#B1ADA1] text-sm max-w-md mx-auto">

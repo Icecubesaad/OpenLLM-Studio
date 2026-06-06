@@ -61,7 +61,7 @@ export function InlineEditModal({
         },
       ];
 
-      const result = await codingAgentChat(selectedModel, messages, undefined, apiKey ?? null, false);
+      const result = await codingAgentChat(selectedModel, messages, undefined, apiKey ?? null, null, false);
       let replacement = result.content || '';
       // Strip leading/trailing fence if the model added one despite instructions.
       replacement = replacement

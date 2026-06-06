@@ -18,9 +18,10 @@ import {
 } from '../../lib/coding/tauri';
 import { loadPermissions } from '../../lib/coding/permissions';
 import { useAppStore } from '../../store/appStore';
+import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
-import { getToolsForLlamaServer, buildToolsSystemMessage } from '../../lib/coding/tools';
+import { getToolsForLlamaServer, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
 import { captureEnvironment, buildEnvBlock, estimateMessagesTokens } from '../../lib/coding/environment';
 import { globSearch } from '../../lib/coding/tauri';
@@ -32,7 +33,7 @@ import { AgentErrorBoundary } from './AgentErrorBoundary';
 
 interface AgentChatPanelProps {
   workspaceRoot: string;
-  availableModels: string[];
+  categorizedModels: CategorizedModels;
   pendingEdits: PendingEdit[];
   onAcceptEdit: (id: string) => void;
   onRejectEdit: (id: string) => void;
@@ -848,7 +849,7 @@ function MarkdownContent({ content }: { content: string }) {
 
 export function AgentChatPanel({
   workspaceRoot,
-  availableModels,
+  categorizedModels,
   onAcceptEdit,
   onRejectEdit,
   onEditsUpdate,
@@ -890,7 +891,7 @@ export function AgentChatPanel({
   } as const;
 
   // ─── External AI keys ───
-  const { openRouterApiKey } = useAppStore();
+  const { openRouterApiKey, claudeApiKey, openAiApiKey } = useAppStore();
 
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -919,7 +920,7 @@ export function AgentChatPanel({
         if (cancelled) return;
         if (dbSessions.length === 0) {
           // Create a default session in the DB
-          const defaultDb = await createAgentSession('New Chat', availableModels[0] || '', workspaceRoot);
+          const defaultDb = await createAgentSession('New Chat', allModelIds[0] || '', workspaceRoot);
           if (cancelled) return;
           setSessions([{
             id: defaultDb.id,
@@ -990,7 +991,7 @@ export function AgentChatPanel({
             id: `session-${Date.now()}`,
             title: 'New Chat',
             messages: [],
-            modelName: availableModels[0] || '',
+            modelName: allModelIds[0] || '',
             createdAt: new Date().toISOString(),
             lastActiveAt: new Date().toISOString(),
           };
@@ -1014,7 +1015,7 @@ export function AgentChatPanel({
   const inputRefA3 = useRef<HTMLTextAreaElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
-  const [selectedModel, setSelectedModel] = useState(availableModels[0] || '');
+  const [selectedModel, setSelectedModel] = useState('');
   const [agentMode, setAgentMode] = useState<'plan' | 'build' | 'auto'>('build');
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
   const [autoConfirmed, setAutoConfirmed] = useState(false);
@@ -1170,11 +1171,21 @@ export function AgentChatPanel({
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
     }
     // Forward API key so subagent `task` tool works with cloud models
-    toolExecutorsRef.current[sessionId].setApiKey(openRouterApiKey ?? null);
+    const detectProvider = (modelId: string): string => {
+      if (modelId.includes('/')) return 'openrouter';
+      if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+      if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-')) return 'openai';
+      return 'openrouter';
+    };
+    const prov = detectProvider(selectedModel);
+    const resolvedKey = prov === 'openai' ? (openAiApiKey ?? null)
+      : prov === 'claude' ? (claudeApiKey ?? null)
+      : (openRouterApiKey ?? null);
+    toolExecutorsRef.current[sessionId].setApiKey(resolvedKey);
     // Sync abort signal so subagents can be cancelled
     toolExecutorsRef.current[sessionId].setAbortSignal(abortControllerRef.current?.signal ?? null);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel, openRouterApiKey]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey]);
 
   // Reset executors and file tree cache when workspace changes
   useEffect(() => {
@@ -1459,12 +1470,20 @@ export function AgentChatPanel({
     }
   }, []);
 
-  // Update model when available models change
+  // Update model when categorized models change
+  const allModelIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const m of categorizedModels.local) ids.push(m);
+    for (const m of categorizedModels.openrouter) ids.push(m.id);
+    for (const m of categorizedModels.openai) ids.push(m.id);
+    for (const m of categorizedModels.claude) ids.push(m.id);
+    return ids;
+  }, [categorizedModels]);
   useEffect(() => {
-    if (availableModels.length > 0 && !selectedModel) {
-      setSelectedModel(availableModels[0]);
+    if (allModelIds.length > 0 && !selectedModel) {
+      setSelectedModel(allModelIds[0]);
     }
-  }, [availableModels, selectedModel]);
+  }, [allModelIds, selectedModel]);
 
   // Ctrl+Shift+N for new session
   useEffect(() => {
@@ -1653,7 +1672,7 @@ export function AgentChatPanel({
     let completionSignaled = false;
     let completionSummary = '';
     const isPlanMode = agentMode === 'plan';
-    const tools = isPlanMode ? getPlanModeTools() : getToolsForLlamaServer();
+    const tools = await (isPlanMode ? getPlanModeTools() : getToolsForLlamaServer());
     // Grammar mode is now disabled for local models — native llama.cpp
     // function-calling (via the tools field) is used instead, which avoids
     // SSE stream stalls on large grammar-constrained outputs. The frontend
@@ -1768,11 +1787,22 @@ export function AgentChatPanel({
         let lastErr: unknown;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            const apiKey = selectedModel.includes('/') ? openRouterApiKey : undefined;
+            const detectProvider = (modelId: string): string => {
+              if (modelId.includes('/')) return 'openrouter';
+              if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+              if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-')) return 'openai';
+              return 'openrouter';
+            };
+            const prov = detectProvider(selectedModel);
+            const apiKey = prov === 'openai' ? openAiApiKey
+              : prov === 'claude' ? claudeApiKey
+              : prov === 'openrouter' ? openRouterApiKey
+              : undefined;
             // Phase 2: Check stop before each API call (not just after)
             if (stopRequestedRef.current) break;
             const signal = abortControllerRef.current?.signal;
-            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, grammarAlwaysOn, signal);
+            const provParam = selectedModel.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
+            result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, provParam, grammarAlwaysOn, signal);
             // ─── Raw LLM output logging for debugging (visible in terminal) ───
             const logData = {
               content: result.content?.slice(0, 500),
@@ -2850,10 +2880,11 @@ export function AgentChatPanel({
     const workspaceIsEmpty = fileTreeStr.includes('EMPTY');
     const isPlanMode = agentMode === 'plan';
     const basePrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
+    const mcpSystemMessage = await buildMcpToolsSystemMessage();
 
     const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = smallModel
       ? (() => {
-          let systemContent = basePrompt + '\n\n' + workspaceInfo;
+          let systemContent = basePrompt + '\n\n' + workspaceInfo + mcpSystemMessage;
           if (!isPlanMode && isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
             systemContent += '\n\n' + FIRST_TOOL_DIRECTIVE;
           }
@@ -2865,7 +2896,7 @@ export function AgentChatPanel({
         })()
       : [
           { role: 'system' as const, content: basePrompt },
-          ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage() } as const]),
+          ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage() + mcpSystemMessage } as const]),
           { role: 'system' as const, content: workspaceInfo },
           ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
           { role: 'user' as const, content: currentInput + autoContextSuffix },
@@ -3082,26 +3113,32 @@ export function AgentChatPanel({
           onChange={(e) => setSelectedModel(e.target.value)}
           className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
         >
-          {/* Local models */}
-          {availableModels.filter(m => !m.includes('/')).length > 0 && (
-            <optgroup label="Local">
-              {availableModels.filter(m => !m.includes('/')).map((model) => (
+          {categorizedModels.local.length > 0 && (
+            <optgroup label="Local Models">
+              {categorizedModels.local.map((model) => (
                 <option key={model} value={model}>{model}</option>
               ))}
             </optgroup>
           )}
-          {/* Cloud models — only show providers that have API keys configured */}
-          {availableModels.filter(m => m.includes('/')).length > 0 && (
-            <optgroup label="Cloud">
-              {availableModels.filter(m => m.includes('/')).map((model) => {
-                const provider = model.includes('claude') ? 'Claude'
-                  : model.includes('gpt') || model.includes('openai') ? 'OpenAI'
-                  : 'OpenRouter';
-                const shortName = model.split('/').pop()?.replace(/:free$/, '') || model;
-                return (
-                  <option key={model} value={model}>{provider} — {shortName}</option>
-                );
-              })}
+          {categorizedModels.openrouter.length > 0 && (
+            <optgroup label="OpenRouter">
+              {categorizedModels.openrouter.map((model) => (
+                <option key={model.id} value={model.id}>{model.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {categorizedModels.openai.length > 0 && (
+            <optgroup label="OpenAI">
+              {categorizedModels.openai.map((model) => (
+                <option key={model.id} value={model.id}>{model.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {categorizedModels.claude.length > 0 && (
+            <optgroup label="Claude">
+              {categorizedModels.claude.map((model) => (
+                <option key={model.id} value={model.id}>{model.name}</option>
+              ))}
             </optgroup>
           )}
         </select>
@@ -3554,8 +3591,8 @@ export function AgentChatPanel({
                 handleSend();
               }
             }}
-            placeholder={availableModels.length === 0 ? 'No models available' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
-            disabled={isStreaming || !!pendingApproval || availableModels.length === 0}
+            placeholder={allModelIds.length === 0 ? 'No models available' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
+            disabled={isStreaming || !!pendingApproval || allModelIds.length === 0}
             rows={1}
             className="flex-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#6c6a64] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
             onInput={(e) => {
@@ -3579,7 +3616,7 @@ export function AgentChatPanel({
             <button
               data-testid={TEST_IDS.sendBtn}
               onClick={handleSend}
-              disabled={!input.trim() || !!pendingApproval || availableModels.length === 0}
+              disabled={!input.trim() || !!pendingApproval || allModelIds.length === 0}
               className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
               title="Send"
             >

@@ -60,3 +60,15 @@ export function isCloudModel(modelId: string): CloudProvider | null {
   }
   return null;
 }
+
+export function detectProvider(modelId: string): CloudProvider {
+  if (modelId.includes('/')) return 'openrouter';
+  if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+  if (
+    modelId.startsWith('gpt-') ||
+    modelId.startsWith('o1-') ||
+    modelId.startsWith('o3-')
+  )
+    return 'openai';
+  return 'openrouter';
+}

@@ -4,6 +4,29 @@
 
 ---
 
+## ✅ Shipped in v2.0.0 (2026-06-07)
+
+- [x] **MCP marketplace + agent integration** (NOT in this roadmap originally — the
+      headline v2.0 feature). 20 curated servers, install from the marketplace with
+      pre-filled forms, per-server start/stop, live tool discovery, and the agent
+      can call MCP tools via `mcp_<server>__<tool>`.
+- [x] **Full-page MCP management** (replaces the main editor when open, not a
+      side-panel). Two tabs: Installed + Discover.
+- [x] **macOS ad-hoc signing** with entitlements, opt-in notarization workflow,
+      and `MAC_INSTALL.md` for Gatekeeper workarounds.
+- [x] **31 new unit tests** for the MCP marketplace, form helpers, and
+      shell-style tokenizer.
+- [x] **A11y polish** — `aria-label` on every icon-only button, `aria-pressed`
+      on toggle buttons, `role="alert"` on form errors, status indicators
+      with `role="img"`.
+- [x] **Perf** — `useMemo` for `statusByName`, `toolsByServer`, `requiredEnvKeys`.
+
+## 📝 Deferred to v3.0
+
+The remaining v2.0 wishlist items below are now in the v3.0 backlog. See
+`MONETIZATION_V3.md` for the Pro tier plan that wraps the team / hosted /
+marketplace features around the core IDE.
+
 ## 🏗️ Priority 1 — Core UX (v1.1)
 
 ### Message Management
