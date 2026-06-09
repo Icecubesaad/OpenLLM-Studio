@@ -6,6 +6,7 @@ import { AgentChatPanel } from './AgentChatPanel';
 import { InlineEditModal } from './InlineEditModal';
 import { TerminalPanel } from './TerminalPanel';
 import { SearchPanel } from './SearchPanel';
+import { ConfigPanel } from './ConfigPanel';
 import { McpPage } from './McpPage';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
@@ -77,7 +78,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const clampWidths = useCallback((rawExplorer: number, rawAgent: number, ws: string | null, activity: string, showAgent: boolean, mcpOpen: boolean) => {
     const W = getContainerWidth();
     // Explorer and Search are side panels. MCP now opens a full-page view.
-    const sidePanelVisible = !!ws && !mcpOpen && (activity === 'explorer' || activity === 'search');
+    const sidePanelVisible = !!ws && !mcpOpen && (activity === 'explorer' || activity === 'search' || activity === 'config');
     const agentVisible = !!ws && showAgent;
     const activityW = ws ? ACTIVITY_BAR_WIDTH : 0;
     const handlesW = (sidePanelVisible ? RESIZE_HANDLE_WIDTH : 0) + (agentVisible ? RESIZE_HANDLE_WIDTH : 0);
@@ -106,7 +107,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     const recalc = () => {
       const s = latestRef.current;
       const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel, s.mcpPageOpen);
-      const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search');
+      const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search' || s.activeActivity === 'config');
       const agentVisible = !!s.workspaceRoot && s.showAgentPanel;
       if (sidePanelVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
       if (agentVisible && s.agentWidth !== next.agentWidth) setAgentWidth(next.agentWidth);
@@ -513,6 +514,24 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
           </button>
           {/* Spacer pushes back button to bottom */}
           <div className="flex-1" />
+          {/* Config / settings panel */}
+          <button
+            title="Config"
+            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'config' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            onClick={() => {
+              setMcpPageOpen(false);
+              setActiveActivity(prev => prev === 'config' ? '' : 'config');
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="4" y1="6" x2="20" y2="6" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <line x1="4" y1="18" x2="20" y2="18" />
+              <circle cx="8" cy="6" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
           {/* Back to projects button */}
           <button
             title="Close project"
@@ -538,8 +557,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         </div>
       )}
 
-        {/* Side Panel — Explorer / Search (mutually exclusive). MCP opens a full-page view. */}
-        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search') && (
+        {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
+        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
           <>
             <div style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] overflow-hidden flex flex-col">
               {activeActivity === 'explorer' && (
@@ -557,6 +576,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                   onFileSelect={handleFileSelect}
                 />
               )}
+              {activeActivity === 'config' && (
+                <ConfigPanel workspaceRoot={workspaceRoot} />
+              )}
             </div>
 
             {/* Side panel resize handle */}
@@ -570,14 +592,14 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         )}
 
         {/* Main editor area — replaced by McpPage when MCP full-page is open */}
-        <div className="flex-1 flex flex-col min-w-0 bg-[#0B0B0B]" ref={editorAreaRef}>
+        <div className="flex-1 flex flex-col min-w-0 bg-[#1a1a18]" ref={editorAreaRef}>
           {mcpPageOpen ? (
             <McpPage onClose={() => setMcpPageOpen(false)} />
           ) : (
           <>
           {/* Tab bar — compact, Zed-inspired */}
           {openFiles.length > 0 && (
-            <div className="flex items-center h-[34px] bg-[#0F0F0F] overflow-x-auto">
+            <div className="flex items-center h-[34px] bg-[#1a1a18] overflow-x-auto">
             {/* File tabs */}
             <div className="flex items-center flex-shrink-0">
               {openFiles.map((filePath) => {
@@ -594,8 +616,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                     key={filePath}
                     className={`click-scale flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium cursor-pointer transition-colors duration-100 relative border-r border-[rgba(250,249,245,0.04)] min-w-[90px] ${
                       isActive 
-                        ? 'bg-[#1C1C1C] text-[#E0E0E0] shadow-[inset_0_-1px_0_#C15F3C]' 
-                        : 'bg-[#0F0F0F] text-[#777] hover:bg-[#151515] hover:text-[#D4D4D4]'
+                        ? 'bg-[#222220] text-[#E0E0E0] shadow-[inset_0_-1px_0_#C15F3C]' 
+                        : 'bg-[#1a1a18] text-[#777] hover:bg-[#222220] hover:text-[#D4D4D4]'
                     }`}
                     onClick={() => handleFileSelect(filePath)}
                   >

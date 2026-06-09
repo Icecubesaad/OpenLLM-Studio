@@ -50,6 +50,7 @@ export function SettingsPage() {
     setClaudeModel,
     openAiModel,
     setOpenAiModel,
+
   } = useAppStore();
   
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');

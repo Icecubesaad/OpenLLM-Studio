@@ -229,6 +229,11 @@ export async function detectHardware(): Promise<HardwareInfo> {
   return await invoke<HardwareInfo>('detect_hardware');
 }
 
+// Document parsing commands
+export async function parseDocument(path: string): Promise<string> {
+  return await invoke<string>('parse_document', { path });
+}
+
 // HuggingFace commands
 export async function searchHfModels(
   query: string,

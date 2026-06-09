@@ -50,6 +50,8 @@ globset = "0.4"
 walkdir = "2"
 ignore = "0.4"
 html2md = "0.2"
+lopdf = "0.34"
+quick-xml = "0.37"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

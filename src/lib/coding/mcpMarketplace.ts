@@ -34,6 +34,7 @@ export interface McpMarketplaceEntry {
   homepage?: string;
   official: boolean;
   popularity?: number;
+  source?: 'static' | 'smithery';
 }
 
 export interface McpMarketplaceCategoryInfo {
@@ -52,13 +53,60 @@ export const MCP_MARKETPLACE_CATEGORIES: McpMarketplaceCategoryInfo[] = [
   { id: 'other', label: 'Other' },
 ];
 
+import { fetchAllSmitheryServers } from './smithery';
+
 let cached: McpMarketplaceEntry[] | null = null;
+let smitheryLoaded = false;
+type MarketplaceListener = (entries: McpMarketplaceEntry[]) => void;
+const listeners: Set<MarketplaceListener> = new Set();
 
 export function loadMarketplace(): McpMarketplaceEntry[] {
   if (cached) return cached;
   const data = marketplaceData as McpMarketplaceEntry[];
+  // Tag static entries with their source
+  for (const e of data) {
+    e.source = 'static';
+  }
   cached = data;
   return cached;
+}
+
+export function loadStaticMarketplace(): McpMarketplaceEntry[] {
+  return loadMarketplace();
+}
+
+export function subscribeMarketplace(listener: MarketplaceListener): () => void {
+  listeners.add(listener);
+  // If Smithery already loaded, call immediately with merged data
+  if (smitheryLoaded && cached) {
+    listener(cached);
+  }
+  return () => listeners.delete(listener);
+}
+
+export async function refreshMarketplace(): Promise<McpMarketplaceEntry[]> {
+  if (smitheryLoaded) return cached || loadMarketplace();
+
+  const base = loadMarketplace();
+  const staticIds = new Set(base.map((e) => e.id));
+
+  try {
+    const smitheryEntries = await fetchAllSmitheryServers();
+    const merged = [...base];
+    for (const entry of smitheryEntries) {
+      if (!staticIds.has(entry.id)) {
+        merged.push(entry);
+      }
+    }
+    cached = merged;
+    smitheryLoaded = true;
+    for (const l of listeners) l(merged);
+    return merged;
+  } catch {
+    // Smithery failed — just return static entries
+    for (const l of listeners) l(base);
+    return base;
+  }
 }
 
 export function findMarketplaceEntry(id: string): McpMarketplaceEntry | undefined {

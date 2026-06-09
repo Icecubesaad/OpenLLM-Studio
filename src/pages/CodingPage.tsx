@@ -5,12 +5,10 @@ import { useCloudModels } from '../hooks/useCloudModels';
 import type { CategorizedModels } from '../hooks/useCloudModels';
 
 export function CodingPage() {
-  const {
-    installedModels,
-    openRouterApiKey,
-    claudeApiKey,
-    openAiApiKey,
-  } = useAppStore();
+  const installedModels = useAppStore((s) => s.installedModels);
+  const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
+  const claudeApiKey = useAppStore((s) => s.claudeApiKey);
+  const openAiApiKey = useAppStore((s) => s.openAiApiKey);
 
   const localModels = installedModels.map((m) => m.name);
   const { models } = useCloudModels(openRouterApiKey, openAiApiKey, claudeApiKey, localModels);

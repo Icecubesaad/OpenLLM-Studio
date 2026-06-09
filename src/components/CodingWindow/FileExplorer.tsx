@@ -27,6 +27,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(false);
   const [, setRefreshKey] = useState(0);
+  const [activeDir, setActiveDir] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; path: string; type: string } | null>(null);
   const [renaming, setRenaming] = useState<{ path: string; type: string } | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -139,6 +140,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
   const toggleDir = useCallback(
     async (dirPath: string) => {
+      setActiveDir(dirPath);
       setExpandedDirs((prev) => {
         const next = new Set(prev);
         if (next.has(dirPath)) {
@@ -176,12 +178,30 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
   const handleCreateFile = useCallback((parentPath: string) => {
     setCreating({ parentPath, type: 'file' });
     setCreateValue('');
-  }, []);
+    if (parentPath !== workspaceRoot) {
+      setExpandedDirs((prev) => {
+        if (prev.has(parentPath)) return prev;
+        const next = new Set(prev);
+        next.add(parentPath);
+        loadDirectory(parentPath);
+        return next;
+      });
+    }
+  }, [workspaceRoot, loadDirectory]);
 
   const handleCreateFolder = useCallback((parentPath: string) => {
     setCreating({ parentPath, type: 'directory' });
     setCreateValue('');
-  }, []);
+    if (parentPath !== workspaceRoot) {
+      setExpandedDirs((prev) => {
+        if (prev.has(parentPath)) return prev;
+        const next = new Set(prev);
+        next.add(parentPath);
+        loadDirectory(parentPath);
+        return next;
+      });
+    }
+  }, [workspaceRoot, loadDirectory]);
 
   const handleCreateSubmit = useCallback(async () => {
     if (!creating || !createValue.trim() || !workspaceRoot) return;
@@ -289,6 +309,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
     e.preventDefault();
     e.stopPropagation();
     setContextMenu({ x: e.clientX, y: e.clientY, path, type });
+    if (type === 'directory') setActiveDir(path);
   }, []);
 
   const recentProjects = getRecentProjects();
@@ -351,6 +372,26 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
     );
   }
 
+  const handleDropFile = useCallback(async (sourcePath: string, targetDir: string) => {
+    if (!workspaceRoot || sourcePath === targetDir) return;
+    const fileName = sourcePath.split(/[\\/]/).pop() || '';
+    const sep = targetDir.includes('\\') ? '\\' : '/';
+    const newPath = targetDir + sep + fileName;
+    if (newPath === sourcePath) return;
+    try {
+      await renameWorkspacePath(sourcePath, newPath, workspaceRoot);
+      handleRefresh();
+    } catch (err) {
+      console.error('Failed to move file:', err);
+    }
+  }, [workspaceRoot, handleRefresh]);
+
+  const handleFileSelectDir = useCallback((path: string) => {
+    const parentDir = path.split(/[\\/]/).slice(0, -1).join(path.includes('\\') ? '\\' : '/');
+    setActiveDir(parentDir);
+    onFileSelect(path);
+  }, [onFileSelect]);
+
   const workspaceName = workspaceRoot.split(/[\\/]/).pop() || workspaceRoot;
 
   return (
@@ -363,14 +404,14 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
           </h2>
           <div className="flex items-center gap-0.5">
             <button
-              onClick={() => handleCreateFile(workspaceRoot)}
+              onClick={() => handleCreateFile(activeDir || workspaceRoot)}
               className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="New File"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
             </button>
             <button
-              onClick={() => handleCreateFolder(workspaceRoot)}
+              onClick={() => handleCreateFolder(activeDir || workspaceRoot)}
               className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="New Folder"
             >
@@ -389,8 +430,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
       {/* File Tree */}
       <div className="flex-1 overflow-y-auto py-2">
-        {/* Inline create input at root level (triggered by header + buttons) */}
-        {creating?.parentPath === workspaceRoot && (
+        {/* Inline create input at root/nested level (triggered by header buttons) */}
+        {creating && creating.parentPath === (activeDir || workspaceRoot) && (
           <div className="flex items-center gap-1.5 px-3 py-[2px] mb-0.5">
             {creating.type === 'directory' ? (
               <FolderIcon open={false} size={14} />
@@ -427,7 +468,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
             ]}
             expandedDirs={expandedDirs}
             activeFile={activeFile}
-            onFileSelect={onFileSelect}
+            onFileSelect={handleFileSelectDir}
             onToggleDir={toggleDir}
             onContextMenu={handleContextMenu}
             renaming={renaming}
@@ -442,6 +483,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
             onCreateValueChange={setCreateValue}
             onCreateSubmit={handleCreateSubmit}
             onCreateCancel={() => setCreating(null)}
+            onDropFile={handleDropFile}
             depth={0}
             rootPath={workspaceRoot}
           />
@@ -551,6 +593,8 @@ interface FileTreeProps {
   depth: number;
   /** Root workspace path — inline create input is suppressed for this node (shown at container level instead) */
   rootPath?: string;
+  /** Called when a file/folder is dragged and dropped onto a directory to move it */
+  onDropFile?: (sourcePath: string, targetDir: string) => Promise<void>;
 }
 
 function FileTree({
@@ -574,7 +618,29 @@ function FileTree({
   onCreateCancel,
   depth,
   rootPath,
+  onDropFile,
 }: FileTreeProps) {
+  const [dragOverPath, setDragOverPath] = useState<string | null>(null);
+
+  const handleDragStart = useCallback((e: React.DragEvent, path: string) => {
+    e.dataTransfer.setData('text/plain', path);
+    e.dataTransfer.effectAllowed = 'move';
+  }, []);
+
+  const handleDragOver = useCallback((e: React.DragEvent, path: string) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverPath(path);
+  }, []);
+
+  const handleDrop = useCallback(async (e: React.DragEvent, targetDir: string) => {
+    e.preventDefault();
+    setDragOverPath(null);
+    const sourcePath = e.dataTransfer.getData('text/plain');
+    if (!sourcePath) return;
+    await onDropFile?.(sourcePath, targetDir);
+  }, [onDropFile]);
+
   return (
     <div>
       {nodes.map((node) => {
@@ -604,9 +670,18 @@ function FileTree({
               ) : (
                 <div className="px-2">
                   <button
+                    draggable
                     onClick={() => onToggleDir(node.path)}
                     onContextMenu={(e) => onContextMenu(e, node.path, 'directory')}
-                    className="click-scale w-full text-left px-2 py-[2px] text-[12px] hover:bg-[#2A2A30] rounded-[6px] transition-colors flex items-center gap-1.5 group"
+                    onDragStart={(e) => handleDragStart(e, node.path)}
+                    onDragOver={(e) => handleDragOver(e, node.path)}
+                    onDragLeave={() => setDragOverPath(null)}
+                    onDrop={(e) => handleDrop(e, node.path)}
+                    className={`click-scale w-full text-left px-2 py-[2px] text-[12px] rounded-[6px] transition-colors flex items-center gap-1.5 group ${
+                      dragOverPath === node.path
+                        ? 'bg-[#C15F3C]/20 ring-1 ring-[#C15F3C]/40'
+                        : 'hover:bg-[#2A2A30]'
+                    }`}
                     style={{ paddingLeft }}
                   >
                     <svg
@@ -651,6 +726,7 @@ function FileTree({
                     onCreateValueChange={onCreateValueChange}
                     onCreateSubmit={onCreateSubmit}
                     onCreateCancel={onCreateCancel}
+                    onDropFile={onDropFile}
                     depth={depth + 1}
                     rootPath={rootPath}
                   />
@@ -702,8 +778,10 @@ function FileTree({
             ) : (
               <div className="px-2">
                 <button
+                  draggable
                   onClick={() => onFileSelect(node.path)}
                   onContextMenu={(e) => onContextMenu(e, node.path, 'file')}
+                  onDragStart={(e) => handleDragStart(e, node.path)}
                   className={`click-scale w-full text-left px-2 py-[2px] text-[12px] transition-colors flex items-center gap-1.5 group rounded-[6px] ${
                     isActive
                       ? 'bg-[#2A2A30] text-white font-medium'

@@ -3,7 +3,7 @@ use crate::mcp::protocol::{JsonRpcNotification, McpToolDefinition, McpToolCallRe
 use crate::mcp::transport::McpTransport;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerStatus {
@@ -23,6 +23,18 @@ pub struct McpDiscoveredTool {
     pub input_schema: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpStartResult {
+    pub started: Vec<String>,
+    pub failed: Vec<McpStartFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpStartFailure {
+    pub name: String,
+    pub error: String,
+}
+
 /// Internal state for a connected MCP server
 struct McpServerInstance {
     config: McpServerConfig,
@@ -32,47 +44,61 @@ struct McpServerInstance {
 }
 
 pub struct McpManager {
-    servers: Mutex<HashMap<String, McpServerInstance>>,
-    runtime: tokio::runtime::Runtime,
+    servers: RwLock<HashMap<String, McpServerInstance>>,
 }
 
 impl McpManager {
     pub fn new() -> Self {
         Self {
-            servers: Mutex::new(HashMap::new()),
-            runtime: tokio::runtime::Runtime::new()
-                .expect("Failed to create MCP tokio runtime"),
+            servers: RwLock::new(HashMap::new()),
         }
     }
 
-    /// Start all configured servers that aren't already running
-    pub fn start_all(&self) -> Result<Vec<String>, String> {
-        let config = load_config()?;
+    /// Start all configured servers that aren't already running.
+    /// Returns both successes and failures so the UI can surface errors.
+    pub async fn start_all(&self) -> McpStartResult {
+        let config = match load_config() {
+            Ok(c) => c,
+            Err(e) => {
+                return McpStartResult {
+                    started: Vec::new(),
+                    failed: vec![McpStartFailure {
+                        name: "config".to_string(),
+                        error: e,
+                    }],
+                };
+            }
+        };
+
         let mut started = Vec::new();
-        let mut instances = self.servers.lock().map_err(|e| format!("Lock error: {}", e))?;
+        let mut failed: Vec<McpStartFailure> = Vec::new();
+        let mut instances = self.servers.write().await;
 
         for server_cfg in &config.servers {
             if instances.contains_key(&server_cfg.name) {
                 continue; // already running
             }
 
-            match self.start_single(&server_cfg) {
+            match Self::start_single_inner(&server_cfg).await {
                 Ok(instance) => {
                     let name = server_cfg.name.clone();
                     instances.insert(name.clone(), instance);
                     started.push(name);
                 }
                 Err(e) => {
-                    log_error(&format!("Failed to start MCP server '{}': {}", server_cfg.name, e));
+                    failed.push(McpStartFailure {
+                        name: server_cfg.name.clone(),
+                        error: e,
+                    });
                 }
             }
         }
 
-        Ok(started)
+        McpStartResult { started, failed }
     }
 
-    /// Start a single server by name. If the server is already running, returns Ok without doing anything.
-    pub fn start_one(&self, name: &str) -> Result<(), String> {
+    /// Start a single server by name.
+    pub async fn start_one(&self, name: &str) -> Result<(), String> {
         let config = load_config()?;
         let server_cfg = config
             .servers
@@ -81,17 +107,17 @@ impl McpManager {
             .ok_or_else(|| format!("MCP server '{}' is not configured", name))?
             .clone();
 
-        let mut instances = self.servers.lock().map_err(|e| format!("Lock error: {}", e))?;
+        let mut instances = self.servers.write().await;
         if instances.contains_key(name) {
             return Ok(());
         }
-        let instance = self.start_single(&server_cfg)?;
+        let instance = Self::start_single_inner(&server_cfg).await?;
         instances.insert(name.to_string(), instance);
         Ok(())
     }
 
-    /// Initialize a server and discover its tools, returning a fully initialized instance
-    fn start_single(&self, config: &McpServerConfig) -> Result<McpServerInstance, String> {
+    /// Initialize a server and discover its tools.
+    async fn start_single_inner(config: &McpServerConfig) -> Result<McpServerInstance, String> {
         let mut transport = McpTransport::connect(config)?;
 
         // Handshake: initialize
@@ -99,13 +125,11 @@ impl McpManager {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
             "clientInfo": {
-            "name": "openllm-studio",
-            "version": "2.0.0"
+                "name": "openllm-studio",
+                "version": "2.0.0"
             }
         });
-        let init_resp = self.runtime.block_on(async {
-            transport.send_request("initialize", Some(init_params)).await
-        })?;
+        let init_resp = transport.send_request("initialize", Some(init_params)).await?;
 
         if let Some(err) = init_resp.error {
             return Err(format!("MCP initialize error: {} (code {})", err.message, err.code));
@@ -115,12 +139,10 @@ impl McpManager {
         let notification = JsonRpcNotification::initialized();
         let notif_json = serde_json::to_string(&notification)
             .map_err(|e| format!("Failed to serialize notification: {}", e))?;
-        let _ = transport.send_raw(notif_json);
+        transport.send_raw(notif_json).await;
 
         // Discover tools
-        let tools_resp = self.runtime.block_on(async {
-            transport.send_request("tools/list", None).await
-        })?;
+        let tools_resp = transport.send_request("tools/list", None).await?;
 
         if let Some(err) = tools_resp.error {
             return Err(format!("MCP tools/list error: {} (code {})", err.message, err.code));
@@ -138,28 +160,27 @@ impl McpManager {
         })
     }
 
-    /// Stop a specific server
-    pub fn stop_server(&self, name: &str) -> Result<(), String> {
-        let mut instances = self.servers.lock().map_err(|e| format!("Lock error: {}", e))?;
+    /// Stop a specific server.
+    pub async fn stop_server(&self, name: &str) -> Result<(), String> {
+        let mut instances = self.servers.write().await;
         if let Some(mut instance) = instances.remove(name) {
-            instance.transport.shutdown();
+            instance.transport.shutdown().await;
         }
         Ok(())
     }
 
-    /// Stop all servers
-    pub fn stop_all(&self) {
-        if let Ok(mut instances) = self.servers.lock() {
-            for (_, mut instance) in instances.drain() {
-                instance.transport.shutdown();
-            }
+    /// Stop all servers.
+    pub async fn stop_all(&self) {
+        let mut instances = self.servers.write().await;
+        for (_, mut instance) in instances.drain() {
+            instance.transport.shutdown().await;
         }
     }
 
-    /// Get status of all servers (running + configured)
-    pub fn list_servers(&self) -> Result<Vec<McpServerStatus>, String> {
+    /// Get status of all servers (running + configured).
+    pub async fn list_servers(&self) -> Result<Vec<McpServerStatus>, String> {
         let config = load_config()?;
-        let instances = self.servers.lock().map_err(|e| format!("Lock error: {}", e))?;
+        let instances = self.servers.read().await;
         let mut statuses = Vec::new();
 
         for server_cfg in &config.servers {
@@ -185,13 +206,9 @@ impl McpManager {
         Ok(statuses)
     }
 
-    /// List all discovered tools from all running servers
-    pub fn list_all_tools(&self) -> Vec<McpDiscoveredTool> {
-        let instances = match self.servers.lock() {
-            Ok(i) => i,
-            Err(_) => return Vec::new(),
-        };
-
+    /// List all discovered tools from all running servers.
+    pub async fn list_all_tools(&self) -> Vec<McpDiscoveredTool> {
+        let instances = self.servers.read().await;
         let mut tools = Vec::new();
         for (server_name, instance) in instances.iter() {
             for tool in &instance.tools {
@@ -207,9 +224,9 @@ impl McpManager {
         tools
     }
 
-    /// Call a tool on a server
-    pub fn call_tool(&self, server_name: &str, tool_name: &str, arguments: serde_json::Value) -> Result<String, String> {
-        let mut instances = self.servers.lock().map_err(|e| format!("Lock error: {}", e))?;
+    /// Call a tool on a server.
+    pub async fn call_tool(&self, server_name: &str, tool_name: &str, arguments: serde_json::Value) -> Result<String, String> {
+        let mut instances = self.servers.write().await;
         let instance = instances.get_mut(server_name)
             .ok_or_else(|| format!("MCP server '{}' is not running. Start it first.", server_name))?;
 
@@ -218,9 +235,7 @@ impl McpManager {
             "arguments": arguments,
         });
 
-        let resp = self.runtime.block_on(async {
-            instance.transport.send_request("tools/call", Some(params)).await
-        })?;
+        let resp = instance.transport.send_request("tools/call", Some(params)).await?;
 
         if let Some(err) = resp.error {
             return Err(format!("MCP tool call error ({}): {}", err.code, err.message));
@@ -230,7 +245,6 @@ impl McpManager {
             resp.result.unwrap_or(serde_json::Value::Null)
         ).map_err(|e| format!("Failed to parse tool call result: {}", e))?;
 
-        // Combine text content items into a single string
         let output: Vec<String> = result.content
             .iter()
             .filter_map(|item| {
@@ -248,8 +262,4 @@ impl McpManager {
 
         Ok(output.join("\n"))
     }
-}
-
-fn log_error(msg: &str) {
-    println!("[MCP] {}", msg);
 }
