@@ -8,6 +8,7 @@ import { TerminalPanel } from './TerminalPanel';
 import { SearchPanel } from './SearchPanel';
 import { ConfigPanel } from './ConfigPanel';
 import { McpPage } from './McpPage';
+import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
 import type { PendingEdit } from '../../lib/coding/types';
@@ -23,7 +24,8 @@ interface CodingWindowProps {
 }
 
 export function CodingWindow({ categorizedModels }: CodingWindowProps) {
-  const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string>('');

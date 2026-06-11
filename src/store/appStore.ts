@@ -92,8 +92,12 @@ interface AppState {
   // Editor preferences
   editorPreferences: EditorPreferences;
 
+  // Workspace / project root
+  workspaceRoot: string | null;
+
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
+  setWorkspaceRoot: (path: string | null) => void;
   setOllamaConnected: (connected: boolean) => void;
   setOllamaVersion: (version: string | null) => void;
   setInstalledModels: (models: Model[]) => void;
@@ -173,6 +177,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   openAiModel: localStorage.getItem('openllm-openai-model') || 'gpt-5.4',
 
   editorPreferences: loadEditorPreferences(),
+
+  workspaceRoot: null,
 
   // Actions
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
@@ -362,4 +368,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     saveEditorPreferences(merged);
     return { editorPreferences: merged };
   }),
+
+  setWorkspaceRoot: (path) => set({ workspaceRoot: path }),
 }));

@@ -51,13 +51,24 @@ A beautiful, modern desktop application for managing and interacting with local 
 - **Autonomous coding agent** — Completes entire tasks, not just suggestions
 - **HuggingFace integration** — Search and download GGUF models directly
 - **AI-powered recommendations** — Get model suggestions based on your hardware
+- **Project selector** — Startup screen with recent projects and quick folder open
+- **Custom code editor** — Warm orange/amber Monaco theme, italic font, configurable
+- **MCP Marketplace** — 20+ one-click MCP server integrations
+- **Document parsing** — Attach PDF, DOCX, or text files to agent conversations
 
 ## Features
 
+### 🚀 Startup Screen
+- App opens immediately to a project selection screen with the coding-window aesthetic
+- Recent projects list with one-click reopen
+- Open Folder button for new projects
+- Quick links to Chat and Model Library
+
 ### 🎨 Modern UI
-- Clean, dark-themed interface with smooth animations
-- Intuitive navigation and responsive design
-- Real-time progress indicators for downloads
+- Clean, dark-themed interface with warm orange accent (`#C15F3C`)
+- Custom Monaco editor theme (orange/amber palette, no blue/white, italic code)
+- Smooth animations and transitions
+- Slate-gray (`#1a1a18`) backgrounds matching the coding window
 
 ### 📚 Model Management
 - **My Library**: View and manage your downloaded models
@@ -70,6 +81,7 @@ A beautiful, modern desktop application for managing and interacting with local 
 - Real-time streaming responses
 - Model switching on the fly
 - Conversation history
+- **Attach documents**: Upload PDF, DOCX, or text files as context (via paperclip button)
 
 ### 💻 Coding Screen
 - **Autonomous AI Agent**: Completes entire coding tasks, not just suggestions
@@ -80,21 +92,35 @@ A beautiful, modern desktop application for managing and interacting with local 
 - **Session Management**: Multiple chat sessions for different tasks
 - **Keyboard Shortcuts**: Efficient workflow with hotkeys
 - **Cross-Platform**: Works on Windows, macOS, and Linux
+- **Config Panel**: Editor preferences (font size/family, word wrap, minimap) + TypeScript compiler flags (write to tsconfig.json)
+- **Drag-and-Drop**: Move files and folders between directories in the file explorer
+- **Create Under Selected Directory**: New files/folders are placed in the currently selected directory
 
-### 🧩 MCP Marketplace (v2.0 NEW!)
+### ⚙️ Config Panel
+- Access via the **sliders icon** in the coding window activity bar
+- **Editor preferences**: font size, font family, tab size, word wrap, minimap, line numbers
+- **TypeScript compiler flags**: JSX mode (`react-jsx`, `preserve`, `react`), strict mode toggle, target, module, moduleResolution
+- Changes write directly to `tsconfig.json`
+
+### 📄 Document Parsing
+- Attach files to agent conversations via the **paperclip button** in chat input
+- Supported formats: PDF, DOCX, TXT, Markdown, CSV, JSON, XML, YAML, TOML
+- Fully local parsing (no API calls) — PDF via `lopdf`, DOCX via `quick-xml`+`zip`
+- Text content is injected as agent context
+
+### 🧩 MCP Marketplace (v2.0)
 - **20 curated MCP servers** ready to install — GitHub, GitLab, Filesystem,
   Playwright, Puppeteer, Postgres, SQLite, Brave Search, Fetch, Memory,
   Sequential Thinking, Time, Google Maps, Slack, Google Drive, Context7,
   Linear, Notion, Sentry, Figma.
 - **One-click install** — the form opens pre-filled with command, args, and
-  any required env vars. Path-based servers (Filesystem, SQLite) prompt for
-  the actual path in a dedicated field.
-- **Per-server start/stop** with live status, error display, and a chip list
-  of every tool the running server has advertised.
-- **Agent integration** — running MCP tools are exposed to the agent as
-  `mcp_<server>__<tool>` and listed in the system prompt. The agent can
-  call them just like built-in tools.
-- **Open with Ctrl+Shift+M**.
+  any required env vars.
+- **Per-server start/stop** with live status, error display, and tool list
+- **Agent integration** — running MCP tools are exposed as
+  `mcp_<server>__<tool>` callable by the agent
+- **Background startup** — servers start after the window opens (no startup delay)
+- **Smithery integration** — browse and install from [smithery.ai](https://smithery.ai)
+- Open with **Ctrl+Shift+M**
 
 ### ⚡ Smart Downloads
 - Automatic retry on network failures (up to 3 attempts)
@@ -227,6 +253,9 @@ The Coding Screen is an integrated development environment with an autonomous AI
 - **Terminal Integration**: Execute commands with approval
 - **Diff Viewer**: Review all changes before accepting
 - **Session Persistence**: Multiple chat sessions for different tasks
+- **Config Panel**: Adjust editor settings (font, tab size, word wrap) and TypeScript compiler flags
+- **Drag-and-Drop**: Move files and folders between directories
+- **Smart Create**: New files/folders are created under the currently selected directory
 - **Keyboard Shortcuts**: `Ctrl+S` to save, `Ctrl+\`` for terminal, `Ctrl+/` for help
 
 ### How It Works
@@ -262,11 +291,13 @@ For accessing private models or increased rate limits:
 
 ## Architecture
 
-- **Frontend**: React + TypeScript + Tailwind CSS
+- **Frontend**: React + TypeScript + Tailwind CSS (code-split via lazy imports)
 - **Backend**: Rust + Tauri v2
-- **Database**: SQLite
+- **Database**: SQLite (via tauri-plugin-sql + rusqlite)
 - **AI Runtime**: llama.cpp (on-demand download)
 - **Model Recommendations**: OpenRouter API
+- **Document Parsing**: lopdf (PDF), quick-xml + zip (DOCX)
+- **MCP Protocol**: JSON-RPC over stdio/SSE transport
 
 ---
 
@@ -277,11 +308,16 @@ OpenLLM-Studio/
 ├── src/                    # React frontend
 │   ├── components/         # UI components
 │   ├── hooks/              # Custom React hooks
-│   ├── pages/              # Page components
-│   ├── lib/                # Utilities and types
-│   └── store/              # State management
+│   ├── pages/              # Page components (LandingPage, CodingPage, etc.)
+│   ├── lib/                # Utilities, types, and Tauri bindings
+│   ├── store/              # Zustand state management
+│   └── test/               # Test suite
 ├── src-tauri/              # Rust backend
 │   ├── src/                # Rust source code
+│   │   ├── mcp/            # MCP server integration
+│   │   ├── lsp/            # Language server protocol
+│   │   ├── document_parser.rs  # PDF/DOCX/TXT parsing
+│   │   └── coding_commands.rs  # File ops, search, agent chat
 │   ├── migrations/         # Database migrations
 │   └── icons/              # App icons
 ├── .github/workflows/      # CI/CD pipelines
