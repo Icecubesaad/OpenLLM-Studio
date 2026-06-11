@@ -15,6 +15,10 @@ pub struct McpServerConfig {
     pub url: String,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// Set when installed from the marketplace; maps back to the entry id
+    /// in the Smithery registry or static marketplace JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_id: Option<String>,
 }
 
 /// MCP configuration file

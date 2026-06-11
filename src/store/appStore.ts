@@ -7,6 +7,41 @@ export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
 }
 
+export interface EditorPreferences {
+  fontSize: number;
+  fontFamily: string;
+  tabSize: number;
+  wordWrap: boolean;
+  minimapEnabled: boolean;
+  lineNumbersEnabled: boolean;
+}
+
+const DEFAULT_EDITOR_PREFS: EditorPreferences = {
+  fontSize: 14,
+  fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
+  tabSize: 4,
+  wordWrap: false,
+  minimapEnabled: true,
+  lineNumbersEnabled: true,
+};
+
+const EDITOR_PREFS_KEY = 'openllm-editor-preferences';
+
+function loadEditorPreferences(): EditorPreferences {
+  try {
+    const raw = localStorage.getItem(EDITOR_PREFS_KEY);
+    if (raw) {
+      const stored = JSON.parse(raw);
+      return { ...DEFAULT_EDITOR_PREFS, ...stored };
+    }
+  } catch { /* ignore corrupt data */ }
+  return DEFAULT_EDITOR_PREFS;
+}
+
+function saveEditorPreferences(prefs: EditorPreferences) {
+  localStorage.setItem(EDITOR_PREFS_KEY, JSON.stringify(prefs));
+}
+
 interface AppState {
   // Ollama connection
   ollamaConnected: boolean;
@@ -53,8 +88,12 @@ interface AppState {
   openRouterModel: string;
   claudeModel: string;
   openAiModel: string;
-  
+
+  // Editor preferences
+  editorPreferences: EditorPreferences;
+
   // Actions
+  setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setOllamaConnected: (connected: boolean) => void;
   setOllamaVersion: (version: string | null) => void;
   setInstalledModels: (models: Model[]) => void;
@@ -132,7 +171,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   openRouterModel: localStorage.getItem('openllm-openrouter-model') || 'google/gemma-4-27b-it:free',
   claudeModel: localStorage.getItem('openllm-claude-model') || 'claude-sonnet-4-6',
   openAiModel: localStorage.getItem('openllm-openai-model') || 'gpt-5.4',
-  
+
+  editorPreferences: loadEditorPreferences(),
+
   // Actions
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
   
@@ -315,4 +356,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   })),
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
+
+  setEditorPreferences: (partial) => set((state) => {
+    const merged = { ...state.editorPreferences, ...partial };
+    saveEditorPreferences(merged);
+    return { editorPreferences: merged };
+  }),
 }));

@@ -8,7 +8,7 @@ import {
   mcpGetConfig,
   mcpSaveConfig,
 } from '../../lib/coding/tauri';
-import type { McpServerStatus, McpDiscoveredTool } from '../../lib/coding/tauri';
+import type { McpServerStatus, McpDiscoveredTool, McpConfigServer } from '../../lib/coding/tauri';
 import type { McpMarketplaceEnvVar } from '../../lib/coding/mcpMarketplace';
 import {
   McpServerForm,
@@ -17,20 +17,12 @@ import {
   type McpServerFormValues,
 } from './McpServerForm';
 
-interface McpConfigServer {
-  name: string;
-  transport: string;
-  command: string;
-  args: string[];
-  url: string;
-  env: Record<string, string>;
-}
-
 export interface McpInstalledTabProps {
   pendingPrefill?: {
     values: Partial<McpServerFormValues>;
     envSchema?: McpMarketplaceEnvVar[];
     autoName?: string;
+    marketplaceId?: string;
   } | null;
   onPrefillConsumed?: () => void;
   onShowToast?: (kind: 'info' | 'error', message: string) => void;
@@ -39,7 +31,7 @@ export interface McpInstalledTabProps {
 
 type FormState =
   | { kind: 'closed' }
-  | { kind: 'add'; initial: Partial<McpServerFormValues>; envSchema?: McpMarketplaceEnvVar[] }
+  | { kind: 'add'; initial: Partial<McpServerFormValues>; envSchema?: McpMarketplaceEnvVar[]; marketplaceId?: string }
   | { kind: 'edit'; index: number; name: string };
 
 export function McpInstalledTab({
@@ -90,6 +82,7 @@ export function McpInstalledTab({
         kind: 'add',
         initial: pendingPrefill.values,
         envSchema: pendingPrefill.envSchema,
+        marketplaceId: pendingPrefill.marketplaceId,
       };
     });
     onPrefillConsumed?.();
@@ -99,9 +92,19 @@ export function McpInstalledTab({
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      const started = await mcpStartAll();
-      setInfoMsg(`Started ${started.length} server${started.length === 1 ? '' : 's'}`);
-      onShowToast?.('info', `Started ${started.length} server${started.length === 1 ? '' : 's'}`);
+      const result = await mcpStartAll();
+      const parts: string[] = [];
+      if (result.started.length > 0) {
+        parts.push(`Started ${result.started.length} server${result.started.length === 1 ? '' : 's'}`);
+      }
+      if (result.failed.length > 0) {
+        const failNames = result.failed.map((f) => `${f.name}: ${f.error}`).join(', ');
+        parts.push(`Failed: ${failNames}`);
+        setErrorMsg(failNames);
+      }
+      const msg = parts.join(' — ') || 'No servers configured.';
+      setInfoMsg(msg);
+      onShowToast?.(result.failed.length > 0 ? 'error' : 'info', msg);
       await refresh();
     } catch (err) {
       const msg = String(err);
@@ -169,7 +172,8 @@ export function McpInstalledTab({
 
   const submitForm = useCallback(
     async (values: McpServerFormValues): Promise<string | null> => {
-      const entry = buildMcpConfigEntry(values);
+      const marketplaceId = form.kind === 'add' ? form.marketplaceId : undefined;
+      const entry = buildMcpConfigEntry(values, marketplaceId);
       let next: McpConfigServer[];
       if (form.kind === 'edit') {
         next = configServers.map((s, i) => (i === form.index ? entry : s));
@@ -182,11 +186,13 @@ export function McpInstalledTab({
         setForm({ kind: 'closed' });
         onConfigChanged?.();
         await refresh();
-        // Auto-start after add
         if (form.kind === 'add') {
           try {
-            await mcpStartAll();
-            onShowToast?.('info', `Installed ${entry.name} — started successfully`);
+            const result = await mcpStartAll();
+            const msg = result.failed.length > 0
+              ? `Installed ${entry.name} — ${result.started.length} started, ${result.failed.length} failed`
+              : `Installed ${entry.name} — started successfully`;
+            onShowToast?.(result.failed.length > 0 ? 'error' : 'info', msg);
           } catch (err) {
             const msg = `Installed ${entry.name} — failed to start: ${String(err)}`;
             onShowToast?.('error', msg);

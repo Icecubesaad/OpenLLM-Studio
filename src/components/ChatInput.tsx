@@ -1,4 +1,5 @@
 import { useState, KeyboardEvent, useRef, useEffect } from 'react';
+import { parseDocument } from '../lib/tauri';
 
 interface ChatInputProps {
   onSend: (content: string) => void;
@@ -23,8 +24,10 @@ export function ChatInput({
 }: ChatInputProps) {
   const [value, setValue] = useState('');
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -65,6 +68,23 @@ export function ChatInput({
     setValue('');
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
+    }
+  };
+
+  const handleAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttaching(true);
+    try {
+      const text = await parseDocument(file.name);
+      const label = `[Attached: ${file.name}]\n`;
+      setValue((prev) => (prev ? `${prev}\n\n${label}${text}` : `${label}${text}`));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setValue((prev) => `${prev ? prev + '\n\n' : ''}[Error reading ${file.name}: ${msg}]`);
+    } finally {
+      setAttaching(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -132,6 +152,24 @@ export function ChatInput({
               )}
             </div>
 
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.yaml,.yml,.toml"
+              onChange={handleAttach}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={disabled || isGenerating || attaching}
+              className="flex-shrink-0 w-9 h-9 rounded-lg hover:bg-[#1A2028] text-[#8B877E] hover:text-[#C15F3C] transition-all flex items-center justify-center disabled:opacity-30"
+              title={attaching ? 'Reading file...' : 'Attach file'}
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+              </svg>
+            </button>
             <textarea
               data-testid="chat-input"
               ref={textareaRef}

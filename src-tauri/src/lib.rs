@@ -7,6 +7,7 @@ pub mod backend_router;
 pub mod coding_commands;
 pub mod commands;
 pub mod compliance;
+pub mod document_parser;
 pub mod d1_client;
 pub mod db;
 pub mod download_manager;
@@ -201,7 +202,13 @@ pub fn run() {
 
             // Create MCP manager for external tool integration
             let mcp_manager = mcp::McpManager::new();
-            let _ = mcp_manager.start_all(); // auto-start configured servers
+            // Auto-start configured servers (block_on is fine in Tauri setup)
+            let result = tauri::async_runtime::block_on(mcp_manager.start_all());
+            println!("[MCP] Auto-start complete: {} started, {} failed",
+                result.started.len(), result.failed.len());
+            for f in &result.failed {
+                println!("[MCP] Failed to start '{}': {}", f.name, f.error);
+            }
             app.manage(mcp_manager);
 
             // Create LSP manager for code intelligence
@@ -333,6 +340,7 @@ pub fn run() {
             lsp::commands::lsp_document_symbols,
             lsp::commands::lsp_workspace_symbols,
             lsp::commands::lsp_detect_language,
+            document_parser::parse_document,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

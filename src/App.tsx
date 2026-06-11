@@ -14,7 +14,11 @@ type Page = 'library' | 'chat' | 'coding' | 'settings';
 
 function App() {
   useOllamaHealth();
-  const { toasts, removeToast, addToast, setReleaseUpdate, releaseUpdate } = useAppStore();
+  const toasts = useAppStore((s) => s.toasts);
+  const removeToast = useAppStore((s) => s.removeToast);
+  const addToast = useAppStore((s) => s.addToast);
+  const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
+  const releaseUpdate = useAppStore((s) => s.releaseUpdate);
   const [currentPage, setCurrentPage] = useState<Page>('library');
   const [dbPath, setDbPath] = useState<string>('');
   const [showBinaryPrompt, setShowBinaryPrompt] = useState(false);
@@ -224,15 +228,6 @@ function SideNav({
 
   return (
     <nav className="w-[72px] bg-[#1a1a18] border-r border-[rgba(250,249,245,0.07)] flex flex-col items-stretch py-4 px-2 gap-1.5 relative">
-      {/* Brand mark at the top — anchors the rail */}
-      <div className="flex items-center justify-center pb-3 mb-1">
-        <img
-          src="/logo.png"
-          alt="OpenLLM Studio"
-          className="w-10 h-10 rounded-md object-contain"
-        />
-      </div>
-      <div className="absolute left-2 right-2 top-[44px] h-px bg-[rgba(250,249,245,0.07)]" />
       {topItems.map(renderItem)}
       <div className="flex-1" />
       {bottomItems.map(renderItem)}

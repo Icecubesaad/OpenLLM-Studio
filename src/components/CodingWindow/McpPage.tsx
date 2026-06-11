@@ -28,10 +28,14 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
 
   // Refresh installed names from the MCP config so the marketplace can show
   // "Installed" badges on cards that are already configured.
+  // Uses marketplace_id first (for precise matching), falls back to name.
   const refreshInstalledNames = useCallback(async () => {
     try {
       const cfg = await mcpGetConfig();
-      const names = new Set((cfg?.servers || []).map((s) => s.name));
+      const names = new Set<string>();
+      for (const s of cfg?.servers || []) {
+        names.add(s.marketplace_id ?? s.name);
+      }
       setInstalledNames(names);
     } catch {
       // ignore — best effort
@@ -51,7 +55,11 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
   const handleInstall = useCallback(
     (entry: McpMarketplaceEntry) => {
       const prefill = buildPrefillFromEntry(entry);
-      setPendingPrefill(prefill);
+      setPendingPrefill({
+        values: prefill.values,
+        envSchema: prefill.envSchema,
+        marketplaceId: prefill.marketplaceId,
+      });
       setTab('installed');
     },
     [],

@@ -3,6 +3,7 @@ import Editor from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { getLanguageFromPath } from '../../lib/coding/types';
 import { OPENLLM_DARK_THEME } from '../../lib/monaco-setup';
+import { useAppStore } from '../../store/appStore';
 
 interface CodeEditorProps {
   content: string;
@@ -14,8 +15,20 @@ interface CodeEditorProps {
   onSelectionChange?: (text: string) => void;
 }
 
+// Inject once: Monaco italic style
+(function injectMonacoItalic() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById('monaco-italic-style')) return;
+  const style = document.createElement('style');
+  style.id = 'monaco-italic-style';
+  style.textContent = '.monaco-editor .view-lines { font-style: italic !important; }';
+  document.head.appendChild(style);
+})();
+
 export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange, onSelectionChange }: CodeEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const editorPreferences = useAppStore((s) => s.editorPreferences);
+  const shouldWrap = wordWrap || editorPreferences.wordWrap;
 
   const handleMount = useCallback((editorInstance: editor.IStandaloneCodeEditor, monacoInstance: any) => {
     editorRef.current = editorInstance;
@@ -37,12 +50,11 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
     // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
     monacoInstance.editor.setTheme(OPENLLM_DARK_THEME);
 
-    // Set editor options — Zed-inspired smoothness
+    // Set editor options — from user preferences or defaults
     editorInstance.updateOptions({
-      fontSize: 14,
-      fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
-      fontLigatures: true,
-      minimap: { enabled: true, scale: 0.5, renderCharacters: false },
+      fontSize: editorPreferences.fontSize,
+      fontFamily: editorPreferences.fontFamily,
+      minimap: { enabled: editorPreferences.minimapEnabled, scale: 0.5, renderCharacters: false },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
       cursorBlinking: 'expand',
@@ -50,22 +62,36 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
       cursorSmoothCaretAnimation: 'on',
       renderLineHighlight: 'all',
       padding: { top: 8 },
-      lineNumbers: 'on',
+      lineNumbers: editorPreferences.lineNumbersEnabled ? 'on' : 'off',
       glyphMargin: false,
       folding: true,
+      tabSize: editorPreferences.tabSize,
       bracketPairColorization: { enabled: true },
       automaticLayout: true,
       readOnly,
-      wordWrap: wordWrap ? 'on' : 'off',
+      wordWrap: shouldWrap ? 'on' : 'off',
     });
-  }, [readOnly, wordWrap, onSelectionChange]);
+  }, [readOnly, onSelectionChange, editorPreferences, shouldWrap]);
 
-  // Dynamically toggle word wrap when the prop changes
+  // Dynamically toggle word wrap when the prop or preference changes
   useEffect(() => {
     if (editorRef.current) {
-      editorRef.current.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' });
+      editorRef.current.updateOptions({ wordWrap: shouldWrap ? 'on' : 'off' });
     }
-  }, [wordWrap]);
+  }, [shouldWrap]);
+
+  // Sync other preference changes that happen after mount
+  useEffect(() => {
+    if (editorRef.current) {
+      editorRef.current.updateOptions({
+        fontSize: editorPreferences.fontSize,
+        fontFamily: editorPreferences.fontFamily,
+        minimap: { enabled: editorPreferences.minimapEnabled, scale: 0.5, renderCharacters: false },
+        lineNumbers: editorPreferences.lineNumbersEnabled ? 'on' : 'off',
+        tabSize: editorPreferences.tabSize,
+      });
+    }
+  }, [editorPreferences.fontSize, editorPreferences.fontFamily, editorPreferences.minimapEnabled, editorPreferences.lineNumbersEnabled, editorPreferences.tabSize]);
 
   const handleChange = useCallback(
     (value: string | undefined) => {
@@ -80,7 +106,7 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
 
   if (!path) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#070707] bg-[linear-gradient(90deg,rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.025)_1px,transparent_1px)] bg-[size:28px_28px]">
+      <div className="flex items-center justify-center h-full bg-[#1a1a18] bg-[linear-gradient(90deg,rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.025)_1px,transparent_1px)] bg-[size:28px_28px]">
         <div className="text-center max-w-sm px-6">
           <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#C15F3C] flex items-center justify-center shadow-[0_16px_40px_rgba(193,95,60,0.24)]">
             <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">

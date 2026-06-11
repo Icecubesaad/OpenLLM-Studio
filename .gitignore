@@ -45,3 +45,6 @@ llm-binaries/
 
 website/remix-of-quotekit
 website/remix-of-quotekit
+
+# opencode generated config
+.commandcode/

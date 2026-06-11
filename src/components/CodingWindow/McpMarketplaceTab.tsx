@@ -109,6 +109,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
 export function buildPrefillFromEntry(entry: McpMarketplaceEntry): {
   values: Partial<McpServerFormValues>;
   envSchema?: McpMarketplaceEntry['envSchema'];
+  marketplaceId: string;
 } {
   const env: Record<string, string> = {};
   for (const v of entry.envSchema ?? []) env[v.key] = '';
@@ -123,5 +124,6 @@ export function buildPrefillFromEntry(entry: McpMarketplaceEntry): {
       env,
     },
     envSchema: entry.envSchema,
+    marketplaceId: entry.id,
   };
 }

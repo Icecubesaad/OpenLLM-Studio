@@ -322,12 +322,43 @@ export interface McpDiscoveredTool {
   input_schema: Record<string, unknown>;
 }
 
+export interface McpConfigServer {
+  name: string;
+  transport: string;
+  command: string;
+  args: string[];
+  url: string;
+  env: Record<string, string>;
+  marketplace_id?: string | null;
+}
+
+export interface McpStartFailure {
+  name: string;
+  error: string;
+}
+
+export interface McpStartResult {
+  started: string[];
+  failed: McpStartFailure[];
+}
+
+export interface McpRegistryEntry {
+  id: string;
+  name: string;
+  description: string;
+  transport: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  env_schema?: { key: string; label: string; required: boolean; secret: boolean; placeholder?: string; help_url?: string }[];
+}
+
 export async function mcpListServers(): Promise<McpServerStatus[]> {
   return await invoke<McpServerStatus[]>('mcp_list_servers');
 }
 
-export async function mcpStartAll(): Promise<string[]> {
-  return await invoke<string[]>('mcp_start_all');
+export async function mcpStartAll(): Promise<McpStartResult> {
+  return await invoke<McpStartResult>('mcp_start_all');
 }
 
 export async function mcpStartServer(name: string): Promise<void> {
@@ -346,7 +377,7 @@ export async function mcpCallTool(serverName: string, toolName: string, argument
   return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
 }
 
-export async function mcpGetConfig(): Promise<{ servers: { name: string; transport: string; command: string; args: string[]; url: string; env: Record<string, string> }[] }> {
+export async function mcpGetConfig(): Promise<{ servers: McpConfigServer[] }> {
   return await invoke('mcp_get_config');
 }
 

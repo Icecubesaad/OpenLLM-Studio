@@ -891,7 +891,9 @@ export function AgentChatPanel({
   } as const;
 
   // ─── External AI keys ───
-  const { openRouterApiKey, claudeApiKey, openAiApiKey } = useAppStore();
+  const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
+  const claudeApiKey = useAppStore((s) => s.claudeApiKey);
+  const openAiApiKey = useAppStore((s) => s.openAiApiKey);
 
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -1413,6 +1415,11 @@ export function AgentChatPanel({
     return () => { if (unlisten) unlisten(); };
   }, []);
 
+  // Tracks whether the user has ever manually scrolled up. Prevents the
+  // jump-to-latest button from showing at the start of a conversation when
+  // content simply overflows the viewport before any manual scroll.
+  const hasManuallyScrolledRef = useRef(false);
+
   // Flag to distinguish programmatic scroll from user scroll.
   // Prevents the scroll listener from flipping isAtBottomRef while we
   // auto-scroll, which causes the "acts up when I slide while generating" bug.
@@ -1425,18 +1432,12 @@ export function AgentChatPanel({
   // browser during active user scroll gestures (touchpad, mouse wheel).
   useEffect(() => {
     if (!isAtBottomRef.current) return;
-    // Respect recent user scroll to prevent fighting their gesture
     if (Date.now() - userScrollTimeRef.current < 150) return;
-
     const container = messagesContainerRef.current;
     if (!container) return;
-
     isProgrammaticScroll.current = true;
     container.scrollTop = container.scrollHeight - container.clientHeight;
-    // Clear flag after the browser has processed the scroll
-    requestAnimationFrame(() => {
-      isProgrammaticScroll.current = false;
-    });
+    isProgrammaticScroll.current = false;
   }, [activeMessages, streamingContent]);
 
   // Track whether the user is at/near the bottom of the message list.
@@ -1452,6 +1453,7 @@ export function AgentChatPanel({
       isAtBottomRef.current = atBottom;
       setIsAtBottom(atBottom);
       userScrollTimeRef.current = Date.now();
+      if (!atBottom) hasManuallyScrolledRef.current = true;
     };
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => container.removeEventListener('scroll', onScroll);
@@ -3185,7 +3187,7 @@ export function AgentChatPanel({
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0">
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0" style={{ overflowAnchor: 'auto' }}>
         {activeMessages.length === 0 && !isStreaming && (
           <div className="text-center py-12">
             <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center shadow-lg shadow-[#C15F3C]/20">
@@ -3353,8 +3355,9 @@ export function AgentChatPanel({
 
         {/* Jump-to-latest pill — appears only when the user has scrolled up
             from the bottom while content is being added. Clicking re-arms
-            sticky-bottom scrolling so subsequent tokens follow the latest. */}
-        {!isAtBottom && (
+            sticky-bottom scrolling so subsequent tokens follow the latest.
+            Hidden at conversation start before any manual scroll. */}
+        {!isAtBottom && hasManuallyScrolledRef.current && (
           <button
             data-testid={TEST_IDS.jumpToLatest}
             onClick={jumpToLatest}

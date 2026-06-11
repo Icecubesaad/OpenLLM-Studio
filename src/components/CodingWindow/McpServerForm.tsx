@@ -400,17 +400,22 @@ export function McpServerForm({
   );
 }
 
-export function buildMcpConfigEntry(values: McpServerFormValues) {
+export function buildMcpConfigEntry(
+  values: McpServerFormValues,
+  marketplaceId?: string,
+) {
   const baseArgs = values.args.trim() ? tokenizeShell(values.args.trim()) : [];
   const extraArgs = values.pathArgs?.trim() ? tokenizeShell(values.pathArgs.trim()) : [];
-  return {
+  const entry = {
     name: values.name,
     transport: values.transport,
     command: values.command,
-    args: [...baseArgs, ...extraArgs],
+    args: [...baseArgs, ...extraArgs] as string[],
     url: values.url,
     env: values.env,
+    ...(marketplaceId ? { marketplace_id: marketplaceId } : {}),
   };
+  return entry;
 }
 
 export function configEntryToFormValues(entry: {
@@ -420,6 +425,7 @@ export function configEntryToFormValues(entry: {
   args: string[];
   url: string;
   env: Record<string, string>;
+  marketplace_id?: string | null;
 }): McpServerFormValues {
   return {
     name: entry.name,

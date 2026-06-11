@@ -3,6 +3,7 @@ use crate::mcp::protocol::{JsonRpcRequest, JsonRpcResponse};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -10,14 +11,12 @@ fn next_id() -> u64 {
     NEXT_REQ_ID.fetch_add(1, Ordering::SeqCst)
 }
 
-/// Transport abstraction for MCP communication
 pub enum McpTransport {
     Stdio(StdioTransport),
     Sse(SseTransport),
 }
 
 impl McpTransport {
-    /// Connect to the MCP server based on config
     pub fn connect(config: &McpServerConfig) -> Result<Self, String> {
         match config.transport.as_str() {
             "stdio" => {
@@ -25,37 +24,40 @@ impl McpTransport {
                 Ok(McpTransport::Stdio(transport))
             }
             "sse" => {
-                let transport = SseTransport::connect(config)?;
+                let transport = SseTransport::new(config)?;
                 Ok(McpTransport::Sse(transport))
             }
             other => Err(format!("Unknown MCP transport: {}. Supported: stdio, sse", other)),
         }
     }
 
-    /// Send a JSON-RPC request and await the response.
     pub async fn send_request(&mut self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse, String> {
         let id = next_id();
         let request = JsonRpcRequest::new(id, method, params);
         match self {
-            McpTransport::Stdio(t) => t.send(request),
+            McpTransport::Stdio(t) => {
+                let json = serde_json::to_string(&request)
+                    .map_err(|e| format!("Failed to serialize request: {}", e))?;
+                // Use block_in_place for blocking I/O on non-Send types
+                tokio::task::block_in_place(|| t.send_blocking(&json))
+            }
             McpTransport::Sse(t) => t.send(request).await,
         }
     }
 
-    /// Send a raw JSON string (for notifications that expect no response).
-    /// Returns Ok even if the write fails (best-effort for notifications).
-    pub fn send_raw(&mut self, json: String) {
+    pub async fn send_raw(&mut self, json: String) {
         match self {
-            McpTransport::Stdio(t) => t.send_raw(json),
-            McpTransport::Sse(_) => {} // SSE sends via send()
+            McpTransport::Stdio(t) => {
+                tokio::task::block_in_place(|| t.send_raw_blocking(&json));
+            }
+            McpTransport::Sse(t) => t.send_raw(json).await,
         }
     }
 
-    /// Gracefully shut down the transport
-    pub fn shutdown(&mut self) {
+    pub async fn shutdown(&mut self) {
         match self {
             McpTransport::Stdio(t) => t.shutdown(),
-            McpTransport::Sse(_) => {} // SSE handles this via drop
+            McpTransport::Sse(t) => t.shutdown().await,
         }
     }
 }
@@ -63,16 +65,80 @@ impl McpTransport {
 // ─── Stdio Transport ───
 
 pub struct StdioTransport {
-    process: Child,
-    stdin: ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
+    process: Option<Child>,
+    /// Mutex-wrapped for interior mutability — blocking I/O calls need &mut on stdin/stdout.
+    stdin: Mutex<ChildStdin>,
+    stdout: Mutex<BufReader<std::process::ChildStdout>>,
 }
 
 impl StdioTransport {
     fn spawn(config: &McpServerConfig) -> Result<Self, String> {
-        let mut cmd = Command::new(&config.command);
-        cmd.args(&config.args)
-            .stdin(Stdio::piped())
+        // Pre-flight: check if the command exists
+        if let Err(_) = which::which(&config.command) {
+            if !(cfg!(target_os = "windows") && config.command == "npx") {
+                let hint = match config.command.as_str() {
+                    "npx" | "npm" | "node" => "Install Node.js from https://nodejs.org/.",
+                    "python" | "python3" => "Install Python from https://www.python.org/downloads/.",
+                    "uv" | "uvx" => "Install uv: https://docs.astral.sh/uv/.",
+                    "docker" => "Install Docker Desktop from https://www.docker.com/.",
+                    "cargo" => "Install Rust from https://rustup.rs/.",
+                    _ => "Make sure it is installed and available on PATH.",
+                };
+                return Err(format!(
+                    "Command '{}' not found on PATH. {} (server: '{}')",
+                    config.command, hint, config.name
+                ));
+            }
+        }
+
+        let mut process = Self::try_spawn_command(config, false)
+            .or_else(|e| {
+                if cfg!(target_os = "windows") && e.kind() == std::io::ErrorKind::NotFound {
+                    Self::try_spawn_command(config, true)
+                } else {
+                    Err(e)
+                }
+            })
+            .map_err(|e| {
+                let hint = match config.command.as_str() {
+                    "npx" | "npm" | "node" => "Install Node.js from https://nodejs.org/.",
+                    "python" | "python3" => "Install Python from https://www.python.org/downloads/.",
+                    "uv" | "uvx" => "Install uv: https://docs.astral.sh/uv/.",
+                    "docker" => "Install Docker Desktop from https://www.docker.com/.",
+                    "cargo" => "Install Rust from https://rustup.rs/.",
+                    _ => "Make sure it is installed and available on PATH.",
+                };
+                format!(
+                    "Failed to spawn MCP server '{}': {}. {} (command: '{}')",
+                    config.name, e, hint, config.command
+                )
+            })?;
+
+        let stdin = process.stdin.take()
+            .ok_or_else(|| "Failed to capture stdin of MCP process".to_string())?;
+        let stdout = process.stdout.take()
+            .ok_or_else(|| "Failed to capture stdout of MCP process".to_string())?;
+
+        Ok(Self {
+            process: Some(process),
+            stdin: Mutex::new(stdin),
+            stdout: Mutex::new(BufReader::new(stdout)),
+        })
+    }
+
+    fn try_spawn_command(config: &McpServerConfig, use_shell: bool) -> std::io::Result<Child> {
+        let mut cmd: Command;
+        if use_shell {
+            cmd = Command::new("cmd.exe");
+            cmd.arg("/c");
+            cmd.arg(&config.command);
+            cmd.args(&config.args);
+        } else {
+            cmd = Command::new(&config.command);
+            cmd.args(&config.args);
+        }
+
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
 
@@ -83,38 +149,29 @@ impl StdioTransport {
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
 
-        let mut process = cmd.spawn()
-            .map_err(|e| format!("Failed to spawn MCP server '{}': {}. Make sure '{}' is installed and available on PATH.", config.name, e, config.command))?;
-
-        let stdin = process.stdin.take()
-            .ok_or_else(|| "Failed to capture stdin of MCP process".to_string())?;
-        let stdout = process.stdout.take()
-            .ok_or_else(|| "Failed to capture stdout of MCP process".to_string())?;
-
-        Ok(Self {
-            process,
-            stdin,
-            reader: BufReader::new(stdout),
-        })
+        cmd.spawn()
     }
 
-    fn send(&mut self, request: JsonRpcRequest) -> Result<JsonRpcResponse, String> {
-        let json = serde_json::to_string(&request)
-            .map_err(|e| format!("Failed to serialize request: {}", e))?;
+    fn send_blocking(&self, request_json: &str) -> Result<JsonRpcResponse, String> {
+        // Write
+        {
+            let mut stdin = self.stdin.lock().map_err(|e| format!("Lock error: {}", e))?;
+            writeln!(stdin, "{}", request_json)
+                .map_err(|e| format!("Failed to write to MCP server stdin: {}", e))?;
+            stdin.flush()
+                .map_err(|e| format!("Failed to flush MCP server stdin: {}", e))?;
+        }
 
-        // Write as newline-delimited JSON
-        writeln!(self.stdin, "{}", json)
-            .map_err(|e| format!("Failed to write to MCP server stdin: {}", e))?;
-        self.stdin.flush()
-            .map_err(|e| format!("Failed to flush MCP server stdin: {}", e))?;
-
-        // Read response line
+        // Read response
+        let mut stdout = self.stdout.lock().map_err(|e| format!("Lock error: {}", e))?;
         let mut line = String::new();
-        self.reader.read_line(&mut line)
+        stdout.read_line(&mut line)
             .map_err(|e| format!("Failed to read MCP server response: {}", e))?;
+
+        drop(stdout);
 
         if line.is_empty() {
             return Err("MCP server closed connection".to_string());
@@ -126,45 +183,100 @@ impl StdioTransport {
         Ok(response)
     }
 
-    fn send_raw(&mut self, json: String) {
-        let _ = writeln!(self.stdin, "{}", json);
-        let _ = self.stdin.flush();
+    fn send_raw_blocking(&self, json: &str) {
+        if let Ok(mut stdin) = self.stdin.lock() {
+            let _ = writeln!(stdin, "{}", json);
+            let _ = stdin.flush();
+        }
     }
 
     fn shutdown(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
+        if let Some(mut process) = self.process.take() {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
     }
 }
 
 // ─── SSE Transport ───
 
 pub struct SseTransport {
-    config: McpServerConfig,
+    client: reqwest::Client,
     session_url: String,
 }
 
 impl SseTransport {
-    fn connect(config: &McpServerConfig) -> Result<Self, String> {
+    fn new(config: &McpServerConfig) -> Result<Self, String> {
         if config.url.is_empty() {
             return Err("SSE transport requires a 'url' in config".to_string());
         }
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
         Ok(Self {
-            config: config.clone(),
+            client,
             session_url: config.url.clone(),
         })
     }
 
-    async fn send(&mut self, request: JsonRpcRequest) -> Result<JsonRpcResponse, String> {
+    #[allow(dead_code)]
+    pub async fn connect(config: &McpServerConfig) -> Result<Self, String> {
+        if config.url.is_empty() {
+            return Err("SSE transport requires a 'url' in config".to_string());
+        }
+
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
+        let base_url = config.url.trim_end_matches('/');
+        let sse_url = format!("{}/sse", base_url);
+
+        let response = client
+            .get(&sse_url)
+            .header("Accept", "text/event-stream")
+            .send()
+            .await
+            .map_err(|e| format!("SSE connect failed: {}", e))?;
+
+        if !response.status().is_success() {
+            return Err(format!("SSE endpoint returned HTTP {}", response.status()));
+        }
+
+        let body = response.text().await
+            .map_err(|e| format!("Failed to read SSE stream: {}", e))?;
+
+        let mut session_url = String::new();
+        let mut event_type = String::new();
+
+        for line in body.lines() {
+            if line.starts_with("event:") {
+                event_type = line["event:".len()..].trim().to_string();
+            } else if line.starts_with("data:") && event_type == "endpoint" {
+                let endpoint = line["data:".len()..].trim();
+                if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+                    session_url = endpoint.to_string();
+                } else {
+                    session_url = format!("{}{}", base_url, endpoint);
+                }
+                break;
+            }
+        }
+
+        if session_url.is_empty() {
+            session_url = base_url.to_string();
+        }
+
+        Ok(Self { client, session_url })
+    }
+
+    async fn send(&mut self, request: JsonRpcRequest) -> Result<JsonRpcResponse, String> {
         let json = serde_json::to_value(&request)
             .map_err(|e| format!("Failed to serialize request: {}", e))?;
 
-        let response = client
+        let response = self.client
             .post(&self.session_url)
             .json(&json)
             .send()
@@ -181,9 +293,17 @@ impl SseTransport {
             return Err(format!("SSE server returned HTTP {}: {}", status.as_u16(), body));
         }
 
-        let rpc_response: JsonRpcResponse = serde_json::from_value(body)
-            .map_err(|e| format!("Failed to parse JSON-RPC response: {}", e))?;
-
-        Ok(rpc_response)
+        serde_json::from_value(body)
+            .map_err(|e| format!("Failed to parse JSON-RPC response: {}", e))
     }
+
+    async fn send_raw(&mut self, json: String) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
+            let _ = self.client.post(&self.session_url).json(&val).send().await;
+        } else {
+            let _ = self.client.post(&self.session_url).body(json).send().await;
+        }
+    }
+
+    async fn shutdown(&mut self) {}
 }
