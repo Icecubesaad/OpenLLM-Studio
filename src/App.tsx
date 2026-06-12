@@ -6,7 +6,7 @@ import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
 import { BinaryDownloadPrompt } from './components/BinaryDownloadPrompt';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
-import { fetchReleaseManifest } from './lib/tauri';
+import { fetchReleaseManifest, listModels } from './lib/tauri';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
@@ -21,6 +21,7 @@ function App() {
   const addToast = useAppStore((s) => s.addToast);
   const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
   const releaseUpdate = useAppStore((s) => s.releaseUpdate);
+  const setInstalledModels = useAppStore((s) => s.setInstalledModels);
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
   const [showBinaryPrompt, setShowBinaryPrompt] = useState(false);
@@ -93,6 +94,11 @@ function App() {
     checkForUpdate();
   }, [addToast, setReleaseUpdate]);
 
+  // Load models on startup so ChatPage works immediately
+  useEffect(() => {
+    listModels().then(setInstalledModels).catch(() => {});
+  }, [setInstalledModels]);
+
   if (!dbPath) {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
@@ -113,33 +119,34 @@ function App() {
         <BinaryDownloadPrompt onBinaryReady={() => setShowBinaryPrompt(false)} />
       )}
       
-      <div className="flex h-full overflow-hidden">
-        <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
-        
-        <div className="flex-1 min-h-0">
-          {currentPage === 'landing' && (
-            <LandingPage onNavigate={setCurrentPage} />
-          )}
-          {currentPage === 'library' && (
-            <Suspense fallback={<PageLoader />}>
-              <ModelLibraryPage />
-            </Suspense>
-          )}
-          {currentPage === 'chat' && (
-            <Suspense fallback={<PageLoader />}>
-              <ChatPage dbPath={dbPath} />
-            </Suspense>
-          )}
-          {currentPage === 'coding' && (
-            <CodingPage />
-          )}
-          {currentPage === 'settings' && (
-            <Suspense fallback={<PageLoader />}>
-              <SettingsPage />
-            </Suspense>
-          )}
+      {currentPage === 'landing' ? (
+        <LandingPage onNavigate={setCurrentPage} />
+      ) : (
+        <div className="flex h-full overflow-hidden">
+          <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          
+          <div className="flex-1 min-h-0">
+            {currentPage === 'library' && (
+              <Suspense fallback={<PageLoader />}>
+                <ModelLibraryPage />
+              </Suspense>
+            )}
+            {currentPage === 'chat' && (
+              <Suspense fallback={<PageLoader />}>
+                <ChatPage dbPath={dbPath} />
+              </Suspense>
+            )}
+            {currentPage === 'coding' && (
+              <CodingPage />
+            )}
+            {currentPage === 'settings' && (
+              <Suspense fallback={<PageLoader />}>
+                <SettingsPage />
+              </Suspense>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
