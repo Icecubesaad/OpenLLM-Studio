@@ -431,7 +431,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       {/* File Tree */}
       <div className="flex-1 overflow-y-auto py-2">
         {/* Inline create input at root/nested level (triggered by header buttons) */}
-        {creating && creating.parentPath === (activeDir || workspaceRoot) && (
+        {creating && creating.parentPath === workspaceRoot && (
           <div className="flex items-center gap-1.5 px-3 py-[2px] mb-0.5">
             {creating.type === 'directory' ? (
               <FolderIcon open={false} size={14} />

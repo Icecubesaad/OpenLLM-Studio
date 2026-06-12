@@ -1,16 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import { useOllamaHealth } from './hooks/useOllamaHealth';
 import { useAppStore } from './store/appStore';
-import { ModelLibraryPage } from './pages/ModelLibraryPage';
-import { ChatPage } from './pages/ChatPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { LandingPage } from './pages/LandingPage';
 import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
 import { BinaryDownloadPrompt } from './components/BinaryDownloadPrompt';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest } from './lib/tauri';
 
-type Page = 'library' | 'chat' | 'coding' | 'settings';
+const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
+const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+
+type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings';
 
 function App() {
   useOllamaHealth();
@@ -19,7 +21,7 @@ function App() {
   const addToast = useAppStore((s) => s.addToast);
   const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
   const releaseUpdate = useAppStore((s) => s.releaseUpdate);
-  const [currentPage, setCurrentPage] = useState<Page>('library');
+  const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
   const [showBinaryPrompt, setShowBinaryPrompt] = useState(false);
 
@@ -115,19 +117,39 @@ function App() {
         <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
         
         <div className="flex-1 min-h-0">
-          <div className="h-full" style={{ display: currentPage === 'library' ? 'contents' : 'none' }}>
-            <ModelLibraryPage />
-          </div>
-          <div className="h-full" style={{ display: currentPage === 'chat' ? 'contents' : 'none' }}>
-            <ChatPage dbPath={dbPath} />
-          </div>
-          <div className="h-full" style={{ display: currentPage === 'coding' ? 'contents' : 'none' }}>
+          {currentPage === 'landing' && (
+            <LandingPage onNavigate={setCurrentPage} />
+          )}
+          {currentPage === 'library' && (
+            <Suspense fallback={<PageLoader />}>
+              <ModelLibraryPage />
+            </Suspense>
+          )}
+          {currentPage === 'chat' && (
+            <Suspense fallback={<PageLoader />}>
+              <ChatPage dbPath={dbPath} />
+            </Suspense>
+          )}
+          {currentPage === 'coding' && (
             <CodingPage />
-          </div>
-          <div className="h-full" style={{ display: currentPage === 'settings' ? 'contents' : 'none' }}>
-            <SettingsPage />
-          </div>
+          )}
+          {currentPage === 'settings' && (
+            <Suspense fallback={<PageLoader />}>
+              <SettingsPage />
+            </Suspense>
+          )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function PageLoader() {
+  return (
+    <div className="flex items-center justify-center h-full bg-[#1a1a18]">
+      <div className="flex flex-col items-center gap-3 animate-fade-in-soft">
+        <div className="w-2 h-2 rounded-full bg-[#C15F3C] animate-pulse" />
+        <p className="text-xs text-[#6c6a64] font-mono">loading…</p>
       </div>
     </div>
   );
