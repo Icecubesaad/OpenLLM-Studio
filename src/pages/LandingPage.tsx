@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useAppStore } from '../store/appStore';
 import { getRecentProjects, addRecentProject } from '../lib/coding/workspace';
 import { openFolderDialog } from '../lib/coding/tauri';
+import { CustomTitleBar } from '../components/CustomTitleBar';
 
 interface LandingPageProps {
   onNavigate: (page: 'library' | 'chat' | 'coding' | 'settings') => void;
@@ -48,7 +49,9 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   }, [setWorkspaceRoot, onNavigate]);
 
   return (
-    <div className="h-full bg-[#1a1a18] flex flex-col items-center justify-center p-8 select-none">
+    <div className="h-full bg-[#1a1a18] flex flex-col">
+      <CustomTitleBar />
+      <div className="flex-1 flex flex-col items-center justify-center p-8 select-none">
       <div className="flex flex-col items-center gap-6 max-w-[400px] w-full animate-fade-in-soft">
         {/* Logo */}
         <div className="relative">
@@ -138,6 +141,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }
