@@ -20,6 +20,7 @@ export interface Message {
   role: string;
   content: string;
   created_at: string;
+  attachmentName?: string;
 }
 
 export interface ChatMessage {

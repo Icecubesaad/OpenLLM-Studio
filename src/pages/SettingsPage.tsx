@@ -4,7 +4,6 @@ import { HardwareInfoSection } from '../components/HardwareInfoSection';
 import { OptimizationSettingsSection } from '../components/OptimizationSettingsSection';
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
-
 import { RuntimeSection } from '../components/RuntimeSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
@@ -30,89 +29,170 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
 
+function SectionCard({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
+      {children}
+    </div>
+  );
+}
+
+function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
+  return (
+    <div className="mb-5">
+      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
+      {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
+    </div>
+  );
+}
+
+function SettingsInput({
+  label,
+  type = 'text',
+  value,
+  onChange,
+  placeholder,
+  hint,
+  disabled,
+}: {
+  label: string;
+  type?: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  hint?: React.ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <div>
+      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
+      <input
+        type={type}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        disabled={disabled}
+        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50"
+      />
+      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
+    </div>
+  );
+}
+
+function SettingsSelect({
+  label,
+  value,
+  onChange,
+  options,
+  hint,
+  disabled,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string }[];
+  hint?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div>
+      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer disabled:opacity-50"
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>{opt.label}</option>
+        ))}
+      </select>
+      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
+    </div>
+  );
+}
+
+function PrimaryButton({ onClick, disabled, children, loading }: { onClick: () => void; disabled?: boolean; children: React.ReactNode; loading?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+    >
+      {loading && (
+        <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+        </svg>
+      )}
+      {children}
+    </button>
+  );
+}
+
+function SecondaryButton({ onClick, disabled, children }: { onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className="px-4 py-2.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+    >
+      {children}
+    </button>
+  );
+}
+
 export function SettingsPage() {
   const { hardwareInfo, isDetecting, redetect } = useHardwareInfo();
   const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError } = useOptimizationSettings();
   const { token, username, isValidating, validateToken, clearToken } = useHfToken();
   const {
     addToast,
-    openRouterApiKey,
-    setOpenRouterApiKey,
-    claudeApiKey,
-    setClaudeApiKey,
-    openAiApiKey,
-    setOpenAiApiKey,
-    wizardProvider,
-    setWizardProvider,
-    openRouterModel,
-    setOpenRouterModel,
-    claudeModel,
-    setClaudeModel,
-    openAiModel,
-    setOpenAiModel,
-
+    openRouterApiKey, setOpenRouterApiKey,
+    claudeApiKey, setClaudeApiKey,
+    openAiApiKey, setOpenAiApiKey,
+    wizardProvider, setWizardProvider,
+    openRouterModel, setOpenRouterModel,
+    claudeModel, setClaudeModel,
+    openAiModel, setOpenAiModel,
   } = useAppStore();
-  
+
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [pendingSettings, setPendingSettings] = useState<OptimizationSettings | null>(null);
-
   const [openRouterApiKeyInput, setOpenRouterApiKeyInput] = useState(openRouterApiKey || '');
   const [claudeApiKeyInput, setClaudeApiKeyInput] = useState(claudeApiKey || '');
   const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState(openAiApiKey || '');
   const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
-  useEffect(() => {
-    setOpenRouterApiKeyInput(openRouterApiKey || '');
-  }, [openRouterApiKey]);
+
+  useEffect(() => { setOpenRouterApiKeyInput(openRouterApiKey || ''); }, [openRouterApiKey]);
+  useEffect(() => { setClaudeApiKeyInput(claudeApiKey || ''); }, [claudeApiKey]);
+  useEffect(() => { setOpenAiApiKeyInput(openAiApiKey || ''); }, [openAiApiKey]);
 
   useEffect(() => {
-    setClaudeApiKeyInput(claudeApiKey || '');
-  }, [claudeApiKey]);
-
-  useEffect(() => {
-    setOpenAiApiKeyInput(openAiApiKey || '');
-  }, [openAiApiKey]);
-
-  // Fetch OpenRouter models
-  useEffect(() => {
-    const fetchOpenRouterModels = async () => {
-      setLoadingModels(true);
-      try {
-        const response = await fetch('https://openrouter.ai/api/v1/models');
-        const data = await response.json();
-        setOpenRouterModels(data.data || []);
-      } catch (error) {
-        console.error('Failed to fetch OpenRouter models:', error);
-        addToast('Failed to load OpenRouter models', 'error');
-      } finally {
-        setLoadingModels(false);
-      }
-    };
-
     if (activeTab === 'integrations') {
-      fetchOpenRouterModels();
+      setLoadingModels(true);
+      fetch('https://openrouter.ai/api/v1/models')
+        .then(r => r.json())
+        .then(data => setOpenRouterModels(data.data || []))
+        .catch(() => addToast('Failed to load OpenRouter models', 'error'))
+        .finally(() => setLoadingModels(false));
     }
   }, [activeTab, addToast]);
 
-  // Sync pending settings when settings load
   useEffect(() => {
-    if (settings && !pendingSettings) {
-      setPendingSettings(settings);
-    }
+    if (settings && !pendingSettings) setPendingSettings(settings);
   }, [settings]);
 
-  const handleSettingsChange = (newSettings: OptimizationSettings) => {
-    setPendingSettings(newSettings);
-  };
+  const handleSettingsChange = (newSettings: OptimizationSettings) => setPendingSettings(newSettings);
 
   const handleSaveSettings = async () => {
     if (pendingSettings) {
       try {
         await saveSettings(pendingSettings);
         setPendingSettings(null);
-        addToast('Settings saved successfully', 'success');
-      } catch (err) {
-        console.error('Failed to save settings:', err);
+        addToast('Settings saved', 'success');
+      } catch {
         addToast('Failed to save settings', 'error');
       }
     }
@@ -129,86 +209,47 @@ export function SettingsPage() {
     await validateToken(tokenValue);
   };
 
-  const handleRedetect = async () => {
-    await redetect();
-    addToast('Hardware detected successfully', 'success');
-  };
-
   const handleSelectGpu = async (gpuName: string | null) => {
-    if (!currentSettings) {
-      return;
-    }
-
-    const nextSettings = {
-      ...currentSettings,
-      selected_gpu_name: gpuName,
-    };
-
+    if (!settings) return;
+    const nextSettings = { ...settings, selected_gpu_name: gpuName };
     try {
       await saveSettings(nextSettings);
       setPendingSettings(null);
       await redetect();
-      addToast(gpuName ? `Using ${gpuName}` : 'GPU selection set to Auto', 'success');
-    } catch (err) {
-      console.error('Failed to save GPU selection:', err);
+      addToast(gpuName ? `Using ${gpuName}` : 'GPU set to Auto', 'success');
+    } catch {
       addToast('Failed to save GPU selection', 'error');
     }
   };
 
-  const handleSaveOpenRouterKey = () => {
-    const nextValue = openRouterApiKeyInput.trim() || null;
-    setOpenRouterApiKey(nextValue);
-    addToast(nextValue ? 'OpenRouter API key saved' : 'OpenRouter API key cleared', 'success');
-  };
-
-  const handleSaveClaudeKey = () => {
-    const nextValue = claudeApiKeyInput.trim() || null;
-    setClaudeApiKey(nextValue);
-    addToast(nextValue ? 'Claude API key saved' : 'Claude API key cleared', 'success');
-  };
-
-  const handleSaveOpenAiKey = () => {
-    const nextValue = openAiApiKeyInput.trim() || null;
-    setOpenAiApiKey(nextValue);
-    addToast(nextValue ? 'OpenAI API key saved' : 'OpenAI API key cleared', 'success');
-  };
-
   const currentSettings = pendingSettings || settings;
   const openRouterModelOptions = useMemo(() => {
-    const freeModels = openRouterModels.filter((model) => model.id.includes(':free'));
-    const paidModels = openRouterModels.filter((model) => !model.id.includes(':free')).slice(0, 20);
+    const freeModels = openRouterModels.filter(m => m.id.includes(':free'));
+    const paidModels = openRouterModels.filter(m => !m.id.includes(':free')).slice(0, 20);
     return { freeModels, paidModels };
   }, [openRouterModels]);
 
   return (
     <div className="h-full min-h-0 flex flex-col bg-[#141413]">
       <CustomTitleBar />
-      
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        <div className="w-60 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#0C0C0C]">
+        <div className="w-56 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#1a1a18]">
           <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
-            <h1 className="text-[15px] font-semibold text-white tracking-tight">Settings</h1>
-            <p className="text-[11px] text-[#6B6B6B] mt-0.5">Configure OpenLLM Studio</p>
+            <h1 className="font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
+            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">Configure OpenLLM Studio</p>
           </div>
 
-          <nav className="flex-1 px-2 py-3">
+          <nav className="flex-1 px-3 py-3 space-y-0.5">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all mb-0.5 ${
-                    active
-                      ? 'bg-[#1f1e1b] text-white'
-                      : 'text-[#8A8A8A] hover:text-white hover:bg-[#141414]'
-                  }`}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all ${active ? 'bg-[#1f1e1b] text-[#faf9f5]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'}`}
                 >
-                  {active && (
-                    <span className="absolute left-0 top-1/2 -translate-y-1/2 h-5 w-0.5 bg-[#C15F3C] rounded-r-full" />
-                  )}
-                  <svg className={`w-4 h-4 ${active ? 'text-[#C15F3C]' : 'text-[#6B6B6B]'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                  <svg className={`w-4 h-4 ${active ? 'text-[#C15F3C]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
                   </svg>
                   {tab.label}
@@ -218,44 +259,32 @@ export function SettingsPage() {
           </nav>
 
           <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
-            <p className="text-[10px] text-[#4a4844] uppercase tracking-wider">OpenLLM Studio</p>
-            <p className="text-[11px] text-[#7A7A7A] mt-0.5">v{APP_VERSION}</p>
+            <p className="text-[10px] text-[#4a4844] uppercase tracking-widest font-semibold">OpenLLM Studio</p>
+            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
           </div>
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto bg-[#141413]">
-          <div className="max-w-3xl mx-auto p-8">
-            
-            {/* General Tab */}
+        <div className="flex-1 overflow-y-auto">
+          <div className="max-w-2xl mx-auto p-8 space-y-8">
             {activeTab === 'general' && (
-              <div className="space-y-8">
+              <>
                 <div>
-                  <h2 className="text-xl font-semibold text-white mb-2">General Settings</h2>
-                  <p className="text-[#B1ADA1] text-sm">Configure your OpenLLM Studio preferences</p>
+                  <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
+                  <p className="text-sm text-[#a09d96] mt-1">Hardware, runtime, and performance settings</p>
                 </div>
-
-                {/* Hardware Info */}
                 <HardwareInfoSection
                   hardwareInfo={hardwareInfo}
-                  onRedetect={handleRedetect}
+                  onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
                   isDetecting={isDetecting}
                   selectedGpuName={currentSettings?.selected_gpu_name ?? null}
                   isSavingSelection={isSaving}
                   onSelectGpu={handleSelectGpu}
                 />
-
-                {/* Runtime Engine */}
                 <RuntimeSection />
-
-                {/* Optimization Settings */}
-                {isLoading && (
-                  <div className="glass rounded-2xl p-6">
-                    <p className="text-sm text-[#B1ADA1]">Loading optimization settings...</p>
-                  </div>
-                )}
-
-                {!isLoading && currentSettings && (
+                {isLoading ? (
+                  <SectionCard><p className="text-sm text-[#a09d96]">Loading optimization settings...</p></SectionCard>
+                ) : currentSettings ? (
                   <OptimizationSettingsSection
                     settings={currentSettings}
                     hardwareInfo={hardwareInfo}
@@ -264,302 +293,128 @@ export function SettingsPage() {
                     onReset={handleResetSettings}
                     isSaving={isSaving}
                   />
-                )}
-
-                {!isLoading && !currentSettings && (
-                  <div className="glass rounded-2xl p-6">
-                    <h3 className="text-base font-medium text-white mb-2">Optimization Settings</h3>
-                    <p className="text-sm text-[#B1ADA1] mb-4">
-                      We could not load optimization preferences right now.
-                      {optimizationError ? ` ${optimizationError}` : ''}
+                ) : (
+                  <SectionCard>
+                    <h3 className="text-sm font-medium text-[#faf9f5] mb-2">Optimization Settings</h3>
+                    <p className="text-sm text-[#a09d96] mb-4">
+                      Could not load optimization preferences.{optimizationError ? ` ${optimizationError}` : ''}
                     </p>
-                    <button
-                      onClick={() => {
-                        void reloadSettings();
-                      }}
-                      className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all"
-                    >
+                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
                       Retry
                     </button>
-                  </div>
+                  </SectionCard>
                 )}
-              </div>
+              </>
             )}
 
-
-            {/* Integrations Tab */}
             {activeTab === 'integrations' && (
-              <div className="space-y-8">
+              <>
                 <div>
-                  <h2 className="text-xl font-semibold text-white mb-2">Integrations</h2>
-                  <p className="text-[#B1ADA1] text-sm">Connect with external services</p>
+                  <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
+                  <p className="text-sm text-[#a09d96] mt-1">Connect cloud providers and external services</p>
                 </div>
 
-                <HfTokenSection
-                  token={token}
-                  username={username}
-                  onValidate={handleValidateToken}
-                  onClear={clearToken}
-                  isValidating={isValidating}
-                />
+                {/* HuggingFace — full width */}
+                <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
 
-                <div className="glass rounded-2xl p-6">
-                  <h3 className="text-base font-medium text-white mb-2">AI Wizard Provider</h3>
-                  <p className="text-sm text-[#B1ADA1] mb-4">
-                    Choose which cloud provider the AI wizard uses for recommendations. This does not affect the conversation page.
-                  </p>
-                  <select
-                    value={wizardProvider}
-                    onChange={(e) => setWizardProvider(e.target.value as 'openrouter' | 'claude' | 'openai')}
-                    className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C15F3C] transition-all appearance-none cursor-pointer"
-                  >
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="claude">Anthropic Claude</option>
-                    <option value="openai">OpenAI</option>
-                  </select>
-                </div>
-
-                {/* OpenRouter API */}
-                <div className="glass rounded-2xl p-6">
-                  <div className="flex items-center gap-4 mb-6">
-                    <div className="w-12 h-12 rounded-xl bg-[#1F1F1F] flex items-center justify-center border border-[#333333]">
-                      <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                      </svg>
+                {/* Cloud Providers — 2-column grid */}
+                <SectionCard>
+                  <SectionTitle hint="Manage API keys and default wizard models for cloud providers">Cloud Providers</SectionTitle>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    {/* OpenRouter */}
+                    <div className="space-y-4">
+                      <div className="flex items-baseline justify-between">
+                        <h4 className="text-sm font-medium text-[#e8e4dc]">OpenRouter</h4>
+                        <span className={`text-[10px] uppercase tracking-widest font-semibold ${openRouterApiKey ? 'text-[#5a9a6e]' : 'text-[#6c6a64]'}`}>
+                          {openRouterApiKey ? 'Connected' : 'Not set'}
+                        </span>
+                      </div>
+                      <SettingsInput label="API Key" type="password" value={openRouterApiKeyInput} onChange={setOpenRouterApiKeyInput} placeholder="sk-or-v1-..." />
+                      <div className="flex gap-2">
+                        <PrimaryButton onClick={() => { setOpenRouterApiKey(openRouterApiKeyInput.trim() || null); addToast(openRouterApiKeyInput.trim() ? 'OpenRouter key saved' : 'OpenRouter key cleared', 'success'); }}>Save</PrimaryButton>
+                        <SecondaryButton onClick={() => { setOpenRouterApiKeyInput(''); setOpenRouterApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
+                      </div>
+                      <SettingsSelect label="Default Model" value={openRouterModel} onChange={setOpenRouterModel} disabled={loadingModels}
+                        options={loadingModels ? [{ value: openRouterModel, label: 'Loading models…' }] : [...openRouterModelOptions.freeModels.map(m => ({ value: m.id, label: m.name })), ...openRouterModelOptions.paidModels.map(m => ({ value: m.id, label: m.name }))]}
+                      />
                     </div>
-                    <div>
-                      <h3 className="text-base font-medium text-white">OpenRouter</h3>
-                      <p className="text-sm text-[#B1ADA1]">Access multiple AI models through one API</p>
+
+                    {/* Claude */}
+                    <div className="space-y-4">
+                      <div className="flex items-baseline justify-between">
+                        <h4 className="text-sm font-medium text-[#e8e4dc]">Anthropic Claude</h4>
+                        <span className={`text-[10px] uppercase tracking-widest font-semibold ${claudeApiKey ? 'text-[#5a9a6e]' : 'text-[#6c6a64]'}`}>
+                          {claudeApiKey ? 'Connected' : 'Not set'}
+                        </span>
+                      </div>
+                      <SettingsInput label="API Key" type="password" value={claudeApiKeyInput} onChange={setClaudeApiKeyInput} placeholder="sk-ant-..." />
+                      <div className="flex gap-2">
+                        <PrimaryButton onClick={() => { setClaudeApiKey(claudeApiKeyInput.trim() || null); addToast(claudeApiKeyInput.trim() ? 'Claude key saved' : 'Claude key cleared', 'success'); }}>Save</PrimaryButton>
+                        <SecondaryButton onClick={() => { setClaudeApiKeyInput(''); setClaudeApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
+                      </div>
+                      <SettingsSelect label="Default Model" value={claudeModel} onChange={setClaudeModel}
+                        options={[{ value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' }, { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' }, { value: 'claude-opus-4-6', label: 'Opus 4.6' }]}
+                      />
+                    </div>
+
+                    {/* OpenAI */}
+                    <div className="space-y-4">
+                      <div className="flex items-baseline justify-between">
+                        <h4 className="text-sm font-medium text-[#e8e4dc]">OpenAI</h4>
+                        <span className={`text-[10px] uppercase tracking-widest font-semibold ${openAiApiKey ? 'text-[#5a9a6e]' : 'text-[#6c6a64]'}`}>
+                          {openAiApiKey ? 'Connected' : 'Not set'}
+                        </span>
+                      </div>
+                      <SettingsInput label="API Key" type="password" value={openAiApiKeyInput} onChange={setOpenAiApiKeyInput} placeholder="sk-..." />
+                      <div className="flex gap-2">
+                        <PrimaryButton onClick={() => { setOpenAiApiKey(openAiApiKeyInput.trim() || null); addToast(openAiApiKeyInput.trim() ? 'OpenAI key saved' : 'OpenAI key cleared', 'success'); }}>Save</PrimaryButton>
+                        <SecondaryButton onClick={() => { setOpenAiApiKeyInput(''); setOpenAiApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
+                      </div>
+                      <SettingsSelect label="Default Model" value={openAiModel} onChange={setOpenAiModel}
+                        options={[{ value: 'gpt-5.4', label: 'GPT-5.4' }, { value: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' }, { value: 'gpt-5-latest', label: 'GPT-5 Latest' }]}
+                      />
                     </div>
                   </div>
+                </SectionCard>
 
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-sm text-[#B1ADA1] block mb-2">API Key</label>
-                      <input
-                        type="password"
-                        value={openRouterApiKeyInput}
-                        onChange={(e) => setOpenRouterApiKeyInput(e.target.value)}
-                        placeholder="sk-or-v1-..."
-                        className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white placeholder-[#B1ADA1] focus:outline-none focus:border-[#C15F3C] transition-all"
-                      />
-                      <p className="text-xs text-[#B1ADA1] mt-2">
-                        Get your key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-[#C15F3C] hover:underline">openrouter.ai/keys</a>
+                {/* Wizard Provider — wide card with rationale */}
+                <SectionCard>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div className="md:col-span-1">
+                      <h4 className="text-sm font-medium text-[#e8e4dc]">Wizard Provider</h4>
+                      <p className="text-xs text-[#6c6a64] mt-1.5 leading-relaxed">
+                        The AI wizard suggests models, prompts, and configurations. It runs separately from your chats, so this setting only affects the onboarding wizard.
                       </p>
                     </div>
-
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleSaveOpenRouterKey}
-                        className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all"
-                      >
-                        Save Key
-                      </button>
-                      <button
-                        onClick={() => {
-                          setOpenRouterApiKeyInput('');
-                          setOpenRouterApiKey(null);
-                          addToast('OpenRouter API key cleared', 'info');
-                        }}
-                        className="px-4 py-2.5 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm font-medium transition-all"
-                      >
-                        Clear
-                      </button>
-                    </div>
-
-                    <div>
-                      <label className="text-sm text-[#B1ADA1] block mb-2">Wizard Model</label>
-                      <select
-                        value={openRouterModel}
-                        onChange={(e) => setOpenRouterModel(e.target.value)}
-                        disabled={loadingModels}
-                        className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C15F3C] transition-all appearance-none cursor-pointer disabled:opacity-50"
-                      >
-                        {loadingModels ? (
-                          <option>Loading models...</option>
-                        ) : openRouterModelOptions.freeModels.length === 0 && openRouterModelOptions.paidModels.length === 0 ? (
-                          <option value={openRouterModel}>{openRouterModel}</option>
-                        ) : (
-                          <>
-                            <optgroup label="Free Models">
-                              {openRouterModelOptions.freeModels.map(model => (
-                                  <option key={model.id} value={model.id}>
-                                    {model.name}
-                                  </option>
-                                ))}
-                            </optgroup>
-                            <optgroup label="Paid Models">
-                              {openRouterModelOptions.paidModels.map(model => (
-                                  <option key={model.id} value={model.id}>
-                                    {model.name}
-                                  </option>
-                                ))}
-                            </optgroup>
-                          </>
-                        )}
-                      </select>
-                      <p className="text-xs text-[#B1ADA1] mt-2">Model used by the AI wizard for recommendations</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Claude API */}
-                <div className="glass rounded-2xl p-6">
-                  <div className="flex items-center gap-4 mb-6">
-                    <div className="w-12 h-12 rounded-xl bg-[#1F1F1F] flex items-center justify-center border border-[#333333]">
-                      <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <h3 className="text-base font-medium text-white">Anthropic Claude</h3>
-                      <p className="text-sm text-[#B1ADA1]">Direct access to Claude models</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-sm text-[#B1ADA1] block mb-2">API Key</label>
-                      <input
-                        type="password"
-                        value={claudeApiKeyInput}
-                        onChange={(e) => setClaudeApiKeyInput(e.target.value)}
-                        placeholder="sk-ant-..."
-                        className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white placeholder-[#B1ADA1] focus:outline-none focus:border-[#C15F3C] transition-all"
+                    <div className="md:col-span-2">
+                      <SettingsSelect label="Active Provider" value={wizardProvider} onChange={(v) => setWizardProvider(v as 'openrouter' | 'claude' | 'openai')}
+                        options={[{ value: 'openrouter', label: 'OpenRouter' }, { value: 'claude', label: 'Anthropic Claude' }, { value: 'openai', label: 'OpenAI' }]}
                       />
-                      <p className="text-xs text-[#B1ADA1] mt-2">
-                        Get your key at <a href="https://console.anthropic.com/" target="_blank" rel="noopener noreferrer" className="text-[#C15F3C] hover:underline">console.anthropic.com</a>
-                      </p>
-                    </div>
-
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleSaveClaudeKey}
-                        className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all"
-                      >
-                        Save Key
-                      </button>
-                      <button
-                        onClick={() => {
-                          setClaudeApiKeyInput('');
-                          setClaudeApiKey(null);
-                          addToast('Claude API key cleared', 'info');
-                        }}
-                        className="px-4 py-2.5 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm font-medium transition-all"
-                      >
-                        Clear
-                      </button>
-                    </div>
-
-                    <div>
-                      <label className="text-sm text-[#B1ADA1] block mb-2">Wizard Model</label>
-                      <select
-                        value={claudeModel}
-                        onChange={(e) => setClaudeModel(e.target.value)}
-                        className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C15F3C] transition-all appearance-none cursor-pointer"
-                      >
-                        <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
-                        <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5</option>
-                        <option value="claude-opus-4-6">Claude Opus 4.6</option>
-                      </select>
-                      <p className="text-xs text-[#B1ADA1] mt-2">Model used by the AI wizard for recommendations</p>
                     </div>
                   </div>
-                </div>
-
-                {/* OpenAI API */}
-                <div className="glass rounded-2xl p-6">
-                  <div className="flex items-center gap-4 mb-6">
-                    <div className="w-12 h-12 rounded-xl bg-[#1F1F1F] flex items-center justify-center border border-[#333333]">
-                      <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <h3 className="text-base font-medium text-white">OpenAI</h3>
-                      <p className="text-sm text-[#B1ADA1]">Access GPT-4, GPT-3.5, and more</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-sm text-[#B1ADA1] block mb-2">API Key</label>
-                      <input
-                        type="password"
-                        value={openAiApiKeyInput}
-                        onChange={(e) => setOpenAiApiKeyInput(e.target.value)}
-                        placeholder="sk-..."
-                        className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white placeholder-[#B1ADA1] focus:outline-none focus:border-[#C15F3C] transition-all"
-                      />
-                      <p className="text-xs text-[#B1ADA1] mt-2">
-                        Get your key at <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer" className="text-[#C15F3C] hover:underline">platform.openai.com/api-keys</a>
-                      </p>
-                    </div>
-
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleSaveOpenAiKey}
-                        className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all"
-                      >
-                        Save Key
-                      </button>
-                      <button
-                        onClick={() => {
-                          setOpenAiApiKeyInput('');
-                          setOpenAiApiKey(null);
-                          addToast('OpenAI API key cleared', 'info');
-                        }}
-                        className="px-4 py-2.5 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm font-medium transition-all"
-                      >
-                        Clear
-                      </button>
-                    </div>
-
-                    <div>
-                      <label className="text-sm text-[#B1ADA1] block mb-2">Wizard Model</label>
-                      <select
-                        value={openAiModel}
-                        onChange={(e) => setOpenAiModel(e.target.value)}
-                        className="w-full px-4 py-3 bg-[#1F1F1F] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C15F3C] transition-all appearance-none cursor-pointer"
-                      >
-                        <option value="gpt-5.4">GPT-5.4</option>
-                        <option value="gpt-5.4-mini">GPT-5.4 Mini</option>
-                        <option value="gpt-5-latest">GPT-5 Latest</option>
-                      </select>
-                      <p className="text-xs text-[#B1ADA1] mt-2">Model used by the AI wizard for recommendations</p>
-                    </div>
-                  </div>
-                </div>
+                </SectionCard>
 
                 <EnvironmentVariablesSection />
-              </div>
+              </>
             )}
 
-
-
-            {/* About Tab */}
             {activeTab === 'about' && (
-              <div className="space-y-8">
+              <>
                 <div>
-                  <h2 className="text-xl font-semibold text-white mb-2">About</h2>
-                  <p className="text-[#B1ADA1] text-sm">Information about OpenLLM Studio</p>
+                  <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">About</h2>
+                  <p className="text-sm text-[#a09d96] mt-1">OpenLLM Studio</p>
                 </div>
-
-                <div className="glass rounded-2xl p-8 text-center">
-                  <img
-                    src="/logo.png"
-                    alt="OpenLLM Studio"
-                    className="w-16 h-16 mx-auto mb-4 rounded-2xl object-contain"
-                  />
-                  <h3 className="text-xl font-semibold text-white mb-1">OpenLLM Studio</h3>
-                  <p className="text-[#B1ADA1] text-sm mb-4">Version {APP_VERSION}</p>
-                  <p className="text-[#B1ADA1] text-sm max-w-md mx-auto">
-                    Your private AI assistant running entirely on your machine. 
-                    No data leaves your computer.
-                  </p>
-                </div>
-
-              </div>
+                <SectionCard>
+                  <div className="text-center">
+                    <img src="/logo.png" alt="OpenLLM Studio" className="w-16 h-16 mx-auto mb-4 rounded-2xl object-contain" />
+                    <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">OpenLLM Studio</h3>
+                    <p className="text-sm text-[#a09d96] mt-1">Version {APP_VERSION}</p>
+                    <p className="text-xs text-[#6c6a64] mt-4 max-w-sm mx-auto">
+                      Your private AI assistant running entirely on your machine. No data leaves your computer.
+                    </p>
+                  </div>
+                </SectionCard>
+              </>
             )}
           </div>
         </div>

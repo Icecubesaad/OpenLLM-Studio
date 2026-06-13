@@ -298,6 +298,18 @@ code {
   animation-delay: 0.4s;
 }
 
+/* Three-dot sequential loading animation */
+@keyframes dot-pulse {
+  0%, 100% {
+    opacity: 0.15;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
 /* Float animation for input bar */
 @keyframes float {
   0%, 100% {

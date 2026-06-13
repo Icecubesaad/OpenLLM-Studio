@@ -1,5 +1,5 @@
 use crate::lsp::protocol::{
-    LspHover, LspLocation, LspPosition, LspSymbolInfo, LspTextDocumentIdentifier,
+    LspLocation, LspPosition, LspSymbolInfo, LspTextDocumentIdentifier,
     LspTextDocumentPositionParams, LspWorkspaceSymbolParams,
 };
 use crate::lsp::transport::{to_file_uri, LspTransport};

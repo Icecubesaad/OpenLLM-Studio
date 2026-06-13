@@ -4,6 +4,20 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
+/// Extract a leading "[Attached: filename]" marker from user message content.
+/// Returns Some(filename) and the (unmodified) content stays in the message body.
+fn extract_attachment_name(content: &str) -> Option<String> {
+    let trimmed = content.trim_start();
+    // Marker is "[Attached: <name>]\n\n..." — find the closing bracket right after the colon space.
+    let rest = trimmed.strip_prefix("[Attached: ")?;
+    let end = rest.find(']')?;
+    let name = rest[..end].trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseManifest {
@@ -614,56 +628,186 @@ pub async fn send_chat_message(
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     options: Option<crate::models::ChatOptions>,
+    api_keys: Option<serde_json::Value>,
 ) -> Result<String, String> {
     // Extract the user message (last message in the array)
     let user_message = messages
         .last()
         .ok_or("No messages provided")?;
-    
+
+    // Extract attachment marker from the front of the user message (if any).
+    // Format we write from the frontend: "[Attached: filename]\n\n<text>"
+    let attachment_name = extract_attachment_name(&user_message.content);
+
     // Save user message to database before sending request
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
+
     db::save_message(
         &mut conn,
         &conversation_id,
         &user_message.role,
         &user_message.content,
+        attachment_name.as_deref(),
     )
     .map_err(|e| e.to_string())?;
-    
-    let mut token_count = 0;
-    let result = runtime_manager
-        .stream_chat_completion(
-            &model_name,
-            &messages,
-            options.as_ref(),
-            None,
-            false, // force_grammar — not used for regular chat
-            |token| {
-                token_count += 1;
 
-                let token_event = serde_json::json!({
-                    "conversation_id": conversation_id,
-                    "content": token,
-                    "seq": token_count,
-                });
+    // Detect cloud provider from model name when no provider hint is given.
+    // A '/' in the id means OpenRouter. Prefixes 'gpt-'/'o1-'/'o3-' mean OpenAI.
+    // 'claude' prefix means Anthropic. Otherwise: local.
+    let is_openrouter = model_name.contains('/');
+    let is_openai = !is_openrouter
+        && (model_name.starts_with("gpt-")
+            || model_name.starts_with("o1-")
+            || model_name.starts_with("o3-"));
+    let is_claude = !is_openrouter
+        && !is_openai
+        && (model_name.starts_with("claude") || model_name.starts_with("anthropic/"));
 
-                app_handle
-                    .emit("chat-token", &token_event)
-                    .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
-            },
-            |_delta| Ok(()),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    
+    // Extract API keys from the optional payload sent by the frontend.
+    let openrouter_key = api_keys
+        .as_ref()
+        .and_then(|v| v.get("openRouterKey").and_then(|k| k.as_str()))
+        .map(String::from);
+    let openai_key = api_keys
+        .as_ref()
+        .and_then(|v| v.get("openAiKey").and_then(|k| k.as_str()))
+        .map(String::from);
+    let claude_key = api_keys
+        .as_ref()
+        .and_then(|v| v.get("claudeKey").and_then(|k| k.as_str()))
+        .map(String::from);
+
+    // Prepend a system prompt for cloud providers so responses stay concise
+    // and use the same Markdown style as the local runtime.
+    let cloud_system = "You are a helpful assistant running in OpenLLM Studio. Reply in the same language the user writes in. Be concise — prefer short, direct answers over verbose explanations. Format your responses using proper Markdown:\n- Use **bold** and *italic* for emphasis\n- Use # ## ### for headings, always preceded and followed by a blank line\n- Use fenced code blocks with a language tag on their own line, e.g.:\n  ```python\n  code here\n  ```\n- Use - or 1. for lists\n- Separate paragraphs with a blank line";
+    let effective_messages: Vec<crate::models::ChatMessage> =
+        if messages.first().map(|m| m.role.as_str()) == Some("system") {
+            messages.clone()
+        } else {
+            std::iter::once(crate::models::ChatMessage {
+                role: "system".to_string(),
+                content: cloud_system.to_string(),
+                tool_call_id: None,
+                tool_calls: None,
+            })
+            .chain(messages.clone().into_iter())
+            .collect()
+        };
+
+    let mut token_count = 0u64;
+    let conv_id = conversation_id.clone();
+    let app_handle_tc = app_handle.clone();
+
+    let result = if is_openrouter {
+        let key = openrouter_key
+            .ok_or_else(|| "OpenRouter API key is required. Add it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_openrouter_chat_completion(
+                &model_name,
+                &key,
+                &effective_messages,
+                options.as_ref(),
+                None,
+                |token| {
+                    token_count += 1;
+                    let payload = serde_json::json!({
+                        "conversation_id": conv_id,
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &payload)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+                },
+                |_delta| Ok(()),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+    } else if is_openai {
+        let key = openai_key
+            .ok_or_else(|| "OpenAI API key is required. Add it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_openai_chat_completion(
+                &model_name,
+                &key,
+                &effective_messages,
+                options.as_ref(),
+                None,
+                |token| {
+                    token_count += 1;
+                    let payload = serde_json::json!({
+                        "conversation_id": conv_id,
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &payload)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+                },
+                |_delta| Ok(()),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+    } else if is_claude {
+        let key = claude_key
+            .ok_or_else(|| "Claude API key is required. Add it in Settings > AI Providers.".to_string())?;
+        runtime_manager
+            .stream_claude_chat_completion(
+                &model_name,
+                &key,
+                &effective_messages,
+                options.as_ref(),
+                None,
+                |token| {
+                    token_count += 1;
+                    let payload = serde_json::json!({
+                        "conversation_id": conv_id,
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle
+                        .emit("chat-token", &payload)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+                },
+                |_delta| Ok(()),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        // Local model
+        let conv_id_local = conversation_id.clone();
+        runtime_manager
+            .stream_chat_completion(
+                &model_name,
+                &messages,
+                options.as_ref(),
+                None,
+                false, // force_grammar — not used for regular chat
+                |token| {
+                    token_count += 1;
+                    let payload = serde_json::json!({
+                        "conversation_id": conv_id_local,
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    app_handle_tc
+                        .emit("chat-token", &payload)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit chat-token event: {}", e)))
+                },
+                |_delta| Ok(()),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+    };
+
     // Save assistant response to database
     let message = db::save_message(
         &mut conn,
         &conversation_id,
         "assistant",
         &result.content,
+        None,
     )
     .map_err(|e| e.to_string())?;
 
@@ -742,7 +886,7 @@ pub async fn save_message(
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
     
-    db::save_message(&mut conn, &conversation_id, &role, &content)
+    db::save_message(&mut conn, &conversation_id, &role, &content, None)
         .map_err(|e| e.to_string())
 }
 
@@ -769,11 +913,12 @@ pub async fn save_message_with_id(
     conversation_id: String,
     role: String,
     content: String,
+    attachment_name: Option<String>,
 ) -> Result<Message, String> {
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
-    db::save_message_with_id(&mut conn, &id, &conversation_id, &role, &content)
+
+    db::save_message_with_id(&mut conn, &id, &conversation_id, &role, &content, attachment_name.as_deref())
         .map_err(|e| e.to_string())
 }
 

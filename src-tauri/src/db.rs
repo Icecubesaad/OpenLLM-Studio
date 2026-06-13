@@ -129,9 +129,9 @@ pub fn get_messages(
     conversation_id: &str,
 ) -> Result<Vec<Message>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, conversation_id, role, content, created_at 
-         FROM messages 
-         WHERE conversation_id = ?1 
+        "SELECT id, conversation_id, role, content, created_at, attachment_name
+         FROM messages
+         WHERE conversation_id = ?1
          ORDER BY created_at ASC"
     )?;
 
@@ -143,6 +143,7 @@ pub fn get_messages(
                 role: row.get(2)?,
                 content: row.get(3)?,
                 created_at: row.get(4)?,
+                attachment_name: row.get(5)?,
             })
         })?
         .collect::<SqliteResult<Vec<Message>>>()?;
@@ -171,6 +172,7 @@ pub fn save_message(
     conversation_id: &str,
     role: &str,
     content: &str,
+    attachment_name: Option<&str>,
 ) -> Result<Message, AppError> {
     // Start transaction with immediate locking to prevent race conditions
     let tx = conn.transaction()?;
@@ -180,9 +182,9 @@ pub fn save_message(
 
     // Insert message
     tx.execute(
-        "INSERT INTO messages (id, conversation_id, role, content, created_at) 
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![&id, conversation_id, role, content, &now],
+        "INSERT INTO messages (id, conversation_id, role, content, created_at, attachment_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![&id, conversation_id, role, content, &now, attachment_name],
     )?;
 
     // Update conversation updated_at timestamp
@@ -200,6 +202,7 @@ pub fn save_message(
         role: role.to_string(),
         content: content.to_string(),
         created_at: now,
+        attachment_name: attachment_name.map(String::from),
     })
 }
 
@@ -230,8 +233,8 @@ pub fn update_message(
     // Get the updated message (drop stmt before commit)
     let message = {
         let mut stmt = tx.prepare(
-            "SELECT id, conversation_id, role, content, created_at 
-             FROM messages 
+            "SELECT id, conversation_id, role, content, created_at, attachment_name
+             FROM messages
              WHERE id = ?1"
         )?;
 
@@ -242,6 +245,7 @@ pub fn update_message(
                 role: row.get(2)?,
                 content: row.get(3)?,
                 created_at: row.get(4)?,
+                attachment_name: row.get(5).ok(),
             })
         })?
     };
@@ -342,6 +346,7 @@ pub fn save_message_with_id(
     conversation_id: &str,
     role: &str,
     content: &str,
+    attachment_name: Option<&str>,
 ) -> Result<Message, AppError> {
     let tx = conn.transaction()?;
 
@@ -349,9 +354,9 @@ pub fn save_message_with_id(
 
     // Insert message with provided ID
     tx.execute(
-        "INSERT INTO messages (id, conversation_id, role, content, created_at) 
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![id, conversation_id, role, content, &now],
+        "INSERT INTO messages (id, conversation_id, role, content, created_at, attachment_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, conversation_id, role, content, &now, attachment_name],
     )?;
 
     // Update conversation updated_at timestamp
@@ -368,6 +373,7 @@ pub fn save_message_with_id(
         role: role.to_string(),
         content: content.to_string(),
         created_at: now,
+        attachment_name: attachment_name.map(String::from),
     })
 }
 
@@ -523,7 +529,7 @@ mod tests {
         // Enable foreign key constraints
         conn.execute("PRAGMA foreign_keys = ON", []).map_err(|e| AppError::DatabaseError(format!("Failed to enable foreign keys: {}", e)))?;
         
-        let result = save_message(&mut conn, "non-existent-id", "user", "Hello!");
+        let result = save_message(&mut conn, "non-existent-id", "user", "Hello!", None);
         
         // Should fail due to foreign key constraint
         assert!(result.is_err());

@@ -1,7 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Streamdown } from 'streamdown';
 import { stopChatGeneration } from '../../lib/tauri';
 import {
   codingAgentChat,
@@ -818,8 +817,7 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
 function MarkdownContent({ content }: { content: string }) {
   return (
     <div className="prose-invert break-words select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+      <Streamdown
         components={{
           // Intercept <pre> tags (which wrap block-level code in react-markdown)
           // and render our ChatCodeBlock.
@@ -840,7 +838,7 @@ function MarkdownContent({ content }: { content: string }) {
         }}
       >
         {content}
-      </ReactMarkdown>
+      </Streamdown>
     </div>
   );
 }
@@ -3061,27 +3059,33 @@ export function AgentChatPanel({
       ) : (
       <>
       {/* Model selector + mode toggle */}
-      <div className="px-3 py-3 border-b border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
-        <div className="mb-2 flex items-center justify-between">
+      <div className="px-4 pt-4 pb-3 border-b border-[rgba(250,249,245,0.05)] shrink-0">
+        <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-[#a09d96]">Agent</p>
-            <div className="flex items-center gap-1 bg-[#1f1e1b] rounded-lg p-0.5 border border-[rgba(250,249,245,0.08)]">
+            <p className="font-display text-base tracking-display text-[#faf9f5]">Agent</p>
+            <span className={`h-1.5 w-1.5 rounded-full ${isStreaming ? 'bg-[#C15F3C] animate-pulse' : 'bg-[#5a9a6e]'}`} />
+          </div>
+          <p className="text-[10px] text-[#6c6a64] font-mono uppercase tracking-widest">
+            {isStreaming ? 'Working' : agentMode === 'auto' ? 'Auto' : agentMode === 'plan' ? 'Plan' : 'Build'}
+          </p>
+        </div>
+        <div className="flex items-center gap-1 bg-[#1a1a18] rounded-lg p-0.5 border border-[rgba(250,249,245,0.05)] mb-3">
             <button
               onClick={() => { setAgentMode('plan'); setLatestPlan(null); }}
-              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+              className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
                 agentMode === 'plan'
-                  ? 'bg-[#C15F3C] text-white shadow-sm'
-                  : 'text-[#a09d96] hover:text-white'
+                  ? 'bg-[#C15F3C] text-white'
+                  : 'text-[#6c6a64] hover:text-[#e8e4dc]'
               }`}
             >
               Plan
             </button>
             <button
               onClick={() => setAgentMode('build')}
-              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+              className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
                 agentMode === 'build'
-                  ? 'bg-[#C15F3C] text-white shadow-sm'
-                  : 'text-[#a09d96] hover:text-white'
+                  ? 'bg-[#C15F3C] text-white'
+                  : 'text-[#6c6a64] hover:text-[#e8e4dc]'
               }`}
             >
               Build
@@ -3097,23 +3101,20 @@ export function AgentChatPanel({
                 }
                 setAgentMode('auto');
               }}
-              className={`px-2 py-0.5 text-[10px] font-medium rounded-md transition-all ${
+              className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
                 agentMode === 'auto'
-                  ? 'bg-[#B33A3A] text-white shadow-sm'
-                  : 'text-[#a09d96] hover:text-white'
+                  ? 'bg-[#B33A3A] text-white'
+                  : 'text-[#6c6a64] hover:text-[#e8e4dc]'
               }`}
             >
               Auto
             </button>
-            </div>
-          </div>
-          <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-[#C15F3C]' : 'bg-[#5a9a6e]'}`} />
         </div>
         <select
           data-testid={TEST_IDS.modelSelector}
           value={selectedModel}
           onChange={(e) => setSelectedModel(e.target.value)}
-          className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-xs rounded-lg px-2 py-2 focus:outline-none focus:border-[#C15F3C]"
+          className="w-full bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] text-white text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-[#C15F3C] transition-colors"
         >
           {categorizedModels.local.length > 0 && (
             <optgroup label="Local Models">

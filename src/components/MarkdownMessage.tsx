@@ -1,5 +1,4 @@
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Streamdown } from 'streamdown';
 import { useState, type ReactNode } from 'react';
 import { setClipboardText } from '../lib/tauri';
 import { cn } from '../lib/utils';
@@ -93,8 +92,7 @@ function CodeBlock({
 
 export function MarkdownMessage({ content, streaming = false, className }: MarkdownMessageProps) {
   return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+    <Streamdown
       className={cn(
         'prose prose-sm prose-invert max-w-none text-[14px] leading-7 text-[#ECEFF4]',
         '[&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-3 [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1',
@@ -115,6 +113,6 @@ export function MarkdownMessage({ content, streaming = false, className }: Markd
       }}
     >
       {content}
-    </ReactMarkdown>
+    </Streamdown>
   );
 }
