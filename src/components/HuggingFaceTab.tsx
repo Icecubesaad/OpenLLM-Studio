@@ -16,23 +16,39 @@ type ModelSize = 'all' | 'small' | 'medium' | 'large';
 type QuantizationType = 'all' | 'Q2' | 'Q4' | 'Q5' | 'Q8';
 type ModelFamily = 'all' | 'llama' | 'mistral' | 'gemma' | 'qwen' | 'other';
 
+function SettingsSelect({ label, value, onChange, options, hint }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; hint?: string }) {
+  return (
+    <div>
+      <label className="text-[10px] uppercase tracking-widest font-semibold text-[#6c6a64] block mb-1.5">{label}</label>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-lg text-xs text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer"
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>{opt.label}</option>
+        ))}
+      </select>
+      {hint && <p className="text-[10px] text-[#6c6a64] mt-1">{hint}</p>}
+    </div>
+  );
+}
+
 export function HuggingFaceTab() {
   const { hfToken } = useAppStore();
   const [selectedModel, setSelectedModel] = useState<HfModel | null>(null);
   const [sizeFilter, setSizeFilter] = useState<ModelSize>('all');
   const [quantizationFilter, setQuantizationFilter] = useState<QuantizationType>('all');
   const [familyFilter, setFamilyFilter] = useState<ModelFamily>('all');
-  
+
   const { searchResults, isSearching, error: searchError, searchQuery, activeSearchQuery, setQuery, searchModels, loadMore, hasMore } = useHfSearch();
   const { modelFiles, modelDetails, isLoading: isLoadingFiles, error: filesError, loadFiles } = useHfModelFiles();
   const { downloads, downloadModel, pauseDownload, resumeDownload, cancelDownload } = useHfDownload();
   const { hardwareInfo: detectedHardware } = useHardwareInfo();
   const { installedModels } = useAppStore();
 
-  // Filter search results based on selected filters
   const filteredResults = useMemo(() => {
     return searchResults.filter((model) => {
-      // Size filter - extract parameter count from model ID or tags
       if (sizeFilter !== 'all') {
         const paramMatch = model.id.match(/(\d+\.?\d*)b/i) || model.tags.find(t => t.match(/(\d+\.?\d*)b/i))?.match(/(\d+\.?\d*)b/i);
         if (paramMatch) {
@@ -41,31 +57,27 @@ export function HuggingFaceTab() {
           if (sizeFilter === 'medium' && (params < 3 || params > 10)) return false;
           if (sizeFilter === 'large' && params <= 10) return false;
         } else {
-          // If we can't determine size, exclude from size-specific filters
           return false;
         }
       }
 
-      // Quantization filter - check if model ID or tags contain quantization type
       if (quantizationFilter !== 'all') {
         const modelText = `${model.id} ${model.tags.join(' ')}`.toLowerCase();
         const hasQuantization = modelText.includes(quantizationFilter.toLowerCase());
         if (!hasQuantization) return false;
       }
 
-      // Family filter - check model ID for family name
       if (familyFilter !== 'all') {
         const modelIdLower = model.id.toLowerCase();
         const tagsLower = model.tags.map(t => t.toLowerCase()).join(' ');
         const searchText = `${modelIdLower} ${tagsLower}`;
-        
+
         if (familyFilter === 'llama' && !searchText.includes('llama')) return false;
         if (familyFilter === 'mistral' && !searchText.includes('mistral')) return false;
         if (familyFilter === 'gemma' && !searchText.includes('gemma')) return false;
         if (familyFilter === 'qwen' && !searchText.includes('qwen')) return false;
         if (familyFilter === 'other') {
-          // "Other" means none of the main families
-          if (searchText.includes('llama') || searchText.includes('mistral') || 
+          if (searchText.includes('llama') || searchText.includes('mistral') ||
               searchText.includes('gemma') || searchText.includes('qwen')) {
             return false;
           }
@@ -83,27 +95,19 @@ export function HuggingFaceTab() {
 
   const handleDownload = async (filename: string) => {
     if (!selectedModel) return;
-
-    // Check if already downloading - if so, cancel
     const modelName = deriveModelName(selectedModel.id, filename);
     const existingDownload = downloads.get(modelName);
-    
+
     if (existingDownload) {
-      try {
-        await cancelDownload(modelName);
-      } catch (err) {
-        console.error('Failed to cancel download:', err);
-      }
+      try { await cancelDownload(modelName); } catch (err) { console.error('Failed to cancel download:', err); }
       return;
     }
 
-    // Check if model is gated and no token
     if (selectedModel.tags.includes('gated') && !hfToken) {
       alert('This model requires authentication. Please configure your HuggingFace token in Settings.');
       return;
     }
 
-    // Start download
     try {
       await downloadModel(selectedModel.id, filename, modelName);
     } catch (err) {
@@ -112,199 +116,133 @@ export function HuggingFaceTab() {
     }
   };
 
-  const handleBackToSearch = () => {
-    setSelectedModel(null);
-  };
+  const handleBackToSearch = () => setSelectedModel(null);
 
   const handleLoadMore = () => {
-    if (!isSearching && hasMore) {
-      loadMore();
-    }
+    if (!isSearching && hasMore) loadMore();
   };
 
-  return (
-    <div className="flex flex-col h-full">
-      {/* Token Guard */}
-      {!hfToken ? (
-        <div className="flex items-center justify-center h-full">
-          <div className="text-center max-w-md px-6">
-            <svg className="w-16 h-16 mx-auto mb-4 text-[#B1ADA1] opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-            </svg>
-            <p className="text-white text-lg font-medium mb-2">HuggingFace token is missing</p>
-            <p className="text-[#B1ADA1] text-sm">
-              Please add your HuggingFace token in Settings → Integrations to browse and download models.
-            </p>
-          </div>
+  if (!hfToken) {
+    return (
+      <div className="flex items-center justify-center h-full">
+        <div className="text-center max-w-md px-6">
+          <svg className="w-16 h-16 mx-auto mb-4 text-[#6c6a64] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+          </svg>
+          <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-2">HuggingFace token is missing</h3>
+          <p className="text-sm text-[#a09d96]">
+            Add your HuggingFace token in Settings → Integrations to browse and download models.
+          </p>
         </div>
-      ) : (
-      <>
-      {/* Search bar */}
-      <div className="mb-4">
-        <HfSearchBar
-          searchQuery={searchQuery}
-          onChange={setQuery}
-          onSearch={() => searchModels()}
-          isSearching={isSearching}
-          autoFocus={!selectedModel}
-        />
       </div>
+    );
+  }
 
-      {/* Filter controls - only show when not viewing a specific model */}
+  return (
+    <div className="flex flex-col h-full gap-5">
+      {/* Search bar */}
+      <HfSearchBar
+        searchQuery={searchQuery}
+        onChange={setQuery}
+        onSearch={() => searchModels()}
+        isSearching={isSearching}
+        autoFocus={!selectedModel}
+      />
+
+      {/* Filter bar — only when searching */}
       {!selectedModel && activeSearchQuery && (
-        <div className="mb-4 p-4 bg-dark-surface border border-dark-border rounded-lg">
-          <div className="flex flex-wrap gap-4">
-            {/* Model Size Filter */}
-            <div className="flex-1 min-w-[200px]">
-              <label htmlFor="size-filter" className="block text-sm font-medium text-dark-text mb-2">
-                Model Size
-              </label>
-              <select
-                id="size-filter"
-                value={sizeFilter}
-                onChange={(e) => setSizeFilter(e.target.value as ModelSize)}
-                className="w-full bg-dark-bg border border-dark-border rounded px-3 py-2 text-dark-text focus:outline-none focus:ring-2 focus:ring-dark-accent"
-              >
-                <option value="all">All Sizes</option>
-                <option value="small">Small (&lt;3B)</option>
-                <option value="medium">Medium (3-10B)</option>
-                <option value="large">Large (&gt;10B)</option>
-              </select>
-            </div>
-
-            {/* Quantization Filter */}
-            <div className="flex-1 min-w-[200px]">
-              <label htmlFor="quantization-filter" className="block text-sm font-medium text-dark-text mb-2">
-                Quantization
-              </label>
-              <select
-                id="quantization-filter"
-                value={quantizationFilter}
-                onChange={(e) => setQuantizationFilter(e.target.value as QuantizationType)}
-                className="w-full bg-dark-bg border border-dark-border rounded px-3 py-2 text-dark-text focus:outline-none focus:ring-2 focus:ring-dark-accent"
-              >
-                <option value="all">All Types</option>
-                <option value="Q2">Q2 (Smallest)</option>
-                <option value="Q4">Q4 (Balanced)</option>
-                <option value="Q5">Q5 (High Quality)</option>
-                <option value="Q8">Q8 (Best Quality)</option>
-              </select>
-            </div>
-
-            {/* Model Family Filter */}
-            <div className="flex-1 min-w-[200px]">
-              <label htmlFor="family-filter" className="block text-sm font-medium text-dark-text mb-2">
-                Model Family
-              </label>
-              <select
-                id="family-filter"
-                value={familyFilter}
-                onChange={(e) => setFamilyFilter(e.target.value as ModelFamily)}
-                className="w-full bg-dark-bg border border-dark-border rounded px-3 py-2 text-dark-text focus:outline-none focus:ring-2 focus:ring-dark-accent"
-              >
-                <option value="all">All Families</option>
-                <option value="llama">Llama</option>
-                <option value="mistral">Mistral</option>
-                <option value="gemma">Gemma</option>
-                <option value="qwen">Qwen</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
+        <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <SettingsSelect label="Model Size" value={sizeFilter} onChange={(v) => setSizeFilter(v as ModelSize)}
+              options={[
+                { value: 'all', label: 'All sizes' },
+                { value: 'small', label: 'Small (<3B)' },
+                { value: 'medium', label: 'Medium (3-10B)' },
+                { value: 'large', label: 'Large (>10B)' },
+              ]}
+            />
+            <SettingsSelect label="Quantization" value={quantizationFilter} onChange={(v) => setQuantizationFilter(v as QuantizationType)}
+              options={[
+                { value: 'all', label: 'All types' },
+                { value: 'Q2', label: 'Q2 (smallest)' },
+                { value: 'Q4', label: 'Q4 (balanced)' },
+                { value: 'Q5', label: 'Q5 (high quality)' },
+                { value: 'Q8', label: 'Q8 (best quality)' },
+              ]}
+            />
+            <SettingsSelect label="Model Family" value={familyFilter} onChange={(v) => setFamilyFilter(v as ModelFamily)}
+              options={[
+                { value: 'all', label: 'All families' },
+                { value: 'llama', label: 'Llama' },
+                { value: 'mistral', label: 'Mistral' },
+                { value: 'gemma', label: 'Gemma' },
+                { value: 'qwen', label: 'Qwen' },
+                { value: 'other', label: 'Other' },
+              ]}
+            />
           </div>
-
-          {/* Filtered result count */}
           {searchResults.length > 0 && (
-            <div className="mt-3 text-sm text-dark-text-secondary">
+            <div className="mt-4 pt-4 border-t border-[rgba(250,249,245,0.07)] text-[11px] text-[#6c6a64] font-mono">
               Showing {filteredResults.length} of {searchResults.length} results
             </div>
           )}
         </div>
       )}
 
-      {/* Download queue - shows active downloads */}
       {downloads.size > 0 && (
-        <DownloadQueue
-          downloads={downloads}
-          onPause={pauseDownload}
-          onResume={resumeDownload}
-          onCancel={cancelDownload}
-        />
+        <DownloadQueue downloads={downloads} onPause={pauseDownload} onResume={resumeDownload} onCancel={cancelDownload} />
       )}
 
-      {/* Error display */}
-      {searchError && (
-        <div className="mb-4">
-          <ErrorBanner message={searchError} onRetry={() => searchModels()} />
-        </div>
-      )}
+      {searchError && <ErrorBanner message={searchError} onRetry={() => searchModels()} />}
+      {filesError && <ErrorBanner message={filesError} onRetry={() => selectedModel && loadFiles(selectedModel.id)} />}
 
-      {filesError && (
-        <div className="mb-4">
-          <ErrorBanner message={filesError} onRetry={() => selectedModel && loadFiles(selectedModel.id)} />
-        </div>
-      )}
-
-      {/* Content area */}
       <div className="flex-1 overflow-y-auto">
         {selectedModel ? (
           <div>
-            {/* Back button and model info */}
-            <div className="mb-4">
+            <div className="mb-5">
               <button
                 onClick={handleBackToSearch}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    handleBackToSearch();
-                  }
-                }}
-                className="flex items-center gap-2 text-dark-accent hover:text-dark-accent-hover transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent rounded px-2 py-1 -ml-2"
-                aria-label="Back to search results"
+                className="flex items-center gap-2 text-xs font-medium text-[#C15F3C] hover:text-[#D47A5A] transition-colors rounded px-2 py-1 -ml-2 mb-4"
               >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
                 </svg>
                 Back to search
               </button>
-              
-              <h2 className="text-xl font-semibold text-dark-text mb-2">{selectedModel.id}</h2>
+
+              <h2 className="font-display text-2xl tracking-display text-[#e8e4dc] mb-3">{selectedModel.id}</h2>
+
               {modelDetails && (
-                <div className="mb-6 rounded-xl border border-dark-border bg-dark-surface p-4 space-y-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-dark-text-secondary">
-                    {modelDetails.author && <span>By {modelDetails.author}</span>}
-                    {modelDetails.pipeline_tag && <span className="px-2 py-1 rounded-full bg-dark-bg">{modelDetails.pipeline_tag}</span>}
-                    {modelDetails.license && <span className="px-2 py-1 rounded-full bg-dark-bg">{modelDetails.license}</span>}
-                    <span>{modelDetails.downloads.toLocaleString()} downloads</span>
-                    <span>{modelDetails.likes.toLocaleString()} likes</span>
+                <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5 space-y-3">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#a09d96]">
+                    {modelDetails.author && <span>By <span className="text-[#e8e4dc]">{modelDetails.author}</span></span>}
+                    {modelDetails.pipeline_tag && <span className="px-2 py-0.5 rounded-md bg-[#252320] border border-[rgba(250,249,245,0.05)] font-mono">{modelDetails.pipeline_tag}</span>}
+                    {modelDetails.license && <span className="px-2 py-0.5 rounded-md bg-[#252320] border border-[rgba(250,249,245,0.05)] font-mono">{modelDetails.license}</span>}
+                    <span className="font-mono">{modelDetails.downloads.toLocaleString()} downloads</span>
+                    <span className="font-mono">{modelDetails.likes.toLocaleString()} likes</span>
                   </div>
                   {modelDetails.description && (
-                    <p className="text-sm text-dark-text-secondary leading-6">
-                      {modelDetails.description}
-                    </p>
+                    <p className="text-sm text-[#a09d96] leading-relaxed">{modelDetails.description}</p>
                   )}
                 </div>
               )}
-              
+
               {selectedModel.tags.includes('gated') && !hfToken && (
-                <div className="bg-yellow-900/20 border border-yellow-800 rounded-lg p-3 mb-4" role="alert">
-                  <div className="flex items-start gap-2">
-                    <svg className="w-5 h-5 text-yellow-500 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                    </svg>
-                    <div>
-                      <p className="text-dark-text text-sm font-medium">Authentication Required</p>
-                      <p className="text-dark-text-secondary text-sm">
-                        This is a gated model. Please configure your HuggingFace token in Settings to download.
-                      </p>
-                    </div>
+                <div className="mt-4 bg-[#252320] border border-[rgba(193,95,60,0.32)] rounded-xl p-4 flex items-start gap-3">
+                  <svg className="w-5 h-5 text-[#C15F3C] flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                  <div>
+                    <p className="text-sm font-medium text-[#e8e4dc]">Authentication required</p>
+                    <p className="text-xs text-[#a09d96] mt-0.5">This is a gated model. Configure your HuggingFace token in Settings to download.</p>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* File list */}
             {isLoadingFiles ? (
               <div className="flex justify-center py-12">
-                <LoadingSpinner size="lg" />
+                <LoadingSpinner size="lg" color="coral" />
               </div>
             ) : (
               <HfModelFileList
@@ -320,12 +258,12 @@ export function HuggingFaceTab() {
         ) : (
           <div>
             {activeSearchQuery && !isSearching && filteredResults.length === 0 && searchResults.length === 0 ? (
-              <div className="text-center py-12 text-dark-text-secondary">
-                No models found for "{activeSearchQuery}"
+              <div className="text-center py-16 text-[#6c6a64]">
+                <p className="text-sm">No models found for "<span className="text-[#a09d96]">{activeSearchQuery}</span>"</p>
               </div>
             ) : activeSearchQuery && !isSearching && filteredResults.length === 0 && searchResults.length > 0 ? (
-              <div className="text-center py-12 text-dark-text-secondary">
-                No models match the selected filters
+              <div className="text-center py-16 text-[#6c6a64]">
+                <p className="text-sm">No models match the selected filters</p>
               </div>
             ) : filteredResults.length > 0 ? (
               <>
@@ -339,43 +277,32 @@ export function HuggingFaceTab() {
                     />
                   ))}
                 </div>
-                
-                {/* Load More button */}
                 {hasMore && (
                   <div className="mt-6 flex justify-center">
                     <button
                       onClick={handleLoadMore}
                       disabled={isSearching}
-                      className="px-6 py-3 bg-dark-accent text-white rounded-lg hover:bg-dark-accent-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus:ring-2 focus:ring-dark-accent"
+                      className="px-6 py-3 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
-                      {isSearching ? (
-                        <span className="flex items-center gap-2">
-                          <LoadingSpinner size="sm" />
-                          Loading...
-                        </span>
-                      ) : (
-                        'Load More'
-                      )}
+                      {isSearching ? <span className="flex items-center gap-2"><LoadingSpinner size="sm" color="coral" /> Loading…</span> : 'Load more'}
                     </button>
                   </div>
                 )}
               </>
             ) : !activeSearchQuery ? (
-              <div className="text-center py-12 text-dark-text-secondary">
-                <svg className="w-16 h-16 mx-auto mb-4 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              <div className="text-center py-16">
+                <svg className="w-12 h-12 mx-auto mb-4 text-[#6c6a64] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
-                <p className="text-lg mb-2">Search HuggingFace Models</p>
-                <p className="text-sm">
-                  {searchQuery.trim() ? `Press Search to look up "${searchQuery.trim()}"` : 'Enter a search query to find GGUF models'}
+                <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-1">Search HuggingFace</h3>
+                <p className="text-sm text-[#6c6a64] font-mono">
+                  {searchQuery.trim() ? `Press Search to look up "${searchQuery.trim()}"` : 'Enter a query to find GGUF models'}
                 </p>
               </div>
             ) : null}
           </div>
         )}
       </div>
-      </>
-      )}
     </div>
   );
 }

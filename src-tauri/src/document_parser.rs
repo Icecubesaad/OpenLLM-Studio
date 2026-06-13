@@ -1,15 +1,14 @@
-use std::io::Read;
-use std::path::Path;
+use std::io::{Cursor, Read};
 
-/// Tauri command: parse a document (PDF, DOCX, TXT) and return its text.
+/// Tauri command: parse a document (PDF, DOCX, TXT) from in-memory bytes.
 #[tauri::command]
-pub fn parse_document(path: String) -> Result<String, String> {
-    parse_document_inner(&path)
+pub fn parse_document(name: String, data: Vec<u8>) -> Result<String, String> {
+    parse_document_inner(&name, &data)
 }
 
-/// Extract text from a PDF file using lopdf.
-fn extract_pdf_text(path: &str) -> Result<String, String> {
-    let doc = lopdf::Document::load(path).map_err(|e| format!("Failed to load PDF: {}", e))?;
+/// Extract text from a PDF from in-memory bytes.
+fn extract_pdf_text(data: &[u8]) -> Result<String, String> {
+    let doc = lopdf::Document::load_mem(data).map_err(|e| format!("Failed to load PDF: {}", e))?;
     let mut text = String::new();
     for (page_id, _) in doc.page_iter() {
         if let Ok(page_text) = doc.extract_text(&[page_id]) {
@@ -23,10 +22,10 @@ fn extract_pdf_text(path: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// Extract text from a .docx file (ZIP of XML).
-fn extract_docx_text(path: &str) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("Failed to open DOCX: {}", e))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Failed to read DOCX archive: {}", e))?;
+/// Extract text from a .docx file (ZIP of XML) from in-memory bytes.
+fn extract_docx_text(data: &[u8]) -> Result<String, String> {
+    let cursor = Cursor::new(data);
+    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Failed to read DOCX archive: {}", e))?;
 
     // Main content is in word/document.xml
     let mut doc_xml = archive
@@ -73,34 +72,32 @@ fn extract_docx_text(path: &str) -> Result<String, String> {
     Ok(text.trim().to_string())
 }
 
-/// Extract text from a plain text file.
-fn extract_txt_text(path: &str) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("Failed to read text file: {}", e))
+/// Extract text from in-memory bytes as UTF-8.
+fn extract_txt_text(data: &[u8]) -> Result<String, String> {
+    String::from_utf8(data.to_vec()).map_err(|e| format!("Failed to read text file: {}", e))
 }
 
-/// Parse a document at the given path and return its text content.
-/// Supported formats: .pdf, .docx, .txt (and any text file).
-fn parse_document_inner(path: &str) -> Result<String, String> {
-    let p = Path::new(path);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
+/// Parse a document from in-memory bytes. The extension is detected from the filename.
+fn parse_document_inner(name: &str, data: &[u8]) -> Result<String, String> {
+    let ext = name
+        .rsplit('.')
+        .next()
         .map(|e| e.to_lowercase())
         .unwrap_or_default();
 
     match ext.as_str() {
-        "pdf" => extract_pdf_text(path),
-        "docx" => extract_docx_text(path),
+        "pdf" => extract_pdf_text(data),
+        "docx" => extract_docx_text(data),
         "txt" | "md" | "csv" | "json" | "xml" | "yaml" | "yml" | "toml" | "ini"
         | "cfg" | "conf" | "log" | "env" | "ts" | "tsx" | "js" | "jsx" | "py"
         | "rs" | "go" | "java" | "rb" | "c" | "cpp" | "h" | "hpp" | "css" | "scss"
         | "less" | "html" | "htm" | "sql" | "sh" | "bash" | "zsh" | "bat" | "ps1"
         | "vue" | "svelte" | "astro" | "mjs" | "cjs" | "mts" | "cts" => {
-            extract_txt_text(path)
+            extract_txt_text(data)
         }
         _ => {
             // For unknown extensions, try reading as text
-            extract_txt_text(path)
+            extract_txt_text(data)
         }
     }
 }

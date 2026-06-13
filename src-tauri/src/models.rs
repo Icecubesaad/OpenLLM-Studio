@@ -26,12 +26,15 @@ pub struct Conversation {
 
 /// Message stored in the database
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
     pub conversation_id: String,
     pub role: String,
     pub content: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_name: Option<String>,
 }
 
 /// Chat message format for Ollama API requests

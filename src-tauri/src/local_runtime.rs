@@ -176,7 +176,7 @@ impl RuntimeManager {
                     return Err(first_err);
                 }
                 eprintln!(
-                    "[RuntimeManager] GPU spawn failed ({}). Retrying with CPU offload (-ngl 0, --no-fit).",
+                    "[RuntimeManager] GPU spawn failed ({}). Retrying with CPU offload (-ngl 0).",
                     first_err
                 );
                 let mut cpu_opts = options.cloned().unwrap_or_default();
@@ -862,13 +862,13 @@ ws ::= [ \t\n]*"#
             .unwrap_or_else(default_thread_count);
         let flash_attention = options
             .and_then(|opts| opts.flash_attention)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let speculative_decoding = options
             .and_then(|opts| opts.speculative_decoding)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let prompt_caching = options
             .and_then(|opts| opts.prompt_caching)
-            .unwrap_or(true);
+            .unwrap_or(false);
 
         eprintln!(
             "[RuntimeManager] Spawning llama-server: ctx={}, ngl={}, batch={}, threads={}, model={}",
@@ -902,18 +902,14 @@ ws ::= [ \t\n]*"#
             .arg("q8_0")
             .arg("--cache-type-v")
             .arg("q8_0")
-            // Defragment KV cache periodically — 15-30% faster long-context
-            .arg("--defrag")
+
             // Lock model in physical memory — 5-10% less latency variance
             .arg("--mlock")
             // Priority-based KV cache eviction — better retention of key tokens
             .arg("--prio")
-            .arg("2")
-            // Disable memory-fitting heuristic on all backends to prevent
-            // llama-server from over-allocating VRAM and causing OOMs.
-            .arg("--no-fit");
+            .arg("2");
         if flash_attention {
-            command.arg("--flash-attn");
+            command.arg("--flash-attn").arg("on");
         }
         if speculative_decoding {
             command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");

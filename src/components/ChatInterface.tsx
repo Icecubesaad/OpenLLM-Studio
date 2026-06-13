@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { listen } from '@tauri-apps/api/event';
 import { sendChatMessage, stopChatGeneration } from '../lib/tauri';
@@ -7,12 +7,42 @@ import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
 import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
+import type { ModelOption } from '../lib/modelOptions';
+
+const STATUS_PHRASES = [
+  'Thinking…',
+  'Processing…',
+  'Analyzing…',
+  'Composing…',
+  'Generating response…',
+  'Ranking the contenders…',
+  'Crafting…',
+  'Computing…',
+  'Considering…',
+  'Contemplating…',
+  'Synthesizing…',
+  'Elucidating…',
+  'Orchestrating…',
+  'Deliberating…',
+  'Formulating…',
+  'Mulling…',
+  'Marinating…',
+  'Pondering…',
+  'Kneading ideas…',
+  'Incubating…',
+  'Crunching tokens…',
+  'Brewing intelligence…',
+  'Simmering…',
+  'Channeling…',
+  'Ruminating…',
+];
 
 interface ChatInterfaceProps {
   dbPath: string;
   conversation: Conversation;
   messages: Message[];
   availableModels: string[];
+  modelOptions?: ModelOption[];
   isLoadingMessages?: boolean;
   onRefreshMessages: () => Promise<void> | void;
   onConversationPatched: (updates: Partial<Conversation>) => Promise<void>;
@@ -23,6 +53,7 @@ export function ChatInterface({
   conversation,
   messages: messagesFromProps,
   availableModels,
+  modelOptions,
   isLoadingMessages = false,
   onRefreshMessages,
   onConversationPatched,
@@ -34,27 +65,19 @@ export function ChatInterface({
   const [currentMetrics, setCurrentMetrics] = useState<InferenceMetrics | null>(null);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const lastSeqRef = useRef<number>(0);
-  const bufferedTokenRef = useRef('');
   const streamingContentRef = useRef('');
   const isStoppingRef = useRef(false);
-  const flushTimerRef = useRef<number | null>(null);
+  const statusCycleRef = useRef<number | null>(null);
+  const phraseIndexRef = useRef<number>(Math.floor(Math.random() * STATUS_PHRASES.length));
   const optimizationSettings = useAppStore((state) => state.optimizationSettings);
   const addMessage = useAppStore((state) => state.addMessage);
+  const openRouterKey = useAppStore((state) => state.openRouterApiKey);
+  const openAiKey = useAppStore((state) => state.openAiApiKey);
+  const claudeKey = useAppStore((state) => state.claudeApiKey);
 
   // Use messages from props (which come from Zustand store via useMessages hook)
   const messages = messagesFromProps;
 
-
-  const flushBufferedTokens = () => {
-    if (!bufferedTokenRef.current) {
-      return;
-    }
-
-    const buffered = bufferedTokenRef.current;
-    bufferedTokenRef.current = '';
-    streamingContentRef.current += buffered;
-    setStreamingContent(streamingContentRef.current);
-  };
 
   useEffect(() => {
     const unlistenRef: { current: (() => void) | null } = { current: null };
@@ -66,19 +89,15 @@ export function ChatInterface({
         if (event.payload.conversation_id && event.payload.conversation_id !== conversation.id) return;
 
         const { content, seq } = event.payload;
-        if (content === undefined || content === null || content === '') return;
+        if (!content) return;
 
         if (seq !== undefined) {
           if (seq <= lastSeqRef.current) return;
           lastSeqRef.current = seq;
         }
-        bufferedTokenRef.current += content;
-        if (flushTimerRef.current === null) {
-          flushTimerRef.current = window.setTimeout(() => {
-            flushBufferedTokens();
-            flushTimerRef.current = null;
-          }, 40);
-        }
+        
+        streamingContentRef.current += content;
+        setStreamingContent(streamingContentRef.current);
       });
 
       const metricsUnlisten = await listen<{ conversation_id: string; metrics: InferenceMetrics }>('chat-metrics', (event) => {
@@ -100,15 +119,33 @@ export function ChatInterface({
     return () => {
       mounted = false;
       unlistenRef.current?.();
-      if (flushTimerRef.current !== null) {
-        window.clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      flushBufferedTokens();
     };
   }, [conversation.id]);
 
-  const handleSend = async (content: string) => {
+  const clearStatusCycle = useCallback(() => {
+    if (statusCycleRef.current !== null) {
+      window.clearInterval(statusCycleRef.current);
+      statusCycleRef.current = null;
+    }
+  }, []);
+
+  const startStatusCycle = useCallback(() => {
+    clearStatusCycle();
+    phraseIndexRef.current = Math.floor(Math.random() * STATUS_PHRASES.length);
+    setStatusLabel(STATUS_PHRASES[phraseIndexRef.current]);
+    statusCycleRef.current = window.setInterval(() => {
+      phraseIndexRef.current = (phraseIndexRef.current + 1) % STATUS_PHRASES.length;
+      setStatusLabel(STATUS_PHRASES[phraseIndexRef.current]);
+    }, 3000);
+  }, [clearStatusCycle]);
+
+  useEffect(() => {
+    return () => {
+      clearStatusCycle();
+    };
+  }, [clearStatusCycle]);
+
+  const handleSend = async (content: string, attachment?: { name: string; text: string }) => {
     if (!content.trim() || isStreaming) return;
 
     setError(null);
@@ -116,29 +153,38 @@ export function ChatInterface({
     setLastSubmittedMessage(content);
     setIsStreaming(true);
     setCurrentMetrics(null);
-    setStatusLabel('Preparing local model...');
+    startStatusCycle();
     setStreamingContent('');
     streamingContentRef.current = '';
-    bufferedTokenRef.current = '';
-    if (flushTimerRef.current !== null) {
-      window.clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = null;
-    }
     lastSeqRef.current = 0;
 
-    // Optimistic UI: show the user message immediately
+    // Optimistic UI: show the user message immediately (with attachment label only).
+    // We use the same content that will be stored in the DB so when refreshMessages
+    // replaces it, there's no content flicker (React will reuse the DOM for identical content).
+    const displayContent = attachment
+      ? `[Attached: ${attachment.name}]\n\n${content}`
+      : content;
+    const optimisticId = uuidv4();
     const optimisticMessage: Message = {
-      id: uuidv4(),
+      id: optimisticId,
       conversation_id: conversation.id,
       role: 'user',
-      content,
+      content: displayContent,
       created_at: new Date().toISOString(),
+      attachmentName: attachment?.name,
     };
     addMessage(conversation.id, optimisticMessage);
 
+    // Build the prompt that actually gets sent to the model. The user never sees
+    // the raw extracted text — only the attachment card and a label in the message.
+    // File content is injected as a system message so the model sees it but the
+    // user message stored to DB stays clean (just the [Attached: filename] label).
     const outgoingMessages = [
       ...messages.map((message) => ({ role: message.role, content: message.content })),
-      { role: 'user', content },
+      ...(attachment
+        ? [{ role: 'system', content: `The user has attached a file: "${attachment.name}". Here is its full content:\n\n\`\`\`\n${attachment.text}\n\`\`\`` }]
+        : []),
+      { role: 'user', content: displayContent },
     ];
 
     try {
@@ -165,31 +211,26 @@ export function ChatInterface({
           : {
               num_ctx: 8192,
               num_predict: 4096,
-            }
+            },
+        {
+          openRouterKey,
+          openAiKey,
+          claudeKey,
+        }
       );
 
-      // Clear streaming content BEFORE refreshing from DB to avoid a frame where
-      // both the streaming bubble and the persisted message are visible (causes jitter).
-      if (flushTimerRef.current !== null) {
-        window.clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      bufferedTokenRef.current = '';
+      // Refresh from DB to get the persisted messages, then clear streaming.
+      // Keep streaming visible until the store has the fully-saved assistant message.
+      await onRefreshMessages();
       setStreamingContent('');
       streamingContentRef.current = '';
       setIsStreaming(false);
+      clearStatusCycle();
       setStatusLabel(null);
-
-      // Refresh messages from database to get the saved messages
-      await onRefreshMessages();
     } catch (err) {
-      if (flushTimerRef.current !== null) {
-        window.clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      flushBufferedTokens();
       const errorMessage = err instanceof Error ? err.message : 'Failed to send message';
       setError(toFriendlyChatError(errorMessage));
+      clearStatusCycle();
       setStatusLabel(null);
       console.error('Failed to send chat message:', err);
     } finally {
@@ -202,15 +243,16 @@ export function ChatInterface({
       return;
     }
 
-    isStoppingRef.current = true;
-    setStatusLabel('Stopping generation...');
-    flushBufferedTokens();
     try {
+      isStoppingRef.current = true;
+      clearStatusCycle();
+      setStatusLabel('Stopping…');
       await stopChatGeneration();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to stop generation';
       setError(toFriendlyChatError(errorMessage));
       setStatusLabel(null);
+      console.error('Failed to stop generation:', err);
     }
   };
 
@@ -242,10 +284,52 @@ export function ChatInterface({
     );
   }
 
+  if (messages.length === 0 && !isStreaming) {
+    return (
+      <div className="flex flex-col h-full bg-[#141413]">
+        {error && (
+          <div className="p-4 w-full max-w-3xl mx-auto">
+            <ErrorBanner message={error} onRetry={undefined} onDismiss={() => setError(null)} />
+          </div>
+        )}
+        <div className="flex-1 flex flex-col items-center justify-center px-6">
+          <div className="flex flex-col items-center gap-6 max-w-2xl w-full animate-fade-in-soft">
+            <div className="flex items-center justify-center gap-3">
+              <svg className="w-8 h-8 text-[#C15F3C]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+              </svg>
+              <h1 className="font-display text-4xl text-[#e8e4dc] tracking-display text-center">
+                What are we building today?
+              </h1>
+            </div>
+            <ChatInput
+              onSend={handleSend}
+              onStop={handleStop}
+              disabled={false}
+              placeholder="How can I help you today?"
+              selectedModel={conversation.model_name}
+              availableModels={availableModels}
+              modelOptions={modelOptions}
+              onModelChange={handleModelChange}
+              isGenerating={isStreaming}
+              compact
+              quickActions={[
+                { label: 'Code', prompt: 'Help me write some code for ' },
+                { label: 'Write', prompt: 'Help me write ' },
+                { label: 'Learn', prompt: 'Explain ' },
+                { label: 'Life stuff', prompt: 'Help me with ' },
+              ]}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full bg-[#141413]">
       {error && (
-        <div className="p-4">
+        <div className="p-4 w-full max-w-3xl mx-auto">
           <ErrorBanner
             message={error}
             onRetry={lastSubmittedMessage ? handleRetry : undefined}
@@ -269,6 +353,7 @@ export function ChatInterface({
         placeholder="Message"
         selectedModel={conversation.model_name}
         availableModels={availableModels}
+        modelOptions={modelOptions}
         onModelChange={handleModelChange}
         isGenerating={isStreaming}
       />

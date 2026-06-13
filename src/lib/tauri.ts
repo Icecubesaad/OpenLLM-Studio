@@ -136,7 +136,8 @@ export async function sendChatMessage(
   conversationId: string,
   modelName: string,
   messages: ChatMessage[],
-  options?: ChatOptions
+  options?: ChatOptions,
+  apiKeys?: Record<string, string | null>
 ): Promise<string> {
   return await invoke<string>('send_chat_message', {
     dbPath,
@@ -144,6 +145,7 @@ export async function sendChatMessage(
     modelName,
     messages,
     options,
+    apiKeys,
   });
 }
 
@@ -230,8 +232,8 @@ export async function detectHardware(): Promise<HardwareInfo> {
 }
 
 // Document parsing commands
-export async function parseDocument(path: string): Promise<string> {
-  return await invoke<string>('parse_document', { path });
+export async function parseDocument(name: string, data: Uint8Array): Promise<string> {
+  return await invoke<string>('parse_document', { name, data });
 }
 
 // HuggingFace commands

@@ -2,8 +2,6 @@ import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-// Rust unit-variant enums serialize as plain strings via serde, e.g. "Cpu"
-// BinaryStatus.variant is a string like "Cpu", "Cuda12_4", etc.
 interface BinaryStatus {
   variant: string;
   installed: boolean;
@@ -27,7 +25,6 @@ const VARIANT_LABELS: Record<string, { name: string; description: string; size: 
   Metal: { name: 'Apple Metal', description: 'Optimized for Apple Silicon', size: '~150 MB' },
 };
 
-/** Extract the variant key string regardless of how Rust serialized it */
 function extractVariantKey(variant: unknown): string {
   if (typeof variant === 'string') return variant;
   if (typeof variant === 'object' && variant !== null) return Object.keys(variant)[0] || 'Unknown';
@@ -40,17 +37,12 @@ export function RuntimeSection() {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(true);
 
   useEffect(() => {
     loadData();
-
-    const unlisten = listen<DownloadProgress>('binary-download-progress', (event) => {
-      setProgress(event.payload);
-    });
-
-    return () => {
-      unlisten.then(fn => fn());
-    };
+    const ul = listen<DownloadProgress>('binary-download-progress', (e) => setProgress(e.payload));
+    return () => { ul.then(fn => fn()); };
   }, []);
 
   async function loadData() {
@@ -60,17 +52,10 @@ export function RuntimeSection() {
         invoke<BinaryStatus[]>('get_binary_statuses'),
       ]);
       const recKey = extractVariantKey(rec);
-      // Normalize variant keys in statuses (could be string or object depending on serde config)
-      const normalizedStats = stats.map(s => ({
-        ...s,
-        variant: extractVariantKey(s.variant),
-      }));
+      const normalized = stats.map(s => ({ ...s, variant: extractVariantKey(s.variant) }));
       setRecommended(recKey);
-      setStatuses(normalizedStats as unknown as BinaryStatus[]);
-      console.log('[RuntimeSection] Recommended:', recKey);
-      console.log('[RuntimeSection] Statuses:', JSON.stringify(normalizedStats));
+      setStatuses(normalized as unknown as BinaryStatus[]);
     } catch (e) {
-      console.error('Failed to load binary data:', e);
       setError(`Failed to load binary information: ${e}`);
     }
   }
@@ -78,9 +63,7 @@ export function RuntimeSection() {
   async function handleDownload(variantKey: string) {
     setDownloading(variantKey);
     setError(null);
-
     try {
-      // Send variant as the string directly — serde handles both "Cpu" and {"Cpu": null}
       await invoke('download_binary', { variant: variantKey });
       await loadData();
     } catch (e) {
@@ -91,111 +74,89 @@ export function RuntimeSection() {
     }
   }
 
+  const installedCount = statuses.filter(s => s.installed).length;
+
   return (
-    <div className="glass rounded-2xl p-6">
-      <div className="flex items-center gap-4 mb-6">
-        <div className="w-12 h-12 rounded-xl bg-[#1F1F1F] flex items-center justify-center border border-[#333333]">
-          <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
-          </svg>
-        </div>
+    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
+      <div className="flex items-center justify-between mb-2">
         <div>
-          <h3 className="text-base font-medium text-white">Runtime Engine</h3>
-          <p className="text-sm text-[#B1ADA1]">Download optimized inference binaries</p>
+          <h3 className="text-sm font-medium text-[#faf9f5]">Runtime Engine</h3>
+          <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">
+            {installedCount} backend{installedCount !== 1 ? 's' : ''} installed
+          </p>
         </div>
+        <button
+          onClick={() => setExpanded(!expanded)}
+          className="text-[11px] font-medium text-[#C15F3C] hover:text-[#D47A5A] transition-colors"
+        >
+          {expanded ? 'Collapse' : 'Manage backends'}
+        </button>
       </div>
 
       {error && (
-        <div className="mb-4 p-3 bg-red-500/10 border border-red-500/20 rounded-xl">
-          <p className="text-sm text-red-400">{error}</p>
+        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
+          <p className="text-xs text-red-400">{error}</p>
         </div>
       )}
 
       {downloading && progress && (
-        <div className="mb-4 p-4 bg-[#1F1F1F] rounded-xl border border-[#333333]">
-          <div className="flex justify-between text-sm mb-2">
-            <span className="text-white">Downloading {VARIANT_LABELS[downloading]?.name || downloading}...</span>
-            <span className="text-[#B1ADA1]">{progress.percentage.toFixed(1)}%</span>
+        <div className="mt-4 p-4 bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)]">
+          <div className="flex justify-between text-xs mb-2">
+            <span className="text-[#e8e4dc] font-medium">{VARIANT_LABELS[downloading]?.name || downloading}</span>
+            <span className="text-[#6c6a64] font-mono">{progress.percentage.toFixed(0)}%</span>
           </div>
-          <div className="h-2 bg-[#2A2A2A] rounded-full overflow-hidden">
-            <div 
-              className="h-full bg-gradient-to-r from-[#C15F3C] to-[#D47A5A] transition-all duration-300"
-              style={{ width: `${progress.percentage}%` }}
-            />
+          <div className="h-1.5 bg-[#1a1a18] rounded-full overflow-hidden">
+            <div className="h-full bg-[#C15F3C] transition-all duration-300" style={{ width: `${progress.percentage}%` }} />
           </div>
-          <p className="text-xs text-[#B1ADA1] mt-2">
-            {(progress.bytes_downloaded / 1024 / 1024).toFixed(1)} MB / {(progress.total_bytes / 1024 / 1024).toFixed(1)} MB
-          </p>
         </div>
       )}
 
-      <div className="space-y-3">
-        {statuses.map((status) => {
-          const variantKey = typeof status.variant === 'string' ? status.variant : extractVariantKey(status.variant);
-          const info = VARIANT_LABELS[variantKey] || { name: variantKey, description: '', size: '' };
-          const isRecommended = variantKey === recommended;
-          const isDownloading = downloading === variantKey;
+      {expanded && (
+        <div className="mt-4 space-y-2">
+          {statuses.map((status) => {
+            const variantKey = extractVariantKey(status.variant);
+            const info = VARIANT_LABELS[variantKey] || { name: variantKey, description: '', size: '' };
+            const isRecommended = variantKey === recommended;
+            const isDownloading = downloading === variantKey;
 
-          return (
-            <div 
-              key={variantKey}
-              className={`p-4 rounded-xl border transition-all ${
-                status.installed 
-                  ? 'bg-[#1F1F1F] border-[#333333]' 
-                  : 'bg-[#151515] border-[#2A2A2A]'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  {status.installed ? (
-                    <div className="w-8 h-8 rounded-lg bg-green-500/20 flex items-center justify-center">
-                      <svg className="w-4 h-4 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
+            return (
+              <div key={variantKey} className={`p-3 rounded-lg border border-[rgba(250,249,245,0.05)] transition-all ${status.installed ? 'bg-[#252320]' : 'bg-[#1a1a18]'}`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    {status.installed ? (
+                      <div className="w-7 h-7 rounded-md bg-[rgba(90,154,110,0.12)] flex items-center justify-center">
+                        <svg className="w-3.5 h-3.5 text-[#5a9a6e]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" /></svg>
+                      </div>
+                    ) : (
+                      <div className="w-7 h-7 rounded-md bg-[#252320] flex items-center justify-center">
+                        <svg className="w-3.5 h-3.5 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                      </div>
+                    )}
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-[#e8e4dc]">{info.name}</span>
+                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(193,95,60,0.12)] text-[#C15F3C] rounded-full">Recommended</span>}
+                        {status.installed && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(90,154,110,0.12)] text-[#5a9a6e] rounded-full">Installed</span>}
+                      </div>
+                      <p className="text-[11px] text-[#6c6a64] mt-0.5">{info.description}</p>
                     </div>
-                  ) : (
-                    <div className="w-8 h-8 rounded-lg bg-[#2A2A2A] flex items-center justify-center">
-                      <svg className="w-4 h-4 text-[#B1ADA1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                      </svg>
-                    </div>
-                  )}
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-white">{info.name}</span>
-                      {isRecommended && (
-                        <span className="px-2 py-0.5 text-xs bg-[#C15F3C]/20 text-[#C15F3C] rounded-full">Recommended</span>
-                      )}
-                      {status.installed && (
-                        <span className="px-2 py-0.5 text-xs bg-green-500/20 text-green-400 rounded-full">Installed</span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#B1ADA1] mt-0.5">{info.description}</p>
                   </div>
+                  {!status.installed && (
+                    <button
+                      onClick={() => handleDownload(variantKey)}
+                      disabled={downloading !== null}
+                      className={`px-3 py-1.5 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#C15F3C]/50 text-white cursor-wait' : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'}`}
+                    >
+                      {isDownloading ? 'Downloading...' : `Download ${info.size}`}
+                    </button>
+                  )}
                 </div>
-
-                {!status.installed && (
-                  <button
-                    onClick={() => handleDownload(variantKey)}
-                    disabled={downloading !== null}
-                    className={`px-3 py-1.5 text-sm font-medium rounded-lg transition-all ${
-                      isDownloading
-                        ? 'bg-[#C15F3C]/50 text-white cursor-wait'
-                        : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'
-                    } disabled:opacity-50`}
-                  >
-                    {isDownloading ? 'Downloading...' : `Download ${info.size}`}
-                  </button>
-                )}
               </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <p className="text-xs text-[#B1ADA1] mt-4">
-        Binaries are downloaded to your app data folder and used for local inference.
-      </p>
+            );
+          })}
+          <p className="text-[11px] text-[#6c6a64] mt-3">Binaries are stored in your app data folder and used for local inference.</p>
+        </div>
+      )}
     </div>
   );
 }

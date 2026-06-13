@@ -1,11 +1,46 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAppStore } from '../store/appStore';
 import { getRecentProjects, addRecentProject } from '../lib/coding/workspace';
 import { openFolderDialog } from '../lib/coding/tauri';
+import { listModels, checkOllamaHealth } from '../lib/tauri';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { CustomTitleBar } from '../components/CustomTitleBar';
+import type { HardwareInfo } from '../lib/types';
 
 interface LandingPageProps {
   onNavigate: (page: 'library' | 'chat' | 'coding' | 'settings') => void;
+}
+
+interface DownloadProgress {
+  variant: unknown;
+  bytes_downloaded: number;
+  total_bytes: number;
+  percentage: number;
+}
+
+interface BinaryStatus {
+  variant: unknown;
+  installed: boolean;
+  version: string | null;
+  path: string | null;
+}
+
+type Stage = 'loading' | 'scanning' | 'onboarding' | 'ready';
+
+const VARIANT_DISPLAY: Record<string, string> = {
+  Cpu: 'CPU Only',
+  Cuda12_4: 'NVIDIA GPU (CUDA 12.4)',
+  Cuda13_1: 'NVIDIA GPU (CUDA 13.1)',
+  Vulkan: 'Vulkan (AMD)',
+  Sycl: 'Intel GPU (SYCL)',
+  Metal: 'Apple Metal',
+};
+
+function extractVariantKey(variant: unknown): string {
+  if (typeof variant === 'string') return variant;
+  if (typeof variant === 'object' && variant !== null) return Object.keys(variant)[0] || 'Unknown';
+  return 'Unknown';
 }
 
 function formatPath(path: string): string {
@@ -16,17 +51,122 @@ function formatPath(path: string): string {
   return `...${parent}/${name}`;
 }
 
+function OrangeSpinner() {
+  return (
+    <svg className="w-8 h-8 text-[#C15F3C] animate-spin" fill="none" viewBox="0 0 24 24">
+      <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+      <path className="opacity-100" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0 1 4 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+    </svg>
+  );
+}
+
+/** Three-dot loading indicator that lights up one dot at a time */
+function LoadingDots() {
+  return (
+    <div className="flex items-center gap-1.5">
+      <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-[dot-pulse_1.4s_ease-in-out_0s_infinite]" />
+      <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-[dot-pulse_1.4s_ease-in-out_0.2s_infinite]" />
+      <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-[dot-pulse_1.4s_ease-in-out_0.4s_infinite]" />
+    </div>
+  );
+}
+
+type LoadStep = 'server' | 'workspace';
+
 export function LandingPage({ onNavigate }: LandingPageProps) {
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
+  const setInstalledModels = useAppStore((s) => s.setInstalledModels);
+  const setOllamaConnected = useAppStore((s) => s.setOllamaConnected);
+  const setOllamaVersion = useAppStore((s) => s.setOllamaVersion);
+  const [stage, setStage] = useState<Stage>('loading');
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [hardwareInfo, setHardwareInfo] = useState<HardwareInfo | null>(null);
+  const [recommendedVariant, setRecommendedVariant] = useState<string>('');
+  const [binaryStatuses, setBinaryStatuses] = useState<BinaryStatus[]>([]);
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [timerDone, setTimerDone] = useState(false);
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const [currentLoadStep, setCurrentLoadStep] = useState<LoadStep>('server');
+  const stageDecision = useRef(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const t0 = performance.now();
+
+    const load = async () => {
+      // Step 1: Start llama server (health check)
+      setCurrentLoadStep('server');
+      try {
+        const version = await checkOllamaHealth();
+        setOllamaConnected(true);
+        setOllamaVersion(version.version);
+      } catch {
+        setOllamaConnected(false);
+        setOllamaVersion(null);
+      }
+
+      // Step 2: Load workspace data
+      setCurrentLoadStep('workspace');
       setRecentProjects(getRecentProjects());
-      setLoading(false);
-    }, 400);
-    return () => clearTimeout(timer);
+
+      try {
+        const [hw, rec, statuses] = await Promise.all([
+          invoke<HardwareInfo>('detect_hardware').catch(() => null),
+          invoke<unknown>('get_recommended_binary').catch(() => null),
+          invoke<BinaryStatus[]>('get_binary_statuses').catch<BinaryStatus[]>(() => []),
+        ]);
+
+        setHardwareInfo(hw);
+        if (rec) setRecommendedVariant(extractVariantKey(rec));
+        setBinaryStatuses(statuses);
+      } catch { /* background only */ }
+
+      listModels().then(setInstalledModels).catch(() => {});
+      setDataLoaded(true);
+
+      const elapsed = performance.now() - t0;
+      const remaining = Math.max(0, 2000 - elapsed);
+      setTimeout(() => setTimerDone(true), remaining);
+    };
+
+    load();
+
+    const unlisten = listen<DownloadProgress>('binary-download-progress', (event) => {
+      setProgress(event.payload);
+    });
+
+    return () => { unlisten.then(fn => fn()); };
+  }, [setInstalledModels, setOllamaConnected, setOllamaVersion]);
+
+  useEffect(() => {
+    if (!timerDone || !dataLoaded || stageDecision.current) return;
+    stageDecision.current = true;
+    const noBinaries = !binaryStatuses.some(s => s.installed);
+    if (noBinaries) {
+      setStage('scanning');
+    } else {
+      setStage('ready');
+    }
+  }, [timerDone, dataLoaded, binaryStatuses]);
+
+  async function handleDownload() {
+    setDownloading(true);
+    setError(null);
+    try {
+      await invoke('download_binary', { variant: recommendedVariant });
+      const statuses = await invoke<BinaryStatus[]>('get_binary_statuses');
+      setBinaryStatuses(statuses);
+      setStage('ready');
+    } catch (e) {
+      setError(`Download failed: ${e}`);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  const handleSkip = useCallback(() => {
+    setStage('ready');
   }, []);
 
   const handleOpenFolder = useCallback(async () => {
@@ -48,41 +188,177 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
     onNavigate('coding');
   }, [setWorkspaceRoot, onNavigate]);
 
+  if (stage === 'loading') {
+    return (
+      <div className="h-full flex flex-col bg-[#1a1a18]">
+        <CustomTitleBar />
+        <div className="flex-1 flex flex-col items-center justify-center p-8 select-none">
+          <div className="flex flex-col items-center gap-6 animate-fade-in-soft">
+            <div className="relative">
+              <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+              <img
+                src="/logo.png"
+                alt="OpenLLM Studio"
+                className="w-14 h-14 rounded-xl object-contain relative z-10"
+              />
+            </div>
+            <div className="text-center">
+              <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-4">
+                OpenLLM Studio
+              </h1>
+            </div>
+            <div className="flex flex-col items-center gap-3">
+              <div className="flex items-center gap-3">
+                <LoadingDots />
+                <span className="text-xs text-[#B1ADA1] font-mono">
+                  {currentLoadStep === 'server' ? 'Starting llama server' : 'Loading workspace'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'scanning' || stage === 'onboarding') {
+    return (
+      <div className="h-full flex flex-col bg-[#1a1a18]">
+        <CustomTitleBar />
+        <div className="flex-1 flex flex-col items-center justify-center p-8 select-none">
+          <div className="flex flex-col items-center gap-6 max-w-[420px] w-full animate-fade-in-soft">
+            <div className="relative">
+              <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+              <img
+                src="/logo.png"
+                alt="OpenLLM Studio"
+                className="w-12 h-12 rounded-xl object-contain relative z-10"
+              />
+            </div>
+            <div className="text-center">
+              <h1 className="font-display text-2xl text-[#e8e4dc] tracking-display mb-2">
+                Welcome to OpenLLM Studio
+              </h1>
+              <p className="text-xs text-[#6c6a64] font-mono">Let's get you set up</p>
+            </div>
+
+            <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-5 space-y-4">
+              {/* Scanning animation */}
+              <div className="flex items-center gap-3">
+                <OrangeSpinner />
+                <div>
+                  <p className="text-sm text-[#e8e4dc] font-medium">Scanning your hardware…</p>
+                  <p className="text-xs text-[#6c6a64] font-mono">Detecting GPU and system specs</p>
+                </div>
+              </div>
+
+              {/* Hardware info */}
+              {hardwareInfo && (
+                <div className="space-y-2 pt-2 border-t border-[rgba(250,249,245,0.07)]">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#6c6a64]">GPU</span>
+                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.gpu_name || 'Not detected'}</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#6c6a64]">VRAM</span>
+                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.vram_gb.toFixed(1)} GB</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#6c6a64]">System RAM</span>
+                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.ram_gb.toFixed(0)} GB</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#6c6a64]">CPU Cores</span>
+                    <span className="text-[#B1ADA1] font-mono">{hardwareInfo.cpu_cores}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Recommended binary */}
+              {recommendedVariant && (
+                <div className="pt-2 border-t border-[rgba(250,249,245,0.07)]">
+                  <p className="text-xs text-[#B1ADA1] mb-3">
+                    We detected{' '}
+                    <span className="text-[#C15F3C] font-medium">
+                      {VARIANT_DISPLAY[recommendedVariant] || recommendedVariant}
+                    </span>{' '}
+                    on your system. Download the optimized runtime for faster inference?
+                  </p>
+
+                  {downloading && progress && (
+                    <div className="mb-3">
+                      <div className="flex justify-between text-xs text-[#B1ADA1] mb-1">
+                        <span>Downloading…</span>
+                        <span>{progress.percentage.toFixed(0)}%</span>
+                      </div>
+                      <div className="h-1.5 bg-[#2A2A2A] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#C15F3C] transition-all duration-300 rounded-full"
+                          style={{ width: `${progress.percentage}%` }}
+                        />
+                      </div>
+                      <p className="text-xs text-[#6c6a64] mt-1 font-mono">
+                        {(progress.bytes_downloaded / 1024 / 1024).toFixed(0)} MB / {(progress.total_bytes / 1024 / 1024).toFixed(0)} MB
+                      </p>
+                    </div>
+                  )}
+
+                  {error && (
+                    <div className="mb-3 p-2.5 bg-red-500/10 border border-red-500/20 rounded-lg">
+                      <p className="text-xs text-red-400">{error}</p>
+                    </div>
+                  )}
+
+                  <div className="flex gap-2.5">
+                    <button
+                      onClick={handleDownload}
+                      disabled={downloading}
+                      className="flex-1 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {downloading ? 'Downloading…' : 'Download & Enable'}
+                    </button>
+                    <button
+                      onClick={handleSkip}
+                      disabled={downloading}
+                      className="px-4 py-2.5 bg-[#1F1F1F] hover:bg-[#2A2A2A] text-[#B1ADA1] text-xs font-medium rounded-lg border border-[#333333] transition-colors disabled:opacity-50"
+                    >
+                      Use CPU Only
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-[#555] mt-2.5 text-center">
+                    ~200 MB download. You can change this later in Settings.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="h-full bg-[#1a1a18] flex flex-col">
       <CustomTitleBar />
       <div className="flex-1 flex flex-col items-center justify-center p-8 select-none">
-      <div className="flex flex-col items-center gap-6 max-w-[400px] w-full animate-fade-in-soft">
-        {/* Logo */}
-        <div className="relative">
-          <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
-          <img
-            src="/logo.png"
-            alt="OpenLLM Studio"
-            className="w-14 h-14 rounded-xl object-contain relative z-10"
-          />
-        </div>
-
-        {/* Title */}
-        <div className="text-center">
-          <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-1">
-            OpenLLM Studio
-          </h1>
-          <p className="text-xs text-[#6c6a64] font-mono">
-            {loading ? 'Initializing…' : 'Select a project to begin'}
-          </p>
-        </div>
-
-        {/* Loading state */}
-        {loading && (
-          <div className="flex items-center gap-3 text-[#6c6a64] text-xs font-mono">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-pulse" />
-            loading workspace…
+        <div className="flex flex-col items-center gap-6 max-w-[400px] w-full animate-fade-in-soft">
+          <div className="relative">
+            <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+            <img
+              src="/logo.png"
+              alt="OpenLLM Studio"
+              className="w-14 h-14 rounded-xl object-contain relative z-10"
+            />
           </div>
-        )}
 
-        {/* Recent projects */}
-        {!loading && (
+          <div className="text-center">
+            <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-1">
+              OpenLLM Studio
+            </h1>
+            <p className="text-xs text-[#6c6a64] font-mono">Select a project to begin</p>
+          </div>
+
           <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-4 space-y-2">
             <h2 className="text-[10px] font-semibold uppercase tracking-widest text-[#6c6a64] mb-3">
               Recent Projects
@@ -120,10 +396,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Open Folder
             </button>
           </div>
-        )}
 
-        {/* Links */}
-        {!loading && (
           <div className="flex items-center gap-4 text-xs text-[#555]">
             <button
               onClick={() => onNavigate('chat')}
@@ -139,9 +412,8 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               Browse Models
             </button>
           </div>
-        )}
+        </div>
       </div>
-    </div>
     </div>
   );
 }

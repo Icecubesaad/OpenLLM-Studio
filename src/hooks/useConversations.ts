@@ -41,7 +41,6 @@ export function useConversations(dbPath: string) {
         }
       );
       await refreshConversations();
-      addToast('Conversation created successfully', 'success');
       return newConv;
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to create conversation';
@@ -62,7 +61,6 @@ export function useConversations(dbPath: string) {
         () => updateConversation(dbPath, conversationId, modelName, title)
       );
       await refreshConversations();
-      addToast('Conversation updated successfully', 'success');
       return updatedConv;
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to update conversation';
@@ -79,7 +77,6 @@ export function useConversations(dbPath: string) {
         () => deleteConversation(dbPath, conversationId)
       );
       await refreshConversations();
-      addToast('Conversation deleted successfully', 'success');
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to delete conversation';
       setError(errorMessage);

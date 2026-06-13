@@ -33,7 +33,7 @@ impl FileWatcherManager {
         }
 
         let workspace_path = path.clone();
-        let watchers_arc = self.watchers.clone();
+        let _watchers_arc = self.watchers.clone();
 
         // Debounce state: last emit time + pending flag
         let last_emit: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));

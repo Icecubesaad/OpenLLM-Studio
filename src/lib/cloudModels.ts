@@ -72,3 +72,16 @@ export function detectProvider(modelId: string): CloudProvider {
     return 'openai';
   return 'openrouter';
 }
+
+export function getCloudModelDescription(modelId: string): string | null {
+  for (const m of OPENROUTER_MODELS) {
+    if (m.id === modelId) return m.description;
+  }
+  for (const m of CLAUDE_MODELS) {
+    if (m.id === modelId) return m.description;
+  }
+  for (const m of OPENAI_MODELS) {
+    if (m.id === modelId) return m.description;
+  }
+  return null;
+}
