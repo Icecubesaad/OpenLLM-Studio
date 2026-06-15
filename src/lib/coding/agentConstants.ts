@@ -48,6 +48,10 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - Never use commands for navigation, exploration, or to echo success messages.
 - Verify command success from the output before proceeding.
 - Handle errors gracefully and provide clear explanations.
+- For long-running processes (servers, dev servers, watchers): use start_process instead of run_command. start_process spawns the process in the background and returns immediately. Then call read_process_output in a loop to poll for new output. Use kill_process to stop it when done.
+- start_process takes an "id" (unique name you choose) and a "command". Use the same id for subsequent read_process_output and kill_process calls.
+- read_process_output returns new buffered output since the last call, plus process status ([running] or [exit_code: N]). If it's still running and there's no output yet, call it again in the next step.
+- list_processes shows all running background processes. Use this to check what's still alive.
 
 # Code Quality
 - Write clean, maintainable, well-documented code.

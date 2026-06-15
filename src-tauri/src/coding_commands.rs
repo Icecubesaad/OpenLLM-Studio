@@ -325,7 +325,7 @@ pub async fn rename_workspace_path(
 pub async fn coding_agent_chat(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
-    db_path: tauri::State<'_, std::path::PathBuf>,
+    _db_path: tauri::State<'_, std::path::PathBuf>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
@@ -339,89 +339,20 @@ pub async fn coding_agent_chat(
     let is_claude = provider == "claude";
 
     let options = if is_openrouter || is_openai || is_claude {
-        // OpenRouter doesn't need local GPU / batch settings.
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_ctx: Some(32768),
             num_predict: Some(16384),
-            num_gpu: None,
-            num_batch: None,
-            num_thread: None,
-            flash_attention: None,
-            speculative_decoding: None,
-            prompt_caching: None,
+            ..Default::default()
         }
     } else {
-        // Read the user's optimization settings from the DB so GPU layers,
-        // thread count, batch size, etc. are honoured. Fall back to sensible
-        // defaults if the DB read fails (first-run, corrupt DB, etc.).
-        let db_settings = Connection::open(db_path.as_path())
-            .ok()
-            .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
-
-        // The coding agent's system prompt + tool definitions require ~2500
-        // tokens just for the instructions, and each agent step adds ~200-500
-        // tokens of conversation history. With 8192 context, the agent runs
-        // out of space by step 12-13, causing llama-server to truncate the
-        // output mid-JSON and return HTTP 500. Enforce a minimum of 32768
-        // which allows ~40+ agent steps comfortably.
-        let raw_ctx = db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(32768);
-        let coding_min_ctx = 32768;
-        let effective_ctx = std::cmp::max(raw_ctx, coding_min_ctx);
-
-        // Ensure batch size is at least 256 for reasonable throughput.
-        // CPU-only optimization may set it to 128, which is very slow for
-        // the long prompts the coding agent sends.
-        let raw_batch = db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512);
-        let effective_batch = std::cmp::max(raw_batch, 256);
-
-        // Determine GPU layer strategy:
-        // - Dedicated GPU: use DB setting (typically -1 = auto)
-        // - Shared-memory / integrated GPU: force CPU-only (0) because 32K
-        //   context KV cache doesn't fit in shared VRAM
-        // - CPU-only: force 0
-        // Read hardware info from DB to detect shared memory
-        let hw_info = Connection::open(db_path.as_path())
-            .ok()
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT gpu_backend, is_shared_memory, vram_gb FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
-                    [],
-                    |row| {
-                        let backend: String = row.get(0)?;
-                        let shared: Option<bool> = row.get(1).ok().flatten();
-                        let vram: f64 = row.get::<_, f64>(2).unwrap_or(0.0);
-                        Ok((backend, shared, vram))
-                    },
-                ).ok()
-            });
-
-        let effective_gpu = {
-            let db_gpu = db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1);
-            match &hw_info {
-                Some((backend, shared, vram)) => {
-                    let is_cpu_only = backend == "cpu_only";
-                    let is_shared_low_vram = shared.unwrap_or(false) && *vram <= 2.0;
-                    if is_cpu_only || is_shared_low_vram {
-                        0 // Force CPU inference — no VRAM for 32K KV cache
-                    } else {
-                        db_gpu
-                    }
-                }
-                None => db_gpu, // DB read failed — trust the optimization settings
-            }
-        };
-
+        // Spawn params (num_ctx, num_gpu, num_batch, num_thread, flash_attn, etc.)
+        // are handled by RuntimeManager's cached spawn params from hardware detection.
+        // Request-level params only: temperature and max output tokens.
         crate::models::ChatOptions {
             temperature: Some(0.1),
-            num_ctx: Some(effective_ctx),
             num_predict: Some(16384),
-            num_gpu: Some(effective_gpu),
-            num_batch: Some(effective_batch),
-            num_thread: db_settings.as_ref().map(|s| Some(s.num_thread)).flatten(),
-            flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
-            speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
-            prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+            ..Default::default()
         }
     };
 
@@ -444,7 +375,7 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     app_handle
-                        .emit("chat-token", &token_event)
+                        .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
                 |delta| {
@@ -471,7 +402,7 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     app_handle
-                        .emit("chat-token", &token_event)
+                        .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
                 |delta| {
@@ -498,7 +429,7 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     app_handle
-                        .emit("chat-token", &token_event)
+                        .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
                 |delta| {
@@ -516,11 +447,7 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                false,  // force_grammar disabled — native function calling via
-                        // the tools field works reliably with llama-server and
-                        // avoids SSE stream stalls on large grammar-constrained
-                        // outputs. Frontend text-recovery parsers handle models
-                        // that don't emit native tool_calls.
+                false,
                 |token| {
                     token_count += 1;
                     let token_event = serde_json::json!({
@@ -528,7 +455,7 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     app_handle
-                        .emit("chat-token", &token_event)
+                        .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
                 |delta| {

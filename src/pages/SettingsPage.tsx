@@ -266,22 +266,24 @@ export function SettingsPage() {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
-          <div className="max-w-2xl mx-auto p-8 space-y-8">
+          <div className="p-8 space-y-8">
             {activeTab === 'general' && (
               <>
                 <div>
                   <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
                   <p className="text-sm text-[#a09d96] mt-1">Hardware, runtime, and performance settings</p>
                 </div>
-                <HardwareInfoSection
-                  hardwareInfo={hardwareInfo}
-                  onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
-                  isDetecting={isDetecting}
-                  selectedGpuName={currentSettings?.selected_gpu_name ?? null}
-                  isSavingSelection={isSaving}
-                  onSelectGpu={handleSelectGpu}
-                />
-                <RuntimeSection />
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <HardwareInfoSection
+                    hardwareInfo={hardwareInfo}
+                    onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
+                    isDetecting={isDetecting}
+                    selectedGpuName={currentSettings?.selected_gpu_name ?? null}
+                    isSavingSelection={isSaving}
+                    onSelectGpu={handleSelectGpu}
+                  />
+                  <RuntimeSection />
+                </div>
                 {isLoading ? (
                   <SectionCard><p className="text-sm text-[#a09d96]">Loading optimization settings...</p></SectionCard>
                 ) : currentSettings ? (

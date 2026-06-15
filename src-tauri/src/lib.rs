@@ -136,6 +136,12 @@ pub fn run() {
                             sql: include_str!("../migrations/009_opt_flags.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 10,
+                            description: "add attachment_name column to messages",
+                            sql: include_str!("../migrations/010_message_attachment.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -196,6 +202,9 @@ pub fn run() {
             
             // Create terminal manager
             app.manage(terminal::TerminalManager::new());
+
+            // Create process manager for background process monitoring
+            app.manage(terminal::ProcessManager::new());
             
             // Create file watcher manager for instant workspace sync
             app.manage(file_watcher::FileWatcherManager::new());
@@ -333,6 +342,10 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_kill,
             terminal::terminal_run_command,
+            terminal::terminal_start_process,
+            terminal::terminal_read_process_output,
+            terminal::terminal_kill_process,
+            terminal::terminal_list_processes,
             file_watcher::start_workspace_watch,
             file_watcher::stop_workspace_watch,
             search_commands::glob_search,

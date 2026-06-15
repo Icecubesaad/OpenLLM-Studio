@@ -1,9 +1,49 @@
-use crate::models::{GpuBackend, HardwareInfo, OptimizationSettings};
+use crate::models::{GpuBackend, HardwareInfo, OptimizationSettings, RuntimeSpawnParams};
 
 /// Calculator for optimal Ollama parameters based on hardware
 pub struct OptimizationCalculator;
 
 impl OptimizationCalculator {
+    /// Commit to a single hardware strategy: dedicated GPU → maximize GPU,
+    /// integrated/shared-memory or no GPU → CPU-only. No runtime fallbacks.
+    /// Both chat and coding agent call this so the llama-server is never
+    /// restarted when switching between modes.
+    pub fn compute_spawn_params(hardware: &HardwareInfo) -> RuntimeSpawnParams {
+        let is_dedicated_gpu = !hardware.is_shared_memory.unwrap_or(false)
+            && hardware.vram_gb > 2.0
+            && hardware.gpu_backend != GpuBackend::CpuOnly;
+
+        if is_dedicated_gpu {
+            RuntimeSpawnParams {
+                num_ctx: (hardware.vram_gb - 2.0).max(0.0) as i32 * 2048,
+                num_gpu: -1, // all layers on GPU
+                num_batch: match hardware.vram_gb {
+                    v if v >= 8.0 => 2048,
+                    v if v >= 4.0 => 1024,
+                    _ => 512,
+                },
+                num_thread: hardware.cpu_cores as i32,
+                use_flash_attention: true,
+                use_speculative_decoding: true,
+                use_prompt_caching: true,
+            }
+        } else {
+            // Integrated/shared-memory GPU or CPU-only → force CPU inference.
+            // No GPU layers, no flash attention, conservative batch.
+            let available_ram = (hardware.ram_gb * 0.4).max(1.0);
+            let ctx = ((available_ram * 512.0) as i32).clamp(4096, 32768);
+            RuntimeSpawnParams {
+                num_ctx: ctx,
+                num_gpu: 0,
+                num_batch: 256,
+                num_thread: hardware.cpu_cores as i32,
+                use_flash_attention: false,
+                use_speculative_decoding: false,
+                use_prompt_caching: false,
+            }
+        }
+    }
+
     /// Calculate optimal settings based on detected hardware
     pub fn calculate(hardware: &HardwareInfo) -> OptimizationSettings {
         let num_ctx = Self::calculate_context_window(hardware);
@@ -185,14 +225,20 @@ mod tests {
 
     #[test]
     fn test_batch_size_gpu() {
-        let batch = OptimizationCalculator::calculate_batch_size(&GpuBackend::Nvidia);
-        assert_eq!(batch, 512);
+        let batch = OptimizationCalculator::calculate_batch_size(&GpuBackend::Nvidia, 6.0);
+        assert_eq!(batch, 1024); // 4GB+ VRAM = 1024
+    }
+
+    #[test]
+    fn test_batch_size_gpu_high_vram() {
+        let batch = OptimizationCalculator::calculate_batch_size(&GpuBackend::Nvidia, 12.0);
+        assert_eq!(batch, 2048); // 8GB+ VRAM = 2048
     }
 
     #[test]
     fn test_batch_size_cpu() {
-        let batch = OptimizationCalculator::calculate_batch_size(&GpuBackend::CpuOnly);
-        assert_eq!(batch, 128);
+        let batch = OptimizationCalculator::calculate_batch_size(&GpuBackend::CpuOnly, 0.0);
+        assert_eq!(batch, 256);
     }
 
     #[test]
@@ -225,9 +271,11 @@ mod tests {
 
         assert_eq!(settings.num_ctx, 20480); // (12 - 2) * 2048 = 20480
         assert_eq!(settings.num_gpu, -1);
-        assert_eq!(settings.num_batch, 512);
+        assert_eq!(settings.num_batch, 2048); // 12GB VRAM → 2048
+        assert_eq!(settings.flash_attention, true);
+        assert_eq!(settings.speculative_decoding, true);
+        assert_eq!(settings.prompt_caching, true);
         assert_eq!(settings.num_thread, 16);
-        assert_eq!(settings.flash_attention, false);
         assert_eq!(settings.recommended_quantization, "Q5_K_M or Q8_0");
         assert_eq!(settings.gpu_mode, "balanced");
     }
@@ -287,5 +335,67 @@ mod tests {
         let ctx = OptimizationCalculator::calculate_context_window(&hw);
         // GPU-based: (8 - 2) * 2048 = 12288
         assert_eq!(ctx, 12288);
+    }
+
+    #[test]
+    fn test_compute_spawn_params_dedicated_gpu() {
+        let hw = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 3060".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 12.0,
+            ram_gb: 32.0,
+            cpu_cores: 16,
+            disk_space_gb: None,
+            is_shared_memory: Some(false),
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let params = OptimizationCalculator::compute_spawn_params(&hw);
+        assert_eq!(params.num_gpu, -1); // all layers on GPU
+        assert!(params.use_flash_attention);
+        assert!(params.use_speculative_decoding);
+        assert!(params.use_prompt_caching);
+    }
+
+    #[test]
+    fn test_compute_spawn_params_integrated_gpu() {
+        let hw = HardwareInfo {
+            gpu_name: "Intel UHD Graphics".to_string(),
+            gpu_backend: GpuBackend::Intel,
+            vram_gb: 0.5,
+            ram_gb: 16.0,
+            cpu_cores: 8,
+            disk_space_gb: None,
+            is_shared_memory: Some(true),
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let params = OptimizationCalculator::compute_spawn_params(&hw);
+        assert_eq!(params.num_gpu, 0); // force CPU
+        assert!(!params.use_flash_attention);
+        assert!(!params.use_speculative_decoding);
+        assert!(!params.use_prompt_caching);
+    }
+
+    #[test]
+    fn test_compute_spawn_params_cpu_only() {
+        let hw = HardwareInfo {
+            gpu_name: "None".to_string(),
+            gpu_backend: GpuBackend::CpuOnly,
+            vram_gb: 0.0,
+            ram_gb: 32.0,
+            cpu_cores: 20,
+            disk_space_gb: None,
+            is_shared_memory: None,
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let params = OptimizationCalculator::compute_spawn_params(&hw);
+        assert_eq!(params.num_gpu, 0); // force CPU
+        assert!(!params.use_flash_attention);
+        assert!(!params.use_speculative_decoding);
+        assert!(!params.use_prompt_caching);
+        assert!(params.num_ctx >= 4096);
+        assert_eq!(params.num_batch, 256);
     }
 }

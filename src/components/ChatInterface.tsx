@@ -69,7 +69,6 @@ export function ChatInterface({
   const isStoppingRef = useRef(false);
   const statusCycleRef = useRef<number | null>(null);
   const phraseIndexRef = useRef<number>(Math.floor(Math.random() * STATUS_PHRASES.length));
-  const optimizationSettings = useAppStore((state) => state.optimizationSettings);
   const addMessage = useAppStore((state) => state.addMessage);
   const openRouterKey = useAppStore((state) => state.openRouterApiKey);
   const openAiKey = useAppStore((state) => state.openAiApiKey);
@@ -148,6 +147,13 @@ export function ChatInterface({
   const handleSend = async (content: string, attachment?: { name: string; text: string }) => {
     if (!content.trim() || isStreaming) return;
 
+    console.log('[ChatInterface] handleSend called', {
+      conversationId: conversation.id,
+      modelName: conversation.model_name,
+      messageCount: messages.length,
+      hasAttachment: !!attachment,
+    });
+
     setError(null);
     isStoppingRef.current = false;
     setLastSubmittedMessage(content);
@@ -195,28 +201,30 @@ export function ChatInterface({
         await onConversationPatched({ title: newTitle });
       }
 
+      console.log('[ChatInterface] Sending to backend', {
+        dbPath,
+        conversationId: conversation.id,
+        modelName: conversation.model_name,
+        outgoingMessageCount: outgoingMessages.length,
+      });
+
+      const currentModelOpt = modelOptions?.find(m => m.id === conversation.model_name);
+      const provider = currentModelOpt?.provider;
+
       await sendChatMessage(
         dbPath,
         conversation.id,
         conversation.model_name,
         outgoingMessages,
-        optimizationSettings
-          ? {
-              num_ctx: optimizationSettings.num_ctx,
-              num_gpu: optimizationSettings.num_gpu,
-              num_batch: optimizationSettings.num_batch,
-              num_thread: optimizationSettings.num_thread,
-              num_predict: 4096,
-            }
-          : {
-              num_ctx: 8192,
-              num_predict: 4096,
-            },
+        {
+          num_predict: 16384,
+        },
         {
           openRouterKey,
           openAiKey,
           claudeKey,
-        }
+        },
+        provider
       );
 
       // Refresh from DB to get the persisted messages, then clear streaming.
@@ -228,12 +236,16 @@ export function ChatInterface({
       clearStatusCycle();
       setStatusLabel(null);
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to send message';
+      const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
+      const errorMessage = errString || 'Failed to send message';
+      console.error('[ChatInterface] Send failed:', errorMessage, err);
       setError(toFriendlyChatError(errorMessage));
       clearStatusCycle();
       setStatusLabel(null);
-      console.error('Failed to send chat message:', err);
+      setStreamingContent('');
+      streamingContentRef.current = '';
     } finally {
+      setIsStreaming(false);
       isStoppingRef.current = false;
     }
   };
@@ -252,6 +264,10 @@ export function ChatInterface({
       const errorMessage = err instanceof Error ? err.message : 'Failed to stop generation';
       setError(toFriendlyChatError(errorMessage));
       setStatusLabel(null);
+      setIsStreaming(false);
+      isStoppingRef.current = false;
+      setStreamingContent('');
+      streamingContentRef.current = '';
       console.error('Failed to stop generation:', err);
     }
   };
@@ -304,21 +320,20 @@ export function ChatInterface({
             </div>
             <ChatInput
               onSend={handleSend}
-              onStop={handleStop}
-              disabled={false}
-              placeholder="How can I help you today?"
+              onStop={() => void stopChatGeneration()}
+              disabled={!('__TAURI_INTERNALS__' in window) || isStreaming}
+              isGenerating={isStreaming}
               selectedModel={conversation.model_name}
               availableModels={availableModels}
               modelOptions={modelOptions}
               onModelChange={handleModelChange}
-              isGenerating={isStreaming}
-              compact
               quickActions={[
                 { label: 'Code', prompt: 'Help me write some code for ' },
                 { label: 'Write', prompt: 'Help me write ' },
                 { label: 'Learn', prompt: 'Explain ' },
                 { label: 'Life stuff', prompt: 'Help me with ' },
               ]}
+              position="center"
             />
           </div>
         </div>

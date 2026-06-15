@@ -1,5 +1,5 @@
 import * as codingTauri from './tauri';
-import { terminalRunCommand } from './terminal';
+import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses } from './terminal';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { isSmallLocalModel as _isSmallLocalModel, applyOutputLimit } from './agentConstants';
@@ -25,6 +25,13 @@ export class ToolExecutor {
   private apiKey: string | null = null;
   /** Abort signal for cancelling in-flight API calls. */
   private abortSignal: AbortSignal | null = null;
+
+  /** When true, only write_file to plan.md is allowed. */
+  private planModeActive: boolean = false;
+
+  setPlanMode(active: boolean): void {
+    this.planModeActive = active;
+  }
 
   private static readonly BINARY_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.ico', '.bmp', '.webp',
@@ -154,6 +161,24 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    // Plan mode guard: only plan.md writes are allowed
+    if (this.planModeActive) {
+      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'read_process_output']);
+      if (!planOnlyTools.has(toolName)) {
+        if (toolName === 'write_file') {
+          const targetPath = (args.path as string) || '';
+          if (!targetPath.endsWith('plan.md')) {
+            return { result: `Error: In plan mode, you can only write to plan.md. Blocked: ${targetPath}. Create the plan as a markdown document, then switch to build mode to implement.` };
+          }
+        } else if (toolName === 'attempt_completion') {
+          const summary = (args.summary as string) || (args.result as string) || 'Plan complete';
+          return { result: `__COMPLETION__: ${summary}` };
+        } else {
+          return { result: `Error: In plan mode, that tool is not available. Use plan_mode_response to discuss the plan, write_file to plan.md to document it, and read-only tools to explore.` };
+        }
+      }
+    }
+
     // Resolve relative paths to absolute paths within the workspace
     const rawPath = args.path as string | undefined;
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
@@ -273,6 +298,18 @@ export class ToolExecutor {
         return { result: `Todo list updated.\n${formatted}` };
       }
 
+      case 'start_process':
+        return this.startProcessTool(args.id as string, args.command as string);
+
+      case 'read_process_output':
+        return this.readProcessOutputTool(args.id as string);
+
+      case 'kill_process':
+        return this.killProcessTool(args.id as string);
+
+      case 'list_processes':
+        return this.listProcessesTool();
+
       case 'task': {
         const agentName = (args.agent as string) || '';
         const description = (args.description as string) || '';
@@ -362,6 +399,25 @@ export class ToolExecutor {
         const newResolved = this.resolvePath(newRaw);
         await codingTauri.renameWorkspacePath(oldResolved, newResolved, this.workspaceRoot);
         return { result: `Renamed: ${this.relativizePath(oldResolved)} -> ${this.relativizePath(newResolved)}` };
+      }
+      case 'start_process': {
+        const id = args.id as string;
+        const cmd = args.command as string;
+        if (!id || !cmd) return { result: 'Error: start_process requires id and command' };
+        await terminalStartProcess(id, cmd, this.workspaceRoot);
+        return { result: `Background process started: ${id}\nCommand: ${cmd}\nUse read_process_output(\"${id}\") to check output.` };
+      }
+      case 'read_process_output': {
+        const id = args.id as string;
+        if (!id) return { result: 'Error: read_process_output requires id' };
+        const output = await terminalReadProcessOutput(id);
+        return { result: output };
+      }
+      case 'kill_process': {
+        const id = args.id as string;
+        if (!id) return { result: 'Error: kill_process requires id' };
+        await terminalKillProcess(id);
+        return { result: `Process ${id} killed.` };
       }
       default:
         return null;
@@ -1265,5 +1321,55 @@ export class ToolExecutor {
         return targetIndent + stripped;
       })
       .join('\n');
+  }
+
+  // ── Background process tool handlers ───────────────────────────────────
+
+  private async startProcessTool(id: string, command: string): Promise<{ result: string }> {
+    if (!id || !command) {
+      return { result: 'Error: start_process requires "id" and "command" arguments.' };
+    }
+    try {
+      await terminalStartProcess(id, command, this.workspaceRoot);
+      return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
+    } catch (err) {
+      return { result: `Error starting process: ${err}` };
+    }
+  }
+
+  private async readProcessOutputTool(id: string): Promise<{ result: string }> {
+    if (!id) {
+      return { result: 'Error: read_process_output requires "id" argument.' };
+    }
+    try {
+      const output = await terminalReadProcessOutput(id);
+      return { result: output };
+    } catch (err) {
+      return { result: `Error reading process output: ${err}` };
+    }
+  }
+
+  private async killProcessTool(id: string): Promise<{ result: string }> {
+    if (!id) {
+      return { result: 'Error: kill_process requires "id" argument.' };
+    }
+    try {
+      await terminalKillProcess(id);
+      return { result: `Process ${id} killed.` };
+    } catch (err) {
+      return { result: `Error killing process: ${err}` };
+    }
+  }
+
+  private async listProcessesTool(): Promise<{ result: string }> {
+    try {
+      const ids = await terminalListProcesses();
+      if (ids.length === 0) {
+        return { result: '[list_processes] No running background processes.' };
+      }
+      return { result: `[list_processes] Running processes (${ids.length}):\n${ids.map((id) => `  - ${id}`).join('\n')}` };
+    } catch (err) {
+      return { result: `Error listing processes: ${err}` };
+    }
   }
 }

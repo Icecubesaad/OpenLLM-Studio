@@ -23,6 +23,7 @@ import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/to
 import { getToolsForLlamaServer, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
 import { captureEnvironment, buildEnvBlock, estimateMessagesTokens } from '../../lib/coding/environment';
+import { shouldCompact, compactMessages } from '../../lib/coding/subagents';
 import { globSearch } from '../../lib/coding/tauri';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
@@ -73,6 +74,22 @@ import { getPlanModeTools } from '../../lib/coding/tools';
 function stripFencedCodeBlocks(content: string): string {
   // Remove ```lang\n...\n``` fences but preserve surrounding text
   return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function getAgentPhaseLabel(executingTools: { name: string; status?: string }[], streamingContent: string): string {
+  if (streamingContent) return 'Thinking';
+  const currentTool = executingTools[executingTools.length - 1];
+  if (!currentTool) return 'Thinking';
+  const name = currentTool.name;
+  if (['read_file', 'glob', 'grep', 'view_source_code_definitions'].includes(name)) return 'Reading files';
+  if (['write_file', 'edit_file', 'rename_file', 'delete_file'].includes(name)) return 'Writing code';
+  if (['execute_command', 'run_command', 'terminal_run_command', 'run_in_terminal'].includes(name)) return 'Running command';
+  if (['ask_user_question'].includes(name)) return 'Asking for input';
+  if (['attempt_completion', 'attempt_completion_v2'].includes(name)) return 'Finishing up';
+  if (['search_web', 'fetch_url', 'webfetch', 'fetch'].includes(name)) return 'Searching web';
+  if (['start_process', 'read_process_output', 'kill_process', 'list_processes'].includes(name)) return 'Monitoring process';
+  if (['plan_mode_response', 'set_plan_mode', 'finalize_plan'].includes(name)) return 'Planning';
+  return 'Thinking';
 }
 
 // Throttle streaming parse to avoid re-parsing full text on every token
@@ -1019,6 +1036,13 @@ export function AgentChatPanel({
   const [agentMode, setAgentMode] = useState<'plan' | 'build' | 'auto'>('build');
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
   const [autoConfirmed, setAutoConfirmed] = useState(false);
+
+  // Sync plan mode to all tool executors
+  useEffect(() => {
+    for (const exec of Object.values(toolExecutorsRef.current)) {
+      exec.setPlanMode(agentMode === 'plan');
+    }
+  }, [agentMode]);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
   const [showPendingBar, setShowPendingBar] = useState(false);
@@ -1153,6 +1177,9 @@ export function AgentChatPanel({
   const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; command: string; toolCallId: string }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Ref to latest handleSend so Build from Plan can auto-submit
+  const handleSendRef = useRef<() => Promise<void>>();
+
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
 
@@ -1220,7 +1247,7 @@ export function AgentChatPanel({
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     const setup = async () => {
-      unlisten = await listen<{ content: string; seq?: number }>('chat-token', (event) => {
+      unlisten = await listen<{ content: string; seq?: number }>('agent-token', (event) => {
         if (!isStreamingRef.current) return;
         const { content, seq } = event.payload;
         if (!content) return;
@@ -1710,68 +1737,20 @@ export function AgentChatPanel({
         break;
       }
 
-      // Context window management: graduated compaction to prevent context overflow
-      // Both local (llama.cpp) and cloud models support large context windows (~200k tokens).
-      // 500 messages ≈ 200k tokens at average message length.
-      const MAX_MESSAGES = 500;
-      const KEEP_RECENT = 400;
-
-      if (chatMessages.length > MAX_MESSAGES) {
-        const systemMsgs = chatMessages.filter(m => m.role === 'system');
-        const nonSystemMsgs = chatMessages.filter(m => m.role !== 'system');
-
-        // Always preserve the first user message (original request)
-        const firstUserMsg = nonSystemMsgs.find(m => m.role === 'user');
-        const restNonSystem = firstUserMsg ? nonSystemMsgs.filter(m => m !== firstUserMsg) : nonSystemMsgs;
-
-        // Keep last KEEP_RECENT messages from the rest
-        const recentMsgs = restNonSystem.slice(-KEEP_RECENT);
-
-        // Truncate long tool results in kept messages (1500 char cap)
-        const truncatedRecent = recentMsgs.map(m => {
+      // Token-based context compaction: trigger at 75% of the effective context window.
+      // The Rust side enforces num_ctx = max(user_setting, 32768) for the coding agent
+      // (see coding_commands.rs), so use 32768 as the budget. compactMessages preserves
+      // system messages, the first user message, and the last 2 tool turns.
+      const EFFECTIVE_CTX = 32768;
+      if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+        chatMessages = compactMessages(chatMessages) as typeof chatMessages;
+        // Trim long tool results that survived compaction
+        chatMessages = chatMessages.map(m => {
           if (m.role === 'tool' && m.content.length > 1500) {
             return { ...m, content: m.content.slice(0, 1500) + '\n...[truncated for context window]' };
           }
           return m;
         });
-
-        const omittedCount = restNonSystem.length - recentMsgs.length;
-        // Build a useful summary of what was omitted
-        const omittedUserMsgs = restNonSystem.slice(0, omittedCount).filter(m => m.role === 'user');
-        const omittedSummary = omittedUserMsgs.length > 0
-          ? ` Earlier user messages: ${omittedUserMsgs.map(m => `"${m.content.slice(0, 80)}"`).join('; ')}`
-          : '';
-
-        if (omittedCount > 0) {
-          const summaryMsg = { role: 'system' as const, content: `[Context: ${omittedCount} earlier messages omitted to save context window.${omittedSummary}]` };
-          chatMessages = firstUserMsg
-            ? [...systemMsgs, firstUserMsg, summaryMsg, ...truncatedRecent]
-            : [...systemMsgs, summaryMsg, ...truncatedRecent];
-        } else {
-          chatMessages = firstUserMsg
-            ? [...systemMsgs, firstUserMsg, ...truncatedRecent]
-            : [...systemMsgs, ...truncatedRecent];
-        }
-
-        // Drop orphaned tool messages — every role:tool message must be preceded
-        // by a role:assistant message with tool_calls. If the assistant message
-        // was dropped by compaction, the tool message becomes orphaned and will
-        // cause API errors, so remove it.
-        const compacted: typeof chatMessages = [];
-        for (let i = 0; i < chatMessages.length; i++) {
-          const msg = chatMessages[i];
-          if (msg.role === 'tool') {
-            // Check if the preceding message is an assistant with tool_calls
-            const prev = compacted[compacted.length - 1];
-            if (prev && prev.role === 'assistant' && prev.tool_calls && prev.tool_calls.length > 0) {
-              compacted.push(msg);
-            }
-            // else: orphaned tool message — skip it
-          } else {
-            compacted.push(msg);
-          }
-        }
-        chatMessages = compacted;
       }
 
       // Ensure the first message is always our system prompt — if context
@@ -1824,7 +1803,12 @@ export function AgentChatPanel({
             if (err instanceof DOMException && err.name === 'AbortError') break;
             lastErr = err;
             if (attempt < 2 && !stopRequestedRef.current) {
-              // Wait before retrying (exponential backoff: 500ms, 1000ms)
+              // Compact messages before retry — retrying with the same overflowing
+              // context is useless (llama-server will keep truncating output JSON).
+              if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+                agentLog(`Step ${step} | Compacting context before retry ${attempt + 1}`).catch(() => {});
+                chatMessages = compactMessages(chatMessages) as typeof chatMessages;
+              }
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
           }
@@ -2743,6 +2727,7 @@ export function AgentChatPanel({
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
+    handleSendRef.current = handleSend; // keep ref in sync for Build from Plan
     if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
     // Phase 2: Prevent concurrent agent loops via run lock
     if (runLockRef.current) return;
@@ -2925,54 +2910,51 @@ export function AgentChatPanel({
 
   const handleBuildFromPlan = useCallback(() => {
     if (!latestPlan) return;
+    const planContent = latestPlan;
+    setLatestPlan(null);
     setAgentMode('build');
-    // Set the input to include the plan and focus the textarea
-    setInput(`Build this plan:\n\n${latestPlan}`);
+    setInput(`Build this plan:\n\n${planContent}`);
     setTimeout(() => {
-      inputRefA3.current?.focus();
-    }, 100);
+      handleSendRef.current?.();
+    }, 50);
   }, [latestPlan]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
-    // Abort any in-flight API call immediately
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
-    try { await stopChatGeneration(); } catch { /* ignore */ }
-    // Phase 2: Wait for the in-flight run loop to actually exit
-    if (runLockRef.current) {
-      try { await runLockRef.current; } catch { /* ignore */ }
-    }
-    // A7: roll back any pending edits the agent applied during the in-flight
-    // step. Edits already accepted by the user remain. This keeps the
-    // workspace consistent if the agent was killed mid-write.
-    if (activeSessionId) {
-      try {
-        const exec = toolExecutorsRef.current[activeSessionId];
-        if (exec) {
-          const reverted = await exec.rollbackCurrentStepEdits();
-          if (reverted > 0) {
-            onEditsUpdate(exec.getPendingEdits());
-            onFileExplorerRefresh();
-          }
-        }
-      } catch { /* ignore */ }
-      persistStoppedPartial(activeSessionId);
-    }
     setIsStreaming(false);
     streamingContentRef.current = '';
     setStreamingContent('');
     streamSeqRef.current = 0;
     setAgentStep(0);
     setExecutingTools([]);
-    // Drain any pending command approvals so the loop exits
     if (approvalQueueRef.current.length > 0) {
       for (const entry of approvalQueueRef.current) {
         entry.resolve(false);
       }
       approvalQueueRef.current = [];
       setPendingApproval(null);
+    }
+    stopChatGeneration().catch(() => {});
+    if (runLockRef.current) {
+      runLockRef.current.catch(() => {}).then(() => {
+        if (activeSessionId) {
+          const exec = toolExecutorsRef.current[activeSessionId];
+          if (exec) {
+            exec.rollbackCurrentStepEdits().then((reverted) => {
+              if (reverted > 0) {
+                onEditsUpdate(exec.getPendingEdits());
+                onFileExplorerRefresh();
+              }
+            }).catch(() => {});
+          }
+          persistStoppedPartial(activeSessionId);
+        }
+      });
+    } else if (activeSessionId) {
+      persistStoppedPartial(activeSessionId);
     }
   }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh]);
 
@@ -3289,7 +3271,7 @@ export function AgentChatPanel({
             {agentStep > 0 && (
               <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
                 <Spinner className="w-3 h-3 text-[#C15F3C]" />
-                <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
+                <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
               </div>
             )}
             {streamingContent ? (
