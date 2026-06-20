@@ -80,6 +80,28 @@ export async function terminalRunCommand(command: string, cwd: string): Promise<
   return await invoke<string>('terminal_run_command', { command, cwd });
 }
 
+// ── Background process management ─────────────────────────────────────────
+
+/** Start a background process and return immediately. */
+export async function terminalStartProcess(id: string, command: string, cwd: string): Promise<void> {
+  return await invoke<void>('terminal_start_process', { id, command, cwd });
+}
+
+/** Read buffered output from a background process since the last call. */
+export async function terminalReadProcessOutput(id: string): Promise<string> {
+  return await invoke<string>('terminal_read_process_output', { id });
+}
+
+/** Kill a background process. */
+export async function terminalKillProcess(id: string): Promise<void> {
+  return await invoke<void>('terminal_kill_process', { id });
+}
+
+/** List IDs of all running background processes. */
+export async function terminalListProcesses(): Promise<string[]> {
+  return await invoke<string[]>('terminal_list_processes');
+}
+
 /**
  * Module-level terminal event bus.
  *

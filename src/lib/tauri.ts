@@ -137,7 +137,8 @@ export async function sendChatMessage(
   modelName: string,
   messages: ChatMessage[],
   options?: ChatOptions,
-  apiKeys?: Record<string, string | null>
+  apiKeys?: Record<string, string | null>,
+  provider?: string | null
 ): Promise<string> {
   return await invoke<string>('send_chat_message', {
     dbPath,
@@ -146,6 +147,7 @@ export async function sendChatMessage(
     messages,
     options,
     apiKeys,
+    provider: provider ?? null,
   });
 }
 

@@ -51,23 +51,13 @@ function formatPath(path: string): string {
   return `...${parent}/${name}`;
 }
 
-function OrangeSpinner() {
+function LoadingGif({ size = 'w-16 h-16' }: { size?: string }) {
   return (
-    <svg className="w-8 h-8 text-[#C15F3C] animate-spin" fill="none" viewBox="0 0 24 24">
-      <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-      <path className="opacity-100" fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 0 1 4 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-    </svg>
-  );
-}
-
-/** Three-dot loading indicator that lights up one dot at a time */
-function LoadingDots() {
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-[dot-pulse_1.4s_ease-in-out_0s_infinite]" />
-      <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-[dot-pulse_1.4s_ease-in-out_0.2s_infinite]" />
-      <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-[dot-pulse_1.4s_ease-in-out_0.4s_infinite]" />
-    </div>
+    <img
+      src="/animation-logo.gif"
+      alt="Loading"
+      className={`${size} object-contain`}
+    />
   );
 }
 
@@ -198,22 +188,20 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img
                 src="/logo.png"
-                alt="OpenLLM Studio"
+                alt="Lokraft"
                 className="w-14 h-14 rounded-xl object-contain relative z-10"
               />
             </div>
             <div className="text-center">
               <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-4">
-                OpenLLM Studio
+                Lokraft
               </h1>
             </div>
             <div className="flex flex-col items-center gap-3">
-              <div className="flex items-center gap-3">
-                <LoadingDots />
-                <span className="text-xs text-[#B1ADA1] font-mono">
-                  {currentLoadStep === 'server' ? 'Starting llama server' : 'Loading workspace'}
-                </span>
-              </div>
+              <LoadingGif size="w-32 h-32" />
+              <span className="text-xs text-[#B1ADA1] font-mono">
+                {currentLoadStep === 'server' ? 'Starting llama server' : 'Loading workspace'}
+              </span>
             </div>
           </div>
         </div>
@@ -230,14 +218,14 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <div className="relative">
               <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img
-                src="/logo.png"
-                alt="OpenLLM Studio"
+                src="/animation-logo.gif"
+                alt="Lokraft"
                 className="w-12 h-12 rounded-xl object-contain relative z-10"
               />
             </div>
             <div className="text-center">
               <h1 className="font-display text-2xl text-[#e8e4dc] tracking-display mb-2">
-                Welcome to OpenLLM Studio
+                Welcome to Lokraft
               </h1>
               <p className="text-xs text-[#6c6a64] font-mono">Let's get you set up</p>
             </div>
@@ -245,7 +233,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-5 space-y-4">
               {/* Scanning animation */}
               <div className="flex items-center gap-3">
-                <OrangeSpinner />
+                <img src="/animation-logo.gif" alt="Scanning" className="w-12 h-12 rounded-lg object-contain" />
                 <div>
                   <p className="text-sm text-[#e8e4dc] font-medium">Scanning your hardware…</p>
                   <p className="text-xs text-[#6c6a64] font-mono">Detecting GPU and system specs</p>
@@ -347,14 +335,14 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
             <img
               src="/logo.png"
-              alt="OpenLLM Studio"
+              alt="Lokraft"
               className="w-14 h-14 rounded-xl object-contain relative z-10"
             />
           </div>
 
           <div className="text-center">
             <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-1">
-              OpenLLM Studio
+              Lokraft
             </h1>
             <p className="text-xs text-[#6c6a64] font-mono">Select a project to begin</p>
           </div>

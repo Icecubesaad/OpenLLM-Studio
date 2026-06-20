@@ -21,8 +21,9 @@ import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
 import { getToolsForLlamaServer, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
-import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
-import { captureEnvironment, buildEnvBlock, estimateMessagesTokens } from '../../lib/coding/environment';
+import { detectProjectContext, buildProjectContextPrompt, ProjectContext } from '../../lib/coding/projectDetector';
+import { captureEnvironment, buildEnvBlock, estimateMessagesTokens, EnvSnapshot } from '../../lib/coding/environment';
+import { shouldCompact, compactMessages } from '../../lib/coding/subagents';
 import { globSearch } from '../../lib/coding/tauri';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
@@ -68,11 +69,28 @@ import {
   isSmallLocalModel,
 } from '../../lib/coding/agentConstants';
 import { getPlanModeTools } from '../../lib/coding/tools';
+import { PlanTodoCard } from './PlanTodoCard';
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {
   // Remove ```lang\n...\n``` fences but preserve surrounding text
   return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function getAgentPhaseLabel(executingTools: { name: string; status?: string }[], streamingContent: string): string {
+  if (streamingContent) return 'Thinking';
+  const currentTool = executingTools[executingTools.length - 1];
+  if (!currentTool) return 'Thinking';
+  const name = currentTool.name;
+  if (['read_file', 'glob', 'grep', 'view_source_code_definitions'].includes(name)) return 'Reading files';
+  if (['write_file', 'edit_file', 'rename_file', 'delete_file'].includes(name)) return 'Writing code';
+  if (['execute_command', 'run_command', 'terminal_run_command', 'run_in_terminal'].includes(name)) return 'Running command';
+  if (['ask_user_question'].includes(name)) return 'Asking for input';
+  if (['attempt_completion', 'attempt_completion_v2'].includes(name)) return 'Finishing up';
+  if (['search_web', 'fetch_url', 'webfetch', 'fetch'].includes(name)) return 'Searching web';
+  if (['start_process', 'read_process_output', 'kill_process', 'list_processes'].includes(name)) return 'Monitoring process';
+  if (['plan_mode_response', 'set_plan_mode', 'finalize_plan'].includes(name)) return 'Planning';
+  return 'Thinking';
 }
 
 // Throttle streaming parse to avoid re-parsing full text on every token
@@ -84,55 +102,122 @@ function ContextStatusBar({
   messages,
   activeFilePath,
   activeSelection,
+  workspaceRoot,
 }: {
   messages: AgentMessage[];
   activeFilePath?: string | null;
   activeSelection?: string | null;
+  workspaceRoot?: string | null;
 }) {
+  const [showPopover, setShowPopover] = useState(false);
+  const [envData, setEnvData] = useState<{ env: EnvSnapshot | null; proj: ProjectContext | null }>({ env: null, proj: null });
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  // Close on click outside
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        setShowPopover(false);
+      }
+    }
+    if (showPopover) document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showPopover]);
+
+  const togglePopover = async () => {
+    if (!showPopover && workspaceRoot) {
+      try {
+        const env = await captureEnvironment(workspaceRoot);
+        const proj = await detectProjectContext(workspaceRoot);
+        setEnvData({ env, proj });
+      } catch { /* ignore */ }
+    }
+    setShowPopover(!showPopover);
+  };
+
   const tokens = useMemo(() => {
     const flat = messages.map((m) => ({ role: m.role, content: m.content || '' }));
     return estimateMessagesTokens(flat);
   }, [messages]);
-  // Coding agent uses 32768 effective ctx (see coding_commands.rs).
+  // Coding agent uses 32768 effective ctx
   const budget = 32768;
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
-  const tokenColor = danger ? 'text-red-400' : warn ? 'text-yellow-400' : 'text-[#a09d96]';
+  const tokenColor = danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : 'text-[#8FA1B8]';
   const selBytes = activeSelection ? activeSelection.length : 0;
-  const showChips = !!activeFilePath || selBytes > 0;
-  if (!showChips && tokens === 0) return null;
+  
   return (
-    <div className="flex items-center gap-2 mb-2 flex-wrap text-[10px]">
-      {activeFilePath && (
-        <span
-          className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1] flex items-center gap-1"
-          title={`Active file (auto-context): ${activeFilePath}`}
-        >
-          <span className="text-[#C15F3C]">@</span>
-          <span className="truncate max-w-[180px]">{activeFilePath.split(/[\\/]/).pop()}</span>
+    <div className="relative" ref={popoverRef}>
+      <button 
+        onClick={togglePopover}
+        className="flex items-center gap-2 flex-wrap text-[10px] hover:bg-white/5 px-2 py-1.5 rounded-lg transition-all duration-300 border border-transparent hover:border-white/10"
+        title="Agent Knowledge Base & Context"
+      >
+        <svg className={`w-3.5 h-3.5 transition-colors duration-300 ${showPopover ? 'text-[#C15F3C]' : 'text-[#5B6D86]'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+        
+        {activeFilePath && (
+          <span className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1] flex items-center gap-1">
+            <span className="text-[#C15F3C]">@</span>
+            <span className="truncate max-w-[150px]">{activeFilePath.split(/[\\/]/).pop()}</span>
+          </span>
+        )}
+        {selBytes > 0 && (
+          <span className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1]">
+            sel ({selBytes}b)
+          </span>
+        )}
+        <span className={`ml-auto font-mono ${tokenColor}`}>
+          {tokens.toLocaleString()} / {budget.toLocaleString()} ctx
         </span>
+      </button>
+
+      {showPopover && (
+        <div className="absolute bottom-full left-0 mb-2 w-72 bg-[#1A1A18]/95 backdrop-blur-xl border border-white/10 rounded-xl shadow-2xl p-4 z-50 animate-in fade-in slide-in-from-bottom-2">
+          <div className="flex items-center gap-2 mb-4 pb-3 border-b border-white/5">
+            <svg className="w-4 h-4 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 002-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+            <h3 className="text-[#e8e4dc] font-medium text-[12px] tracking-wide">Agent Knowledge Inspector</h3>
+          </div>
+          <div className="space-y-4">
+            <div>
+              <div className="text-[9px] text-[#5B6D86] font-semibold uppercase tracking-wider mb-2">System Environment</div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] text-[#8FA1B8]">
+                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">OS</span> <span className="font-medium text-[#e8e4dc]">{envData.env?.os || 'Loading...'}</span></div>
+                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Git Branch</span> <span className="font-medium text-[#e8e4dc] truncate max-w-full" title={envData.env?.gitBranch}>{envData.env?.gitBranch || '-'}</span></div>
+              </div>
+            </div>
+            <div>
+              <div className="text-[9px] text-[#5B6D86] font-semibold uppercase tracking-wider mb-2">Project Detection</div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] text-[#8FA1B8]">
+                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Language</span> <span className="font-medium text-[#e8e4dc]">{envData.proj?.language || '-'}</span></div>
+                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Framework</span> <span className="font-medium text-[#e8e4dc]">{envData.proj?.framework || '-'}</span></div>
+              </div>
+            </div>
+            <div>
+              <div className="text-[9px] text-[#5B6D86] font-semibold uppercase tracking-wider mb-2">Context Window</div>
+              <div className="w-full bg-[#1f1e1b] rounded-full h-1.5 mb-1.5 overflow-hidden">
+                <div className={`h-1.5 rounded-full transition-all duration-500 ${danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#C15F3C]'}`} style={{ width: `${pct}%` }}></div>
+              </div>
+              <div className="flex justify-between text-[10px] text-[#5B6D86] font-mono">
+                <span className={tokenColor}>{tokens.toLocaleString()} tokens</span>
+                <span>{budget.toLocaleString()} max</span>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
-      {selBytes > 0 && (
-        <span
-          className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1]"
-          title="Current selection (auto-context)"
-        >
-          selection ({selBytes}b)
-        </span>
-      )}
-      <span className={`ml-auto font-mono ${tokenColor}`} title="Estimated context tokens">
-        {tokens.toLocaleString()} / {budget.toLocaleString()} ({pct}%)
-      </span>
     </div>
   );
 }
 
 function ThinkingIndicator() {
   return (
-    <div className="flex items-center gap-2 px-1 py-1.5">
-      <Spinner className="w-3.5 h-3.5 text-[#5B6D86]" />
-      <span className="text-[13px] text-[#5B6D86] font-medium">Thinking...</span>
+    <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 w-fit backdrop-blur-sm shadow-sm animate-pulse mb-2 mt-1">
+      <div className="relative flex items-center justify-center w-3 h-3">
+        <span className="absolute inline-flex h-full w-full rounded-full bg-[#C15F3C] opacity-40 animate-ping"></span>
+        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#C15F3C]"></span>
+      </div>
+      <span className="text-[12px] text-[#e8e4dc] font-medium tracking-wide">Thinking...</span>
     </div>
   );
 }
@@ -326,6 +411,7 @@ function UnifiedToolCard({
   resultContent?: string;
   onOpenFile?: (path: string, args: Record<string, unknown>) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
     write_file: { active: 'Creating', past: 'Created' },
@@ -346,26 +432,31 @@ function UnifiedToolCard({
     const m = rawArgs.match(re);
     return m ? m[1] : '';
   };
-  const pathKeys = ['path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source'];
+  const pathKeys = ['TargetFile', 'path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source', 'AbsolutePath', 'SearchPath', 'DirectoryPath'];
+  
   let path = '';
   for (const k of pathKeys) {
-    const v = args[k];
-    if (typeof v === 'string' && v) { path = v; break; }
+    const v = extractFromRaw(k);
+    if (v) { path = v; break; }
   }
   if (!path) {
     for (const k of pathKeys) {
-      const v = extractFromRaw(k);
-      if (v) { path = v; break; }
+      const v = args[k];
+      if (typeof v === 'string' && v) { path = v; break; }
     }
   }
+
   const command = (args.command as string) || extractFromRaw('command') || '';
   const query = (args.query as string) || extractFromRaw('query') || '';
-  const cleanedPath = typeof path === 'string' ? path.replace(/^[{[\s"'`]+|[}\]\s"'`]+$/g, '') : '';
-  const isFileTool = ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path'].includes(toolName);
-  const fileName = cleanedPath
-    ? (cleanedPath.split(/[\\/]/).pop() || cleanedPath)
+  
+  // Clean string and handle double backslashes correctly (e.g. C:\\Users)
+  const cleanedPath = typeof path === 'string' ? path.replace(/^[{[\s"'`]+|[}\]\s"'`]+$/g, '').replace(/\\\\/g, '\\').replace(/^[/\\]+/, '') : '';
+  const isFileTool = ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path', 'apply_patch'].includes(toolName);
+  const pathParts = cleanedPath.split(/[\\/]+/).filter(Boolean);
+  const fileName = pathParts.length > 0 
+    ? pathParts[pathParts.length - 1] 
     : isFileTool
-      ? (status === 'pending' || status === 'executing' ? '…' : 'file')
+      ? (status === 'pending' || status === 'executing' ? 'file...' : 'file')
       : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
 
   // Auto-detect error/pending from result content
@@ -378,6 +469,7 @@ function UnifiedToolCard({
   const isDone = status === 'completed' && !effectiveFailed;
   const isFailed = effectiveFailed;
   const isInProgress = status === 'pending' || status === 'executing';
+  const hasContent = !!resultContent && !isInProgress;
 
   const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
 
@@ -424,69 +516,104 @@ function UnifiedToolCard({
     ? `Searched for regex ${query}`
     : `${displayAction} ${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`;
 
-  const handleOpen = cleanedPath && onOpenFile ? () => onOpenFile(cleanedPath, args) : undefined;
+  const handleOpen = cleanedPath && onOpenFile ? (e: React.MouseEvent) => { e.stopPropagation(); onOpenFile(cleanedPath, args); } : undefined;
 
   return (
-    <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 max-w-full overflow-hidden">
-      <span className="flex-shrink-0">
-        {toolName === 'run_command' ? (
-          <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        ) : toolName === 'search_code' ? (
-          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
-          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-        ) : toolName === 'read_file' ? (
-          <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+    <div className={`flex flex-col rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 max-w-full overflow-hidden ${hasContent ? 'hover:border-[#2A3546]' : ''}`}>
+      <div 
+        className={`flex items-center gap-2.5 px-3 py-2 ${hasContent ? 'cursor-pointer hover:bg-white/5' : ''} transition-colors`}
+        onClick={() => { if (hasContent) setExpanded(!expanded); }}
+      >
+        <span className="flex-shrink-0">
+          {toolName === 'run_command' ? (
+            <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          ) : toolName === 'search_code' ? (
+            <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
+            <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+          ) : toolName === 'read_file' ? (
+            <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+          ) : (
+            <FileIcon name={fileName} size={14} />
+          )}
+        </span>
+        {handleOpen ? (
+          <button
+            onClick={handleOpen}
+            className={`click-scale text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline ${statusColor}`}
+            title={cleanedPath}
+          >
+            {label}
+          </button>
         ) : (
-          <FileIcon name={fileName} size={14} />
+          <span className={`text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis ${statusColor}`}>
+            {label}
+          </span>
         )}
-      </span>
-      {handleOpen ? (
-        <button
-          onClick={handleOpen}
-          className={`click-scale text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline ${statusColor}`}
-          title={cleanedPath}
-        >
-          {label}
-        </button>
-      ) : (
-        <span className={`text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis ${statusColor}`}>
-          {label}
-        </span>
+        {lineBadge && (
+          <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap flex items-center gap-1 flex-shrink-0">
+            {lineBadge.split(' ').map((part, i) => (
+              <span
+                key={i}
+                className={
+                  part.startsWith('+')
+                    ? 'text-[#7AC090]'
+                    : part.startsWith('-')
+                    ? 'text-[#E07070]'
+                    : 'text-[#5B6D86]'
+                }
+              >
+                {part}
+              </span>
+            ))}
+          </span>
+        )}
+        {toolName === 'read_file' && readEnd !== null && (
+          <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap text-[#8FA1B8]">
+            L{readStart}-L{readEnd}
+          </span>
+        )}
+        {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
+        {isDone && !hasContent && <svg className="w-3 h-3 text-[#7AC090] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
+        {isFailed && !hasContent && <svg className="w-3 h-3 text-[#E07070] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
+        {hasContent && (
+          <svg className={`w-3.5 h-3.5 text-[#5B6D86] ml-1 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+          </svg>
+        )}
+      </div>
+      {expanded && hasContent && (
+        <div className="p-3 bg-[#0d1117] border-t border-[#1A2536] text-[11px] font-mono text-[#8FA1B8] whitespace-pre-wrap break-all max-h-[300px] overflow-y-auto scrollbar-thin scrollbar-thumb-[#2A303A]">
+          <div className="flex flex-col">
+            {(() => {
+              const lines = resultContent.split('\n');
+              let state: 'normal' | 'search' | 'replace' = 'normal';
+              return lines.map((line, i) => {
+                if (line.startsWith('@@') || line.startsWith('===')) {
+                  if (line.includes('===search===')) state = 'search';
+                  else if (line.includes('===replace===')) state = 'replace';
+                  else state = 'normal';
+                  return <span key={i} className="text-[#4F86E5] mt-2 mb-1">{line}</span>;
+                }
+                if (line.startsWith('+') && !line.startsWith('+++')) return <span key={i} className="text-[#7AC090] bg-[#7AC090]/10 px-1 -mx-1">{line}</span>;
+                if (line.startsWith('-') && !line.startsWith('---')) return <span key={i} className="text-[#E07070] bg-[#E07070]/10 px-1 -mx-1">{line}</span>;
+                
+                if (state === 'search' && line.trim()) return <span key={i} className="text-[#E07070] bg-[#E07070]/10 px-1 -mx-1">-{line}</span>;
+                if (state === 'replace' && line.trim()) return <span key={i} className="text-[#7AC090] bg-[#7AC090]/10 px-1 -mx-1">+{line}</span>;
+                
+                return <span key={i} className="px-1 -mx-1">{line}</span>;
+              });
+            })()}
+          </div>
+        </div>
       )}
-      {lineBadge && (
-        <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap flex items-center gap-1 flex-shrink-0">
-          {lineBadge.split(' ').map((part, i) => (
-            <span
-              key={i}
-              className={
-                part.startsWith('+')
-                  ? 'text-[#7AC090]'
-                  : part.startsWith('-')
-                  ? 'text-[#E07070]'
-                  : 'text-[#5B6D86]'
-              }
-            >
-              {part}
-            </span>
-          ))}
-        </span>
-      )}
-      {toolName === 'read_file' && readEnd !== null && (
-        <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap text-[#8FA1B8]">
-          L{readStart}-L{readEnd}
-        </span>
-      )}
-      {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
-      {isDone && <svg className="w-3 h-3 text-[#7AC090] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
-      {isFailed && <svg className="w-3 h-3 text-[#E07070] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
     </div>
   );
 }
 
 
 /** Command/file-op approval card with Allow / Skip buttons */
-function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; onAllow: () => void; onSkip: () => void }) {
+function CommandApprovalCard({ command, onAllow, onSkip, onAutoApproveSession }: { command: string; onAllow: () => void; onSkip: () => void; onAutoApproveSession?: () => void }) {
   // Detect file operations vs shell commands for better labels
   const isDelete = command.startsWith('__DELETE__');
   const isRename = command.startsWith('__RENAME__');
@@ -550,6 +677,18 @@ function CommandApprovalCard({ command, onAllow, onSkip }: { command: string; on
           </svg>
           Skip
         </button>
+        {onAutoApproveSession && (
+          <button
+            onClick={onAutoApproveSession}
+            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all ml-auto"
+            title="Automatically approve all commands for the rest of this session"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+            Auto-approve for session
+          </button>
+        )}
       </div>
     </div>
   );
@@ -565,6 +704,7 @@ function CommandRunCard({
   isPendingApproval,
   onRun,
   onSkip,
+  onAutoApproveSession,
 }: {
   command: string;
   workspaceRoot: string;
@@ -573,6 +713,7 @@ function CommandRunCard({
   isPendingApproval?: boolean;
   onRun?: () => void;
   onSkip?: () => void;
+  onAutoApproveSession?: () => void;
 }) {
   const isFailed = status === 'failed';
   const isDone = status === 'completed';
@@ -635,6 +776,18 @@ function CommandRunCard({
             </svg>
             Skip
           </button>
+          {onAutoApproveSession && (
+            <button
+              onClick={onAutoApproveSession}
+              className="click-scale flex items-center gap-1 px-3 py-1 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all ml-auto"
+              title="Automatically approve all commands for the rest of this session"
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              Auto-approve for session
+            </button>
+          )}
         </div>
       )}
 
@@ -1017,8 +1170,27 @@ export function AgentChatPanel({
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [agentMode, setAgentMode] = useState<'plan' | 'build' | 'auto'>('build');
+
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
+  const [planName, setPlanName] = useState<string | null>(null);
+  const [pendingPlanContent, setPendingPlanContent] = useState<string | null>(null);
+  const [planSendPending, setPlanSendPending] = useState(false);
   const [autoConfirmed, setAutoConfirmed] = useState(false);
+  const [autoAcceptEdits, setAutoAcceptEdits] = useState(false);
+  const [sessionAutoApproveCommands, setSessionAutoApproveCommands] = useState(false);
+
+  // Sync plan mode to all tool executors
+  useEffect(() => {
+    for (const exec of Object.values(toolExecutorsRef.current)) {
+      exec.setPlanMode(agentMode === 'plan');
+    }
+  }, [agentMode]);
+
+  // Clear plan state when switching sessions
+  useEffect(() => {
+    setLatestPlan(null);
+    setPlanName(null);
+  }, [activeSessionId]);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
   const [showPendingBar, setShowPendingBar] = useState(false);
@@ -1041,7 +1213,7 @@ export function AgentChatPanel({
   // can assemble the complete object.
   const pendingToolPlaceholderRef = useRef(false);
   // Phase 2: Prevent concurrent agent loops
-  const runLockRef = useRef<Promise<void> | null>(null);
+  const runLockRef = useRef<Promise<unknown> | null>(null);
 
   // Track which edits we've already processed via executor so we don't
   // double-apply when CodingWindow fires accept/reject callbacks.
@@ -1153,6 +1325,9 @@ export function AgentChatPanel({
   const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; command: string; toolCallId: string }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Ref to latest handleSend so Build from Plan can auto-submit
+  const handleSendRef = useRef<() => Promise<void>>();
+
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
 
@@ -1220,7 +1395,7 @@ export function AgentChatPanel({
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     const setup = async () => {
-      unlisten = await listen<{ content: string; seq?: number }>('chat-token', (event) => {
+      unlisten = await listen<{ content: string; seq?: number }>('agent-token', (event) => {
         if (!isStreamingRef.current) return;
         const { content, seq } = event.payload;
         if (!content) return;
@@ -1656,7 +1831,7 @@ export function AgentChatPanel({
     sessionId: string,
     initialMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
     _currentMessages: AgentMessage[],
-  ) => {
+  ): Promise<void> => {
     const executor = getToolExecutor(sessionId);
     let chatMessages = [...initialMessages];
     let step = 0;
@@ -1710,68 +1885,20 @@ export function AgentChatPanel({
         break;
       }
 
-      // Context window management: graduated compaction to prevent context overflow
-      // Both local (llama.cpp) and cloud models support large context windows (~200k tokens).
-      // 500 messages ≈ 200k tokens at average message length.
-      const MAX_MESSAGES = 500;
-      const KEEP_RECENT = 400;
-
-      if (chatMessages.length > MAX_MESSAGES) {
-        const systemMsgs = chatMessages.filter(m => m.role === 'system');
-        const nonSystemMsgs = chatMessages.filter(m => m.role !== 'system');
-
-        // Always preserve the first user message (original request)
-        const firstUserMsg = nonSystemMsgs.find(m => m.role === 'user');
-        const restNonSystem = firstUserMsg ? nonSystemMsgs.filter(m => m !== firstUserMsg) : nonSystemMsgs;
-
-        // Keep last KEEP_RECENT messages from the rest
-        const recentMsgs = restNonSystem.slice(-KEEP_RECENT);
-
-        // Truncate long tool results in kept messages (1500 char cap)
-        const truncatedRecent = recentMsgs.map(m => {
+      // Token-based context compaction: trigger at 75% of the effective context window.
+      // The Rust side enforces num_ctx = max(user_setting, 32768) for the coding agent
+      // (see coding_commands.rs), so use 32768 as the budget. compactMessages preserves
+      // system messages, the first user message, and the last 2 tool turns.
+      const EFFECTIVE_CTX = 32768;
+      if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+        chatMessages = compactMessages(chatMessages) as typeof chatMessages;
+        // Trim long tool results that survived compaction
+        chatMessages = chatMessages.map(m => {
           if (m.role === 'tool' && m.content.length > 1500) {
             return { ...m, content: m.content.slice(0, 1500) + '\n...[truncated for context window]' };
           }
           return m;
         });
-
-        const omittedCount = restNonSystem.length - recentMsgs.length;
-        // Build a useful summary of what was omitted
-        const omittedUserMsgs = restNonSystem.slice(0, omittedCount).filter(m => m.role === 'user');
-        const omittedSummary = omittedUserMsgs.length > 0
-          ? ` Earlier user messages: ${omittedUserMsgs.map(m => `"${m.content.slice(0, 80)}"`).join('; ')}`
-          : '';
-
-        if (omittedCount > 0) {
-          const summaryMsg = { role: 'system' as const, content: `[Context: ${omittedCount} earlier messages omitted to save context window.${omittedSummary}]` };
-          chatMessages = firstUserMsg
-            ? [...systemMsgs, firstUserMsg, summaryMsg, ...truncatedRecent]
-            : [...systemMsgs, summaryMsg, ...truncatedRecent];
-        } else {
-          chatMessages = firstUserMsg
-            ? [...systemMsgs, firstUserMsg, ...truncatedRecent]
-            : [...systemMsgs, ...truncatedRecent];
-        }
-
-        // Drop orphaned tool messages — every role:tool message must be preceded
-        // by a role:assistant message with tool_calls. If the assistant message
-        // was dropped by compaction, the tool message becomes orphaned and will
-        // cause API errors, so remove it.
-        const compacted: typeof chatMessages = [];
-        for (let i = 0; i < chatMessages.length; i++) {
-          const msg = chatMessages[i];
-          if (msg.role === 'tool') {
-            // Check if the preceding message is an assistant with tool_calls
-            const prev = compacted[compacted.length - 1];
-            if (prev && prev.role === 'assistant' && prev.tool_calls && prev.tool_calls.length > 0) {
-              compacted.push(msg);
-            }
-            // else: orphaned tool message — skip it
-          } else {
-            compacted.push(msg);
-          }
-        }
-        chatMessages = compacted;
       }
 
       // Ensure the first message is always our system prompt — if context
@@ -1824,7 +1951,12 @@ export function AgentChatPanel({
             if (err instanceof DOMException && err.name === 'AbortError') break;
             lastErr = err;
             if (attempt < 2 && !stopRequestedRef.current) {
-              // Wait before retrying (exponential backoff: 500ms, 1000ms)
+              // Compact messages before retry — retrying with the same overflowing
+              // context is useless (llama-server will keep truncating output JSON).
+              if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+                agentLog(`Step ${step} | Compacting context before retry ${attempt + 1}`).catch(() => {});
+                chatMessages = compactMessages(chatMessages) as typeof chatMessages;
+              }
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
           }
@@ -2107,7 +2239,7 @@ export function AgentChatPanel({
           // ─── Command/file-op approval pause ───
           if (needsApproval && cmd) {
             setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'pending' as const } : t));
-            const approved = agentMode === 'auto' ? true : await new Promise<boolean>((resolve) => {
+            const approved = (agentMode === 'auto' || autoAcceptEdits || sessionAutoApproveCommands) ? true : await new Promise<boolean>((resolve) => {
               approvalQueueRef.current.push({ resolve, command: cmd, toolCallId: call.id });
               // Show the pending approval if it's the front of the queue
               if (approvalQueueRef.current.length === 1) {
@@ -2743,9 +2875,13 @@ export function AgentChatPanel({
 
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
+    handleSendRef.current = handleSend; // keep ref in sync for Build from Plan
     if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
     // Phase 2: Prevent concurrent agent loops via run lock
     if (runLockRef.current) return;
+
+    // Reset session auto-approve on a new user request
+    setSessionAutoApproveCommands(false);
 
     let targetSessionId = resolveSessionId(activeSessionId);
     let localMessages = activeMessages;
@@ -2757,7 +2893,11 @@ export function AgentChatPanel({
       createdAt: new Date().toISOString(),
     };
     // A3: resolve @-mentions to attached file blocks before sending.
-    const currentInput = await resolveMentions(input);
+    let currentInput = await resolveMentions(input);
+    if (pendingPlanContent) {
+      currentInput = currentInput + `\n\n<approved_plan>\n${pendingPlanContent}\n</approved_plan>`;
+      setPendingPlanContent(null);
+    }
     setInput('');
     setMentionQuery(null);
     setMentionResults([]);
@@ -2910,69 +3050,107 @@ export function AgentChatPanel({
       runLockRef.current = null;
     }
 
-    // Plan mode: capture the final assistant message as the plan
+    // Plan mode: read the plan file the agent wrote, extract title + todos
+    // The agent typically writes to plan.md, but may also use names like
+    // plan-frontend.md, optimization-plan.md, etc.
     if (agentMode === 'plan') {
-      const sess = sessions.find((s: ChatSession) => s.id === targetSessionId);
-      if (sess) {
-        const assistantMsgs = sess.messages.filter((m: AgentMessage) => m.role === 'assistant' && m.content);
-        const lastAssistant = assistantMsgs[assistantMsgs.length - 1];
-        if (lastAssistant) {
-          setLatestPlan(lastAssistant.content);
-        }
+      let planContent: string | null = null;
+
+      // Strategy 1: check plan.md first (most common)
+      try {
+        const content = await readWorkspaceFile('plan.md', workspaceRoot);
+        if (content) planContent = content;
+      } catch { /* doesn't exist */ }
+
+      // Strategy 2: scan workspace root for any *plan*.md file
+      if (!planContent) {
+        try {
+          const rootFiles = await listWorkspaceFiles(workspaceRoot, workspaceRoot);
+          const planFiles = rootFiles
+            .filter((f: { is_dir?: boolean; name?: string }) =>
+              !f.is_dir &&
+              f.name &&
+              f.name.toLowerCase().includes('plan') &&
+              f.name.endsWith('.md')
+            )
+            .map((f: { name?: string }) => f.name as string);
+          // Try to read the first matching plan file
+          for (const pf of planFiles) {
+            try {
+              const content = await readWorkspaceFile(pf, workspaceRoot);
+              if (content) { planContent = content; break; }
+            } catch { /* skip */ }
+          }
+        } catch { /* listing failed */ }
+      }
+
+      if (planContent) {
+        setLatestPlan(planContent);
+        const titleMatch = planContent.match(/^# (.+)$/m);
+        const planTitle = titleMatch ? titleMatch[1].trim() : 'Untitled Plan';
+        setPlanName(planTitle);
       }
     }
   }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
 
   const handleBuildFromPlan = useCallback(() => {
     if (!latestPlan) return;
+    const planContent = latestPlan;
+    setLatestPlan(null);
+    setPlanName(null);
     setAgentMode('build');
-    // Set the input to include the plan and focus the textarea
-    setInput(`Build this plan:\n\n${latestPlan}`);
-    setTimeout(() => {
-      inputRefA3.current?.focus();
-    }, 100);
+    setPendingPlanContent(planContent);
+    setPlanSendPending(true);
+    setInput(`IMPLEMENT the following approved plan step-by-step. DO NOT rewrite the plan to a file. Just write the code.`);
   }, [latestPlan]);
+
+  // Fire the send after agentMode switch and input are committed
+  useEffect(() => {
+    if (planSendPending && agentMode === 'build' && input && !isStreaming) {
+      setPlanSendPending(false);
+      const timer = setTimeout(() => {
+        handleSendRef.current?.();
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [planSendPending, agentMode, input, isStreaming]);
 
   const handleStop = useCallback(async () => {
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
-    // Abort any in-flight API call immediately
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
-    try { await stopChatGeneration(); } catch { /* ignore */ }
-    // Phase 2: Wait for the in-flight run loop to actually exit
-    if (runLockRef.current) {
-      try { await runLockRef.current; } catch { /* ignore */ }
-    }
-    // A7: roll back any pending edits the agent applied during the in-flight
-    // step. Edits already accepted by the user remain. This keeps the
-    // workspace consistent if the agent was killed mid-write.
-    if (activeSessionId) {
-      try {
-        const exec = toolExecutorsRef.current[activeSessionId];
-        if (exec) {
-          const reverted = await exec.rollbackCurrentStepEdits();
-          if (reverted > 0) {
-            onEditsUpdate(exec.getPendingEdits());
-            onFileExplorerRefresh();
-          }
-        }
-      } catch { /* ignore */ }
-      persistStoppedPartial(activeSessionId);
-    }
     setIsStreaming(false);
     streamingContentRef.current = '';
     setStreamingContent('');
     streamSeqRef.current = 0;
     setAgentStep(0);
     setExecutingTools([]);
-    // Drain any pending command approvals so the loop exits
     if (approvalQueueRef.current.length > 0) {
       for (const entry of approvalQueueRef.current) {
         entry.resolve(false);
       }
       approvalQueueRef.current = [];
       setPendingApproval(null);
+    }
+    stopChatGeneration().catch(() => {});
+    if (runLockRef.current) {
+      runLockRef.current.catch(() => {}).then(() => {
+        if (activeSessionId) {
+          const exec = toolExecutorsRef.current[activeSessionId];
+          if (exec) {
+            exec.rollbackCurrentStepEdits().then((reverted) => {
+              if (reverted > 0) {
+                onEditsUpdate(exec.getPendingEdits());
+                onFileExplorerRefresh();
+              }
+            }).catch(() => {});
+          }
+          persistStoppedPartial(activeSessionId);
+        }
+      });
+    } else if (activeSessionId) {
+      persistStoppedPartial(activeSessionId);
     }
   }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh]);
 
@@ -3034,20 +3212,29 @@ export function AgentChatPanel({
     }
   }, [onFileSelect]);
 
-  // Auto-expand the pending changes bar the first time edits show up so the
-  // user actually notices files require approval. The tester reported they
-  // thought files were "Created" but nothing landed on disk because they
-  // never opened the bar to click Accept.
+  // Show pending bar if new edits arrive
   const prevPendingCountRef = useRef(0);
   useEffect(() => {
     if (pendingEditsList.length > prevPendingCountRef.current && pendingEditsList.length > 0) {
-      setShowPendingBar(true);
+      if (agentMode === 'auto' || ((autoAcceptEdits || sessionAutoApproveCommands) && agentMode === 'build')) {
+        const paths = pendingEditsList.map(e => e.path);
+        toolExecutor.acceptAllPending().then(() => {
+          onEditsUpdate(toolExecutor.getPendingEdits());
+          for (const p of paths) onFileModified?.(p);
+          onFileExplorerRefresh();
+          setShowDiff(null);
+        });
+      } else {
+        setShowPendingBar(true);
+      }
     }
     if (pendingEditsList.length === 0) {
+      setShowPendingBar(false);
       setShowAcceptMenu(false);
     }
     prevPendingCountRef.current = pendingEditsList.length;
-  }, [pendingEditsList.length]);
+  }, [pendingEditsList, autoAcceptEdits, sessionAutoApproveCommands, agentMode, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
+  const attachedMentions = Array.from(new Set(Array.from(input.matchAll(/@([^\s"'<>|]+)/g)).map(m => m[1]).filter(p => p.length > 1)));
 
   return (
     <AgentErrorBoundary>
@@ -3071,7 +3258,7 @@ export function AgentChatPanel({
         </div>
         <div className="flex items-center gap-1 bg-[#1a1a18] rounded-lg p-0.5 border border-[rgba(250,249,245,0.05)] mb-3">
             <button
-              onClick={() => { setAgentMode('plan'); setLatestPlan(null); }}
+              onClick={() => { setAgentMode('plan'); setLatestPlan(null); setPlanName(null); }}
               className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
                 agentMode === 'plan'
                   ? 'bg-[#C15F3C] text-white'
@@ -3191,11 +3378,7 @@ export function AgentChatPanel({
       <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0" style={{ overflowAnchor: 'auto' }}>
         {activeMessages.length === 0 && !isStreaming && (
           <div className="text-center py-12">
-            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-[#C15F3C] to-[#D47A5A] flex items-center justify-center shadow-lg shadow-[#C15F3C]/20">
-              <svg className="w-7 h-7 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-              </svg>
-            </div>
+            <img src="/animation-logo.gif" alt="Coding Agent" className="w-20 h-20 mx-auto mb-4 object-contain" />
             <h3 className="text-sm font-semibold text-white mb-1">Coding Agent</h3>
             <p className="text-[#a09d96] text-xs mb-4">Ask me to read, search, or edit code</p>
             <div className="flex flex-wrap gap-1.5 justify-center max-w-[240px] mx-auto">
@@ -3240,6 +3423,13 @@ export function AgentChatPanel({
                           status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
                           output={tr.content}
                         />
+                      ) : tr.toolName === 'todowrite' ? (
+                        <PlanTodoCard
+                          key={tr.toolCallId}
+                          rawArgs={tr.args || {}}
+                          status="completed"
+                          resultContent={tr.content}
+                        />
                       ) : (
                         <UnifiedToolCard
                           key={tr.toolCallId}
@@ -3269,7 +3459,10 @@ export function AgentChatPanel({
                 <span className="text-[11px] font-semibold text-[#e8e4dc]">Generated Plan</span>
               </div>
               <div className="p-3 text-[13px] text-[#e8e4dc] leading-relaxed whitespace-pre-wrap">
-                <SmartContent text={latestPlan} />
+                <SmartContent text={latestPlan.split(/^\s*\d+\.\s+\[/m)[0] || latestPlan} />
+              </div>
+              <div className="p-0 border-t border-[rgba(250,249,245,0.07)]">
+                <PlanTodoCard resultContent={latestPlan} status="completed" />
               </div>
             </div>
             <button
@@ -3279,7 +3472,7 @@ export function AgentChatPanel({
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
               </svg>
-              Build from Plan
+              Build with Plan {planName ? `(${planName})` : ''}
             </button>
           </div>
         )}
@@ -3289,7 +3482,7 @@ export function AgentChatPanel({
             {agentStep > 0 && (
               <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
                 <Spinner className="w-3 h-3 text-[#C15F3C]" />
-                <span className="text-[10px] text-[#C15F3C] font-medium">Step {agentStep}</span>
+                <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
               </div>
             )}
             {streamingContent ? (
@@ -3329,7 +3522,13 @@ export function AgentChatPanel({
                         isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
                         onRun={() => approvalQueueRef.current[0]?.resolve(true)}
                         onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
+                        onAutoApproveSession={() => {
+                          setSessionAutoApproveCommands(true);
+                          approvalQueueRef.current[0]?.resolve(true);
+                        }}
                       />
+                    ) : tool.name === 'todowrite' ? (
+                      <PlanTodoCard rawArgs={tool.args} status={tool.status} />
                     ) : (
                       <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
                     )}
@@ -3348,6 +3547,10 @@ export function AgentChatPanel({
               command={pendingApproval.command}
               onAllow={() => approvalQueueRef.current[0]?.resolve(true)}
               onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
+              onAutoApproveSession={() => {
+                setSessionAutoApproveCommands(true);
+                approvalQueueRef.current[0]?.resolve(true);
+              }}
             />
           </div>
         )}
@@ -3442,52 +3645,14 @@ export function AgentChatPanel({
             >
               Reject all
             </button>
-            <div className="relative">
-              <div className="flex items-center overflow-hidden rounded-md">
-                <button
-                  data-testid={TEST_IDS.acceptAllBtn}
-                  onClick={handleAcceptAllEdits}
-                  className="click-scale px-3 py-1 text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all"
-                  title="Accept all pending edits"
-                >
-                  Accept all
-                </button>
-                <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowAcceptMenu((prev) => !prev);
-              }}
-              className="click-scale px-2 py-1 bg-[#1976D2] hover:bg-[#1667b6] text-white border-l border-white/10 transition-all"
-              title="More accept actions"
-                >
-                  <svg className={`w-3 h-3 transition-transform ${showAcceptMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-              </div>
-              {showAcceptMenu && (
-                <div className="absolute right-0 bottom-full mb-1 min-w-[160px] rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#151515] py-1 shadow-xl z-20">
-                  <button
-                    onClick={handleAcceptAllEdits}
-                    className="click-scale flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
-                  >
-                    <svg className="w-3.5 h-3.5 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                    Accept all edits
-                  </button>
-                  <button
-                    onClick={handleRejectAllEdits}
-                    className="click-scale flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] text-[#e8e4dc] hover:bg-[#222]"
-                  >
-                    <svg className="w-3 h-3 text-[#E07070]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                    Reject all edits
-                  </button>
-                </div>
-              )}
-            </div>
+            <button
+              data-testid={TEST_IDS.acceptAllBtn}
+              onClick={handleAcceptAllEdits}
+              className="click-scale px-3 py-1 rounded-md text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all shadow-md"
+              title="Accept all pending edits"
+            >
+              Accept all
+            </button>
           </div>
 
           {showPendingBar && (
@@ -3537,12 +3702,28 @@ export function AgentChatPanel({
 
       {/* Input */}
       <div className="px-3 py-3 border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
-        {/* N6 token counter + A4 auto-context chips */}
-        <ContextStatusBar
-          messages={activeMessages}
-          activeFilePath={activeFilePath}
-          activeSelection={activeSelection}
-        />
+        <div className="flex items-center justify-between mb-2">
+          {/* N6 token counter + A4 auto-context chips */}
+          <ContextStatusBar
+            messages={activeMessages}
+            activeFilePath={activeFilePath}
+            activeSelection={activeSelection}
+          />
+          <button
+            onClick={() => setAutoAcceptEdits(!autoAcceptEdits)}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all duration-300 shadow-sm border ${
+              autoAcceptEdits 
+                ? 'bg-[#C15F3C]/10 border-[#C15F3C]/30 text-[#C15F3C]' 
+                : 'bg-[#1f1e1b] border-white/5 text-[#B1ADA1] hover:text-white hover:border-white/10'
+            }`}
+            title="Automatically apply file changes"
+          >
+            <div className={`relative w-7 h-4 rounded-full transition-colors duration-300 ${autoAcceptEdits ? 'bg-[#C15F3C]' : 'bg-[#383632]'}`}>
+              <div className={`absolute left-[2px] top-[2px] w-3 h-3 rounded-full bg-white transition-transform duration-300 shadow-sm ${autoAcceptEdits ? 'translate-x-3' : 'translate-x-0'}`} />
+            </div>
+            Auto-apply edits
+          </button>
+        </div>
         {/* A3: @-mention picker dropdown */}
         {mentionQuery !== null && mentionResults.length > 0 && (
           <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-[#2A303A] bg-[#11161D] shadow-lg">
@@ -3560,9 +3741,20 @@ export function AgentChatPanel({
             ))}
           </div>
         )}
-        <div className="flex items-end gap-2">
-          <textarea
-            data-testid={TEST_IDS.inputField}
+        <div className="flex flex-col gap-2 relative">
+          {attachedMentions.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-1 animate-in fade-in slide-in-from-bottom-1">
+              {attachedMentions.map(path => (
+                <span key={path} className="px-2 py-1 bg-[#1f1e1b] border border-[#C15F3C]/20 text-[#C15F3C] rounded-md text-[10px] font-mono flex items-center gap-1.5 shadow-sm">
+                  <FileIcon name={path.split(/[\\/]/).pop() || ''} size={10} />
+                  {path.split(/[\\/]/).pop()}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <textarea
+              data-testid={TEST_IDS.inputField}
             ref={inputRefA3}
             value={input}
             onChange={handleInputChange}
@@ -3629,6 +3821,7 @@ export function AgentChatPanel({
               </svg>
             </button>
           )}
+        </div>
         </div>
       </div>
       </>

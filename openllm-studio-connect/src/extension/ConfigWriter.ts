@@ -52,7 +52,7 @@ export async function writeConfig(
   // Update tabAutocompleteModel
   if (assignments.autocompleteModel) {
     newConfig.tabAutocompleteModel = {
-      title: 'OpenLLM-Studio Autocomplete',
+      title: 'Lokraft Autocomplete',
       provider: 'ollama',
       apiBase: 'http://127.0.0.1:12434',
       model: assignments.autocompleteModel,

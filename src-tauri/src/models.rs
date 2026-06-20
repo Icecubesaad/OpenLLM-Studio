@@ -133,7 +133,7 @@ pub struct GpuDevice {
 }
 
 /// GPU backend type for hardware acceleration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GpuBackend {
     Nvidia,
@@ -221,6 +221,20 @@ pub struct OptimizationSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_gpu_name: Option<String>,
     pub gpu_mode: String, // "balanced" or "gpu_intensive"
+}
+
+/// Canonical runtime spawn parameters derived from hardware detection.
+/// Both chat and coding agent use the same spawn params so the runtime
+/// is never restarted when switching between modes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeSpawnParams {
+    pub num_ctx: i32,
+    pub num_gpu: i32, // -1 = all layers on GPU, 0 = CPU-only
+    pub num_batch: i32,
+    pub num_thread: i32,
+    pub use_flash_attention: bool,
+    pub use_speculative_decoding: bool,
+    pub use_prompt_caching: bool,
 }
 
 /// Chat options for Ollama API requests

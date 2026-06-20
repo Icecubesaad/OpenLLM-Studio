@@ -19,6 +19,68 @@ export interface ToolParameter {
   description: string;
 }
 
+export const PROCESS_TOOLS: ToolDefinition[] = [
+  {
+    name: 'start_process',
+    description: 'Start a long-running background process (server, dev server, watcher, etc.). Returns immediately — use read_process_output to poll output. The process output is buffered; read_process_output drains the buffer and returns new output since last read. Use kill_process to stop it. Use run_command for short-lived commands that should block.',
+    systemMessageDescription: {
+      prefix: 'To start a long-running process (server, dev server, watcher), use start_process with a unique id and the command to run. Then monitor with read_process_output.',
+      exampleArgs: [['id', 'dev-server'], ['command', 'npm run dev']],
+    },
+    parameters: {
+      id: {
+        type: 'string',
+        required: true,
+        description: 'Unique identifier for this process. Use the same id to read output, kill, etc.',
+      },
+      command: {
+        type: 'string',
+        required: true,
+        description: 'The shell command to execute in the background',
+      },
+    },
+  },
+  {
+    name: 'read_process_output',
+    description: 'Read new buffered output from a background process started with start_process. Returns any stdout/stderr produced since the last call, plus process status (running or exit code). Call this repeatedly to monitor a long-running process.',
+    systemMessageDescription: {
+      prefix: 'To check on a background process, use read_process_output with the process id. Call this in a loop to poll for output.',
+      exampleArgs: [['id', 'dev-server']],
+    },
+    parameters: {
+      id: {
+        type: 'string',
+        required: true,
+        description: 'The process id returned by start_process',
+      },
+    },
+  },
+  {
+    name: 'kill_process',
+    description: 'Kill a background process started with start_process and remove it from the registry. Use this when the process is no longer needed.',
+    systemMessageDescription: {
+      prefix: 'To stop a background process, use kill_process with the process id.',
+      exampleArgs: [['id', 'dev-server']],
+    },
+    parameters: {
+      id: {
+        type: 'string',
+        required: true,
+        description: 'The process id to kill',
+      },
+    },
+  },
+  {
+    name: 'list_processes',
+    description: 'List all running background process IDs. Returns only still-running processes (zombies are excluded).',
+    systemMessageDescription: {
+      prefix: 'To see what background processes are running, use list_processes with no arguments.',
+      exampleArgs: [],
+    },
+    parameters: {},
+  },
+];
+
 export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'read_file',
@@ -427,6 +489,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  ...PROCESS_TOOLS,
 ];
 
 export function getToolDefinitionsForPrompt(): string {
@@ -467,7 +530,7 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {
@@ -508,7 +571,7 @@ function mcpToolToOpenAI(tool: { namespaced_name: string; description: string; i
 export async function getPlanModeTools(): Promise<unknown[]> {
   const HIDDEN_TOOLS = new Set(['create_directory']);
   const base = CODING_TOOLS
-    .filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.name) && !HIDDEN_TOOLS.has(tool.name))
+    .filter((tool) => (READ_ONLY_TOOL_NAMES.has(tool.name) || tool.name === 'write_file') && !HIDDEN_TOOLS.has(tool.name))
     .map(toolToOpenAI);
   return base;
 }

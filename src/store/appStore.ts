@@ -62,9 +62,6 @@ interface AppState {
   pendingMessages: Set<string>;
   failedMessages: Set<string>;
   
-  // UI state
-  isStreaming: boolean;
-  streamingContent: string;
   toasts: ToastMessage[];
   releaseUpdate: ReleaseUpdateInfo | null;
   
@@ -113,9 +110,6 @@ interface AppState {
   markMessageConfirmed: (messageId: string) => void;
   markMessageFailed: (messageId: string) => void;
   retryMessage: (messageId: string) => void;
-  setIsStreaming: (isStreaming: boolean) => void;
-  appendStreamingContent: (content: string) => void;
-  clearStreamingContent: () => void;
   setHardwareInfo: (info: HardwareInfo | null) => void;
   setOptimizationSettings: (settings: OptimizationSettings | null) => void;
   setHfToken: (token: string | null) => void;
@@ -163,8 +157,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   messagesByConversation: new Map(),
   pendingMessages: new Set(),
   failedMessages: new Set(),
-  isStreaming: false,
-  streamingContent: '',
   toasts: [],
   releaseUpdate: null,
   hardwareInfo: null,
@@ -191,7 +183,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   
   setConversations: (conversations) => set({ conversations }),
   
-  selectConversation: (id) => set({ currentConversationId: id, streamingContent: '' }),
+  selectConversation: (id) => set({ currentConversationId: id }),
   
   getMessages: (conversationId) => {
     const state = get();
@@ -254,12 +246,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     pendingMessages: new Set([...state.pendingMessages, messageId]),
     failedMessages: new Set([...state.failedMessages].filter(id => id !== messageId)),
   })),
-  
-  setIsStreaming: (isStreaming) => set({ isStreaming }),
-  
-  appendStreamingContent: (content) => set((state) => ({ streamingContent: state.streamingContent + content })),
-  
-  clearStreamingContent: () => set({ streamingContent: '' }),
   
   setHardwareInfo: (info) => set({ hardwareInfo: info }),
   

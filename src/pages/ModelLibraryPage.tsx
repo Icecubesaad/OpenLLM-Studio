@@ -15,12 +15,15 @@ export function ModelLibraryPage() {
           <h1 className="font-display text-2xl tracking-display text-[#e8e4dc]">Model Library</h1>
           <p className="text-xs text-[#6c6a64] font-mono mt-0.5">Manage and discover AI models</p>
         </div>
-        <button
-          onClick={() => setShowWizard(true)}
-          className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
-        >
-          Model Wizard
-        </button>
+        <div className="flex items-center gap-3">
+          <img src="/animation-logo.gif" alt="" className="w-8 h-8 object-contain" />
+          <button
+            onClick={() => setShowWizard(true)}
+            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+          >
+            Model Wizard
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-hidden">

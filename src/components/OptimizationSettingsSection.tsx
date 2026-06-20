@@ -171,6 +171,66 @@ export function OptimizationSettingsSection({
           </button>
         </div>
 
+        {/* Batch Size */}
+        <div className="pt-4 border-t border-[#2A2A2A]">
+          <div className="flex justify-between items-center mb-3">
+            <label className="text-sm text-[#B1ADA1]">Batch Size</label>
+            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
+              {settings.num_batch}
+            </span>
+          </div>
+          <input
+            type="range"
+            min="128"
+            max="2048"
+            step="128"
+            value={settings.num_batch}
+            onChange={(e) => handleChange('num_batch', parseInt(e.target.value))}
+            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
+          />
+          <p className="text-xs text-[#B1ADA1] mt-2">
+            Higher = faster prompt processing on GPU. Lower = less VRAM usage.
+          </p>
+        </div>
+
+        {/* Thread Count */}
+        <div className="pt-4 border-t border-[#2A2A2A]">
+          <div className="flex justify-between items-center mb-3">
+            <label className="text-sm text-[#B1ADA1]">CPU Threads</label>
+            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
+              {settings.num_thread}
+            </span>
+          </div>
+          <input
+            type="range"
+            min="1"
+            max={hardwareInfo?.cpu_cores || 32}
+            step="1"
+            value={settings.num_thread}
+            onChange={(e) => handleChange('num_thread', parseInt(e.target.value))}
+            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
+          />
+          <p className="text-xs text-[#B1ADA1] mt-2">
+            CPU cores used for inference. Match your physical core count for best results.
+          </p>
+        </div>
+
+        {/* Memory Lock */}
+        <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
+          <div>
+            <label className="text-sm text-[#B1ADA1] block">Memory Lock (mlock)</label>
+            <p className="text-xs text-[#B1ADA1] mt-1">Locks model in RAM — lower latency but less memory for other apps</p>
+          </div>
+          <button
+            onClick={() => handleChange('num_gpu', settings.num_gpu === -1 ? 0 : -1)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
+              settings.num_gpu === -1 ? 'bg-[#C15F3C] text-white' : 'bg-[#2A2A2A] text-[#B1ADA1]'
+            }`}
+          >
+            {settings.num_gpu === -1 ? 'GPU ON' : 'GPU OFF'}
+          </button>
+        </div>
+
         {hardwareInfo && (
           <div className="pt-4 border-t border-[#2A2A2A]">
             <div className="flex justify-between items-center mb-3">

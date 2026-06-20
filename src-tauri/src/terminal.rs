@@ -1,8 +1,12 @@
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::process::{Child, Command as StdCommand, Stdio};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use tauri::Emitter;
 use tokio::process::Command as TokioCommand;
 
@@ -426,4 +430,223 @@ pub async fn terminal_run_command(
         output.status.code().unwrap_or(-1),
         result.trim()
     ))
+}
+
+// ── Background process management ─────────────────────────────────────────
+
+struct BackgroundProcess {
+    child: Arc<Mutex<Option<Child>>>,
+    stdout_buf: Arc<Mutex<String>>,
+    stderr_buf: Arc<Mutex<String>>,
+}
+
+pub struct ProcessManager {
+    processes: Mutex<HashMap<String, BackgroundProcess>>,
+}
+
+impl ProcessManager {
+    pub fn new() -> Self {
+        Self {
+            processes: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+/// Spawn a command in the background and return immediately.
+/// Use `terminal_read_process_output` to poll output.
+#[tauri::command]
+pub async fn terminal_start_process(
+    id: String,
+    command: String,
+    cwd: String,
+    manager: tauri::State<'_, ProcessManager>,
+) -> Result<(), String> {
+    {
+        let processes = manager.processes.lock().map_err(|e| e.to_string())?;
+        if processes.contains_key(&id) {
+            return Err(format!("Process '{}' already exists", id));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut child = {
+        let mut c = StdCommand::new("cmd.exe");
+        c.arg("/C").arg(&command);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut child = {
+        let shell = if which::which("bash").is_ok() { "bash" } else { "sh" };
+        let mut c = StdCommand::new(shell);
+        c.arg("-c").arg(&command);
+        c
+    };
+
+    let cwd_path = std::path::PathBuf::from(&cwd);
+    if cwd_path.is_dir() {
+        child.current_dir(&cwd_path);
+    }
+
+    child.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        child.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut spawned = child.spawn().map_err(|e| format!("Failed to spawn process: {}", e))?;
+
+    let stdout = spawned.stdout.take().ok_or_else(|| "No stdout pipe".to_string())?;
+    let stderr = spawned.stderr.take().ok_or_else(|| "No stderr pipe".to_string())?;
+
+    let child_arc: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(spawned)));
+    let stdout_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let stderr_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+
+    // Reader threads — drain stdout/stderr into ring buffers
+    {
+        let buf = stdout_buf.clone();
+        thread::spawn(move || {
+            let mut reader = stdout;
+            let mut buf_inner = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf_inner) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut b) = buf.lock() {
+                            b.push_str(&String::from_utf8_lossy(&buf_inner[..n]));
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    {
+        let buf = stderr_buf.clone();
+        thread::spawn(move || {
+            let mut reader = stderr;
+            let mut buf_inner = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf_inner) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut b) = buf.lock() {
+                            b.push_str(&String::from_utf8_lossy(&buf_inner[..n]));
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    let process = BackgroundProcess {
+        child: child_arc,
+        stdout_buf,
+        stderr_buf,
+    };
+
+    manager
+        .processes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(id, process);
+
+    Ok(())
+}
+
+/// Read buffered output from a background process since the last call.
+/// Returns stdout, stderr (if any), plus process status.
+#[tauri::command]
+pub async fn terminal_read_process_output(
+    id: String,
+    manager: tauri::State<'_, ProcessManager>,
+) -> Result<String, String> {
+    let processes = manager.processes.lock().map_err(|e| e.to_string())?;
+    let proc = processes
+        .get(&id)
+        .ok_or_else(|| format!("Process '{}' not found", id))?;
+
+    let stdout = {
+        let mut buf = proc.stdout_buf.lock().map_err(|e| e.to_string())?;
+        std::mem::take(&mut *buf)
+    };
+    let stderr = {
+        let mut buf = proc.stderr_buf.lock().map_err(|e| e.to_string())?;
+        std::mem::take(&mut *buf)
+    };
+
+    let mut child_guard = proc.child.lock().map_err(|e| e.to_string())?;
+    let status_info = if let Some(child_ref) = child_guard.as_mut() {
+        match child_ref.try_wait() {
+            Ok(Some(status)) => {
+                format!("[exit_code: {}]", status.code().unwrap_or(-1))
+            }
+            Ok(None) => "[running]".to_string(),
+            Err(e) => format!("[error: {}]", e),
+        }
+    } else {
+        "[completed]".to_string()
+    };
+
+    let mut result = String::new();
+    if !stdout.is_empty() {
+        result.push_str(&stdout);
+    }
+    if !stderr.is_empty() {
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        result.push_str(&format!("[stderr] {}", stderr));
+    }
+    if !result.is_empty() {
+        result.push('\n');
+    }
+    result.push_str(&status_info);
+
+    Ok(result)
+}
+
+/// Kill a background process and remove it from the registry.
+#[tauri::command]
+pub async fn terminal_kill_process(
+    id: String,
+    manager: tauri::State<'_, ProcessManager>,
+) -> Result<(), String> {
+    let mut processes = manager.processes.lock().map_err(|e| e.to_string())?;
+    if let Some(proc) = processes.remove(&id) {
+        let mut child_guard = proc.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child_ref) = child_guard.as_mut() {
+            let _ = child_ref.kill();
+            let _ = child_ref.wait();
+        }
+    }
+    Ok(())
+}
+
+/// List all running background process IDs.
+#[tauri::command]
+pub async fn terminal_list_processes(
+    manager: tauri::State<'_, ProcessManager>,
+) -> Result<Vec<String>, String> {
+    let processes = manager.processes.lock().map_err(|e| e.to_string())?;
+    let mut running = Vec::new();
+    for (id, proc) in processes.iter() {
+        let is_running = {
+            let mut guard = proc.child.lock().map_err(|e| e.to_string())?;
+            if let Some(child_ref) = guard.as_mut() {
+                matches!(child_ref.try_wait(), Ok(None))
+            } else {
+                false
+            }
+        };
+        if is_running {
+            running.push(id.clone());
+        }
+    }
+    Ok(running)
 }

@@ -25,6 +25,7 @@ interface ChatInputProps {
   isGenerating?: boolean;
   compact?: boolean;
   quickActions?: QuickAction[];
+  position?: 'center' | 'bottom';
 }
 
 export function ChatInput({
@@ -38,6 +39,7 @@ export function ChatInput({
   isGenerating = false,
   compact = false,
   quickActions,
+  position = 'bottom',
 }: ChatInputProps) {
   const [value, setValue] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -190,6 +192,7 @@ export function ChatInput({
                   onChange={onModelChange}
                   compact
                   disabled={disabled || isGenerating}
+                  position={position}
                 />
 
                 <button

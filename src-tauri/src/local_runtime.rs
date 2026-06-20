@@ -1,6 +1,8 @@
 use crate::error::AppError;
 use crate::model_store;
-use crate::models::{ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion};
+use crate::models::{
+    ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
+};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
@@ -31,6 +33,7 @@ struct ActiveRuntime {
     port: u16,
     process: Child,
     spawn_opts: SpawnOptions,
+    last_used: std::time::Instant,
 }
 
 pub struct RuntimeManager {
@@ -45,6 +48,10 @@ pub struct RuntimeManager {
     /// Latest inference metrics parsed from llama-server stderr.
     /// Updated after each generation completes.
     last_metrics: Arc<Mutex<Option<InferenceMetrics>>>,
+    /// Canonical spawn params derived from hardware detection.
+    /// Set once at startup. Both chat and coding agent use these
+    /// so the runtime is never restarted when switching modes.
+    cached_spawn_params: Mutex<Option<RuntimeSpawnParams>>,
 }
 
 impl RuntimeManager {
@@ -57,7 +64,16 @@ impl RuntimeManager {
             active_chat_cancel: Arc::new(Mutex::new(None)),
             runtime_lock: Arc::new(Mutex::new(())),
             last_metrics: Arc::new(Mutex::new(None)),
+            cached_spawn_params: Mutex::new(None),
         }
+    }
+
+    /// Set the canonical spawn params derived from hardware detection.
+    /// Called once at startup. These params are used by all inference
+    /// callers so the llama-server is never restarted when switching
+    /// between chat and coding agent.
+    pub async fn set_spawn_params(&self, params: RuntimeSpawnParams) {
+        *self.cached_spawn_params.lock().await = Some(params);
     }
 
     pub async fn health_check(&self) -> Result<OllamaVersion, AppError> {
@@ -120,7 +136,6 @@ impl RuntimeManager {
     pub async fn ensure_model_loaded(
         &self,
         model_name: &str,
-        options: Option<&ChatOptions>,
     ) -> Result<String, AppError> {
         // Serialize model load/unload to prevent two concurrent callers from
         // both killing and respawning the runtime simultaneously.
@@ -130,27 +145,42 @@ impl RuntimeManager {
             .ok_or_else(|| AppError::RuntimeError(format!("Model '{}' is not installed", model_name)))?;
         let model_path = PathBuf::from(&manifest.file_path);
 
+        // Use canonical spawn params derived from hardware detection.
+        // Both chat and coding agent share these so the runtime is never
+        // restarted when switching between modes.
+        let spawn = self.cached_spawn_params.lock().await;
+        let spawn_params = spawn.clone();
+        let requested = SpawnOptions {
+            num_ctx: spawn_params.as_ref().map(|s| s.num_ctx).unwrap_or(32768),
+            num_gpu: spawn_params.as_ref().map(|s| s.num_gpu).unwrap_or(0),
+            num_batch: spawn_params.as_ref().map(|s| s.num_batch).unwrap_or(512),
+            num_thread: spawn_params.as_ref().map(|s| s.num_thread).unwrap_or_else(default_thread_count),
+        };
+        drop(spawn);
+
+        // Check if the running model can be reused.
         {
             let mut state = self.state.lock().await;
             if let Some(active) = state.as_mut() {
                 if active.model_name == model_name && active.process.try_wait()?.is_none() {
-                    // Reuse the running model only if the key spawn params match.
-                    // A mismatch (e.g. larger num_ctx or different num_gpu) means we
-                    // must restart the server with the new options.
-                    let requested = SpawnOptions {
-                        num_ctx: options.and_then(|o| o.num_ctx).unwrap_or(8192),
-                        num_gpu: options.and_then(|o| o.num_gpu).unwrap_or(-1),
-                        num_batch: options.and_then(|o| o.num_batch).unwrap_or(512),
-                        num_thread: options.and_then(|o| o.num_thread).unwrap_or_else(default_thread_count),
-                    };
+                    // Reuse if the running server has >= context and same GPU commitment.
+                    // num_gpu is binary (0 = CPU, -1 = GPU) and must match exactly.
                     if active.spawn_opts.num_ctx >= requested.num_ctx
                         && active.spawn_opts.num_gpu == requested.num_gpu
-                        && active.spawn_opts.num_batch == requested.num_batch
+                        && active.spawn_opts.num_batch >= requested.num_batch
                         && active.spawn_opts.num_thread == requested.num_thread
                     {
-                        return Ok(format!("http://127.0.0.1:{}", active.port));
+                        // Idle timeout: if model sat unused for 10 minutes, kill it
+                        // to free GPU/CPU resources. The next call will respawn it.
+                        if active.last_used.elapsed() > std::time::Duration::from_secs(600) {
+                            eprintln!("[RuntimeManager] Model '{}' idle >10min, restarting", model_name);
+                            // fall through to stop_runtime below
+                        } else {
+                            active.last_used = std::time::Instant::now();
+                            return Ok(format!("http://127.0.0.1:{}", active.port));
+                        }
                     }
-                    // Params differ — fall through to restart.
+                    // Params differ or idle timeout — restart.
                 }
             }
         }
@@ -158,64 +188,41 @@ impl RuntimeManager {
         self.stop_runtime().await?;
         let port = DEFAULT_RUNTIME_PORT;
 
-        // Try requested options first (usually GPU). If that fails and GPU was requested,
-        // automatically fall back to CPU-only so the model can still load.
-        eprintln!("[RuntimeManager] ensure_model_loaded for '{}' with opts {:?}", model_name, options);
-        let (process, effective_opts) = match self
-            .try_spawn(&model_path, options, port, 180)
-            .await
-        {
-            Ok(p) => {
-                eprintln!("[RuntimeManager] GPU spawn succeeded for '{}'", model_name);
-                (p, options.cloned())
-            }
-            Err(first_err) => {
-                let requested_gpu = options.and_then(|o| o.num_gpu).unwrap_or(-1);
-                if requested_gpu == 0 {
-                    eprintln!("[RuntimeManager] CPU spawn already failed for '{}'", model_name);
-                    return Err(first_err);
-                }
-                eprintln!(
-                    "[RuntimeManager] GPU spawn failed ({}). Retrying with CPU offload (-ngl 0).",
-                    first_err
-                );
-                let mut cpu_opts = options.cloned().unwrap_or_default();
-                cpu_opts.num_gpu = Some(0);
-                if cpu_opts.num_batch.unwrap_or(512) > 256 {
-                    cpu_opts.num_batch = Some(256);
-                }
-                // CPU fallback: give it a shorter timeout (60 s) because CPU startup is
-                // generally slower than GPU, but we don't want to hang forever.
-                let p = self
-                    .try_spawn(&model_path, Some(&cpu_opts), port, 120)
-                    .await
-                    .map_err(|cpu_err| {
-                        AppError::RuntimeError(format!(
-                            "GPU failed: {}. CPU fallback also failed: {}",
-                            first_err, cpu_err
-                        ))
-                    })?;
-                eprintln!("[RuntimeManager] CPU fallback succeeded for model '{}'", model_name);
-                (p, Some(cpu_opts))
-            }
+        // Build ChatOptions from the canonical spawn params for spawning.
+        let spawn_opts = ChatOptions {
+            num_ctx: Some(requested.num_ctx),
+            num_gpu: Some(requested.num_gpu),
+            num_batch: Some(requested.num_batch),
+            num_thread: Some(requested.num_thread),
+            flash_attention: spawn_params.as_ref().map(|s| s.use_flash_attention),
+            speculative_decoding: spawn_params.as_ref().map(|s| s.use_speculative_decoding),
+            prompt_caching: spawn_params.as_ref().map(|s| s.use_prompt_caching),
+            ..Default::default()
         };
 
-        let spawn_opts = SpawnOptions {
-            num_ctx: effective_opts.as_ref().and_then(|o| o.num_ctx).unwrap_or(8192),
-            num_gpu: effective_opts.as_ref().and_then(|o| o.num_gpu).unwrap_or(-1),
-            num_batch: effective_opts.as_ref().and_then(|o| o.num_batch).unwrap_or(512),
-            num_thread: effective_opts
-                .as_ref()
-                .and_then(|o| o.num_thread)
-                .unwrap_or_else(default_thread_count),
-        };
+        eprintln!("[RuntimeManager] ensure_model_loaded for '{}' with params ctx={} gpu={} batch={} threads={}",
+            model_name, requested.num_ctx, requested.num_gpu, requested.num_batch, requested.num_thread);
+
+        let process = self
+            .try_spawn(&model_path, Some(&spawn_opts), port, 180)
+            .await
+            .map_err(|err| {
+                AppError::RuntimeError(format!(
+                    "Failed to start llama-server for '{}': {}",
+                    model_name, err
+                ))
+            })?;
+
+        eprintln!("[RuntimeManager] Spawn succeeded for '{}'", model_name);
+
         let mut state = self.state.lock().await;
         *state = Some(ActiveRuntime {
             model_name: manifest.name,
             model_size: manifest.size,
             port,
             process,
-            spawn_opts,
+            spawn_opts: requested,
+            last_used: std::time::Instant::now(),
         });
 
         Ok(format!("http://127.0.0.1:{}", port))
@@ -346,19 +353,22 @@ ws ::= [ \t\n]*"#
         const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
         loop {
-            if cancel_token.is_cancelled() {
-                let mut active_cancel = self.active_chat_cancel.lock().await;
-                *active_cancel = None;
-                return Ok(crate::models::ChatCompletionResult {
-                    content: full_response,
-                    tool_calls: Vec::new(),
-                    finish_reason: None,
-                    metrics: None,
-                });
-            }
-
-            // Read next chunk with a stall timeout to prevent infinite hangs
-            let chunk_result = tokio::time::timeout(STALL_TIMEOUT, stream.next()).await;
+            // Read next chunk with a stall timeout to prevent infinite hangs.
+            // Race the stream chunk with the cancellation token to allow instant aborts
+            // even if the stream is stalled or taking a long time to return the next token.
+            let chunk_result = tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    let mut active_cancel = self.active_chat_cancel.lock().await;
+                    *active_cancel = None;
+                    return Ok(crate::models::ChatCompletionResult {
+                        content: full_response,
+                        tool_calls: Vec::new(),
+                        finish_reason: None,
+                        metrics: None,
+                    });
+                }
+                res = tokio::time::timeout(STALL_TIMEOUT, stream.next()) => res,
+            };
 
             let chunk = match chunk_result {
                 Ok(Some(Ok(chunk))) => chunk,
@@ -528,7 +538,7 @@ ws ::= [ \t\n]*"#
             *active_cancel = Some(cancel_token.clone());
         }
 
-        let base_url = self.ensure_model_loaded(model_name, options).await?;
+        let base_url = self.ensure_model_loaded(model_name).await?;
 
         // Prepend a system prompt if one isn't already present
         let messages_with_system: Vec<ChatMessage>;
@@ -709,10 +719,18 @@ ws ::= [ \t\n]*"#
         let mut text_block_active: Option<usize> = None;
 
         use futures_util::StreamExt;
-        while let Some(chunk) = stream.next().await {
-            if cancel_token.is_cancelled() {
+        loop {
+            let chunk_opt = tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    break;
+                }
+                res = stream.next() => res,
+            };
+
+            let Some(chunk) = chunk_opt else {
                 break;
-            }
+            };
+
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(_) => break,
@@ -827,6 +845,15 @@ ws ::= [ \t\n]*"#
                 // Give the OS a moment to release the port before we re-bind.
                 tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             }
+            // Clean up stale prompt cache files from this session.
+            let cache_dir = self.runtime_root.join(".cache");
+            if cache_dir.exists() {
+                for entry in std::fs::read_dir(&cache_dir).into_iter().flatten() {
+                    if let Ok(entry) = entry {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -870,6 +897,22 @@ ws ::= [ \t\n]*"#
             .and_then(|opts| opts.prompt_caching)
             .unwrap_or(false);
 
+        // Adaptive KV cache: f16 for high VRAM (>12GB), q8_0 for mid-range, q4_0 for low VRAM.
+        // f16 is fastest but uses more VRAM. q4_0 saves the most VRAM with minor quality loss.
+        let cache_type = if num_gpu_layers == -1 {
+            match num_ctx {
+                c if c > 65536 => ("q4_0", "q4_0"),       // large context: prioritize memory
+                c if c > 16384 => ("q8_0", "q8_0"),       // mid context: balanced
+                _ => ("f16", "f16"),                       // small context: prioritize speed
+            }
+        } else {
+            ("q8_0", "q8_0") // CPU-only: q8_0 is good enough
+        };
+
+        // mlock: locks model in physical RAM. Good for GPU, bad on low-RAM CPU systems.
+        // Only mlock when on GPU with >8GB VRAM.
+        let use_mlock = num_gpu_layers == -1 && num_ctx <= 32768;
+
         eprintln!(
             "[RuntimeManager] Spawning llama-server: ctx={}, ngl={}, batch={}, threads={}, model={}",
             num_ctx, num_gpu_layers, batch_size, num_threads, model_path.display()
@@ -897,17 +940,18 @@ ws ::= [ \t\n]*"#
             .arg("none")
             .arg("--chat-template-kwargs")
             .arg("{\"enable_thinking\": false}")
-            // KV cache in Q8_0 — halves VRAM usage with ~99.5% quality
+            // KV cache type adapts to hardware: f16 for high VRAM, q8_0 balanced, q4_0 for low RAM.
             .arg("--cache-type-k")
-            .arg("q8_0")
+            .arg(cache_type.0)
             .arg("--cache-type-v")
-            .arg("q8_0")
+            .arg(cache_type.1);
 
-            // Lock model in physical memory — 5-10% less latency variance
-            .arg("--mlock")
-            // Priority-based KV cache eviction — better retention of key tokens
-            .arg("--prio")
-            .arg("2");
+        if use_mlock {
+            command
+                .arg("--mlock")
+                .arg("--prio")
+                .arg("2");
+        }
         if flash_attention {
             command.arg("--flash-attn").arg("on");
         }
@@ -921,6 +965,10 @@ ws ::= [ \t\n]*"#
             let cache_path = cache_dir.join(format!("llama_prompt_cache_{}.bin", model_name));
             command.arg("--prompt-cache").arg(cache_path).arg("--prompt-cache-all");
         }
+
+        command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
         command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());

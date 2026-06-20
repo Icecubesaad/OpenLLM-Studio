@@ -105,6 +105,8 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
 
     let mut has_selected_gpu_name = false;
     let mut has_gpu_mode = false;
+    let mut has_speculative_decoding = false;
+    let mut has_prompt_caching = false;
     let mut pragma_stmt = conn
         .prepare("PRAGMA table_info(optimization_settings)")
         .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
@@ -115,11 +117,12 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     for column_name in pragma_rows {
         let column_name = column_name
             .map_err(|e| format!("Failed to parse optimization settings schema: {}", e))?;
-        if column_name == "selected_gpu_name" {
-            has_selected_gpu_name = true;
-        }
-        if column_name == "gpu_mode" {
-            has_gpu_mode = true;
+        match column_name.as_str() {
+            "selected_gpu_name" => has_selected_gpu_name = true,
+            "gpu_mode" => has_gpu_mode = true,
+            "speculative_decoding" => has_speculative_decoding = true,
+            "prompt_caching" => has_prompt_caching = true,
+            _ => {}
         }
     }
 
@@ -131,6 +134,16 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     if !has_gpu_mode {
         conn.execute_batch(include_str!("../migrations/007_gpu_mode.sql"))
             .map_err(|e| format!("Failed to add gpu_mode column: {}", e))?;
+    }
+
+    if !has_speculative_decoding || !has_prompt_caching {
+        conn.execute_batch(include_str!("../migrations/009_opt_flags.sql"))
+            .map_err(|e| format!("Failed to add opt_flags columns: {}", e))?;
+    }
+
+    if !has_speculative_decoding || !has_prompt_caching {
+        conn.execute_batch(include_str!("../migrations/009_opt_flags.sql"))
+            .map_err(|e| format!("Failed to add opt_flags columns: {}", e))?;
     }
 
     Ok(())
@@ -439,7 +452,10 @@ pub async fn get_messages(
 ) -> Result<Vec<Message>, String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
+
+    // Ensure the attachment_name column exists (added in migration 10).
+    let _ = conn.execute_batch("ALTER TABLE messages ADD COLUMN attachment_name TEXT;");
+
     db::get_messages(&conn, &conversation_id)
         .map_err(|e| e.to_string())
 }
@@ -629,6 +645,7 @@ pub async fn send_chat_message(
     messages: Vec<crate::models::ChatMessage>,
     options: Option<crate::models::ChatOptions>,
     api_keys: Option<serde_json::Value>,
+    provider: Option<String>,
 ) -> Result<String, String> {
     // Extract the user message (last message in the array)
     let user_message = messages
@@ -643,6 +660,10 @@ pub async fn send_chat_message(
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
+    // Ensure the attachment_name column exists (it was added in migration 10,
+    // but this raw connection bypasses the Tauri SQL plugin's migration runner).
+    let _ = conn.execute_batch("ALTER TABLE messages ADD COLUMN attachment_name TEXT;");
+
     db::save_message(
         &mut conn,
         &conversation_id,
@@ -652,17 +673,13 @@ pub async fn send_chat_message(
     )
     .map_err(|e| e.to_string())?;
 
-    // Detect cloud provider from model name when no provider hint is given.
-    // A '/' in the id means OpenRouter. Prefixes 'gpt-'/'o1-'/'o3-' mean OpenAI.
-    // 'claude' prefix means Anthropic. Otherwise: local.
-    let is_openrouter = model_name.contains('/');
-    let is_openai = !is_openrouter
-        && (model_name.starts_with("gpt-")
-            || model_name.starts_with("o1-")
-            || model_name.starts_with("o3-"));
-    let is_claude = !is_openrouter
-        && !is_openai
-        && (model_name.starts_with("claude") || model_name.starts_with("anthropic/"));
+    // Detect cloud provider from provider hint or model name.
+    let provider_str = provider.as_deref().unwrap_or("");
+    let is_openrouter = provider_str == "openrouter" || (provider_str.is_empty() && model_name.contains('/'));
+    let is_openai = provider_str == "openai"
+        || (provider_str.is_empty() && !is_openrouter && (model_name.starts_with("gpt-") || model_name.starts_with("o1-") || model_name.starts_with("o3-")));
+    let is_claude = provider_str == "claude"
+        || (provider_str.is_empty() && !is_openrouter && !is_openai && (model_name.starts_with("claude") || model_name.starts_with("anthropic/")));
 
     // Extract API keys from the optional payload sent by the frontend.
     let openrouter_key = api_keys
@@ -885,7 +902,10 @@ pub async fn save_message(
 ) -> Result<Message, String> {
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
+
+    // Ensure the attachment_name column exists (added in migration 10).
+    let _ = conn.execute_batch("ALTER TABLE messages ADD COLUMN attachment_name TEXT;");
+
     db::save_message(&mut conn, &conversation_id, &role, &content, None)
         .map_err(|e| e.to_string())
 }
@@ -917,6 +937,9 @@ pub async fn save_message_with_id(
 ) -> Result<Message, String> {
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    // Ensure the attachment_name column exists (added in migration 10).
+    let _ = conn.execute_batch("ALTER TABLE messages ADD COLUMN attachment_name TEXT;");
 
     db::save_message_with_id(&mut conn, &id, &conversation_id, &role, &content, attachment_name.as_deref())
         .map_err(|e| e.to_string())
@@ -1136,7 +1159,10 @@ mod tests {
 ///
 /// **Validates: Requirements 1.1-1.7, 2.1-2.5, 3.1-3.5**
 #[tauri::command]
-pub async fn detect_hardware(app_handle: tauri::AppHandle) -> Result<crate::models::HardwareInfo, String> {
+pub async fn detect_hardware(
+    app_handle: tauri::AppHandle,
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+) -> Result<crate::models::HardwareInfo, String> {
     let db_path = app_handle
         .path()
         .app_data_dir()
@@ -1159,6 +1185,11 @@ pub async fn detect_hardware(app_handle: tauri::AppHandle) -> Result<crate::mode
         let _ = ensure_optimization_settings_schema(&conn);
         let _ = db::save_optimization_settings(&conn, &opt_settings);
     }
+
+    // Push spawn params to RuntimeManager so GPU users get GPU on first load
+    // without having to open Settings and save.
+    let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
+    runtime_manager.set_spawn_params(spawn_params).await;
 
     Ok(info)
 }
@@ -1380,12 +1411,43 @@ pub async fn get_optimization_settings(
 pub async fn save_optimization_settings(
     db_path: String,
     settings: crate::models::OptimizationSettings,
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
 ) -> Result<(), String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
     ensure_optimization_settings_schema(&conn)?;
-    
+
+    // Read hardware info to compute spawn params
+    if let Ok(hw_info) = conn.query_row(
+        "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
+        [],
+        |row| {
+            let backend_str: String = row.get(1)?;
+            let backend = match backend_str.as_str() {
+                "nvidia" => crate::models::GpuBackend::Nvidia,
+                "amd" => crate::models::GpuBackend::Amd,
+                "intel" => crate::models::GpuBackend::Intel,
+                "apple_metal" => crate::models::GpuBackend::AppleMetal,
+                _ => crate::models::GpuBackend::CpuOnly,
+            };
+            Ok(crate::models::HardwareInfo {
+                gpu_name: row.get(0)?,
+                gpu_backend: backend,
+                vram_gb: row.get(2)?,
+                ram_gb: row.get(3)?,
+                cpu_cores: row.get(4)?,
+                disk_space_gb: row.get(5)?,
+                is_shared_memory: row.get(6).ok().flatten(),
+                selected_gpu_name: None,
+                available_gpus: None,
+            })
+        },
+    ) {
+        let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&hw_info);
+        runtime_manager.set_spawn_params(spawn_params).await;
+    }
+
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())
 }

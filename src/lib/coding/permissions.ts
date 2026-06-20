@@ -23,6 +23,10 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermission> = {
   websearch: 'ask',
   task: 'ask',
   lsp: 'ask',
+  start_process: 'allow',
+  read_process_output: 'allow',
+  kill_process: 'allow',
+  list_processes: 'allow',
 };
 
 // Verify every CODING_TOOLS entry has a DEFAULT_PERMISSIONS entry

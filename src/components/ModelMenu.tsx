@@ -18,6 +18,8 @@ export interface ModelMenuProps {
   compact?: boolean;
   /** Disable the menu (e.g. while generating). */
   disabled?: boolean;
+  /** Position of the menu (up or down). */
+  position?: 'center' | 'bottom';
 }
 
 const PROVIDER_ORDER: ModelProvider[] = ['local', 'openrouter', 'openai', 'claude'];
@@ -41,6 +43,7 @@ export function ModelMenu({
   width = 240,
   compact = false,
   disabled = false,
+  position = 'bottom',
 }: ModelMenuProps) {
   const [open, setOpen] = useState(false);
   const [hoveredProvider, setHoveredProvider] = useState<ModelProvider | null>(null);
@@ -161,9 +164,9 @@ export function ModelMenu({
         <div
           className={`absolute z-50 ${
             compact
-              ? 'right-0 bottom-[calc(100%+0.75rem)] mb-2 w-[260px]'
-              : 'left-0 right-0 bottom-[calc(100%+0.75rem)] mb-2 w-[260px]'
-          } rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_14px_40px_rgba(0,0,0,0.5)] origin-bottom animate-fade-in overflow-visible max-h-[60vh] flex flex-col`}
+              ? 'right-0 bottom-[calc(100%+0.75rem)] mb-2 w-[260px] origin-bottom'
+              : 'left-0 right-0 bottom-[calc(100%+0.75rem)] mb-2 w-[260px] origin-bottom'
+          } rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_14px_40px_rgba(0,0,0,0.5)] animate-fade-in overflow-visible max-h-[60vh] flex flex-col`}
         >
           {/* Pinned: currently selected model */}
           {selected && (
@@ -238,7 +241,9 @@ export function ModelMenu({
 
                   {isOpen && count > 0 && (
                     <div
-                      className="absolute left-full bottom-0 ml-1 w-[240px] rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_14px_40px_rgba(0,0,0,0.5)] p-1 z-10"
+                      className={`absolute left-full ml-1 w-[240px] rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#1a1a18] shadow-[0_14px_40px_rgba(0,0,0,0.5)] p-1 z-10 ${
+                        position === 'center' ? 'top-0' : 'bottom-0'
+                      }`}
                       onMouseEnter={() => openPopover(provider)}
                       onMouseLeave={scheduleClosePopover}
                     >

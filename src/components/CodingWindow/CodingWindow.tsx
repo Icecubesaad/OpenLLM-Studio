@@ -739,7 +739,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                   />
                   <div className="max-w-[520px] w-full px-6 flex flex-col items-center relative z-10 animate-fade-in-soft">
                     <img
-                      src="/logo.png"
+                      src="/animation-logo.gif"
                       alt="OpenLLM Studio"
                       className="w-14 h-14 mb-6 rounded-xl object-contain"
                     />

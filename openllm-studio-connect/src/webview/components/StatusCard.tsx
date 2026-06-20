@@ -43,7 +43,7 @@ export function StatusCard({ healthStatus }: StatusCardProps): JSX.Element {
 
       {!isConnected && (
         <div style={{ marginTop: '12px' }}>
-          <VSCodeButton onClick={handleOpenApp}>Open OpenLLM-Studio</VSCodeButton>
+          <VSCodeButton onClick={handleOpenApp}>Open Lokraft</VSCodeButton>
         </div>
       )}
     </div>

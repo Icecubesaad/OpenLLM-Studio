@@ -81,8 +81,8 @@ function App() {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
         <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
-          <img src="/logo.png" alt="OpenLLM Studio" className="w-10 h-10 rounded-md object-contain animate-pulse-glow" />
-          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
+          <img src="/animation-logo.gif" alt="Lokraft" className="w-20 h-20 rounded-md object-contain" />
+          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">Lokraft</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
         </div>
       </div>
@@ -128,7 +128,11 @@ function PageLoader() {
   return (
     <div className="flex items-center justify-center h-full bg-[#1a1a18]">
       <div className="flex flex-col items-center gap-3 animate-fade-in-soft">
-        <div className="w-2 h-2 rounded-full bg-[#C15F3C] animate-pulse" />
+        <img
+          src="/animation-logo.gif"
+          alt="Loading"
+          className="w-32 h-32 object-contain"
+        />
         <p className="text-xs text-[#6c6a64] font-mono">loading…</p>
       </div>
     </div>

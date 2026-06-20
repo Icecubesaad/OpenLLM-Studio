@@ -108,11 +108,7 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
     return (
       <div className="flex items-center justify-center h-full bg-[#1a1a18] bg-[linear-gradient(90deg,rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.025)_1px,transparent_1px)] bg-[size:28px_28px]">
         <div className="text-center max-w-sm px-6">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#C15F3C] flex items-center justify-center shadow-[0_16px_40px_rgba(193,95,60,0.24)]">
-            <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-            </svg>
-          </div>
+          <img src="/animation-logo.gif" alt="" className="w-20 h-20 mx-auto mb-4 object-contain" />
           <h3 className="text-lg font-semibold text-white mb-1">Ready for files</h3>
           <p className="text-[#B1ADA1] text-sm leading-relaxed">Ask the agent to build something, or select a file from the explorer to edit it here.</p>
         </div>
