@@ -167,8 +167,10 @@ export class ToolExecutor {
       if (!planOnlyTools.has(toolName)) {
         if (toolName === 'write_file') {
           const targetPath = (args.path as string) || '';
-          if (!targetPath.endsWith('plan.md')) {
-            return { result: `Error: In plan mode, you can only write to plan.md. Blocked: ${targetPath}. Create the plan as a markdown document, then switch to build mode to implement.` };
+          const basename = targetPath.split(/[\\/]/).pop() || '';
+          const isPlanFile = basename.toLowerCase().includes('plan') && basename.endsWith('.md');
+          if (!isPlanFile) {
+            return { result: `Error: In plan mode, you can only write to plan markdown files (e.g. plan.md, plan-frontend.md). Blocked: ${targetPath}.` };
           }
         } else if (toolName === 'attempt_completion') {
           const summary = (args.summary as string) || (args.result as string) || 'Plan complete';
@@ -222,11 +224,17 @@ export class ToolExecutor {
             result: `Error: write_file content is ${lineCount} lines — too large (max 800). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
           };
         }
+        // In plan mode, allow overwriting plan markdown files (the planner may need
+        // to regenerate the plan when it already exists from a previous session)
+        const resolvedBasename = resolvedPath ? (resolvedPath.split(/[\\/]/).pop() || '') : '';
+        const isResolvedPlanFile = resolvedBasename.toLowerCase().includes('plan') && resolvedBasename.endsWith('.md');
+        const forceOverwrite = args.overwrite === true ||
+          (this.planModeActive && isResolvedPlanFile);
         return this.writeFile(
           resolvedPath!,
           writeContent,
           (args.description as string) || 'No description provided',
-          args.overwrite === true
+          !!forceOverwrite
         );
       }
 
@@ -292,7 +300,21 @@ export class ToolExecutor {
 
       case 'todowrite': {
         const rawItems = (args.items as string) || '';
-        const items = rawItems.split(',').map((s) => s.trim()).filter(Boolean);
+        // Models send items in two formats:
+        // 1. Newline-separated: "[x] task one\n[ ] task two" (most common from large models)
+        // 2. Comma-separated: "[x] task one, [ ] task two" (as shown in the tool description)
+        // We detect which format was used and split accordingly.
+        // Check if the raw string has newline-separated checkbox items
+        const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawItems);
+        let items: string[];
+        if (hasNewlineSeparation) {
+          // Split by newlines, keeping each line as a todo item
+          items = rawItems.split('\n').map((s) => s.trim()).filter(Boolean);
+        } else {
+          // Comma-separated: split on commas that precede a checkbox marker
+          // This avoids breaking items like "Identify frontend files (HTML, CSS, JS)"
+          items = rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+        }
         this.setTodos(items);
         const formatted = this.formatTodos();
         return { result: `Todo list updated.\n${formatted}` };
@@ -644,7 +666,7 @@ export class ToolExecutor {
       });
 
       return {
-        result: `Updated ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines`,
+        result: `Updated ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines\n\n===search===\n${search}\n===replace===\n${replace}`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -1083,7 +1105,7 @@ export class ToolExecutor {
     });
 
     return {
-      result: `Applied patch to ${this.relativizePath(rawPath)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})`,
+      result: `Applied patch to ${this.relativizePath(rawPath)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})\n\n${diff}`,
       pendingEdit: edit,
     };
   }
@@ -1120,6 +1142,16 @@ export class ToolExecutor {
     const total = this.todos.length;
     const lines = this.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n');
     return `Todo list (${done}/${total} complete):\n${lines}`;
+  }
+
+  /** Format todos as a markdown checklist for file persistence. */
+  getTodosAsMarkdown(): string {
+    if (this.todos.length === 0) return '';
+    return this.todos.map((t) => {
+      const isDone = /^\[x\]/i.test(t);
+      const text = t.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '');
+      return `- [${isDone ? 'x' : ' '}] ${text}`;
+    }).join('\n');
   }
 
   private static readonly BLOCKED_COMMANDS = [

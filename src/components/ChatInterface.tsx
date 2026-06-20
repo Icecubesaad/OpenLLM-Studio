@@ -9,33 +9,7 @@ import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
 import type { ModelOption } from '../lib/modelOptions';
 
-const STATUS_PHRASES = [
-  'Thinking…',
-  'Processing…',
-  'Analyzing…',
-  'Composing…',
-  'Generating response…',
-  'Ranking the contenders…',
-  'Crafting…',
-  'Computing…',
-  'Considering…',
-  'Contemplating…',
-  'Synthesizing…',
-  'Elucidating…',
-  'Orchestrating…',
-  'Deliberating…',
-  'Formulating…',
-  'Mulling…',
-  'Marinating…',
-  'Pondering…',
-  'Kneading ideas…',
-  'Incubating…',
-  'Crunching tokens…',
-  'Brewing intelligence…',
-  'Simmering…',
-  'Channeling…',
-  'Ruminating…',
-];
+const STATUS_LABEL = 'Generating…';
 
 interface ChatInterfaceProps {
   dbPath: string;
@@ -67,8 +41,6 @@ export function ChatInterface({
   const lastSeqRef = useRef<number>(0);
   const streamingContentRef = useRef('');
   const isStoppingRef = useRef(false);
-  const statusCycleRef = useRef<number | null>(null);
-  const phraseIndexRef = useRef<number>(Math.floor(Math.random() * STATUS_PHRASES.length));
   const addMessage = useAppStore((state) => state.addMessage);
   const openRouterKey = useAppStore((state) => state.openRouterApiKey);
   const openAiKey = useAppStore((state) => state.openAiApiKey);
@@ -121,28 +93,9 @@ export function ChatInterface({
     };
   }, [conversation.id]);
 
-  const clearStatusCycle = useCallback(() => {
-    if (statusCycleRef.current !== null) {
-      window.clearInterval(statusCycleRef.current);
-      statusCycleRef.current = null;
-    }
-  }, []);
-
   const startStatusCycle = useCallback(() => {
-    clearStatusCycle();
-    phraseIndexRef.current = Math.floor(Math.random() * STATUS_PHRASES.length);
-    setStatusLabel(STATUS_PHRASES[phraseIndexRef.current]);
-    statusCycleRef.current = window.setInterval(() => {
-      phraseIndexRef.current = (phraseIndexRef.current + 1) % STATUS_PHRASES.length;
-      setStatusLabel(STATUS_PHRASES[phraseIndexRef.current]);
-    }, 3000);
-  }, [clearStatusCycle]);
-
-  useEffect(() => {
-    return () => {
-      clearStatusCycle();
-    };
-  }, [clearStatusCycle]);
+    setStatusLabel(STATUS_LABEL);
+  }, []);
 
   const handleSend = async (content: string, attachment?: { name: string; text: string }) => {
     if (!content.trim() || isStreaming) return;
@@ -233,14 +186,12 @@ export function ChatInterface({
       setStreamingContent('');
       streamingContentRef.current = '';
       setIsStreaming(false);
-      clearStatusCycle();
       setStatusLabel(null);
     } catch (err) {
       const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
       const errorMessage = errString || 'Failed to send message';
       console.error('[ChatInterface] Send failed:', errorMessage, err);
       setError(toFriendlyChatError(errorMessage));
-      clearStatusCycle();
       setStatusLabel(null);
       setStreamingContent('');
       streamingContentRef.current = '';
@@ -257,7 +208,6 @@ export function ChatInterface({
 
     try {
       isStoppingRef.current = true;
-      clearStatusCycle();
       setStatusLabel('Stopping…');
       await stopChatGeneration();
     } catch (err) {

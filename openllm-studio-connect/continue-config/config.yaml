@@ -86,7 +86,7 @@ models:
 # AUTOCOMPLETE
 # ─────────────────────────────────────────────
 tabAutocomplete:
-  model: Local Autocomplete (OpenLLM Studio)
+  model: Local Autocomplete (Lokraft)
   enabled: true
   multilineCompletions: auto
   debounceDelay: 400

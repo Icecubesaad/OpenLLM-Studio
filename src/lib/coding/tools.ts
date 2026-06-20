@@ -571,7 +571,7 @@ function mcpToolToOpenAI(tool: { namespaced_name: string; description: string; i
 export async function getPlanModeTools(): Promise<unknown[]> {
   const HIDDEN_TOOLS = new Set(['create_directory']);
   const base = CODING_TOOLS
-    .filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.name) && !HIDDEN_TOOLS.has(tool.name))
+    .filter((tool) => (READ_ONLY_TOOL_NAMES.has(tool.name) || tool.name === 'write_file') && !HIDDEN_TOOLS.has(tool.name))
     .map(toolToOpenAI);
   return base;
 }

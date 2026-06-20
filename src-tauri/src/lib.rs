@@ -251,7 +251,7 @@ pub fn run() {
                 .clone();
             let _tray = TrayIconBuilder::new()
                 .icon(icon)
-                .tooltip("OpenLLM Studio")
+                .tooltip("Lokraft")
                 .menu(&menu)
                 .on_menu_event(|app, event| {
                     match event.id.as_ref() {

@@ -129,7 +129,7 @@ async function startAgentMode(): Promise<void> {
   // Guard: check server connected (app is running)
   const currentStatus = await healthPoller?.checkNow();
   if (currentStatus !== 'connected') {
-    vscode.window.showWarningMessage('OpenLLM Studio is not running. Please open the desktop app first.');
+    vscode.window.showWarningMessage('Lokraft is not running. Please open the desktop app first.');
     return;
   }
 
@@ -213,7 +213,7 @@ async function handleWebviewMessage(message: WebviewMessage): Promise<void> {
       break;
 
     case 'OPEN_DESKTOP_APP':
-      // Try to launch OpenLLM Studio
+      // Try to launch Lokraft
       try {
         if (process.platform === 'win32') {
           await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse('openllm-studio://'));
@@ -222,7 +222,7 @@ async function handleWebviewMessage(message: WebviewMessage): Promise<void> {
         // fallback
       }
       vscode.window.showInformationMessage(
-        'Please launch the OpenLLM Studio desktop application.'
+        'Please launch the Lokraft desktop application.'
       );
       break;
 

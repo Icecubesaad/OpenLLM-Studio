@@ -56,28 +56,14 @@ function MetricsBar({ metrics }: { metrics: InferenceMetrics }) {
   );
 }
 
-function SpinnerDots() {
-  return (
-    <svg className="w-5 h-5 text-[#C15F3C] animate-[spin_3s_linear_infinite]" viewBox="0 0 24 24">
-      {Array.from({ length: 12 }).map((_, i) => (
-        <circle
-          key={i}
-          cx="12"
-          cy="3.5"
-          r={i === 0 ? "2" : "1.5"}
-          fill="currentColor"
-          transform={`rotate(${i * 30} 12 12)`}
-          opacity={1 - (i * 0.06)}
-        />
-      ))}
-    </svg>
-  );
-}
-
 function TypingIndicator({ statusLabel }: { statusLabel?: string | null }) {
   return (
     <div className="mb-7 flex items-center gap-3 pl-1">
-      <SpinnerDots />
+      <img
+        src="/animation-logo.gif"
+        alt="Generating"
+        className="w-12 h-12 object-contain"
+      />
       <span className="font-display italic text-[#e8e4dc] text-xl leading-snug">
         {statusLabel || 'Generating response…'}
       </span>
