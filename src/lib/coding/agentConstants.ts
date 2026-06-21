@@ -4,7 +4,7 @@
  * so they always stay in sync.
  */
 
-export const MAX_AGENT_STEPS = 25;
+export const MAX_AGENT_STEPS = 100;
 export const MAX_PLAN_STEPS = 20;
 
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.

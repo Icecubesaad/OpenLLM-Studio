@@ -1839,6 +1839,7 @@ export function AgentChatPanel({
     let textOnlyRetries = 0;
     let consecutiveNonUsefulTurns = 0;
     let successfulEdits = 0;
+    let stepsWithoutEdit = 0;
     let saturationOverrideUsed = false;
     let completionSignaled = false;
     let completionSummary = '';
@@ -1867,7 +1868,7 @@ export function AgentChatPanel({
       streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
       streamingToolsRef.current = [];
 
-      // Step cap: prevent infinite loops
+      // Step cap: safety net to prevent truly runaway loops (100)
       const maxSteps = isPlanMode ? MAX_PLAN_STEPS : MAX_AGENT_STEPS;
       if (step > maxSteps) {
         const capMessage: AgentMessage = {
@@ -1878,6 +1879,19 @@ export function AgentChatPanel({
         };
         updateSessionMessages(sessionId, (prev) => [...prev, capMessage]);
         dbSaveMessage(sessionId, capMessage);
+        break;
+      }
+
+      // No-progress termination: if 8+ consecutive steps without a successful edit, stop.
+      if (stepsWithoutEdit >= 8 && successfulEdits > 0) {
+        const stuckMessage: AgentMessage = {
+          id: `msg-${Date.now()}-stuck`,
+          role: 'assistant',
+          content: `No progress detected for ${stepsWithoutEdit} steps — stopping. ${successfulEdits} edit(s) were made before the agent got stuck. You can continue by sending another message.`,
+          createdAt: new Date().toISOString(),
+        };
+        updateSessionMessages(sessionId, (prev) => [...prev, stuckMessage]);
+        dbSaveMessage(sessionId, stuckMessage);
         break;
       }
 
@@ -2280,6 +2294,8 @@ export function AgentChatPanel({
             newEdits.push(pendingEdit);
             pendingEditByToolCallId.set(call.id, pendingEdit);
             onStreamingWriteDone?.();
+            successfulEdits++;
+            stepsWithoutEdit = 0;
           }
           setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? {
             ...t,
@@ -2775,6 +2791,9 @@ export function AgentChatPanel({
         dbSaveMessage(sessionId, errorMessage);
         break;
       }
+
+      // Track progress: if no successful edit this iteration, increment the stall counter
+      stepsWithoutEdit++;
     }
 
     setAgentStep(0);
