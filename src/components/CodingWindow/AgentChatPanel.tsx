@@ -58,15 +58,10 @@ import {
   PLAN_PROMPT,
   MAX_PLAN_STEPS,
   ACTION_HINT_PROMPT,
-  ACTION_HINT_PROMPT_SMALL,
-  FIRST_TOOL_DIRECTIVE,
   MAX_TEXT_RETRIES,
-  MAX_TEXT_RETRIES_SMALL,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
   COMPLETION_PATTERNS,
-  looksLikeCodingTask,
-  isSmallLocalModel,
 } from '../../lib/coding/agentConstants';
 import { getPlanModeTools } from '../../lib/coding/tools';
 import { PlanTodoCard } from './PlanTodoCard';
@@ -1334,6 +1329,7 @@ export function AgentChatPanel({
   const getToolExecutor = useCallback((sessionId: string): ToolExecutor => {
     if (!toolExecutorsRef.current[sessionId]) {
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
+      executor.setSessionId(sessionId);
       // Load persisted permission overrides from .openllm/permissions.json
       loadPermissions(workspaceRoot).then((perms) => {
         if (perms && Object.keys(perms).length > 0) {
@@ -1843,6 +1839,7 @@ export function AgentChatPanel({
     let textOnlyRetries = 0;
     let consecutiveNonUsefulTurns = 0;
     let successfulEdits = 0;
+    let stepsWithoutEdit = 0;
     let saturationOverrideUsed = false;
     let completionSignaled = false;
     let completionSummary = '';
@@ -1871,7 +1868,7 @@ export function AgentChatPanel({
       streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
       streamingToolsRef.current = [];
 
-      // Step cap: prevent infinite loops
+      // Step cap: safety net to prevent truly runaway loops (100)
       const maxSteps = isPlanMode ? MAX_PLAN_STEPS : MAX_AGENT_STEPS;
       if (step > maxSteps) {
         const capMessage: AgentMessage = {
@@ -1885,13 +1882,26 @@ export function AgentChatPanel({
         break;
       }
 
+      // No-progress termination: if 8+ consecutive steps without a successful edit, stop.
+      if (stepsWithoutEdit >= 8 && successfulEdits > 0) {
+        const stuckMessage: AgentMessage = {
+          id: `msg-${Date.now()}-stuck`,
+          role: 'assistant',
+          content: `No progress detected for ${stepsWithoutEdit} steps — stopping. ${successfulEdits} edit(s) were made before the agent got stuck. You can continue by sending another message.`,
+          createdAt: new Date().toISOString(),
+        };
+        updateSessionMessages(sessionId, (prev) => [...prev, stuckMessage]);
+        dbSaveMessage(sessionId, stuckMessage);
+        break;
+      }
+
       // Token-based context compaction: trigger at 75% of the effective context window.
       // The Rust side enforces num_ctx = max(user_setting, 32768) for the coding agent
       // (see coding_commands.rs), so use 32768 as the budget. compactMessages preserves
-      // system messages, the first user message, and the last 2 tool turns.
       const EFFECTIVE_CTX = 32768;
       if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
-        chatMessages = compactMessages(chatMessages) as typeof chatMessages;
+        chatMessages = await compactMessages(chatMessages, selectedModel) as typeof chatMessages;
+        // Trim long tool results that survived compaction
         // Trim long tool results that survived compaction
         chatMessages = chatMessages.map(m => {
           if (m.role === 'tool' && m.content.length > 1500) {
@@ -1955,7 +1965,7 @@ export function AgentChatPanel({
               // context is useless (llama-server will keep truncating output JSON).
               if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
                 agentLog(`Step ${step} | Compacting context before retry ${attempt + 1}`).catch(() => {});
-                chatMessages = compactMessages(chatMessages) as typeof chatMessages;
+                chatMessages = await compactMessages(chatMessages, selectedModel) as typeof chatMessages;
               }
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
@@ -2106,7 +2116,7 @@ export function AgentChatPanel({
         // ─── Parallel read-only + sequential write tool execution ───
         // Classify tools: read-only tools can run in parallel; write/dangerous
         // tools must run sequentially (order matters, may need approval).
-        const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_code']);
+        const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch']);
 
         // Helper to execute a single tool call and return its result
         async function executeOneToolCall(call: ToolCallResult): Promise<{
@@ -2284,6 +2294,8 @@ export function AgentChatPanel({
             newEdits.push(pendingEdit);
             pendingEditByToolCallId.set(call.id, pendingEdit);
             onStreamingWriteDone?.();
+            successfulEdits++;
+            stepsWithoutEdit = 0;
           }
           setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? {
             ...t,
@@ -2616,14 +2628,12 @@ export function AgentChatPanel({
         //      before acting) -> nudge to continue with tools
         //   D) Repeated text-only turns after nudging -> treat as done
         if (toolCalls.length === 0 && result.content) {
-          // Detect small model for adjusted behavior
-          const smallModel = isSmallLocalModel(selectedModel);
-          const effectiveMaxRetries = smallModel ? MAX_TEXT_RETRIES_SMALL : MAX_TEXT_RETRIES;
+          const effectiveMaxRetries = MAX_TEXT_RETRIES;
 
           // Extract original user message for task classification
           const userMessages = chatMessages.filter(m => m.role === 'user');
           const originalUserMessage = userMessages.length > 0 ? userMessages[0].content : '';
-          const isCodingTask = looksLikeCodingTask(originalUserMessage);
+          const hasCodingKeywords = /\b(build|create|write|implement|fix|refactor|update|edit|add|generate)\b/i.test(originalUserMessage);
 
           // Explicit completion signals - always respect these
           const looksComplete = COMPLETION_PATTERNS.some(re => re.test(result.content));
@@ -2638,7 +2648,7 @@ export function AgentChatPanel({
           // the model is planning instead of acting. Nudge it to use tools.
           const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
           const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(result.content);
-          if (step === 1 && !hasCodeBlock && !hasToolRef && !isCodingTask) {
+          if (step === 1 && !hasCodeBlock && !hasToolRef && !hasCodingKeywords) {
             agentLog(`Step ${step} | Conversational response detected - no tool usage needed`).catch(() => {});
             break;
           }
@@ -2660,19 +2670,17 @@ export function AgentChatPanel({
           // Nudge the model to use tools instead of just explaining.
           // This applies both before any edits (planning instead of working)
           // and between edits (explaining instead of continuing).
-          // Small models get a simpler, more forceful nudge.
           if (effectiveNonUsefulTurns < effectiveMaxRetries) {
             textOnlyRetries++;
-            agentLog(`Step ${step} | Corrective re-prompt ${effectiveNonUsefulTurns + 1}/${effectiveMaxRetries}: model output text without tools${smallModel ? ' (small model boost)' : ''}`).catch(() => {});
+            agentLog(`Step ${step} | Corrective re-prompt ${effectiveNonUsefulTurns + 1}/${effectiveMaxRetries}: model output text without tools`).catch(() => {});
 
-            const actionHint = smallModel ? ACTION_HINT_PROMPT_SMALL : ACTION_HINT_PROMPT;
             chatMessages.push(
               { role: 'assistant' as const, content: result.content },
               {
                 role: 'system' as const,
                 content: hasCodeBlock
-                  ? `${actionHint} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
-                  : `${actionHint}`,
+                  ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
+                  : `${ACTION_HINT_PROMPT}`,
               },
             );
             continue;
@@ -2783,6 +2791,9 @@ export function AgentChatPanel({
         dbSaveMessage(sessionId, errorMessage);
         break;
       }
+
+      // Track progress: if no successful edit this iteration, increment the stall counter
+      stepsWithoutEdit++;
     }
 
     setAgentStep(0);
@@ -2985,6 +2996,19 @@ export function AgentChatPanel({
       } catch { /* file doesn't exist — that's fine */ }
     }
 
+    // Load AGENTS.md / CLAUDE.md instruction file (§4.2)
+    // Read project-level instructions that define architecture, conventions,
+    // and preferences. This is the same mechanism used by Claude Code
+    // (CLAUDE.md), OpenCode, and Codex (AGENTS.md).
+    let instructionFile = '';
+    try {
+      instructionFile = await readWorkspaceFile('AGENTS.md', workspaceRoot);
+    } catch {
+      try {
+        instructionFile = await readWorkspaceFile('CLAUDE.md', workspaceRoot);
+      } catch { /* no instruction file — that's fine */ }
+    }
+
     // §1.7 Environment injection (cwd, OS, date, git branch + dirty count)
     let envBlock = '';
     try {
@@ -2992,7 +3016,7 @@ export function AgentChatPanel({
       envBlock = '\n\n' + buildEnvBlock(env);
     } catch { /* ignore */ }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}`;
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${instructionFile ? '\n\n## Project Instructions\n' + instructionFile : ''}`;
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.
@@ -3015,32 +3039,17 @@ export function AgentChatPanel({
     // 'tools' field (llama-server formats them via the chat template) and
     // the frontend text-recovery parsers instead. Large models keep the
     // original separate-system-message behaviour completely unchanged.
-    const smallModel = isSmallLocalModel(selectedModel);
-    const isCodingTask = looksLikeCodingTask(currentInput);
-    const workspaceIsEmpty = fileTreeStr.includes('EMPTY');
     const isPlanMode = agentMode === 'plan';
     const basePrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
     const mcpSystemMessage = await buildMcpToolsSystemMessage();
 
-    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = smallModel
-      ? (() => {
-          let systemContent = basePrompt + '\n\n' + workspaceInfo + mcpSystemMessage;
-          if (!isPlanMode && isCodingTask && workspaceIsEmpty && localMessages.length === 0) {
-            systemContent += '\n\n' + FIRST_TOOL_DIRECTIVE;
-          }
-          return [
-            { role: 'system' as const, content: systemContent },
-            ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
-            { role: 'user' as const, content: currentInput + autoContextSuffix },
-          ];
-        })()
-      : [
-          { role: 'system' as const, content: basePrompt },
-          ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage() + mcpSystemMessage } as const]),
-          { role: 'system' as const, content: workspaceInfo },
-          ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
-          { role: 'user' as const, content: currentInput + autoContextSuffix },
-        ];
+    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = [
+      { role: 'system' as const, content: basePrompt },
+      ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage(workspaceRoot) + mcpSystemMessage } as const]),
+      { role: 'system' as const, content: workspaceInfo },
+      ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+      { role: 'user' as const, content: currentInput + autoContextSuffix },
+    ];
 
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
@@ -3268,7 +3277,17 @@ export function AgentChatPanel({
               Plan
             </button>
             <button
-              onClick={() => setAgentMode('build')}
+              onClick={async () => {
+                setAgentMode('build');
+                try {
+                  const planContent = await readWorkspaceFile('plan.md', workspaceRoot);
+                  if (planContent) {
+                    setPendingPlanContent(planContent);
+                  }
+                } catch {
+                  // no plan.md exists — proceed without injection
+                }
+              }}
               className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
                 agentMode === 'build'
                   ? 'bg-[#C15F3C] text-white'

@@ -2,13 +2,11 @@ import * as codingTauri from './tauri';
 import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses } from './terminal';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
-import { isSmallLocalModel as _isSmallLocalModel, applyOutputLimit } from './agentConstants';
+import { applyOutputLimit } from './agentConstants';
 import type { PermissionsMap, ToolPermission } from './permissions';
 import { checkPermission } from './permissions';
 import { runSubagent } from './subagents';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
-
-export { isSmallLocalModel } from './agentConstants';
 
 export class ToolExecutor {
   private workspaceRoot: string;
@@ -28,6 +26,17 @@ export class ToolExecutor {
 
   /** When true, only write_file to plan.md is allowed. */
   private planModeActive: boolean = false;
+
+  /** Session ID for per-session mutex isolation of subagents. */
+  private sessionId: string = 'default';
+
+  setSessionId(id: string): void {
+    this.sessionId = id;
+  }
+
+  getSessionId(): string {
+    return this.sessionId;
+  }
 
   setPlanMode(active: boolean): void {
     this.planModeActive = active;
@@ -214,14 +223,22 @@ export class ToolExecutor {
         if (!writeContent || writeContent.trim().length === 0) {
           return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(resolvedPath!)}. You must provide the full file content. Try again with the complete content.` };
         }
-        // Hard cap: write_file is for skeletons and small files only.
-        // Large files must be built incrementally with edit_file after the skeleton.
-        // This prevents the model from generating a 500-line JSON blob in one shot,
+        // Hard cap: prevents the model from generating a massive file in one shot,
         // which causes inference to hang and frequently truncates mid-file.
         const lineCount = writeContent.split('\n').length;
-        if (lineCount > 800) {
+        if (lineCount > 4000) {
           return {
-            result: `Error: write_file content is ${lineCount} lines — too large (max 800). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+            result: `Error: write_file content is ${lineCount} lines — too large (max 4000). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~50 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+          };
+        }
+        // Truncation detection: if the content doesn't end with a newline and
+        // the last line appears cut off, warn the model
+        const lastLine = writeContent.split('\n').pop() || '';
+        const endsWithNewline = writeContent.endsWith('\n');
+        if (!endsWithNewline && lastLine.length > 0 && lastLine.length < 60 &&
+            !/[}\]);>'"`]/.test(lastLine[lastLine.length - 1])) {
+          return {
+            result: `Warning: The generated file may be truncated (last line "${lastLine.trim()}" appears incomplete). If the file was cut off, delete it and call write_file again with the complete version. Proceeding with the partial content.\n\n${writeContent.length > 2000 ? `(Content is ${writeContent.length} chars — check the file on disk for completeness)` : writeContent}`,
           };
         }
         // In plan mode, allow overwriting plan markdown files (the planner may need
@@ -320,6 +337,46 @@ export class ToolExecutor {
         return { result: `Todo list updated.\n${formatted}` };
       }
 
+      case 'batch_patch': {
+        const rawPatches = args.patches as string | undefined;
+        if (!rawPatches) {
+          return { result: 'Error: batch_patch requires a "patches" argument (JSON array of {path, diff, description}).' };
+        }
+        let patches: { path: string; diff: string; description: string }[];
+        try {
+          patches = JSON.parse(rawPatches);
+          if (!Array.isArray(patches) || patches.length === 0) {
+            return { result: 'Error: batch_patch "patches" must be a non-empty JSON array.' };
+          }
+        } catch {
+          return { result: 'Error: batch_patch "patches" is not valid JSON. Provide a JSON array of {path, diff, description} objects.' };
+        }
+
+        const results: string[] = [];
+        let allSuccess = true;
+        for (const patch of patches) {
+          if (!patch.path || !patch.diff) {
+            results.push(`SKIP: missing path or diff in one entry`);
+            allSuccess = false;
+            continue;
+          }
+          try {
+            const editResult = await this.applyPatch(
+              patch.path,
+              patch.diff,
+              patch.description || 'batch_patch edit',
+            );
+            results.push(`${editResult.result}`);
+          } catch (err) {
+            results.push(`ERROR: ${patch.path}: ${err}`);
+            allSuccess = false;
+          }
+        }
+
+        const status = allSuccess ? 'All patches applied successfully' : 'Some patches failed — see details above';
+        return { result: `[batch_patch] ${status}\n${results.join('\n')}` };
+      }
+
       case 'start_process':
         return this.startProcessTool(args.id as string, args.command as string);
 
@@ -346,6 +403,7 @@ export class ToolExecutor {
           modelName: this.modelName,
           apiKey: this.apiKey,
           signal: this.abortSignal ?? undefined,
+          sessionId: this.sessionId,
         });
         const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
         return {
@@ -385,7 +443,12 @@ export class ToolExecutor {
       this.currentStepEditIds.add(out.pendingEdit.id);
     }
     if (!out.needsApproval && !out.result.startsWith('__COMPLETION__')) {
-      out.result = applyOutputLimit(out.result, _isSmallLocalModel(this.modelName));
+      // Don't truncate edit_file errors — the model needs the full file content
+      // to retry with the correct search string.
+      if (toolName === 'edit_file' && out.result.startsWith('Error:')) {
+        return out;
+      }
+      out.result = applyOutputLimit(out.result);
     }
     return out;
   }
@@ -597,7 +660,7 @@ export class ToolExecutor {
 
       // Try exact match first; fall back to indentation-tolerant match for
       // small models that frequently get leading whitespace wrong.
-      const matched = this.findSearchMatch(original, search);
+      const matched = await this.findSearchMatch(original, search);
       if (!matched) {
         // Include the FULL file content so the model can pick the exact search
         // string. Small models (3B) cannot self-correct from "nearby lines"
@@ -665,8 +728,11 @@ export class ToolExecutor {
         status: 'pending',
       });
 
+      const relPath = this.relativizePath(path);
+      const lintDiag = await this.getLintDiagnostics(relPath);
+
       return {
-        result: `Updated ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines\n\n===search===\n${search}\n===replace===\n${replace}`,
+        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}\n\n===search===\n${search}\n===replace===\n${replace}`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -740,7 +806,8 @@ export class ToolExecutor {
       const normalizedContent = normalizeLineEndings(content);
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
 
-      const lineCount = normalizedContent.split('\n').length;
+      const relPath = this.relativizePath(path);
+      const lintDiag = await this.getLintDiagnostics(relPath);
 
       if (fileExists) {
         const { added, removed } = calculateLineDiffStats(original, normalizedContent);
@@ -756,13 +823,15 @@ export class ToolExecutor {
           status: 'pending',
         });
         return {
-          result: `Updated ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines`,
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
           pendingEdit: edit,
         };
       }
 
+      const lineCount = normalizedContent.split('\n').length;
+
       return {
-        result: `Created ${this.relativizePath(path)}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters`,
+        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}`,
       };
     } catch (err) {
       return {
@@ -1104,8 +1173,11 @@ export class ToolExecutor {
       status: 'pending',
     });
 
+    const relPath = this.relativizePath(rawPath);
+    const lintDiag = await this.getLintDiagnostics(relPath);
+
     return {
-      result: `Applied patch to ${this.relativizePath(rawPath)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})\n\n${diff}`,
+      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}\n\n${diff}`,
       pendingEdit: edit,
     };
   }
@@ -1259,10 +1331,10 @@ export class ToolExecutor {
    * verbatim, and the user always sees the diff before applying. Returns
    * `null` when no strategy matches so the caller can show a helpful error.
    */
-  private findSearchMatch(
+  private async findSearchMatch(
     original: string,
     search: string
-  ): { start: number; end: number; indent: string } | null {
+  ): Promise<{ start: number; end: number; indent: string } | null> {
     // 1. Exact match
     const idx = original.indexOf(search);
     if (idx !== -1) {
@@ -1325,7 +1397,35 @@ export class ToolExecutor {
       }
     }
 
-    return null;
+    // 4. Whitespace-collapsed: collapse all consecutive whitespace to single spaces
+    const collapseWs = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const searchCollapsed = collapseWs(search);
+    const origCollapsed = collapseWs(original);
+    if (searchCollapsed.length > 10) {
+      const wsIdx = origCollapsed.indexOf(searchCollapsed);
+      if (wsIdx !== -1) {
+        // Find the best indentation from context
+        const prefix = origCollapsed.slice(0, wsIdx);
+        const linesBefore = prefix.split(' ').filter(Boolean).length;
+        if (linesBefore < origLines.length) {
+          const indent = origLines[linesBefore]?.match(/^\s*/)?.[0] || '';
+          return await this.fuzzyFindByAnchors(original, search, indent);
+        }
+      }
+    }
+
+    // 5. Escape-normalized: model sometimes sends \n as literal backslash-n
+    const unescape = (s: string) =>
+      s.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\\\/g, '\\');
+    const searchUnescaped = unescape(search);
+    const idx5 = original.indexOf(searchUnescaped);
+    if (idx5 !== -1) {
+      return { start: idx5, end: idx5 + searchUnescaped.length, indent: '' };
+    }
+
+    // 6. Line-anchored Levenshtein: find the line block with smallest edit distance.
+    // This is the most aggressive fallback — allows character-level differences.
+    return await this.fuzzyFindByLevenshtein(original, search);
   }
 
   /**
@@ -1353,6 +1453,140 @@ export class ToolExecutor {
         return targetIndent + stripped;
       })
       .join('\n');
+  }
+
+  /**
+   * Run linter on the given file and return formatted diagnostics string.
+   * Returns empty string if no issues found or linter is unavailable.
+   */
+  private async getLintDiagnostics(relPath: string): Promise<string> {
+    try {
+      const issues = await codingTauri.runLinter(relPath, this.workspaceRoot);
+      if (issues.length === 0) return '';
+      const errors = issues.filter(i => i.severity === 'error');
+      const warnings = issues.filter(i => i.severity === 'warning');
+      const lines: string[] = [`Lint: ${errors.length} error(s), ${warnings.length} warning(s)`];
+      for (const issue of issues) {
+        const loc = issue.line ? `:${issue.line}` : '';
+        lines.push(`  ${issue.severity}${loc} — ${issue.message}`);
+      }
+      return '\n' + lines.join('\n');
+    } catch {
+      return ''; // linter not available for this file type
+    }
+  }
+
+  /**
+   * Whitespace-collapsed fallback: match search lines by their content anchors
+   * (first and last non-empty line tokens) to find the right location, then
+   * use the surrounding indentation.
+   */
+  private async fuzzyFindByAnchors(
+    original: string,
+    search: string,
+    fallbackIndent: string
+  ): Promise<{ start: number; end: number; indent: string } | null> {
+    const origLines = original.replace(/\r\n/g, '\n').split('\n');
+    const searchLines = search.replace(/\r\n/g, '\n').split('\n').filter(l => l.trim());
+    if (searchLines.length === 0) return null;
+
+    const firstAnchor = searchLines[0].trim();
+    const lastAnchor = searchLines[searchLines.length - 1].trim();
+    if (!firstAnchor || !lastAnchor) return null;
+
+    // Find the first anchor
+    const firstIdx = origLines.findIndex(l => l.trim() === firstAnchor);
+    if (firstIdx === -1) return null;
+
+    // Find the last anchor after the first
+    const lastIdx = origLines.findIndex((l, i) => i > firstIdx && l.trim() === lastAnchor);
+    if (lastIdx === -1) return null;
+
+    // The match spans from first anchor line to last anchor line
+    const startLine = firstIdx;
+    const endLine = lastIdx + 1;
+    const indent = origLines[startLine]?.match(/^\s*/)?.[0] || fallbackIndent;
+
+    const startOffset = origLines.slice(0, startLine).join('\n').length + (startLine > 0 ? 1 : 0);
+    const endOffset = origLines.slice(0, endLine).join('\n').length;
+
+    return { start: startOffset, end: endOffset, indent };
+  }
+
+  /**
+   * Most aggressive fallback: find the block of lines with the smallest
+   * Levenshtein edit distance to the search lines.
+   */
+  private async fuzzyFindByLevenshtein(
+    original: string,
+    search: string
+  ): Promise<{ start: number; end: number; indent: string } | null> {
+    const origLines = original.replace(/\r\n/g, '\n').split('\n');
+    let searchLines = search.replace(/\r\n/g, '\n').split('\n');
+
+    // Trim leading/trailing empty lines from search
+    const sStart = searchLines.findIndex(l => l.trim() !== '');
+    const sEnd = searchLines.length - 1 - [...searchLines].reverse().findIndex(l => l.trim() !== '');
+    if (sStart === -1 || sEnd < sStart) return null;
+    searchLines = searchLines.slice(sStart, sEnd + 1);
+    if (searchLines.length === 0) return null;
+
+    const slen = searchLines.length;
+    let bestScore = Infinity;
+    let bestStart = -1;
+    let bestIndent = '';
+
+    // Compute Levenshtein distance between two strings
+    const levenshteinDist = (a: string, b: string): number => {
+      // Truncate long lines to avoid O(n*m) blowup
+      const MAX_LEN = 200;
+      if (a.length > MAX_LEN) a = a.slice(0, MAX_LEN);
+      if (b.length > MAX_LEN) b = b.slice(0, MAX_LEN);
+      const matrix: number[] = [];
+      for (let i = 0; i <= b.length; i++) matrix[i] = i;
+      for (let i = 1; i <= a.length; i++) {
+        let prev = i;
+        for (let j = 1; j <= b.length; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          const val = Math.min(
+            matrix[j] + 1,       // deletion
+            prev + 1,             // insertion
+            matrix[j - 1] + cost  // substitution
+          );
+          matrix[j - 1] = prev;
+          prev = val;
+        }
+        matrix[b.length] = prev;
+      }
+      return matrix[b.length];
+    };
+
+    for (let i = 0; i + slen <= origLines.length; i++) {
+      let totalScore = 0;
+      let matchedAll = true;
+      for (let j = 0; j < slen; j++) {
+        const orig = origLines[i + j].trim();
+        const searchLine = searchLines[j].trim();
+        // Minimum length check: lines must be at least 3 chars or both empty
+        if (orig.length < 3 && searchLine.length < 3) continue;
+        const maxLen = Math.max(orig.length, searchLine.length);
+        const dist = levenshteinDist(orig, searchLine);
+        // Allow at most 30% edit distance
+        if (dist > maxLen * 0.3) { matchedAll = false; break; }
+        totalScore += dist;
+      }
+      if (matchedAll && totalScore < bestScore) {
+        bestScore = totalScore;
+        bestStart = i;
+        bestIndent = origLines[i]?.match(/^\s*/)?.[0] || '';
+      }
+    }
+
+    if (bestStart === -1) return null;
+
+    const startOffset = origLines.slice(0, bestStart).join('\n').length + (bestStart > 0 ? 1 : 0);
+    const endOffset = origLines.slice(0, bestStart + slen).join('\n').length;
+    return { start: startOffset, end: endOffset, indent: bestIndent };
   }
 
   // ── Background process tool handlers ───────────────────────────────────

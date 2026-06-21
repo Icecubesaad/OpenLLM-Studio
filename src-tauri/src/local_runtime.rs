@@ -683,11 +683,26 @@ ws ::= [ \t\n]*"#
         });
 
         if let Some(system) = system_prompt {
-            body["system"] = serde_json::json!(system);
+            // Use cached system prompt format for Anthropic
+            body["system"] = serde_json::json!([
+                {
+                    "type": "text",
+                    "text": system,
+                    "cache_control": { "type": "ephemeral" }
+                }
+            ]);
         }
 
         if let Some(tools_value) = tools {
             body["tools"] = tools_value.clone();
+            // Mark tools as cacheable (Anthropic prompt caching)
+            if let Some(tools_arr) = body["tools"].as_array_mut() {
+                if let Some(first_tool) = tools_arr.first_mut() {
+                    if let Some(obj) = first_tool.as_object_mut() {
+                        obj.insert("cache_control".to_string(), serde_json::json!({"type": "ephemeral"}));
+                    }
+                }
+            }
         }
 
         let request_builder = self

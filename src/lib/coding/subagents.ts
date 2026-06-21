@@ -3,52 +3,77 @@ import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
 import { getAgent, SUBAGENT_RESTRICTED_TOOLS } from './agents';
 import type { AgentDefinition } from './agents';
-import { isSmallLocalModel, applyOutputLimit } from './agentConstants';
+import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
 
-// ─── Global model mutex ───
+// ─── Per-session model mutex ───
+// Each session gets its own lock so subagents in different sessions can
+// run in parallel. Subagents within the same session still serialize to
+// avoid context corruption.
 
-let mutexQueue: Array<() => void> = [];
-let mutexLocked = false;
-let mutexReentrantCount = 0;
+interface MutexState {
+  queue: Array<() => void>;
+  locked: boolean;
+  reentrantCount: number;
+}
 
-export async function acquireModelMutex(): Promise<void> {
-  // Re-entrant: if we already hold the mutex, allow re-entry
-  if (mutexReentrantCount > 0) {
-    mutexReentrantCount++;
+const sessionMutexes = new Map<string, MutexState>();
+
+function getOrCreateMutex(sessionId: string): MutexState {
+  let mutex = sessionMutexes.get(sessionId);
+  if (!mutex) {
+    mutex = { queue: [], locked: false, reentrantCount: 0 };
+    sessionMutexes.set(sessionId, mutex);
+  }
+  return mutex;
+}
+
+function cleanupMutex(sessionId: string): void {
+  const mutex = sessionMutexes.get(sessionId);
+  if (mutex && !mutex.locked && mutex.queue.length === 0) {
+    sessionMutexes.delete(sessionId);
+  }
+}
+
+export async function acquireModelMutex(sessionId: string = 'default'): Promise<void> {
+  const mutex = getOrCreateMutex(sessionId);
+  if (mutex.reentrantCount > 0) {
+    mutex.reentrantCount++;
     return;
   }
-  if (!mutexLocked) {
-    mutexLocked = true;
-    mutexReentrantCount = 1;
+  if (!mutex.locked) {
+    mutex.locked = true;
+    mutex.reentrantCount = 1;
     return;
   }
   return new Promise<void>((resolve) => {
-    mutexQueue.push(resolve);
+    mutex.queue.push(resolve);
   });
 }
 
-export function releaseModelMutex(): void {
-  // Re-entrant: decrement count and only actually release when all nested calls unwind
-  if (mutexReentrantCount > 1) {
-    mutexReentrantCount--;
+export function releaseModelMutex(sessionId: string = 'default'): void {
+  const mutex = sessionMutexes.get(sessionId);
+  if (!mutex) return;
+  if (mutex.reentrantCount > 1) {
+    mutex.reentrantCount--;
     return;
   }
-  mutexReentrantCount = 0;
-  if (mutexQueue.length > 0) {
-    const next = mutexQueue.shift()!;
+  mutex.reentrantCount = 0;
+  if (mutex.queue.length > 0) {
+    const next = mutex.queue.shift()!;
     next();
   } else {
-    mutexLocked = false;
+    mutex.locked = false;
+    cleanupMutex(sessionId);
   }
 }
 
-/** Wrap a model API call with mutex acquisition/release. */
-export async function callWithMutex<T>(fn: () => Promise<T>): Promise<T> {
-  await acquireModelMutex();
+/** Wrap a model API call with mutex acquisition/release for a session. */
+export async function callWithMutex<T>(fn: () => Promise<T>, sessionId: string = 'default'): Promise<T> {
+  await acquireModelMutex(sessionId);
   try {
     return await fn();
   } finally {
-    releaseModelMutex();
+    releaseModelMutex(sessionId);
   }
 }
 
@@ -64,6 +89,14 @@ export interface SubagentParams {
   onToken?: (token: string, agentName: string) => void;
   onToolDelta?: (delta: unknown, agentName: string) => void;
   onStep?: (step: number, total: number) => void;
+  /** Session ID for per-session mutex isolation. Subagents in different
+   *  sessions run in parallel; subagents in the same session serialize. */
+  sessionId?: string;
+  /** Context seed to inherit from the parent agent. Contains file reads,
+   *  directory listings, and grep results the parent already performed.
+   *  Injected as "## Parent Context" so the subagent doesn't waste steps
+   *  re-discovering what the parent already knows. */
+  contextSeed?: string;
 }
 
 export interface SubagentResult {
@@ -82,16 +115,20 @@ function estimateTokenCount(text: string): number {
  * Uses the global model mutex so only one model call runs at a time.
  */
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
-  const { agentName, description, workspaceRoot, modelName, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep } = params;
+  const { agentName, description, workspaceRoot, modelName, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed } = params;
 
   const agentDef = getAgent(agentName);
   if (!agentDef) {
     return { result: `Error: Unknown agent "${agentName}"`, stepsUsed: 0, completed: false };
   }
 
-  const isSmall = isSmallLocalModel(modelName);
   const maxSteps = agentDef.maxSteps ?? 25;
-  const systemPrompt = agentDef.systemPrompt || buildDefaultSubagentPrompt(agentDef);
+  let systemPrompt = agentDef.systemPrompt || buildDefaultSubagentPrompt(agentDef);
+
+  // Inject parent context seed so subagent doesn't re-discover what parent knows
+  if (contextSeed) {
+    systemPrompt += `\n\n## Parent Context\nThe parent agent has already gathered this information. Do NOT re-read these files or re-run these searches:\n${contextSeed}`;
+  }
 
   // Build tool definitions filtered to this agent's allowed tools
   const allowedTools = getFilteredTools(agentDef);
@@ -123,7 +160,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   executor.setModelName(modelName);
 
   // Build initial messages
-  const apiMessages = buildMessages(systemPrompt, description, isSmall);
+  const apiMessages = buildMessages(systemPrompt, description);
 
   let stepsUsed = 0;
   let completed = false;
@@ -185,13 +222,13 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       }
     }
 
-    // Call API with mutex
+    const mutexSessionId = sessionId ?? 'default';
     const response = await callWithMutex(async () => {
       if (apiKey) {
         return await codingAgentChat(modelName, apiMessages, toolDefs, apiKey, null, undefined, signal);
       }
       return await codingAgentChat(modelName, apiMessages, toolDefs, undefined, null, undefined, signal);
-    });
+    }, mutexSessionId);
 
     stepsUsed++;
 
@@ -255,7 +292,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           }
         }
 
-        resultContent = applyOutputLimit(resultContent, isSmall);
+        resultContent = applyOutputLimit(resultContent);
 
         // Track pending edits
         if (execResult.pendingEdit) {
@@ -363,7 +400,6 @@ function loopDetectionKey(entry: { toolName: string; primaryArg: string; searchH
 function buildMessages(
   systemPrompt: string,
   description: string,
-  _isSmall: boolean,
 ): { role: string; content: string }[] {
   return [
     { role: 'system', content: systemPrompt },
@@ -382,13 +418,8 @@ Available tools: ${toolList}
 Work autonomously and call attempt_completion when done. Keep responses concise and focused.`;
 }
 
-const COMPLETION_PATTERNS_SUBAGENT = [
-  /\btask\s+(is\s+)?(complete|completed|finished|done)/i,
-  /\b(done|finished|complete)\b/i,
-];
-
 function isCompletionText(text: string): boolean {
-  return COMPLETION_PATTERNS_SUBAGENT.some((p) => p.test(text));
+  return COMPLETION_PATTERNS.some((p) => p.test(text));
 }
 
 // ─── Auto-compaction ───
@@ -410,13 +441,15 @@ export function shouldCompact(
 }
 
 /**
- * Compact middle messages using a compaction agent.
+ * Compact middle messages, optionally using an LLM for summarization.
  * Preserves the first user message + last 2 tool turns + all system messages.
- * Returns the compacted message array.
+ * When modelName is provided, uses the compaction agent (a text-only model call)
+ * to produce a rich summary instead of the heuristic aggregation.
  */
-export function compactMessages(
+export async function compactMessages(
   messages: { role: string; content: string; tool_call_id?: string }[],
-): { role: string; content: string; tool_call_id?: string }[] {
+  modelName?: string,
+): Promise<{ role: string; content: string; tool_call_id?: string }[]> {
   // Separate system messages (preserve them)
   const systemMessages = messages.filter((m) => m.role === 'system');
   const nonSystem = messages.filter((m) => m.role !== 'system');
@@ -438,7 +471,6 @@ export function compactMessages(
       // at the preceding assistant message.
     }
     if (m.role === 'assistant' && m.content) {
-      // Check if this assistant had tool calls — if not, it's a text turn
       toolTurnCount++;
     }
   }
@@ -450,8 +482,17 @@ export function compactMessages(
 
   if (middle.length < 3) return messages;
 
-  // Build a summary of the middle section
-  const summary = buildCompactionSummary(middle);
+  // Try LLM-based summarization first
+  let summary: string;
+  if (modelName) {
+    try {
+      summary = await compactWithLLM(middle, modelName);
+    } catch {
+      summary = buildCompactionSummary(middle);
+    }
+  } else {
+    summary = buildCompactionSummary(middle);
+  }
 
   const compactedMiddle: { role: string; content: string } = {
     role: 'system',
@@ -464,6 +505,32 @@ export function compactMessages(
     compactedMiddle,
     ...preservedTail,
   ];
+}
+
+/**
+ * Call the model with the compaction agent's system prompt to produce a
+ * rich summary of the middle messages. No tools, no mutex — just a single
+ * text generation call.
+ */
+async function compactWithLLM(
+  middle: { role: string; content: string }[],
+  modelName: string,
+): Promise<string> {
+  const { codingAgentChat } = await import('./tauri');
+  const { getAgent } = await import('./agents');
+  const compactionAgent = getAgent('compaction');
+  const systemPrompt = compactionAgent?.systemPrompt ||
+    'Summarize the following conversation preserving ALL important details: ' +
+    'file paths, function names, bug descriptions, decisions made, and current task state.';
+
+  const messages: { role: string; content: string }[] = [
+    { role: 'system', content: systemPrompt },
+    ...middle.map(m => ({ role: m.role, content: m.content })),
+    { role: 'user', content: 'Summarize the above conversation. Include all file paths, function names, decisions, and current task state.' },
+  ];
+
+  const response = await codingAgentChat(modelName, messages, [], null, null, undefined, undefined);
+  return response.content?.trim() || buildCompactionSummary(middle);
 }
 
 function buildCompactionSummary(messages: { role: string; content: string }[]): string {
