@@ -1855,6 +1855,7 @@ export function AgentChatPanel({
     while (!stopRequestedRef.current) {
       step++;
       setAgentStep(step);
+      let hadEditThisStep = false;
       // A7: track edits made during this step so Stop can roll them back
       executor.beginStep();
       isStreamingRef.current = true;
@@ -2295,6 +2296,7 @@ export function AgentChatPanel({
             pendingEditByToolCallId.set(call.id, pendingEdit);
             onStreamingWriteDone?.();
             successfulEdits++;
+            hadEditThisStep = true;
             stepsWithoutEdit = 0;
           }
           setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? {
@@ -2793,7 +2795,7 @@ export function AgentChatPanel({
       }
 
       // Track progress: if no successful edit this iteration, increment the stall counter
-      stepsWithoutEdit++;
+      if (!hadEditThisStep) stepsWithoutEdit++;
     }
 
     setAgentStep(0);
