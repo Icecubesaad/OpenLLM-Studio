@@ -10,9 +10,22 @@ import { execSync } from 'child_process';
 export class ToolExecutor {
   private workspaceRoot: string;
   private pendingEdits: PendingEdit[] = [];
+  private apiKey: string | null = null;
 
   constructor(workspaceRoot: string) {
     this.workspaceRoot = workspaceRoot;
+  }
+
+  setApiKey(key: string | null): void {
+    this.apiKey = key;
+  }
+
+  setSessionId(_id: string): void {
+    // Test executor doesn't need session isolation
+  }
+
+  getSessionId(): string {
+    return 'test';
   }
 
   /** Resolve a potentially-relative path against the workspace root */
@@ -79,9 +92,9 @@ export class ToolExecutor {
           return { result: `Error: write_file called with empty or missing content for ${resolvedPath}. You must provide the full file content. Try again with the complete content.` };
         }
         const lineCount = writeContent.split('\n').length;
-        if (lineCount > 800) {
+        if (lineCount > 4000) {
           return {
-            result: `Error: write_file content is ${lineCount} lines — too large (max 800). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~30 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+            result: `Error: write_file content is ${lineCount} lines — too large (max 4000). Break into steps:\n1. write_file with a minimal skeleton (~50 lines)\n2. edit_file to add each section one at a time`,
           };
         }
         return this.writeFile(
@@ -89,6 +102,49 @@ export class ToolExecutor {
           writeContent,
           (args.description as string) || 'No description provided'
         );
+      }
+
+      case 'apply_patch': {
+        const diff = args.diff as string | undefined;
+        const searchStr = args.search as string | undefined;
+        const replaceStr = args.replace as string | undefined;
+        // Support both apply_patch (diff format) and edit_file-style args
+        if (diff) {
+          return this.applyPatch(
+            resolvedPath!,
+            diff,
+            (args.description as string) || 'No description provided'
+          );
+        }
+        // Fall back to edit_file behavior
+        if (searchStr && replaceStr !== undefined) {
+          return this.editFile(resolvedPath!, searchStr, replaceStr, (args.description as string) || '');
+        }
+        return { result: `Error: apply_patch requires a "diff" argument with ===search=== / ===replace=== hunks.` };
+      }
+
+      case 'batch_patch': {
+        const rawPatches = args.patches as string | undefined;
+        if (!rawPatches) {
+          return { result: 'Error: batch_patch requires a "patches" argument.' };
+        }
+        let patches: { path: string; diff: string; description: string }[];
+        try {
+          patches = JSON.parse(rawPatches);
+          if (!Array.isArray(patches) || patches.length === 0) {
+            return { result: 'Error: batch_patch patches must be a non-empty JSON array.' };
+          }
+        } catch {
+          return { result: 'Error: batch_patch patches is not valid JSON.' };
+        }
+        const results: string[] = [];
+        for (const patch of patches) {
+          if (!patch.path || !patch.diff) { results.push(`SKIP: missing path or diff`); continue; }
+          const resolved = this.resolvePath(patch.path);
+          const r = await this.applyPatch(resolved, patch.diff, patch.description || 'batch');
+          results.push(`${r.result}`);
+        }
+        return { result: `[batch_patch] ${results.join('\n')}` };
       }
 
       case 'search_code':
@@ -263,8 +319,10 @@ export class ToolExecutor {
       const removed = added < 0 ? Math.abs(added) : 0;
       const addedCount = added > 0 ? added : 0;
 
+      const lintDiag = await this.getLintDiagnostics(path);
+
       return {
-        result: `✅ Edited ${path} successfully.\nDescription: ${description}\nChanges: ${addedCount > 0 ? `+${addedCount}` : ''} ${removed > 0 ? `-${removed}` : ''} lines\n\nThe file has been updated. User can review and revert if needed.`,
+        result: `✅ Edited ${path} successfully.\nDescription: ${description}\nChanges: ${addedCount > 0 ? `+${addedCount}` : ''} ${removed > 0 ? `-${removed}` : ''} lines${lintDiag}\n\nThe file has been updated. User can review and revert if needed.`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -317,9 +375,10 @@ export class ToolExecutor {
       this.pendingEdits.push(edit);
 
       const lineCount = content.split('\n').length;
+      const lintDiag = await this.getLintDiagnostics(path);
 
       return {
-        result: `✅ Created ${path} successfully.\nDescription: ${description}\nSize: ${lineCount} lines, ${content.length} characters\n\nThe file has been written. User can review and revert if needed.`,
+        result: `✅ Created ${path} successfully.\nDescription: ${description}\nSize: ${lineCount} lines, ${content.length} characters${lintDiag}\n\nThe file has been written. User can review and revert if needed.`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -564,6 +623,101 @@ export class ToolExecutor {
       }
     }
     return rejected;
+  }
+
+  private async getLintDiagnostics(relPath: string): Promise<string> {
+    try {
+      const issues = await mockTauri.runLinter(relPath, this.workspaceRoot);
+      if (issues.length === 0) return '';
+      const errors = issues.filter(i => i.severity === 'error');
+      const warnings = issues.filter(i => i.severity === 'warning');
+      const lines: string[] = [`Lint: ${errors.length} error(s), ${warnings.length} warning(s)`];
+      for (const issue of issues) {
+        const loc = issue.line ? `:${issue.line}` : '';
+        lines.push(`  ${issue.severity}${loc} — ${issue.message}`);
+      }
+      return '\n' + lines.join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  private async applyPatch(
+    path: string,
+    diff: string,
+    description: string
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    try {
+      const original = await mockTauri.readWorkspaceFile(path, this.workspaceRoot);
+      const hunks = this.parsePatchHunks(diff);
+      if (hunks.length === 0) {
+        return { result: `Error: No valid hunks found. Each hunk needs ===search=== and ===replace===.` };
+      }
+
+      let currentContent = original;
+      const appliedHunks: { search: string; replace: string }[] = [];
+      for (const hunk of hunks) {
+        const matched = this.findSearchMatch(currentContent, hunk.search);
+        if (!matched) {
+          // Roll back
+          if (appliedHunks.length > 0) {
+            currentContent = original;
+            for (const applied of appliedHunks) {
+              const m = this.findSearchMatch(currentContent, applied.replace);
+              if (m) {
+                currentContent = currentContent.slice(0, m.start) + applied.search + currentContent.slice(m.end);
+              }
+            }
+          }
+          return { result: `Error: Hunk not found — search string does not match ${path}. All hunks rolled back.` };
+        }
+        currentContent = currentContent.slice(0, matched.start) +
+          this.reindentReplacement(hunk.replace, matched.indent) +
+          currentContent.slice(matched.end);
+        appliedHunks.push(hunk);
+      }
+
+      await mockTauri.writeWorkspaceFile(path, currentContent, this.workspaceRoot);
+
+      const diffLines = original.split('\n').length;
+      const newLines = currentContent.split('\n').length;
+      const added = Math.max(0, newLines - diffLines);
+      const removed = Math.max(0, diffLines - newLines);
+
+      const edit: PendingEdit = {
+        id: `patch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        path,
+        original,
+        proposed: currentContent,
+        description,
+        status: 'accepted',
+      };
+      this.pendingEdits.push(edit);
+
+      const lintDiag = await this.getLintDiagnostics(path);
+      return {
+        result: `Applied patch to ${path}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}`,
+        pendingEdit: edit,
+      };
+    } catch (err) {
+      return { result: `Error applying patch: ${err}` };
+    }
+  }
+
+  private parsePatchHunks(diff: string): { search: string; replace: string }[] {
+    const hunks: { search: string; replace: string }[] = [];
+    const blocks = diff.split('===search===');
+    for (let i = 1; i < blocks.length; i++) {
+      const block = blocks[i];
+      const replaceIdx = block.indexOf('===replace===');
+      if (replaceIdx === -1) continue;
+      const search = block.slice(0, replaceIdx).trim();
+      const replace = block.slice(replaceIdx + '==replace==='.length).trim();
+      if (search && replace !== undefined) {
+        hunks.push({ search, replace });
+      }
+    }
+    return hunks;
   }
 
   private findSearchMatch(

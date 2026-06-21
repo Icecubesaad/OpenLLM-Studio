@@ -4,7 +4,7 @@
  * so they always stay in sync.
  */
 
-export const MAX_AGENT_STEPS = 50;
+export const MAX_AGENT_STEPS = 25;
 export const MAX_PLAN_STEPS = 20;
 
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
@@ -35,6 +35,7 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - Match the project's existing style, conventions, and architecture.
 - For complex tasks, break them into logical steps and execute methodically.
 - If you are asked to implement a plan step-by-step, FIRST call todowrite with a checklist of the implementation steps to track your progress.
+- When implementing an approved plan, do NOT write or overwrite plan.md. That file is owned by the user — implement the code, don't document it in plan.md.
 
 # File Operations
 - Before edit_file, you MUST read_file first (so your search string matches exactly).
@@ -69,36 +70,18 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 
 export const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote. If the entire task is done, call attempt_completion.`;
 
-/** Simpler, more forceful nudge for small models that struggle with tool calling. */
-export const ACTION_HINT_PROMPT_SMALL = `STOP. Do not write code in this chat. You MUST call a tool now.
-To create a file, respond with ONLY this JSON (no other text):
-{"name": "write_file", "arguments": {"path": "FILENAME", "content": "FILE_CONTENT", "description": "WHAT_THIS_FILE_DOES"}}
-To read a file, respond with ONLY this JSON:
-{"name": "read_file", "arguments": {"path": "FILENAME"}}
-Do NOT explain. Do NOT plan. Just output the JSON tool call.`;
-
-/** Injected on step 1 for small models when the task is clearly a coding task
- *  and the workspace is empty. Gives the model a very direct starting point. */
-export const FIRST_TOOL_DIRECTIVE = `The workspace is empty. Start by creating the first file. Respond with ONLY a JSON tool call like this:
-{"name": "write_file", "arguments": {"path": "filename.ext", "content": "...full file content...", "description": "description"}}
-Do NOT explain what you will do. Just create the file now.`;
-
 export const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
 
-export const MAX_TEXT_RETRIES = 2;
-/** Small models get more retries since they often need extra nudges before
- *  they switch from text generation to tool calling. */
-export const MAX_TEXT_RETRIES_SMALL = 4;
+export const MAX_TEXT_RETRIES = 3;
 export const REREAD_COOLDOWN_STEPS = 8;
 export const FAILED_EDIT_THRESHOLD = 2;
 
 /**
  * §4.3 Tool output limits. Truncate the middle of a long tool result so the
- * model still sees the head + tail (most useful parts). Smaller cap for small
- * local models which choke on long contexts.
+ * model still sees the head + tail (most useful parts).
  */
-export function applyOutputLimit(text: string, isSmallLocal: boolean): string {
-  const cap = isSmallLocal ? 5000 : 15000;
+export function applyOutputLimit(text: string): string {
+  const cap = 15000;
   if (text.length <= cap) return text;
   const half = Math.floor((cap - 60) / 2);
   const head = text.slice(0, half);
@@ -126,8 +109,6 @@ export const COMPLETION_PATTERNS = [
 
 /**
  * Detect if a user message is clearly a coding/building task (vs conversational).
- * Used to prevent the agent loop from exiting early on step 1 when a small model
- * outputs planning text instead of tool calls.
  */
 export function looksLikeCodingTask(userMessage: string): boolean {
   const lower = userMessage.toLowerCase();
@@ -160,44 +141,6 @@ export function looksLikeCodingTask(userMessage: string): boolean {
       if (matchCount >= 2) return true;
     }
   }
-  return false;
-}
-
-/**
- * Detect if the selected model is a "small" local model that needs extra
- * hand-holding for tool calling. Cloud models (OpenRouter) are never small.
- * Local models are considered small if their name suggests <20B parameters.
- */
-export function isSmallLocalModel(modelName: string): boolean {
-  // Cloud models (OpenRouter format: provider/model) are never treated as small
-  if (modelName.includes('/')) return false;
-
-  const lower = modelName.toLowerCase();
-
-  // Explicit large model indicators — 12B+ models handle tool calling well
-  // enough that the small-model hand-holding (extra retries, simplified
-  // prompts) just slows them down.
-  const largeIndicators = [
-    '8x7b', '8x22b',
-    '12b', '13b', '14b', '15b', '20b', '22b', '24b', '27b', '30b',
-    '32b', '34b', '35b', '40b', '70b', '72b', '110b', '120b', '405b',
-  ];
-  for (const indicator of largeIndicators) {
-    if (lower.includes(indicator)) return false;
-  }
-
-  // Explicit small model indicators — anything ≤ ~9B
-  const smallIndicators = [
-    '0.5b', '1b', '1.5b', '2b', '3b', '4b', '6b', '7b', '8b', '9b',
-    'tiny', 'mini', 'small', 'nano', 'micro',
-  ];
-  for (const indicator of smallIndicators) {
-    if (lower.includes(indicator)) return true;
-  }
-
-  // Unknown size — treat as not-small. Tool-call-capable models (Qwen
-  // Coder, DeepSeek-Coder, etc.) without an explicit size token in their
-  // name shouldn't be hobbled with the "tiny model" heuristics.
   return false;
 }
 

@@ -453,6 +453,22 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'batch_patch',
+    description:
+      'Apply edits to MULTIPLE files in one call. Each entry specifies a file path and an array of search/replace hunks. Edits are applied atomically — if any hunk in any file fails, all changes are rolled back. Use this for coordinated multi-file changes (e.g., refactoring a function + updating all callers).',
+    systemMessageDescription: {
+      prefix: 'To edit multiple files at once, use batch_patch with an array of patches. Each patch has a path, description, and diff (using ===search===/===replace=== format).',
+      exampleArgs: [['patches', '[{"path":"src/a.ts","diff":"===search===\\nconst x = 1\\n===replace===\\nconst x = 2","description":"Update x in a.ts"},{"path":"src/b.ts","diff":"===search===\\nconst x = 1\\n===replace===\\nconst x = 2","description":"Update x in b.ts"}]']],
+    },
+    parameters: {
+      patches: {
+        type: 'string',
+        required: true,
+        description: 'JSON array of patch objects. Each object: {path: string, diff: string (===search===/===replace=== hunks), description: string}. Example: [{"path":"src/a.ts","diff":"===search===\\nconst x = 1\\n===replace===\\nconst x = 2","description":"Update x"}]',
+      },
+    },
+  },
+  {
     name: 'todowrite',
     description:
       'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',
@@ -607,11 +623,19 @@ function isLikelyMutating(t: { tool_name: string; description: string }): boolea
  * full examples (the tools small models struggle with most). Others are
  * one-liners to save context tokens.
  */
-export function buildToolsSystemMessage(): string {
+export function buildToolsSystemMessage(workspaceRoot?: string): string {
   const lines: string[] = [
-    '# Tools - use tool calls, NOT code blocks in chat',
+    '# Tools — call these, never paste code in chat',
     '',
   ];
+
+  if (workspaceRoot) {
+    const parts = workspaceRoot.replace(/\\/g, '/').split('/');
+    const projectName = parts[parts.length - 1] || parts[parts.length - 2] || 'project';
+    lines.push(`CWD: ${workspaceRoot.replace(/\\/g, '/')}`);
+    lines.push(`Project: ${projectName}`);
+    lines.push('');
+  }
 
   const HIDDEN_TOOLS = new Set(['create_directory']);
   for (const tool of CODING_TOOLS) {
@@ -619,19 +643,15 @@ export function buildToolsSystemMessage(): string {
     const desc = tool.systemMessageDescription;
     if (!desc) continue;
 
-    if (tool.name === 'write_file' || tool.name === 'edit_file') {
-      lines.push('## ' + tool.name);
-      lines.push(desc.prefix);
-      const argsJson = desc.exampleArgs.map(([k, v]) => "\"" + k + "\": \"" + v + "\"").join(", ");
-      lines.push('Example: {"name": "' + tool.name + '", "arguments": {' + argsJson + '}}');
-      lines.push('');
-    } else {
-      lines.push('- ' + tool.name + ': ' + desc.prefix);
+    // One-liner for all tools except write_file and edit_file
+    // write_file and edit_file get a second line with argument format
+    lines.push('- ' + tool.name + ': ' + desc.prefix.split('.')[0] + '.');
+    if (tool.name === 'write_file') {
+      lines.push('  Args: path, content (full file), description');
+    } else if (tool.name === 'edit_file') {
+      lines.push('  Args: path, search (exact text to find), replace (new text), description');
     }
   }
-
-  lines.push('');
-  lines.push('Rules: Always use tool calls. Never paste code in chat. read_file before edit_file. write_file for new files only. One edit per step.');
 
   return lines.join('\n');
 }
