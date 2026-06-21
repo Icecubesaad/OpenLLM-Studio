@@ -30,6 +30,15 @@ export class ToolExecutor {
   /** Session ID for per-session mutex isolation of subagents. */
   private sessionId: string = 'default';
 
+  /** Set of file paths the parent agent has read. Used to build context seed
+   *  for subagents so they don't re-read files the parent already examined. */
+  private recentFileReads: Set<string> | null = null;
+
+  trackFileRead(path: string): void {
+    if (!this.recentFileReads) this.recentFileReads = new Set();
+    this.recentFileReads.add(path);
+  }
+
   setSessionId(id: string): void {
     this.sessionId = id;
   }
@@ -196,7 +205,10 @@ export class ToolExecutor {
 
     switch (toolName) {
       case 'read_file':
+      case 'read_file': {
+        if (resolvedPath) this.trackFileRead(resolvedPath);
         return this.readFile(resolvedPath!, args.offset as number | undefined, args.limit as number | undefined);
+      }
 
       case 'list_directory':
         return this.listDirectory(resolvedPath || this.workspaceRoot);
@@ -352,29 +364,76 @@ export class ToolExecutor {
           return { result: 'Error: batch_patch "patches" is not valid JSON. Provide a JSON array of {path, diff, description} objects.' };
         }
 
-        const results: string[] = [];
-        let allSuccess = true;
+        // ATOMIC batch patch: read ALL files first, compute ALL edits in memory,
+        // then write only if every hunk in every file succeeds.
+        const snapshots: { path: string; origContent: string; newContent: string; description: string }[] = [];
+        const errors: string[] = [];
+
         for (const patch of patches) {
           if (!patch.path || !patch.diff) {
-            results.push(`SKIP: missing path or diff in one entry`);
-            allSuccess = false;
+            errors.push(`SKIP: missing path or diff in one entry`);
             continue;
           }
+          const rawPath = this.resolvePath(patch.path);
           try {
-            const editResult = await this.applyPatch(
-              patch.path,
-              patch.diff,
-              patch.description || 'batch_patch edit',
-            );
-            results.push(`${editResult.result}`);
+            const origContent = normalizeLineEndings(await codingTauri.readWorkspaceFile(rawPath, this.workspaceRoot));
+            const hunks = this.parsePatchHunks(patch.diff);
+            if (hunks.length === 0) {
+              errors.push(`${patch.path}: no valid hunks found`);
+              continue;
+            }
+            // Apply all hunks in memory
+            let currentContent = origContent;
+            for (const hunk of hunks) {
+              const matched = await this.findSearchMatch(currentContent, hunk.search);
+              if (!matched) {
+                errors.push(`${patch.path}: hunk not found — search string does not match`);
+                break;
+              }
+              currentContent = currentContent.slice(0, matched.start) +
+                this.reindentReplacement(hunk.replace, matched.indent) +
+                currentContent.slice(matched.end);
+            }
+            if (currentContent !== origContent) {
+              snapshots.push({ path: rawPath, origContent, newContent: currentContent, description: patch.description || 'batch' });
+            }
           } catch (err) {
-            results.push(`ERROR: ${patch.path}: ${err}`);
-            allSuccess = false;
+            errors.push(`${patch.path}: ${err}`);
           }
         }
 
-        const status = allSuccess ? 'All patches applied successfully' : 'Some patches failed — see details above';
-        return { result: `[batch_patch] ${status}\n${results.join('\n')}` };
+        if (errors.length > 0) {
+          // Rollback: write NOTHING. All files stay in their original state.
+          return { result: `[batch_patch] ATOMIC ROLLBACK — ${errors.length} patch(es) failed. No files were modified.\n${errors.join('\n')}` };
+        }
+
+        // ALL patches succeeded — write everything
+        const results: string[] = [];
+        const pendingEdits: PendingEdit[] = [];
+        for (const snap of snapshots) {
+          await codingTauri.writeWorkspaceFile(snap.path, snap.newContent, this.workspaceRoot);
+          const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
+          const edit = this.upsertPendingEdit({
+            id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            path: snap.path,
+            original: snap.origContent,
+            proposed: snap.newContent,
+            description: snap.description,
+            kind: 'edit',
+            addedLines: added,
+            removedLines: removed,
+            status: 'pending',
+          });
+          pendingEdits.push(edit);
+          const relPath = this.relativizePath(snap.path);
+          const lintDiag = await this.getLintDiagnostics(relPath);
+          results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
+        }
+
+        return {
+          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
+          pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
+        };
       }
 
       case 'start_process':
@@ -395,6 +454,12 @@ export class ToolExecutor {
         if (!agentName || !description) {
           return { result: 'Error: task requires both "agent" and "description" arguments.' };
         }
+        // Build context seed from parent's recent file reads
+        const parentReads = Array.from(this.recentFileReads || []);
+        const contextSeed = parentReads.length > 0
+          ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
+          : undefined;
+
         // Run subagent synchronously (from the tool's perspective)
         const subResult = await runSubagent({
           agentName,
@@ -404,10 +469,17 @@ export class ToolExecutor {
           apiKey: this.apiKey,
           signal: this.abortSignal ?? undefined,
           sessionId: this.sessionId,
+          contextSeed,
         });
         const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+
+        // Include files the subagent read so the parent doesn't re-read them
+        const subagentReads = subResult.filesRead?.length
+          ? `\n\nFiles read by subagent:\n${subResult.filesRead.map(f => `  - ${this.relativizePath(f)}`).join('\n')}`
+          : '';
+
         return {
-          result: `[Task: ${agentName}] ${status}\n\n${subResult.result}`,
+          result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}`,
         };
       }
 

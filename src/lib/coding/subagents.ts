@@ -103,6 +103,9 @@ export interface SubagentResult {
   result: string;
   stepsUsed: number;
   completed: boolean;
+  /** Files the subagent read during its run. Used by the parent agent to
+   *  avoid re-reading files the subagent already examined. */
+  filesRead?: string[];
 }
 
 function estimateTokenCount(text: string): number {
@@ -165,6 +168,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   let stepsUsed = 0;
   let completed = false;
   let lastResult = '';
+  const filesRead = new Set<string>();
   const subagentToolCallIds = new Set<string>();
   const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
   let consecutiveErrors = 0;
@@ -314,6 +318,10 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         primaryArg = String(args.path || args.command || args.query || args.search || '');
         searchHash = String(args.search || '').slice(0, 80);
         loopHistory.push({ toolName, primaryArg, searchHash, wasError: isError });
+        // Track files read for parent context inheritance
+        if (toolName === 'read_file' && !isError && primaryArg) {
+          filesRead.add(primaryArg);
+        }
       }
 
       // Update consecutive error counter
@@ -381,7 +389,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     }
   }
 
-  return { result: lastResult, stepsUsed, completed };
+  return { result: lastResult, stepsUsed, completed, filesRead: Array.from(filesRead) };
 }
 
 function getFilteredTools(agentDef: AgentDefinition): Set<string> {
