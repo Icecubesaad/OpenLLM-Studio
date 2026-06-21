@@ -3264,7 +3264,12 @@ export function AgentChatPanel({
             <span className={`h-1.5 w-1.5 rounded-full ${isStreaming ? 'bg-[#C15F3C] animate-pulse' : 'bg-[#5a9a6e]'}`} />
           </div>
           <p className="text-[10px] text-[#6c6a64] font-mono uppercase tracking-widest">
-            {isStreaming ? 'Working' : agentMode === 'auto' ? 'Auto' : agentMode === 'plan' ? 'Plan' : 'Build'}
+            {isStreaming ? (
+              <span className="text-[#C15F3C]">
+                Step {agentStep}
+                {agentStep > 0 && <span className="text-[#6c6a64]"> / MAX</span>}
+              </span>
+            ) : agentMode === 'auto' ? 'Auto' : agentMode === 'plan' ? 'Plan' : 'Build'}
           </p>
         </div>
         <div className="flex items-center gap-1 bg-[#1a1a18] rounded-lg p-0.5 border border-[rgba(250,249,245,0.05)] mb-3">
@@ -3353,6 +3358,31 @@ export function AgentChatPanel({
             </optgroup>
           )}
         </select>
+
+        {/* Context meter — shows token usage during streaming */}
+        {isStreaming && activeMessages.length > 0 && (() => {
+          const totalChars = activeMessages.reduce((s, m) => s + (m.content?.length || 0) + JSON.stringify(m.toolResults || []).length, 0);
+          const estimatedTokens = Math.ceil(totalChars / 4);
+          const pct = Math.min(100, Math.round(estimatedTokens / 32768 * 100));
+          const isWarning = estimatedTokens > 24576;
+          return (
+            <div className="mt-2">
+              <div className="flex items-center justify-between text-[9px] text-[#6c6a64] font-mono mb-1">
+                <span>Context: ~{estimatedTokens.toLocaleString()} / 32K tokens</span>
+                <span className={isWarning ? 'text-[#C15F3C]' : ''}>{pct}%</span>
+              </div>
+              <div className="w-full h-1 bg-[#1a1a18] rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-500"
+                  style={{
+                    width: `${pct}%`,
+                    backgroundColor: isWarning ? '#C15F3C' : '#5a9a6e',
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Session tabs */}
@@ -3469,6 +3499,27 @@ export function AgentChatPanel({
           </div>
         ))}
 
+        {/* Continue button — shown when agent stopped mid-task */}
+        {!isStreaming && !latestPlan && agentStep > 0 && activeMessages.length > 0 && (
+          <div className="flex justify-center pt-1 pb-2">
+            <button
+              onClick={() => {
+                const lastMsg = activeMessages[activeMessages.length - 1];
+                if (lastMsg?.role === 'assistant') {
+                  setInput('continue');
+                  setTimeout(() => handleSendRef.current?.(), 50);
+                }
+              }}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-[12px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all font-medium"
+            >
+              <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 9l3 3m0 0l-3 3m3-3H8m13 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              Continue
+            </button>
+          </div>
+        )}
+
         {/* Plan display + Build from Plan button */}
         {latestPlan && !isStreaming && (
           <div className="animate-rise-in space-y-3 px-1">
@@ -3501,9 +3552,22 @@ export function AgentChatPanel({
         {isStreaming && (
           <div className="space-y-2" data-testid="agent-streaming">
             {agentStep > 0 && (
-              <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
-                <Spinner className="w-3 h-3 text-[#C15F3C]" />
-                <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
+              <div className="flex items-center justify-between px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
+                <div className="flex items-center gap-1.5">
+                  <Spinner className="w-3 h-3 text-[#C15F3C]" />
+                  <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
+                  <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
+                </div>
+                <button
+                  onClick={handleStop}
+                  className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#B33A3A]/20 border border-[#B33A3A]/30 text-[10px] text-[#E07070] hover:bg-[#B33A3A]/30 hover:border-[#B33A3A]/50 transition-all font-medium"
+                  title="Stop agent"
+                >
+                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                    <rect x="6" y="6" width="12" height="12" rx="1" />
+                  </svg>
+                  Stop
+                </button>
               </div>
             )}
             {streamingContent ? (
