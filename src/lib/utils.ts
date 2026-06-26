@@ -22,7 +22,9 @@ export function formatBytes(bytes: number, decimals: number = 1): string {
  * @returns Formatted date string (e.g., "Jan 15, 2024 10:30 AM")
  */
 export function formatTimestamp(timestamp: string): string {
+  if (!timestamp) return 'Unknown date';
   const date = new Date(timestamp);
+  if (isNaN(date.getTime())) return 'Unknown date';
   
   return date.toLocaleString('en-US', {
     month: 'short',

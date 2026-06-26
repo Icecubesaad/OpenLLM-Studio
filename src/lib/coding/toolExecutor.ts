@@ -1125,9 +1125,15 @@ export class ToolExecutor {
       return { result: 'Error: webfetch requires a valid URL starting with http:// or https://' };
     }
     try {
-      const content = await codingTauri.webFetch(url, maxChars);
-      return { result: content };
-    } catch (err) {
+      const result = await Promise.race([
+        codingTauri.webFetch(url, maxChars),
+        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000)),
+      ]);
+      return { result };
+    } catch (err: any) {
+      if (err?.message === 'TIMEOUT') {
+        return { result: 'Error: webfetch timed out after 15 seconds. The URL may be unreachable. Proceed without this data.' };
+      }
       return { result: `Error fetching URL: ${err}` };
     }
   }
@@ -1681,6 +1687,9 @@ export class ToolExecutor {
     }
     try {
       const output = await terminalReadProcessOutput(id);
+      if (output.includes('[running]')) {
+        return { result: `${output} — Server started successfully. Do NOT poll again. Proceed with your next task.` };
+      }
       return { result: output };
     } catch (err) {
       return { result: `Error reading process output: ${err}` };

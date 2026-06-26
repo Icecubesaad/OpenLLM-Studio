@@ -237,7 +237,7 @@ export function SettingsPage() {
         <div className="w-56 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#1a1a18]">
           <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
             <h1 className="font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">Configure Lokraft</p>
+            <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">Configure OpenLLM Studio</p>
           </div>
 
           <nav className="flex-1 px-3 py-3 space-y-0.5">
@@ -259,7 +259,7 @@ export function SettingsPage() {
           </nav>
 
           <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
-            <p className="text-[10px] text-[#4a4844] uppercase tracking-widest font-semibold">Lokraft</p>
+            <p className="text-[10px] text-[#4a4844] uppercase tracking-widest font-semibold">OpenLLM Studio</p>
             <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
           </div>
         </div>
@@ -285,7 +285,12 @@ export function SettingsPage() {
                   <RuntimeSection />
                 </div>
                 {isLoading ? (
-                  <SectionCard><p className="text-sm text-[#a09d96]">Loading optimization settings...</p></SectionCard>
+                  <SectionCard>
+                    <div className="flex flex-col items-center justify-center py-6">
+                      <img src="/animation-logo.gif" alt="Loading" className="w-12 h-12 rounded-lg object-contain mb-3" />
+                      <p className="text-sm text-[#a09d96]">Loading optimization settings...</p>
+                    </div>
+                  </SectionCard>
                 ) : currentSettings ? (
                   <OptimizationSettingsSection
                     settings={currentSettings}
@@ -404,7 +409,7 @@ export function SettingsPage() {
               <>
                 <div>
                   <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">About</h2>
-                  <p className="text-sm text-[#a09d96] mt-1">Lokraft</p>
+                  <p className="text-sm text-[#a09d96] mt-1">OpenLLM Studio</p>
                 </div>
                 <SectionCard>
                   <div className="text-center">

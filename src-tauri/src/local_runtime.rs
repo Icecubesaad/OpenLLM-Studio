@@ -151,7 +151,7 @@ impl RuntimeManager {
         let spawn = self.cached_spawn_params.lock().await;
         let spawn_params = spawn.clone();
         let requested = SpawnOptions {
-            num_ctx: spawn_params.as_ref().map(|s| s.num_ctx).unwrap_or(32768),
+            num_ctx: spawn_params.as_ref().map(|s| s.num_ctx).unwrap_or(200000),
             num_gpu: spawn_params.as_ref().map(|s| s.num_gpu).unwrap_or(0),
             num_batch: spawn_params.as_ref().map(|s| s.num_batch).unwrap_or(512),
             num_thread: spawn_params.as_ref().map(|s| s.num_thread).unwrap_or_else(default_thread_count),
@@ -1006,7 +1006,7 @@ ws ::= [ \t\n]*"#
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stderr).lines();
                 let re_prompt = Regex::new(r"prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
-                let re_eval = Regex::new(r"eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*runs").unwrap();
+                let re_eval = Regex::new(r"eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*(?:tokens|runs)").unwrap();
                 let re_total = Regex::new(r"total time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
 
                 let mut last_prompt: Option<(f64, u32)> = None;

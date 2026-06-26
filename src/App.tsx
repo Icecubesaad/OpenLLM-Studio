@@ -81,8 +81,8 @@ function App() {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
         <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
-          <img src="/animation-logo.gif" alt="Lokraft" className="w-20 h-20 rounded-md object-contain" />
-          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">Lokraft</p>
+          <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
+          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
         </div>
       </div>
@@ -109,9 +109,10 @@ function App() {
                 <ChatPage dbPath={dbPath} />
               </Suspense>
             )}
-            {currentPage === 'coding' && (
+            {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
+            <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full">
               <CodingPage />
-            )}
+            </div>
             {currentPage === 'settings' && (
               <Suspense fallback={<PageLoader />}>
                 <SettingsPage />

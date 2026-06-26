@@ -24,7 +24,7 @@ export function CustomTitleBar() {
       {/* Logo and title */}
       <div className="flex items-center gap-2.5">
         <img src="/logo.png" alt="OpenLLM Studio" className="w-10 h-10 rounded-md object-contain" />
-        <span className="text-[#faf9f5] font-medium text-[13px] tracking-tight">Lokraft</span>
+        <span className="text-[#faf9f5] font-medium text-[13px] tracking-tight">OpenLLM Studio</span>
       </div>
 
       {releaseUpdate && (

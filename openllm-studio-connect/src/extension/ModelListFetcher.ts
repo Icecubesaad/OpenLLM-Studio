@@ -45,7 +45,7 @@ export function getModelStoreDir(): string {
 }
 
 /**
- * Read installed models from the Lokraft local model store.
+ * Read installed models from the OpenLLM Studio local model store.
  * Each model lives in its own subdirectory with a manifest.json file.
  */
 export async function fetchModels(): Promise<OllamaModel[]> {

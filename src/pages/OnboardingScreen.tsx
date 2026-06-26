@@ -15,7 +15,7 @@ export function OnboardingScreen() {
         
         <div className="bg-dark-bg border border-dark-border rounded p-4 mb-6">
           <p className="text-dark-text text-sm">
-            Lokraft now uses its own local runtime, so no separate Ollama install is required.
+            OpenLLM Studio now uses its own local runtime, so no separate Ollama install is required.
           </p>
         </div>
         

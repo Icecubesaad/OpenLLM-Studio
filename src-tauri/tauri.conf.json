@@ -1,6 +1,6 @@
 {
-  "productName": "Lokraft",
-  "version": "2.0.0",
+  "productName": "OpenLLM Studio",
+  "version": "0.1.5",
   "identifier": "com.openllm.studio",
   "build": {
     "beforeDevCommand": "npm run dev",

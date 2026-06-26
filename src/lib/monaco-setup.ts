@@ -125,3 +125,61 @@ export function registerOpenLlmThemes(target: typeof monaco) {
 
 registerOpenLlmThemes(monaco);
 
+// ─── TypeScript/JSX compiler options ───
+// Monaco's TS worker defaults to jsx: "preserve" which flags JSX as errors in
+// .tsx files. Match the project's tsconfig.json so Monaco understands JSX.
+monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
+  target: monaco.languages.typescript.ScriptTarget.ES2020,
+  module: monaco.languages.typescript.ModuleKind.ESNext,
+  moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
+  jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
+  jsxImportSource: 'react',
+  strict: true,
+  allowJs: true,
+  esModuleInterop: true,
+  resolveJsonModule: true,
+  isolatedModules: true,
+  noEmit: true,
+  allowSyntheticDefaultImports: true,
+  skipLibCheck: true,
+});
+
+monaco.languages.typescript.javascriptDefaults.setCompilerOptions({
+  target: monaco.languages.typescript.ScriptTarget.ES2020,
+  module: monaco.languages.typescript.ModuleKind.ESNext,
+  moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
+  jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
+  jsxImportSource: 'react',
+  strict: true,
+  esModuleInterop: true,
+  resolveJsonModule: true,
+  isolatedModules: true,
+  noEmit: true,
+  allowSyntheticDefaultImports: true,
+  skipLibCheck: true,
+});
+
+// Add React type declarations so JSX is recognized across all TSX/JSX files
+monaco.languages.typescript.typescriptDefaults.setExtraLibs([
+  {
+    content: [
+      'declare module "react" {',
+      '  export = React;',
+      '  export as namespace React;',
+      '  namespace JSX {',
+      '    interface IntrinsicElements {',
+      '      [elemName: string]: any;',
+      '    }',
+      '  }',
+      '}',
+      'declare namespace JSX {',
+      '  interface Element {}',
+      '  interface IntrinsicElements {',
+      '    [elemName: string]: any;',
+      '  }',
+      '}',
+    ].join('\n'),
+    filePath: 'file:///node_modules/@types/react/index.d.ts',
+  },
+]);
+

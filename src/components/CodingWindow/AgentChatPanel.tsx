@@ -21,8 +21,8 @@ import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
 import { getToolsForLlamaServer, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
-import { detectProjectContext, buildProjectContextPrompt, ProjectContext } from '../../lib/coding/projectDetector';
-import { captureEnvironment, buildEnvBlock, estimateMessagesTokens, EnvSnapshot } from '../../lib/coding/environment';
+import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
+import { captureEnvironment, buildEnvBlock, EnvSnapshot } from '../../lib/coding/environment';
 import { shouldCompact, compactMessages } from '../../lib/coding/subagents';
 import { globSearch } from '../../lib/coding/tauri';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
@@ -93,6 +93,55 @@ const MIN_PARSE_INTERVAL = 50; // ms — skip parse if less time has elapsed
 const MIN_PARSE_DELTA = 30; // chars — skip parse if fewer new chars added
 
 /** N6: live token counter + A4: auto-context chips. Sits above the chat input. */
+/** Context bar showing real token usage, always visible in the message area. */
+function ContextBar({ token: TokenEl }: { token: React.ReactNode }) {
+  return (
+    <div className="mt-2">
+      {TokenEl}
+    </div>
+  );
+}
+
+function ContextToken({ activeMessages }: { activeMessages: AgentMessage[] }) {
+  const tokens = useMemo(() => {
+    let total = 0;
+    for (const m of activeMessages) {
+      total += (m.content?.length || 0);
+      if (m.toolResults) {
+        for (const tr of m.toolResults) {
+          total += (tr.content?.length || 0);
+          total += JSON.stringify(tr.args || {}).length;
+        }
+      }
+      if (m.toolCalls) {
+        total += JSON.stringify(m.toolCalls).length;
+      }
+    }
+    return Math.ceil(total / 4);
+  }, [activeMessages]);
+
+  const budget = 200000;
+  const pct = Math.min(100, Math.round((tokens / budget) * 100));
+  const danger = pct >= 85;
+  const warn = pct >= 70 && !danger;
+  const barColor = danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#5a9a6e]';
+
+  return (
+    <div>
+      <div className="flex items-center justify-between text-[9px] text-[#6c6a64] font-mono mb-1">
+        <span>Context: ~{tokens.toLocaleString()} / 200K tokens</span>
+        <span className={danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : ''}>{pct}%</span>
+      </div>
+      <div className="w-full h-1 bg-[#1a1a18] rounded-full overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function ContextStatusBar({
   messages,
   activeFilePath,
@@ -105,7 +154,7 @@ function ContextStatusBar({
   workspaceRoot?: string | null;
 }) {
   const [showPopover, setShowPopover] = useState(false);
-  const [envData, setEnvData] = useState<{ env: EnvSnapshot | null; proj: ProjectContext | null }>({ env: null, proj: null });
+  const [envData, setEnvData] = useState<{ env: EnvSnapshot | null }>({ env: null });
   const popoverRef = useRef<HTMLDivElement>(null);
 
   // Close on click outside
@@ -123,19 +172,31 @@ function ContextStatusBar({
     if (!showPopover && workspaceRoot) {
       try {
         const env = await captureEnvironment(workspaceRoot);
-        const proj = await detectProjectContext(workspaceRoot);
-        setEnvData({ env, proj });
+        setEnvData({ env });
       } catch { /* ignore */ }
     }
     setShowPopover(!showPopover);
   };
 
   const tokens = useMemo(() => {
-    const flat = messages.map((m) => ({ role: m.role, content: m.content || '' }));
-    return estimateMessagesTokens(flat);
+    // Calculate actual context tokens including tool results and tool calls
+    let total = 0;
+    for (const m of messages) {
+      total += (m.content?.length || 0);
+      if (m.toolResults) {
+        for (const tr of m.toolResults) {
+          total += (tr.content?.length || 0);
+          total += JSON.stringify(tr.args || {}).length;
+        }
+      }
+      if (m.toolCalls) {
+        total += JSON.stringify(m.toolCalls).length;
+      }
+    }
+    return Math.ceil(total / 4);
   }, [messages]);
-  // Coding agent uses 32768 effective ctx
-  const budget = 32768;
+  // Coding agent uses 200000 effective ctx
+  const budget = 200000;
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
@@ -179,13 +240,6 @@ function ContextStatusBar({
               <div className="grid grid-cols-2 gap-2 text-[11px] text-[#8FA1B8]">
                 <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">OS</span> <span className="font-medium text-[#e8e4dc]">{envData.env?.os || 'Loading...'}</span></div>
                 <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Git Branch</span> <span className="font-medium text-[#e8e4dc] truncate max-w-full" title={envData.env?.gitBranch}>{envData.env?.gitBranch || '-'}</span></div>
-              </div>
-            </div>
-            <div>
-              <div className="text-[9px] text-[#5B6D86] font-semibold uppercase tracking-wider mb-2">Project Detection</div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] text-[#8FA1B8]">
-                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Language</span> <span className="font-medium text-[#e8e4dc]">{envData.proj?.language || '-'}</span></div>
-                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Framework</span> <span className="font-medium text-[#e8e4dc]">{envData.proj?.framework || '-'}</span></div>
               </div>
             </div>
             <div>
@@ -1156,6 +1210,7 @@ export function AgentChatPanel({
 
   // ─── Per-session state ───
   const [input, setInput] = useState('');
+  const [queuedMessages, setQueuedMessages] = useState<string[]>([]);
   // A3: @-mention picker state
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionResults, setMentionResults] = useState<string[]>([]);
@@ -1186,6 +1241,17 @@ export function AgentChatPanel({
     setLatestPlan(null);
     setPlanName(null);
   }, [activeSessionId]);
+
+  // Auto-send next queued message when streaming finishes
+  useEffect(() => {
+    if (!isStreaming && queuedMessages.length > 0 && !runLockRef.current) {
+      const nextMsg = queuedMessages[0];
+      setQueuedMessages((prev) => prev.slice(1));
+      setInput(nextMsg);
+      const timer = setTimeout(() => { handleSendRef.current?.(); }, 50);
+      return () => clearTimeout(timer);
+    }
+  }, [isStreaming, queuedMessages]);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
   const [showPendingBar, setShowPendingBar] = useState(false);
@@ -1635,10 +1701,9 @@ export function AgentChatPanel({
     if (container) {
       isProgrammaticScroll.current = true;
       container.scrollTop = container.scrollHeight - container.clientHeight;
-      requestAnimationFrame(() => {
-        isProgrammaticScroll.current = false;
-      });
+      isProgrammaticScroll.current = false;
     }
+    userScrollTimeRef.current = 0;
   }, []);
 
   // Update model when categorized models change
@@ -1883,8 +1948,30 @@ export function AgentChatPanel({
         break;
       }
 
-      // No-progress termination: if 8+ consecutive steps without a successful edit, stop.
-      if (stepsWithoutEdit >= 8 && successfulEdits > 0) {
+      // Context budget guard: force compaction when context exceeds 32K.
+      // The bar turns red but previously the oversized request still went through,
+      // causing silent truncation or garbled output from the model.
+      const currentCtxTokens = Math.ceil(
+        chatMessages.reduce((s, m) => s + (m.content?.length || 0) + JSON.stringify((m as any).tool_calls || []).length, 0) / 4
+      );
+      if (currentCtxTokens > 200000 && !isPlanMode) {
+        chatMessages = await compactMessages(chatMessages, selectedModel) as typeof chatMessages;
+        const afterTokens = Math.ceil(
+          chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0) / 4
+        );
+        const trimmedMessage: AgentMessage = {
+          id: `msg-${Date.now()}-ctx`,
+          role: 'assistant',
+          content: `Context exceeded 200K tokens. Compaction reduced from ~${currentCtxTokens.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens. Continuing.`,
+          createdAt: new Date().toISOString(),
+        };
+        updateSessionMessages(sessionId, (prev) => [...prev, trimmedMessage]);
+        dbSaveMessage(sessionId, trimmedMessage);
+      }
+
+      // No-progress termination: if 15+ consecutive steps without meaningful action, stop.
+      // "Meaningful action" = file edits, commands, processes, tests — not reads/greps.
+      if (stepsWithoutEdit >= 15 && successfulEdits > 0) {
         const stuckMessage: AgentMessage = {
           id: `msg-${Date.now()}-stuck`,
           role: 'assistant',
@@ -1899,7 +1986,7 @@ export function AgentChatPanel({
       // Token-based context compaction: trigger at 75% of the effective context window.
       // The Rust side enforces num_ctx = max(user_setting, 32768) for the coding agent
       // (see coding_commands.rs), so use 32768 as the budget. compactMessages preserves
-      const EFFECTIVE_CTX = 32768;
+      const EFFECTIVE_CTX = 200000;
       if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
         chatMessages = await compactMessages(chatMessages, selectedModel) as typeof chatMessages;
         // Trim long tool results that survived compaction
@@ -2375,6 +2462,12 @@ export function AgentChatPanel({
         for (const call of sequentialCalls) {
           const r = await executeOneToolCall(call);
           toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          // Count commands, processes, tests, and file operations as progress
+          const PROGRESS_TOOLS = new Set(['run_command', 'start_process', 'kill_process', 'run_tests', 'delete_path', 'rename_path', 'create_directory', 'batch_patch', 'apply_patch', 'write_file', 'edit_file', 'todowrite', 'attempt_completion']);
+          if (PROGRESS_TOOLS.has(call.function.name) && !r.content.toLowerCase().startsWith('error') && !r.content.includes('skipped')) {
+            hadEditThisStep = true;
+            stepsWithoutEdit = 0;
+          }
           if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
         }
 
@@ -2851,9 +2944,13 @@ export function AgentChatPanel({
     setMentionQuery(null);
     setMentionResults([]);
     requestAnimationFrame(() => {
-      ta?.focus();
-      const pos = (replaced).length;
-      ta?.setSelectionRange(pos, pos);
+      if (ta) {
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(ta.scrollHeight, 140) + 'px';
+        ta.focus();
+        const pos = (replaced).length;
+        ta.setSelectionRange(pos, pos);
+      }
     });
   };
 
@@ -2889,7 +2986,23 @@ export function AgentChatPanel({
   // ─── Send handler ───
   const handleSend = useCallback(async () => {
     handleSendRef.current = handleSend; // keep ref in sync for Build from Plan
-    if (!activeSession || !activeSessionId || !input.trim() || isStreaming || !!pendingApproval || !selectedModel) return;
+
+    // Clear plan state FIRST — before any guard checks — so the plan card
+    // never reappears regardless of whether the message gets queued or sent.
+    setLatestPlan(null);
+    setPlanName(null);
+
+    if (!activeSession || !activeSessionId || !input.trim() || !!pendingApproval || !selectedModel) return;
+
+    // Queue message if agent is currently streaming
+    if (isStreaming) {
+      setQueuedMessages((prev) => [...prev, input.trim()]);
+      setInput('');
+      const ta = inputRefA3.current;
+      if (ta) { ta.style.height = 'auto'; }
+      return;
+    }
+
     // Phase 2: Prevent concurrent agent loops via run lock
     if (runLockRef.current) return;
 
@@ -2912,6 +3025,10 @@ export function AgentChatPanel({
       setPendingPlanContent(null);
     }
     setInput('');
+    {
+      const ta = inputRefA3.current;
+      if (ta) { ta.style.height = 'auto'; }
+    }
     setMentionQuery(null);
     setMentionResults([]);
     stopRequestedRef.current = false;
@@ -3137,6 +3254,9 @@ export function AgentChatPanel({
     streamSeqRef.current = 0;
     setAgentStep(0);
     setExecutingTools([]);
+    // Clear plan state so the plan card doesn't reappear after stop
+    setLatestPlan(null);
+    setPlanName(null);
     if (approvalQueueRef.current.length > 0) {
       for (const entry of approvalQueueRef.current) {
         entry.resolve(false);
@@ -3160,10 +3280,20 @@ export function AgentChatPanel({
           persistStoppedPartial(activeSessionId);
         }
       });
+      runLockRef.current = null;
     } else if (activeSessionId) {
       persistStoppedPartial(activeSessionId);
     }
-  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh]);
+
+    // Flush queued messages — send the first one after a brief delay
+    // to let the stop request settle.
+    if (queuedMessages.length > 0) {
+      const nextMsg = queuedMessages[0];
+      setQueuedMessages((prev) => prev.slice(1));
+      setInput(nextMsg);
+      setTimeout(() => { handleSendRef.current?.(); }, 200);
+    }
+  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, queuedMessages]);
 
   const handleAcceptEdit = useCallback(
     (id: string) => {
@@ -3247,12 +3377,24 @@ export function AgentChatPanel({
   }, [pendingEditsList, autoAcceptEdits, sessionAutoApproveCommands, agentMode, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
   const attachedMentions = Array.from(new Set(Array.from(input.matchAll(/@([^\s"'<>|]+)/g)).map(m => m[1]).filter(p => p.length > 1)));
 
+  // Memoize tool filtering/dedup to avoid re-running the IIFE on every render
+  const uniqueExecutingTools = useMemo(() => {
+    const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
+    const seenKeys = new Set<string>();
+    return realTools.filter((t) => {
+      const key = getToolDedupKey({ tool: t.name, args: t.args });
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
+  }, [executingTools]);
+
   return (
     <AgentErrorBoundary>
     <div className="flex flex-col h-full bg-[#141413] relative overflow-hidden">
       {!sessionsLoaded ? (
         <div className="flex-1 flex items-center justify-center">
-          <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+          <img src="/animation-logo.gif" alt="Loading" className="w-16 h-16 object-contain" />
         </div>
       ) : (
       <>
@@ -3359,30 +3501,8 @@ export function AgentChatPanel({
           )}
         </select>
 
-        {/* Context meter — shows token usage during streaming */}
-        {isStreaming && activeMessages.length > 0 && (() => {
-          const totalChars = activeMessages.reduce((s, m) => s + (m.content?.length || 0) + JSON.stringify(m.toolResults || []).length, 0);
-          const estimatedTokens = Math.ceil(totalChars / 4);
-          const pct = Math.min(100, Math.round(estimatedTokens / 32768 * 100));
-          const isWarning = estimatedTokens > 24576;
-          return (
-            <div className="mt-2">
-              <div className="flex items-center justify-between text-[9px] text-[#6c6a64] font-mono mb-1">
-                <span>Context: ~{estimatedTokens.toLocaleString()} / 32K tokens</span>
-                <span className={isWarning ? 'text-[#C15F3C]' : ''}>{pct}%</span>
-              </div>
-              <div className="w-full h-1 bg-[#1a1a18] rounded-full overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${pct}%`,
-                    backgroundColor: isWarning ? '#C15F3C' : '#5a9a6e',
-                  }}
-                />
-              </div>
-            </div>
-          );
-        })()}
+        {/* Context bar — always visible under the model selector */}
+        {activeMessages.length > 0 && <ContextBar token={<ContextToken activeMessages={activeMessages} />} />}
       </div>
 
       {/* Session tabs */}
@@ -3552,22 +3672,10 @@ export function AgentChatPanel({
         {isStreaming && (
           <div className="space-y-2" data-testid="agent-streaming">
             {agentStep > 0 && (
-              <div className="flex items-center justify-between px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
-                <div className="flex items-center gap-1.5">
-                  <Spinner className="w-3 h-3 text-[#C15F3C]" />
-                  <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
-                  <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
-                </div>
-                <button
-                  onClick={handleStop}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#B33A3A]/20 border border-[#B33A3A]/30 text-[10px] text-[#E07070] hover:bg-[#B33A3A]/30 hover:border-[#B33A3A]/50 transition-all font-medium"
-                  title="Stop agent"
-                >
-                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                    <rect x="6" y="6" width="12" height="12" rx="1" />
-                  </svg>
-                  Stop
-                </button>
+              <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
+                <Spinner className="w-3 h-3 text-[#C15F3C]" />
+                <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
+                <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
               </div>
             )}
             {streamingContent ? (
@@ -3577,22 +3685,10 @@ export function AgentChatPanel({
                 <ThinkingIndicator />
               </div>
             ) : null}
-            {/* Live executing tool cards */}
-            {/* Filter out stale placeholder entries that haven't received a real tool name yet */}
-            {(() => {
-              const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
-              // Deduplicate by stable key — prevents duplicate cards when the parser
-              // finds nested matches inside file content or both streaming listeners fire.
-              const seenKeys = new Set<string>();
-              const uniqueTools = realTools.filter((t) => {
-                const key = getToolDedupKey({ tool: t.name, args: t.args });
-                if (seenKeys.has(key)) return false;
-                seenKeys.add(key);
-                return true;
-              });
-              return uniqueTools.length > 0 ? (
-                <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
-                  {uniqueTools.map((tool) => (
+            {/* Live executing tool cards — filtered and deduped via useMemo */}
+            {uniqueExecutingTools.length > 0 ? (
+              <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
+                {uniqueExecutingTools.map((tool) => (
                     <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
                       {tool.name === '__pending__' ? (
                       <div className="flex items-center gap-2 px-3 py-2 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg">
@@ -3620,8 +3716,7 @@ export function AgentChatPanel({
                     </div>
                   ))}
                 </div>
-              ) : null;
-            })()}
+              ) : null}
           </div>
         )}
 
@@ -3827,6 +3922,29 @@ export function AgentChatPanel({
           </div>
         )}
         <div className="flex flex-col gap-2 relative">
+          {/* Message queue chips — show queued messages during streaming */}
+          {queuedMessages.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-1 animate-in fade-in slide-in-from-bottom-1">
+              {queuedMessages.map((msg, idx) => (
+                <span key={idx} className="px-2.5 py-1 bg-[#1f1e1b] border border-[#C15F3C]/30 text-[#e8e4dc] rounded-lg text-[11px] flex items-center gap-2 shadow-sm group">
+                  <svg className="w-3 h-3 text-[#C15F3C] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  <span className="truncate max-w-[200px]">{msg.length > 40 ? msg.slice(0, 40) + '…' : msg}</span>
+                  <span className="text-[9px] text-[#6c6a64] font-mono">#{idx + 1}</span>
+                  <button
+                    onClick={() => setQueuedMessages((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-[#6c6a64] hover:text-[#E07070] transition-colors flex-shrink-0"
+                    title="Remove from queue"
+                  >
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           {attachedMentions.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-1 animate-in fade-in slide-in-from-bottom-1">
               {attachedMentions.map(path => (
@@ -3872,8 +3990,8 @@ export function AgentChatPanel({
                 handleSend();
               }
             }}
-            placeholder={allModelIds.length === 0 ? 'No models available' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
-            disabled={isStreaming || !!pendingApproval || allModelIds.length === 0}
+            placeholder={allModelIds.length === 0 ? 'No models available' : isStreaming ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
+            disabled={!!pendingApproval || allModelIds.length === 0}
             rows={1}
             className="flex-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#6c6a64] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
             onInput={(e) => {
@@ -3882,32 +4000,40 @@ export function AgentChatPanel({
               target.style.height = Math.min(target.scrollHeight, 140) + 'px';
             }}
           />
-          {isStreaming || !!pendingApproval ? (
-            <button
-              data-testid={TEST_IDS.stopBtn}
-              onClick={handleStop}
-              className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
-              title={!!pendingApproval ? 'Cancel' : 'Stop'}
-            >
-              <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                <rect x="6" y="6" width="12" height="12" rx="1" />
-              </svg>
-            </button>
-          ) : (
-            <button
-              data-testid={TEST_IDS.sendBtn}
-              onClick={handleSend}
-              disabled={!input.trim() || !!pendingApproval || allModelIds.length === 0}
-              className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
-              title="Send"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12h14M12 5l7 7-7 7" />
-              </svg>
-            </button>
-          )}
+          {(() => {
+            // Show Send when user has typed a message (queuing) or when not streaming.
+            // Show Stop only when streaming with empty input.
+            const showSend = !isStreaming || input.trim();
+            if (!showSend) {
+              return (
+                <button
+                  data-testid={TEST_IDS.stopBtn}
+                  onClick={handleStop}
+                  className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
+                  title="Stop"
+                >
+                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                    <rect x="6" y="6" width="12" height="12" rx="1" />
+                  </svg>
+                </button>
+              );
+            }
+            return (
+              <button
+                data-testid={TEST_IDS.sendBtn}
+                onClick={handleSend}
+                disabled={!input.trim() || allModelIds.length === 0}
+                className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
+                title={isStreaming ? 'Queue message' : 'Send'}
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12h14M12 5l7 7-7 7" />
+                </svg>
+              </button>
+            );
+          })()}
         </div>
-        </div>
+      </div>
       </div>
       </>
       )}

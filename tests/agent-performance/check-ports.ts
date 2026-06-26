@@ -31,7 +31,7 @@ async function checkAll() {
   
   console.log('\n---');
   console.log('To run the real model test:');
-  console.log('1. Make sure Lokraft app is running');
+  console.log('1. Make sure OpenLLM Studio app is running');
   console.log('2. Load a model (e.g., Qwen 2.5 3B)');
   console.log('3. Run: npm run test:real-agent');
 }

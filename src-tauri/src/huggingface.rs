@@ -187,7 +187,7 @@ impl HfClient {
 
     /// Get list of files for a model repository
     pub async fn get_model_files(&self, repo_id: &str) -> Result<Vec<HfModelFile>, AppError> {
-        let url = format!("https://huggingface.co/api/models/{}/tree/main", repo_id);
+        let url = format!("https://huggingface.co/api/models/{}/tree/main?recursive=1", repo_id);
 
         let mut request = self.client.get(&url);
         if let Some(token) = &self.token {
@@ -298,23 +298,21 @@ impl HfClient {
         })
     }
 
-    /// Parse quantization type from filename
+    /// Parse quantization type from filename using flexible regex matching.
+    /// Handles standard K-quants (Q4_K_M, Q5_K_S, ...), legacy quants (Q4_0, Q5_1, ...),
+    /// importance-aware quants (IQ4_NL, IQ3_S, IQ2_XXS, ...), and float types (F16, F32).
     fn parse_quantization(filename: &str) -> Option<String> {
-        let patterns = [
-            "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q5_1", "Q5_0", "Q4_K_M", "Q4_K_S", "Q4_1",
-            "Q4_0", "Q3_K_L", "Q3_K_M", "Q3_K_S", "Q2_K", "F32", "F16",
-        ];
-
-        let upper_filename = filename.to_uppercase();
-        for pattern in patterns {
-            if upper_filename.contains(pattern) {
-                return Some(pattern.to_string());
-            }
-        }
-        None
+        use std::sync::OnceLock;
+        static RE: OnceLock<regex::Regex> = OnceLock::new();
+        let re = RE.get_or_init(|| {
+            regex::Regex::new(r"(?i)(?:Q\d+_\d+|Q\d+_K_[A-Z]+|IQ\d+[A-Z_]*|F\d+)")
+                .expect("Invalid quantization regex")
+        });
+        re.find(filename).map(|m| m.as_str().to_uppercase())
     }
 
-    /// Get sort order for quantization (lower is better quality)
+    /// Get sort order for quantization (lower is better quality).
+    /// Handles all standard K-quants, legacy quants, IQ quants, and float types.
     fn quantization_order(quant: &Option<String>) -> i32 {
         match quant.as_deref() {
             Some("F32") => 0,
@@ -325,15 +323,31 @@ impl HfClient {
             Some("Q5_K_S") => 5,
             Some("Q5_1") => 6,
             Some("Q5_0") => 7,
-            Some("Q4_K_M") => 8,
-            Some("Q4_K_S") => 9,
+            Some("Q4_K_M") | Some("IQ4_NL") => 8,
+            Some("Q4_K_S") | Some("IQ4_XS") => 9,
             Some("Q4_1") => 10,
             Some("Q4_0") => 11,
             Some("Q3_K_L") => 12,
-            Some("Q3_K_M") => 13,
-            Some("Q3_K_S") => 14,
-            Some("Q2_K") => 15,
-            _ => 99,
+            Some("Q3_K_M") | Some("IQ3_M") => 13,
+            Some("Q3_K_S") | Some("IQ3_S") => 14,
+            Some("Q2_K") | Some("IQ3_XS") | Some("IQ3_XXS") => 15,
+            Some("IQ2_M") => 16,
+            Some("IQ2_S") => 17,
+            Some("IQ2_XS") => 18,
+            Some("IQ2_XXS") => 19,
+            Some("IQ1_S") => 20,
+            // Fallback: extract numeric bit count for unknown types
+            _ => {
+                if let Some(q) = quant.as_deref() {
+                    let num_str: String = q.chars().skip(1).take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(bits) = num_str.parse::<i32>() {
+                        if bits > 0 && bits <= 16 {
+                            return 21 + (16 - bits) * 2;
+                        }
+                    }
+                }
+                99
+            }
         }
     }
 

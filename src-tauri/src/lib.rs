@@ -177,8 +177,6 @@ pub fn run() {
                 let _ = conn.execute("PRAGMA journal_mode=WAL;", []);
             }
             
-            app.manage(db_path);
-
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
                 .map_err(|e| AppError::RuntimeError(format!("Failed to create model root: {}", e)))?;
@@ -195,6 +193,69 @@ pub fn run() {
             let _ = cleanup_temp_files(&model_root);
             
             app.manage(local_runtime::RuntimeManager::new(model_root, runtime_root));
+            
+            // Apply optimization settings from DB to runtime before any model loads.
+            // This ensures users' context/batch/GPU preferences are respected on first model load,
+            // not just on subsequent saves via the Settings page.
+            {
+                let runtime = app.state::<local_runtime::RuntimeManager>();
+                if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                    let _ = conn.execute(
+                        "CREATE TABLE IF NOT EXISTS optimization_settings (
+                            id INTEGER PRIMARY KEY,
+                            num_ctx INTEGER NOT NULL DEFAULT 200000,
+                            num_gpu INTEGER NOT NULL DEFAULT -1,
+                            num_batch INTEGER NOT NULL DEFAULT 512,
+                            num_thread INTEGER NOT NULL DEFAULT 8,
+                            flash_attention INTEGER NOT NULL DEFAULT 1,
+                            speculative_decoding INTEGER NOT NULL DEFAULT 1,
+                            prompt_caching INTEGER NOT NULL DEFAULT 1,
+                            gpu_mode TEXT NOT NULL DEFAULT 'balanced',
+                            selected_gpu_name TEXT,
+                            created_at TEXT,
+                            updated_at TEXT
+                        )",
+                        [],
+                    );
+                    // Read hardware info and apply user's optimization settings as spawn params
+                    if let Ok(hw_info) = conn.query_row(
+                        "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
+                        [],
+                        |row| {
+                            let backend_str: String = row.get(1)?;
+                            let backend = match backend_str.as_str() {
+                                "nvidia" => crate::models::GpuBackend::Nvidia,
+                                "amd" => crate::models::GpuBackend::Amd,
+                                "intel" => crate::models::GpuBackend::Intel,
+                                "apple_metal" => crate::models::GpuBackend::AppleMetal,
+                                _ => crate::models::GpuBackend::CpuOnly,
+                            };
+                            Ok(crate::models::HardwareInfo {
+                                gpu_name: row.get(0)?,
+                                gpu_backend: backend,
+                                vram_gb: row.get(2)?,
+                                ram_gb: row.get(3)?,
+                                cpu_cores: row.get(4)?,
+                                disk_space_gb: row.get(5)?,
+                                is_shared_memory: row.get(6).ok().flatten(),
+                                selected_gpu_name: None,
+                                available_gpus: None,
+                            })
+                        },
+                    ) {
+                        let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&hw_info);
+                        println!("[SETUP] Optimization: ctx={} gpu={} batch={} threads={} flash={} speculative={} cache={}",
+                            spawn_params.num_ctx, spawn_params.num_gpu, spawn_params.num_batch,
+                            spawn_params.num_thread,
+                            spawn_params.use_flash_attention,
+                            spawn_params.use_speculative_decoding,
+                            spawn_params.use_prompt_caching);
+                        tauri::async_runtime::block_on(runtime.set_spawn_params(spawn_params));
+                    }
+                }
+            }
+
+            app.manage(db_path);
             
             // Create and store download manager
             let download_manager = download_manager::DownloadManager::new();
@@ -251,7 +312,7 @@ pub fn run() {
                 .clone();
             let _tray = TrayIconBuilder::new()
                 .icon(icon)
-                .tooltip("Lokraft")
+                .tooltip("OpenLLM Studio")
                 .menu(&menu)
                 .on_menu_event(|app, event| {
                     match event.id.as_ref() {
