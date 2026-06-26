@@ -1,6 +1,6 @@
 [package]
 name = "openllm-studio"
-version = "2.0.0"
+version = "0.1.5"
 description = "A beautiful desktop application for managing and interacting with local AI models"
 authors = ["OpenLLM Studio Contributors"]
 license = "MIT"
