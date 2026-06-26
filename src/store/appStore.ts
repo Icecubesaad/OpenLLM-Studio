@@ -92,9 +92,40 @@ interface AppState {
   // Workspace / project root
   workspaceRoot: string | null;
 
+  // B2B Licensing
+  licenseTier: 'free' | 'pro' | 'team' | 'enterprise';
+  licenseEmail: string | null;
+  licenseExpiry: number | null;
+  featureFlags: Record<string, boolean>;
+  licenseLoading: boolean;
+  showUpgradeBanner: string | null; // feature name that triggered it
+  upgradeBannerFeature: string | null;
+
+  // Team connection
+  teamConnection: { host: string; token: string } | null;
+
+  // Enterprise
+  isAirGapped: boolean;
+  autoUpdateDisabled: boolean;
+
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
+
+  // B2B Actions
+  setLicenseTier: (tier: 'free' | 'pro' | 'team' | 'enterprise') => void;
+  setLicenseInfo: (info: { tier: string; email: string | null; expiresAt: number | null }) => void;
+  setFeatureFlags: (flags: Record<string, boolean>) => void;
+  setLicenseLoading: (loading: boolean) => void;
+  triggerUpgradeBanner: (feature: string) => void;
+  dismissUpgradeBanner: () => void;
+  setTeamConnection: (connection: { host: string; token: string } | null) => void;
+  setAirGapped: (isAirGapped: boolean) => void;
+  setAutoUpdateDisabled: (disabled: boolean) => void;
+  activateLicense: (key: string) => Promise<{ tier: string; email: string | null; activatedAt: number; expiresAt: number | null; seat_limit: number }>;
+  checkLicense: () => Promise<void>;
+  connectToTeam: (host: string, token: string) => Promise<void>;
+  startTeamHost: () => Promise<void>;
   setOllamaConnected: (connected: boolean) => void;
   setOllamaVersion: (version: string | null) => void;
   setInstalledModels: (models: Model[]) => void;
@@ -171,6 +202,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   editorPreferences: loadEditorPreferences(),
 
   workspaceRoot: null,
+
+  // B2B Licensing — default to free until validated
+  licenseTier: 'free',
+  licenseEmail: null,
+  licenseExpiry: null,
+  featureFlags: {},
+  licenseLoading: true,
+  showUpgradeBanner: null,
+  upgradeBannerFeature: null,
+
+  teamConnection: null,
+
+  isAirGapped: false,
+  autoUpdateDisabled: false,
 
   // Actions
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
@@ -356,4 +401,81 @@ export const useAppStore = create<AppState>((set, get) => ({
   }),
 
   setWorkspaceRoot: (path) => set({ workspaceRoot: path }),
+
+  // B2B Licensing actions
+  setLicenseTier: (tier) => set({ licenseTier: tier }),
+  setLicenseInfo: (info: { tier: string; email: string | null; expiresAt: number | null }) => set({
+    licenseTier: info.tier as 'free' | 'pro' | 'team' | 'enterprise',
+    licenseEmail: info.email ?? null,
+    licenseExpiry: info.expiresAt ?? null,
+  }),
+  setFeatureFlags: (flags) => set({ featureFlags: flags, licenseLoading: false }),
+  setLicenseLoading: (loading) => set({ licenseLoading: loading }),
+
+  triggerUpgradeBanner: (feature: string) => set({ showUpgradeBanner: feature, upgradeBannerFeature: feature }),
+  dismissUpgradeBanner: () => set({ showUpgradeBanner: null, upgradeBannerFeature: null }),
+
+  setTeamConnection: (connection) => set({ teamConnection: connection }),
+  setAirGapped: (isAirGapped) => set({ isAirGapped }),
+  setAutoUpdateDisabled: (disabled) => set({ autoUpdateDisabled: disabled }),
+
+  activateLicense: async (key: string) => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    try {
+      set({ licenseLoading: true });
+      const result = await invoke('activate_license', { key }) as {
+        tier: string;
+        email: string | null;
+        activatedAt: number;
+        expiresAt: number | null;
+        seat_limit: number;
+      };
+      set({
+        licenseTier: result.tier as 'free' | 'pro' | 'team' | 'enterprise',
+        licenseEmail: result.email ?? null,
+        licenseExpiry: result.expiresAt ?? null,
+        licenseLoading: false,
+      });
+      const flags = await invoke('get_feature_flags') as Record<string, boolean>;
+      set({ featureFlags: flags });
+      return result;
+    } catch (e) {
+      set({ licenseLoading: false });
+      throw e;
+    }
+  },
+
+  checkLicense: async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    try {
+      set({ licenseLoading: true });
+      const info = await invoke('get_license_info') as {
+        tier: string;
+        email: string | null;
+        expiresAt: number | null;
+        activatedAt: number;
+      } | null;
+      if (info && info.tier !== 'free') {
+        set({
+          licenseTier: info.tier as 'free' | 'pro' | 'team' | 'enterprise',
+          licenseEmail: info.email ?? null,
+          licenseExpiry: info.expiresAt ?? null,
+        });
+      }
+      const flags = await invoke('get_feature_flags') as Record<string, boolean>;
+      set({ featureFlags: flags, licenseLoading: false });
+    } catch {
+      // Offline or first run — stay on free tier
+      set({ licenseLoading: false });
+    }
+  },
+
+  connectToTeam: async (host: string, token: string) => {
+    set({ teamConnection: { host, token } });
+  },
+
+  startTeamHost: async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke('start_team_host');
+  },
 }));

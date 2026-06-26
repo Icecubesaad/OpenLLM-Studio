@@ -324,8 +324,9 @@ pub async fn rename_workspace_path(
 #[tauri::command]
 pub async fn coding_agent_chat(
     app_handle: tauri::AppHandle,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
-    _db_path: tauri::State<'_, std::path::PathBuf>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
     model_name: String,
     messages: Vec<crate::models::ChatMessage>,
     tools: Option<serde_json::Value>,
@@ -333,6 +334,10 @@ pub async fn coding_agent_chat(
     provider: Option<String>,
     _force_grammar: Option<bool>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
+    // Agent sessions gate: all coding agent usage requires Pro+
+    license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
+
     let provider = provider.as_deref().unwrap_or("");
     let is_openrouter = provider == "openrouter" || (provider.is_empty() && model_name.contains('/'));
     let is_openai = provider == "openai";
@@ -355,6 +360,11 @@ pub async fn coding_agent_chat(
             ..Default::default()
         }
     };
+
+    // Gate cloud providers behind Pro tier
+    if is_openrouter || is_openai || is_claude {
+        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    }
 
     let mut token_count = 0;
     let app_handle_tc = app_handle.clone();
@@ -467,6 +477,24 @@ pub async fn coding_agent_chat(
             .await
             .map_err(|e| format!("Chat failed: {}", e))?
     };
+
+    // Record usage metrics for per-member tracking
+    if let Some(metrics) = &result.metrics {
+        let provider_str = if provider == "openrouter" || provider == "openai" || provider == "claude" { Some(provider.to_string()) } else { Some("local".to_string()) };
+        let user_id = rusqlite::Connection::open(db_path.as_path()).ok()
+            .and_then(|conn| conn.query_row("SELECT email FROM user_profile ORDER BY id DESC LIMIT 1", [], |row| row.get::<_, String>(0)).ok());
+        let _ = crate::usage_tracker::UsageTracker::record(
+            db_path.as_path(),
+            user_id,
+            None,
+            "agent_turn",
+            Some(model_name.clone()),
+            provider_str,
+            metrics.prompt_tokens as i64,
+            metrics.eval_tokens as i64,
+            Some(metrics.total_duration_ms as i64),
+        );
+    }
 
     Ok(result)
 }
@@ -653,10 +681,13 @@ pub struct AgentMessageRow {
 #[tauri::command]
 pub async fn create_agent_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     title: String,
     model_name: String,
     workspace_root: String,
 ) -> Result<AgentSession, String> {
+    license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {}", e))?;
     ensure_agent_tables(&conn)?;
