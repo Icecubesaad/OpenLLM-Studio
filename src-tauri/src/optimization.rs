@@ -95,11 +95,11 @@ impl OptimizationCalculator {
             let tokens = (available_ram * 512.0) as i32;
             // Minimum 4096 to fit coding agent prompts; cap at 32K for
             // CPU/integrated to keep inference responsive.
-            tokens.clamp(4096, 32768)
+            tokens.clamp(4096, 200000)
         } else {
             let available_vram = (hardware.vram_gb - 2.0).max(0.0);
             let tokens = (available_vram * 2048.0) as i32;
-            tokens.clamp(4096, 131072)
+            tokens.clamp(4096, 200000)
         }
     }
 

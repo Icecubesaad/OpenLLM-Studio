@@ -60,6 +60,18 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
   const latestRef = useRef({ explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot, mcpPageOpen });
   latestRef.current = { explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot, mcpPageOpen };
+  const rafRef = useRef(0);
+  const explorerPanelRef = useRef<HTMLDivElement>(null);
+  const agentPanelRef = useRef<HTMLDivElement>(null);
+  const recalcRef = useRef<() => void>(() => {});
+  recalcRef.current = () => {
+    const s = latestRef.current;
+    const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel, s.mcpPageOpen);
+    const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search' || s.activeActivity === 'config');
+    const agentVisible = !!s.workspaceRoot && s.showAgentPanel;
+    if (sidePanelVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
+    if (agentVisible && s.agentWidth !== next.agentWidth) setAgentWidth(next.agentWidth);
+  };
 
   const ACTIVITY_BAR_WIDTH = 44;
   const RESIZE_HANDLE_WIDTH = 12;
@@ -104,17 +116,18 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     return { explorerWidth: exShare, agentWidth: Math.max(0, budget - exShare) };
   }, [getContainerWidth, clampPanelWidth]);
 
-  // ─── Clamp widths on mount, resize, panel visibility changes, and container becoming visible
+  // ─── Clamp widths on mount and container resize — RAF-throttled + stable ref prevents churn
   useLayoutEffect(() => {
+    let resizeRaf = 0;
     const recalc = () => {
-      const s = latestRef.current;
-      const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel, s.mcpPageOpen);
-      const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search' || s.activeActivity === 'config');
-      const agentVisible = !!s.workspaceRoot && s.showAgentPanel;
-      if (sidePanelVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
-      if (agentVisible && s.agentWidth !== next.agentWidth) setAgentWidth(next.agentWidth);
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        recalcRef.current();
+      });
     };
-    recalc();
+    // Initial synchronous call — no RAF needed since this is before first paint
+    recalcRef.current();
 
     const el = containerRef.current;
     let observer: ResizeObserver | undefined;
@@ -125,10 +138,11 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
 
     window.addEventListener('resize', recalc);
     return () => {
+      cancelAnimationFrame(resizeRaf);
       window.removeEventListener('resize', recalc);
       observer?.disconnect();
     };
-  }, [workspaceRoot, activeActivity, showAgentPanel, mcpPageOpen, clampWidths]);
+  }, []);
 
   const safePanelWidths = clampWidths(explorerWidth, agentWidth, workspaceRoot, activeActivity, showAgentPanel, mcpPageOpen);
 
@@ -327,12 +341,15 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     }
   }, [activeFile, workspaceRoot, unsavedChanges]);
 
+  const handleSaveRef = useRef<() => Promise<void>>(async () => {});
+  handleSaveRef.current = handleSave;
+
   // Keyboard shortcuts: Ctrl+S, Ctrl+`, Alt+Z word wrap, Ctrl+/ shortcuts help
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault();
-        handleSave();
+        handleSaveRef.current();
       }
       if ((e.ctrlKey || e.metaKey) && e.key === '`') {
         e.preventDefault();
@@ -373,7 +390,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave, showShortcuts, activeFile, workspaceRoot, mcpPageOpen]);
+  }, [showShortcuts, activeFile, workspaceRoot, mcpPageOpen]);
 
   // Resize handlers
   const handleExplorerDragStart = useCallback((e: React.MouseEvent) => {
@@ -401,27 +418,61 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
       const s = latestRef.current;
       const W = containerRef.current?.offsetWidth || Math.max(400, window.innerWidth - 68);
       if (isDraggingExplorer) {
-        const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
-        const agentHandleW = s.showAgentPanel && s.workspaceRoot ? RESIZE_HANDLE_WIDTH : 0;
-        const rightSidebarW = s.showAgentPanel && s.workspaceRoot ? s.agentWidth + agentHandleW : 0;
-        const maxW = W - activityW - rightSidebarW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
-        const delta = e.clientX - explorerDragStartRef.current.x;
-        setExplorerWidth(clampPanelWidth(explorerDragStartRef.current.width + delta, MIN_EXPLORER_WIDTH, maxW));
+        const clientX = e.clientX;
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = 0;
+          const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
+          const agentHandleW = s.showAgentPanel && s.workspaceRoot ? RESIZE_HANDLE_WIDTH : 0;
+          const rightSidebarW = s.showAgentPanel && s.workspaceRoot ? s.agentWidth + agentHandleW : 0;
+          const maxW = W - activityW - rightSidebarW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
+          const delta = clientX - explorerDragStartRef.current.x;
+          const nextWidth = clampPanelWidth(explorerDragStartRef.current.width + delta, MIN_EXPLORER_WIDTH, maxW);
+          if (explorerPanelRef.current) {
+            explorerPanelRef.current.style.width = nextWidth + 'px';
+            explorerPanelRef.current.style.maxWidth = nextWidth + 'px';
+          }
+        });
       }
       if (isDraggingAgent) {
-        const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
-        const explorerW = s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search') ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
-        const maxW = W - activityW - explorerW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
-        const delta = agentDragStartRef.current.x - e.clientX;
-        setAgentWidth(clampPanelWidth(agentDragStartRef.current.width + delta, MIN_AGENT_WIDTH, maxW));
+        const clientX = e.clientX;
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = 0;
+          const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
+          const explorerW = s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search') ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
+          const maxW = W - activityW - explorerW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
+          const delta = agentDragStartRef.current.x - clientX;
+          const nextWidth = clampPanelWidth(agentDragStartRef.current.width + delta, MIN_AGENT_WIDTH, maxW);
+          if (agentPanelRef.current) {
+            agentPanelRef.current.style.width = nextWidth + 'px';
+            agentPanelRef.current.style.maxWidth = nextWidth + 'px';
+          }
+        });
       }
       if (isDraggingTerminal && editorAreaRef.current) {
         const rect = editorAreaRef.current.getBoundingClientRect();
         const maxH = rect.height - 60 - MIN_TERMINAL_HEIGHT;
-        setTerminalHeight(Math.max(MIN_TERMINAL_HEIGHT, Math.min(maxH, rect.bottom - e.clientY)));
+        const nextH = Math.max(MIN_TERMINAL_HEIGHT, Math.min(maxH, rect.bottom - e.clientY));
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = 0;
+          setTerminalHeight(nextH);
+        });
       }
     };
     const handleUp = () => {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+      // Sync drag widths back to React state
+      if (isDraggingExplorer && explorerPanelRef.current) {
+        const w = parseFloat(explorerPanelRef.current.style.width);
+        if (!isNaN(w)) setExplorerWidth(w);
+      }
+      if (isDraggingAgent && agentPanelRef.current) {
+        const w = parseFloat(agentPanelRef.current.style.width);
+        if (!isNaN(w)) setAgentWidth(w);
+      }
       setIsDraggingExplorer(false);
       setIsDraggingAgent(false);
       setIsDraggingTerminal(false);
@@ -429,6 +480,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     window.addEventListener('mousemove', handleMove);
     window.addEventListener('mouseup', handleUp);
     return () => {
+      cancelAnimationFrame(rafRef.current);
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
     };
@@ -562,7 +614,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
         {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
           <>
-            <div style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
+            <div ref={explorerPanelRef} style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
               {activeActivity === 'explorer' && (
                 <FileExplorer
                   ref={fileExplorerRef}
@@ -832,7 +884,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
             {workspaceRoot && (
               <div
                 style={{ height: showTerminal ? terminalHeight : 0 }}
-                className="flex-shrink-0 overflow-hidden transition-[height] duration-250 ease-editorial will-change-[height]"
+                className="flex-shrink-0 overflow-hidden"
               >
                 <div className="h-full">
                   <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
@@ -853,7 +905,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
 
             {/* Agent Chat Panel — slide in/out with transition */}
             {showAgentPanel && workspaceRoot && (
-              <div style={{ width: safePanelWidths.agentWidth, maxWidth: safePanelWidths.agentWidth }} className="shrink min-w-0 bg-[#141413] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden">
+              <div ref={agentPanelRef} style={{ width: safePanelWidths.agentWidth, maxWidth: safePanelWidths.agentWidth }} className="shrink min-w-0 bg-[#141413] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden">
                 <AgentChatPanel
                   workspaceRoot={workspaceRoot}
                   categorizedModels={categorizedModels}

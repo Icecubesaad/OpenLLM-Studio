@@ -188,13 +188,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img
                 src="/logo.png"
-                alt="Lokraft"
+                alt="OpenLLM Studio"
                 className="w-14 h-14 rounded-xl object-contain relative z-10"
               />
             </div>
             <div className="text-center">
               <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-4">
-                Lokraft
+                OpenLLM Studio
               </h1>
             </div>
             <div className="flex flex-col items-center gap-3">
@@ -219,13 +219,13 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
               <img
                 src="/animation-logo.gif"
-                alt="Lokraft"
+                alt="OpenLLM Studio"
                 className="w-12 h-12 rounded-xl object-contain relative z-10"
               />
             </div>
             <div className="text-center">
               <h1 className="font-display text-2xl text-[#e8e4dc] tracking-display mb-2">
-                Welcome to Lokraft
+                Welcome to OpenLLM Studio
               </h1>
               <p className="text-xs text-[#6c6a64] font-mono">Let's get you set up</p>
             </div>
@@ -335,14 +335,14 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
             <img
               src="/logo.png"
-              alt="Lokraft"
+              alt="OpenLLM Studio"
               className="w-14 h-14 rounded-xl object-contain relative z-10"
             />
           </div>
 
           <div className="text-center">
             <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-1">
-              Lokraft
+              OpenLLM Studio
             </h1>
             <p className="text-xs text-[#6c6a64] font-mono">Select a project to begin</p>
           </div>

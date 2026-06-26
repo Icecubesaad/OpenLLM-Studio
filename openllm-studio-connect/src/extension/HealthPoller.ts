@@ -12,7 +12,7 @@ const WINDOWS_PROCESS_NAMES = [
   'OpenLLM Studio',
   'openllm-studio',
   'openllm_studio',
-  'Lokraft',
+  'OpenLLM Studio',
 ];
 
 export class HealthPoller {

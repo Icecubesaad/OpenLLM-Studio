@@ -76,14 +76,6 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
     }
   }, [visible, workspaceRoot]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // When the panel hides, mark the DOM attachment as stale so the
-  // active terminal gets re-opened when the panel comes back.
-  useEffect(() => {
-    if (!visible) {
-      openedTabIdRef.current = null;
-    }
-  }, [visible]);
-
   // Dispose all terminals on unmount to prevent memory leaks and
   // zombie PTY processes.
   useEffect(() => {
@@ -99,9 +91,10 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
     };
   }, []);
 
-  // Attach terminal to DOM when activeTabId changes or panel becomes visible
+  // Attach terminal to DOM on mount or tab switch — DOM is always preserved
+  // so we never need to re-attach just because visibility changed.
   useEffect(() => {
-    if (!visible || !activeTabId) return;
+    if (!activeTabId) return;
 
     const tab = tabsRef.current.find((t) => t.id === activeTabId);
     const container = terminalContainerRef.current;
@@ -109,27 +102,20 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
     // Only re-open if the tab in the DOM has changed
     if (openedTabIdRef.current === activeTabId) {
-      // Same tab, just refocus
       try { tab.terminal.focus(); } catch {}
       return;
     }
-
-    // Clear old content. Use replaceChildren() instead of innerHTML = ''
-    // so xterm.js can gracefully detach if it still has a reference.
-    container.replaceChildren();
 
     // Open the terminal in the container (only call open() once per tab)
     if (!tab.opened) {
       tab.terminal.open(container);
       tab.opened = true;
     } else {
-      // Re-attach: xterm.js Terminal.open() can re-attach to a new parent
       tab.terminal.open(container);
     }
 
     openedTabIdRef.current = activeTabId;
 
-    // Focus + fit
     requestAnimationFrame(() => {
       try {
         tab.fitAddon.fit();
@@ -137,22 +123,34 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
         tab.terminal.focus();
       } catch {}
     });
-  }, [visible, activeTabId]);
+  }, [activeTabId]);
 
-  // Fit terminal on window resize
+  // Fit terminal when the container resizes (window resize, panel drag, layout shifts, etc.)
+  // RAF-throttled to avoid calling fitAddon.fit() at event rate during fast resize.
   useEffect(() => {
     if (!visible) return;
-    const handleResize = () => {
-      const tab = tabsRef.current.find((t) => t.id === activeTabId);
-      if (tab) {
-        try {
-          tab.fitAddon.fit();
-          terminalResize(tab.id, tab.terminal.cols, tab.terminal.rows).catch(() => {});
-        } catch {}
-      }
+    const container = terminalContainerRef.current;
+    if (!container) return;
+    let fitRaf = 0;
+    const fitTerminal = () => {
+      if (fitRaf) return;
+      fitRaf = requestAnimationFrame(() => {
+        fitRaf = 0;
+        const tab = tabsRef.current.find((t) => t.id === activeTabId);
+        if (tab) {
+          try {
+            tab.fitAddon.fit();
+            terminalResize(tab.id, tab.terminal.cols, tab.terminal.rows).catch(() => {});
+          } catch {}
+        }
+      });
     };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const observer = new ResizeObserver(fitTerminal);
+    observer.observe(container);
+    return () => {
+      cancelAnimationFrame(fitRaf);
+      observer.disconnect();
+    };
   }, [visible, activeTabId]);
 
   // Close shell menu on click outside
@@ -286,12 +284,10 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
     [syncTabState]
   );
 
-  if (!visible) return null;
-
   const availableShells = getAvailableShells();
 
   return (
-    <div className="flex flex-col h-full bg-[#141413] border-t border-[rgba(250,249,245,0.07)]">
+    <div style={{ display: visible ? '' : 'none' }} className="flex flex-col h-full bg-[#141413] border-t border-[rgba(250,249,245,0.07)]">
       {/* Tab bar */}
       <div className="flex items-center h-8 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] px-1 gap-0.5">
         {tabState.map((tab) => (

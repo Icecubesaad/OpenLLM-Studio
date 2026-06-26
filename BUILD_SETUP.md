@@ -1,4 +1,4 @@
-# Lokraft — Cross-Platform Build Setup
+# OpenLLM Studio — Cross-Platform Build Setup
 
 > Zero-cost, unsigned builds for Windows, macOS (Intel + Apple Silicon), and Linux. No Apple Developer account or code signing required.
 
@@ -89,15 +89,15 @@ The following were already configured in the repo:
 
 ### Windows
 
-1. Download `Lokraft_x64.msi` or `Lokraft_x64_en-US.msi`
+1. Download `OpenLLM Studio_x64.msi` or `OpenLLM Studio_x64_en-US.msi`
 2. Double-click to install
 3. If Windows Defender shows a warning, click **More info** → **Run anyway**
 
 ### macOS
 
 1. Download the `.dmg` for your Mac:
-   - **M1/M2/M3/M4 (Apple Silicon):** `Lokraft_aarch64.dmg`
-   - **Intel Mac:** `Lokraft_x64.dmg`
+   - **M1/M2/M3/M4 (Apple Silicon):** `OpenLLM Studio_aarch64.dmg`
+   - **Intel Mac:** `OpenLLM Studio_x64.dmg`
 2. Open the `.dmg` and drag the app to **Applications**
 3. If Gatekeeper blocks it, right-click the app → **Open** → click **Open** again
    - Or go to **System Settings → Privacy & Security → Allow Anyway**

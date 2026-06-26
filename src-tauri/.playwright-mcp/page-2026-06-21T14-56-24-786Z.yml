@@ -1,0 +1,36 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - button "Toggle theme" [ref=e3]:
+      - img
+    - generic [ref=e5]:
+      - generic [ref=e6]:
+        - link "InfroAI Logo InfroAI" [ref=e7] [cursor=pointer]:
+          - /url: /
+          - img "InfroAI Logo" [ref=e8]
+          - generic [ref=e9]: InfroAI
+        - heading "Welcome back" [level=3] [ref=e10]
+        - paragraph [ref=e11]: Sign in to your account to continue
+      - generic [ref=e12]:
+        - generic [ref=e13]:
+          - generic [ref=e14]:
+            - generic [ref=e15]: Email
+            - textbox "Email" [ref=e16]:
+              - /placeholder: you@example.com
+          - generic [ref=e17]:
+            - generic [ref=e18]: Password
+            - textbox "Password" [ref=e19]:
+              - /placeholder: ••••••••
+          - link "Forgot password?" [ref=e21] [cursor=pointer]:
+            - /url: /forgot-password
+          - button "Sign in" [ref=e22]
+        - generic [ref=e27]: Or continue with
+        - button "Continue with GitHub" [ref=e28]:
+          - img
+          - text: Continue with GitHub
+      - paragraph [ref=e30]:
+        - text: Don't have an account?
+        - link "Sign up" [ref=e31] [cursor=pointer]:
+          - /url: /register
+  - region "Notifications alt+T"
+  - button "Open Next.js Dev Tools" [ref=e37] [cursor=pointer]:
+    - img [ref=e38]

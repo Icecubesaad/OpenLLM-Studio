@@ -341,7 +341,7 @@ pub async fn coding_agent_chat(
     let options = if is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
             temperature: Some(0.1),
-            num_ctx: Some(32768),
+            num_ctx: Some(200000),
             num_predict: Some(16384),
             ..Default::default()
         }
