@@ -2,6 +2,7 @@ use crate::db;
 use crate::models::{Conversation, DownloadProgress, LoadedModel, Message, Model, OllamaVersion};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tauri::{Emitter, Manager};
 
 /// Extract a leading "[Attached: filename]" marker from user message content.
@@ -99,6 +100,40 @@ pub fn set_clipboard_text(text: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to write clipboard text: {}", e))
 }
 
+fn resolve_models_root(app_handle: &tauri::AppHandle) -> std::path::PathBuf {
+    let default_root = app_handle
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("models");
+
+    if let Ok(app_data) = app_handle.path().app_data_dir() {
+        let db_path = app_data.join("openllm_studio.db");
+        if let Ok(conn) = Connection::open(&db_path) {
+            let _ = ensure_optimization_settings_schema(&conn);
+            if let Ok(settings) = db::get_optimization_settings(&conn) {
+                if let Some(ref path) = settings.model_download_path {
+                    let p = std::path::Path::new(path);
+                    if p.is_dir() {
+                        return p.to_path_buf();
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::create_dir_all(&default_root);
+    default_root
+}
+
+fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
+    app_handle
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("models")
+}
+
 fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
@@ -107,6 +142,7 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     let mut has_gpu_mode = false;
     let mut has_speculative_decoding = false;
     let mut has_prompt_caching = false;
+    let mut has_model_download_path = false;
     let mut pragma_stmt = conn
         .prepare("PRAGMA table_info(optimization_settings)")
         .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
@@ -122,6 +158,7 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
             "gpu_mode" => has_gpu_mode = true,
             "speculative_decoding" => has_speculative_decoding = true,
             "prompt_caching" => has_prompt_caching = true,
+            "model_download_path" => has_model_download_path = true,
             _ => {}
         }
     }
@@ -141,9 +178,9 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
             .map_err(|e| format!("Failed to add opt_flags columns: {}", e))?;
     }
 
-    if !has_speculative_decoding || !has_prompt_caching {
-        conn.execute_batch(include_str!("../migrations/009_opt_flags.sql"))
-            .map_err(|e| format!("Failed to add opt_flags columns: {}", e))?;
+    if !has_model_download_path {
+        conn.execute_batch(include_str!("../migrations/011_model_download_path.sql"))
+            .map_err(|e| format!("Failed to add model_download_path column: {}", e))?;
     }
 
     Ok(())
@@ -293,11 +330,17 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
 /// **Validates: Requirements 3.1, 3.2**
 #[tauri::command]
 pub async fn list_models(
-    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    app_handle: tauri::AppHandle,
 ) -> Result<Vec<Model>, String> {
-    runtime_manager
-        .list_models()
-        .await
+    let default_root = resolve_default_model_root(&app_handle);
+    let custom_root = resolve_models_root(&app_handle);
+
+    let mut roots: Vec<&std::path::Path> = vec![&default_root];
+    if custom_root != default_root {
+        roots.push(&custom_root);
+    }
+
+    crate::model_store::list_installed_models_from_roots(&roots)
         .map_err(|e| e.to_string())
 }
 
@@ -852,28 +895,44 @@ pub async fn stop_chat_generation(
         .map_err(|e| e.to_string())
 }
 
-/// Delete a model from Ollama
+/// Delete a model from the model store
 ///
-/// This command sends a DELETE request to http://localhost:11434/api/delete
-/// to remove an installed model from Ollama.
+/// This command removes the model directory and all associated files.
 ///
 /// # Arguments
-/// * `model_name` - Name of the model to delete (e.g., "llama3.2:1b")
+/// * `model_name` - Name of the model to delete (e.g., "llama3.2-1b")
 ///
 /// # Returns
 /// - `Ok(())` if the deletion succeeds
-/// - `Err(String)` if the request fails or Ollama returns an error
+/// - `Err(String)` if the deletion fails
 ///
 /// **Validates: Requirements 6.1**
 #[tauri::command]
 pub async fn delete_model(
+    app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
     model_name: String,
 ) -> Result<(), String> {
+    // Unload from runtime first
     runtime_manager
-        .delete_model(model_name)
+        .unload_if_active(&model_name)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Try both the custom root and the default root
+    let custom_root = resolve_models_root(&app_handle);
+    let deleted = crate::model_store::delete_model(&custom_root, &model_name);
+    let deleted = match deleted {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let default_root = resolve_default_model_root(&app_handle);
+            if default_root != custom_root {
+                crate::model_store::delete_model(&default_root, &model_name)
+            } else {
+                Err(crate::error::AppError::RuntimeError(format!("Model '{}' not found", model_name)))
+            }
+        }
+    };
+    deleted.map_err(|e| e.to_string())
 }
 
 /// Save a message to the database
@@ -1448,6 +1507,62 @@ pub async fn save_optimization_settings(
         runtime_manager.set_spawn_params(spawn_params).await;
     }
 
+    db::save_optimization_settings(&conn, &settings)
+        .map_err(|e| e.to_string())
+}
+
+/// Get the models root path.
+/// Falls back to app_data_dir/models if no custom path is set in optimization settings.
+#[tauri::command]
+pub async fn get_models_root_path(
+    db_path: String,
+    app_handle: tauri::AppHandle,
+) -> Result<String, String> {
+    let default_root = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?
+        .join("models");
+
+    match Connection::open(&db_path) {
+        Ok(conn) => {
+            ensure_optimization_settings_schema(&conn)?;
+            if let Ok(settings) = db::get_optimization_settings(&conn) {
+                if let Some(ref path) = settings.model_download_path {
+                    if !path.trim().is_empty() {
+                        return Ok(path.clone());
+                    }
+                }
+            }
+            Ok(default_root.to_string_lossy().to_string())
+        }
+        Err(_) => Ok(default_root.to_string_lossy().to_string()),
+    }
+}
+
+/// Set the models root path.
+/// Validates the directory exists before saving.
+#[tauri::command]
+pub async fn set_models_root_path(
+    db_path: String,
+    path: String,
+) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("Directory does not exist: {}", path));
+    }
+    if !p.is_dir() {
+        return Err(format!("Path is not a directory: {}", path));
+    }
+
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_optimization_settings_schema(&conn)?;
+
+    let mut settings = db::get_optimization_settings(&conn)
+        .map_err(|e| e.to_string())?;
+    settings.model_download_path = Some(path);
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())
 }

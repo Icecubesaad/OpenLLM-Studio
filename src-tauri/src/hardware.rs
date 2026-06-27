@@ -240,12 +240,7 @@ impl HardwareDetector {
                         let parts: Vec<&str> = line.split(',').collect();
                         if parts.len() >= 2 {
                             let name = parts[0].trim().to_string();
-                            let vram_mb: f64 = parts[1]
-                                .trim()
-                                .split_whitespace()
-                                .next()
-                                .and_then(|s| s.parse().ok())
-                                .unwrap_or(0.0);
+                            let vram_mb = parse_nvidia_vram_mb(parts[1]);
                             detected_gpus.push(GpuDevice {
                                 name,
                                 backend: GpuBackend::Nvidia,
@@ -469,10 +464,9 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                         "Unknown GPU".to_string()
                     });
 
-                let is_apple_silicon = name.contains("Apple M1")
-                    || name.contains("Apple M2")
-                    || name.contains("Apple M3")
-                    || name.contains("Apple M4");
+                let is_apple_silicon = Regex::new(r"Apple M[1-9]\d*")
+                    .map(|re| re.is_match(&name))
+                    .unwrap_or(false);
 
                 let backend = if is_apple_silicon {
                     GpuBackend::AppleMetal
@@ -489,17 +483,35 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                 let is_shared = is_apple_silicon;
 
                 let vram_regex = Regex::new(r"VRAM.*:\s*(\d+)\s*([GM])B")?;
-                let vram_gb = vram_regex
+                let mut vram_gb = vram_regex
                     .captures(&output)
-                    .and_then(|cap| {
-                        let value: f64 = cap.get(1)?.as_str().parse().ok()?;
-                        let unit = cap.get(2)?.as_str();
-                        Some(if unit == "G" { value } else { value / 1024.0 })
+                    .map(|cap| {
+                        let value: f64 = cap.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+                        let unit = cap.get(2).map(|m| m.as_str()).unwrap_or("G");
+                        if unit == "G" { value } else { value / 1024.0 }
                     })
-                    .unwrap_or_else(|| {
+                    .unwrap_or(0.0);
+
+                // Fallback: some macOS versions output VRAM as just "8GB" without a preceding "VRAM:" label
+                // or with different spacing. Try a broader match anywhere in the GPU display block.
+                if vram_gb == 0.0 {
+                    let fallback_regex = Regex::new(r"(\d+)\s*([GM])B").ok();
+                    if let Some(re) = fallback_regex.as_ref() {
+                        vram_gb = re.captures_iter(&output)
+                            .filter_map(|cap| {
+                                let value: f64 = cap.get(1)?.as_str().parse().ok()?;
+                                let unit = cap.get(2)?.as_str();
+                                let gb = if unit == "G" { value } else { value / 1024.0 };
+                                // VRAM is typically between 1-48 GB on modern GPUs
+                                if gb >= 0.5 && gb <= 48.0 { Some(gb) } else { None }
+                            })
+                            .max_by(|a, b| a.partial_cmp(b).unwrap())
+                            .unwrap_or(0.0);
+                    }
+                    if vram_gb == 0.0 {
                         eprintln!("Warning: Could not parse VRAM from system_profiler");
-                        0.0
-                    });
+                    }
+                }
 
                 return Ok((name, backend, vram_gb, is_shared));
             }
@@ -549,12 +561,7 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                 let parts: Vec<&str> = output.trim().split(',').collect();
                 if parts.len() >= 2 {
                     let name = parts[0].trim().to_string();
-                    let vram_mb: f64 = parts[1]
-                        .trim()
-                        .split_whitespace()
-                        .next()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0.0);
+                    let vram_mb = parse_nvidia_vram_mb(parts[1]);
                     let vram_gb = vram_mb / 1024.0;
                     return Ok((name, GpuBackend::Nvidia, vram_gb, false));
                 } else {
@@ -599,6 +606,12 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
             Err(e) => {
                 eprintln!("rocm-smi not available: {}", e);
             }
+        }
+
+        // Fallback: read AMD VRAM from the kernel DRM sysfs interface.
+        // Available on all modern amdgpu drivers without rocm-smi installed.
+        if let Ok(vram_gb) = detect_amd_vram_sysfs() {
+            return Ok(("AMD GPU".to_string(), GpuBackend::Amd, vram_gb, false));
         }
 
         // Fallback to CPU-only
@@ -713,12 +726,16 @@ fn is_integrated_gpu(name: &str) -> bool {
     }
 
     // AMD integrated (APU) GPUs — e.g. "AMD Radeon(TM) Graphics"
+    // Exclude known dedicated AMD GPUs that might match the substring checks:
+    // Radeon VII (16GB HBM2 dedicated), Radeon Pro VII, RX series.
     if lowercase_name.contains("amd")
+        && !lowercase_name.contains("rx")
+        && !lowercase_name.contains("radeon vii")
+        && !lowercase_name.contains("pro vii")
         && (lowercase_name.contains("radeon(tm)")
             || lowercase_name.contains("radeon graphics")
             || lowercase_name.contains("radeon vega")
             || lowercase_name.contains("radeon vII"))
-        && !lowercase_name.contains("rx") // RX series is dedicated
     {
         return true;
     }
@@ -760,6 +777,32 @@ fn classify_windows_gpu_backend(name: &str, _vram_gb: f64) -> GpuBackend {
 
 fn round_gb(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+fn parse_nvidia_vram_mb(raw: &str) -> f64 {
+    let num_str = raw.trim().split_whitespace().next().unwrap_or("0");
+    // Strip thousands separators (commas, thin spaces, no-break spaces)
+    // that nvidia-smi produces in some locales
+    let cleaned = num_str.replace(',', "").replace('\u{202f}', "").replace('\u{00a0}', "");
+    cleaned.parse::<f64>().unwrap_or(0.0)
+}
+
+/// Attempt to read AMD GPU VRAM from the kernel DRM sysfs interface.
+/// Returns VRAM in GB if successful, Err otherwise.
+/// Path: /sys/class/drm/card{N}/device/mem_info_vram_total
+fn detect_amd_vram_sysfs() -> Result<f64, ()> {
+    for card_num in 0..4 {
+        let path = format!("/sys/class/drm/card{}/device/mem_info_vram_total", card_num);
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Ok(bytes) = content.trim().parse::<f64>() {
+                let vram_gb = bytes / (1024.0 * 1024.0);
+                if vram_gb > 0.5 {
+                    return Ok(round_gb(vram_gb));
+                }
+            }
+        }
+    }
+    Err(())
 }
 
 fn compare_gpu_priority(a: &GpuDevice, b: &GpuDevice) -> std::cmp::Ordering {
@@ -903,6 +946,36 @@ mod tests {
     #[test]
     fn test_is_integrated_gpu_amd_rx_dedicated() {
         assert!(!is_integrated_gpu("AMD Radeon RX 6800 XT"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_radeon_vii_dedicated() {
+        assert!(!is_integrated_gpu("AMD Radeon VII"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_radeon_pro_vii_dedicated() {
+        assert!(!is_integrated_gpu("Radeon Pro VII"));
+    }
+
+    #[test]
+    fn test_is_integrated_gpu_radeon_vega_64_dedicated() {
+        assert!(!is_integrated_gpu("AMD Radeon RX Vega 64"));
+    }
+
+    #[test]
+    fn test_parse_nvidia_vram_mb_plain() {
+        assert_eq!(parse_nvidia_vram_mb("12288 MiB"), 12288.0);
+    }
+
+    #[test]
+    fn test_parse_nvidia_vram_mb_with_thousands_separator() {
+        assert_eq!(parse_nvidia_vram_mb("12,288 MiB"), 12288.0);
+    }
+
+    #[test]
+    fn test_parse_nvidia_vram_mb_with_nbsp() {
+        assert_eq!(parse_nvidia_vram_mb("12288\u{00a0}MiB"), 12288.0);
     }
 
     #[test]

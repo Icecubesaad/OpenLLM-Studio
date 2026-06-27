@@ -18,14 +18,37 @@ pub struct LocalModelManifest {
 }
 
 pub fn models_root_for_app(app_handle: &tauri::AppHandle) -> Result<PathBuf, AppError> {
-    let root = app_handle
+    let default_root = app_handle
         .path()
         .app_data_dir()
         .map_err(|e| AppError::RuntimeError(format!("Failed to resolve app data dir: {}", e)))?
         .join("models");
 
-    std::fs::create_dir_all(&root)?;
-    Ok(root)
+    // Check for custom download path in optimization settings
+    if let Ok(app_data) = app_handle.path().app_data_dir() {
+        let db_path = app_data.join("openllm_studio.db");
+        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+            // Ensure the column exists (mini migration for safety)
+            let _ = conn.execute_batch(
+                "ALTER TABLE optimization_settings ADD COLUMN model_download_path TEXT",
+            );
+            if let Ok(path) = conn.query_row(
+                "SELECT model_download_path FROM optimization_settings WHERE id = 1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            ) {
+                if let Some(ref p) = path {
+                    let custom = Path::new(p);
+                    if custom.is_dir() {
+                        return Ok(custom.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+
+    std::fs::create_dir_all(&default_root)?;
+    Ok(default_root)
 }
 
 pub fn ensure_model_dir(root: &Path, model_name: &str) -> Result<PathBuf, AppError> {
@@ -71,6 +94,20 @@ pub fn list_installed_models(root: &Path) -> Result<Vec<Model>, AppError> {
     Ok(models)
 }
 
+pub fn list_installed_models_from_roots(roots: &[&Path]) -> Result<Vec<Model>, AppError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut models = Vec::new();
+    for root in roots {
+        for model in list_installed_models(root)? {
+            if seen.insert(model.name.clone()) {
+                models.push(model);
+            }
+        }
+    }
+    models.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    Ok(models)
+}
+
 pub fn get_manifest(root: &Path, model_name: &str) -> Result<Option<LocalModelManifest>, AppError> {
     if !root.exists() {
         return Ok(None);
@@ -93,6 +130,15 @@ pub fn get_manifest(root: &Path, model_name: &str) -> Result<Option<LocalModelMa
         }
     }
 
+    Ok(None)
+}
+
+pub fn get_manifest_from_roots(roots: &[&Path], model_name: &str) -> Result<Option<LocalModelManifest>, AppError> {
+    for root in roots {
+        if let Some(manifest) = get_manifest(root, model_name)? {
+            return Ok(Some(manifest));
+        }
+    }
     Ok(None)
 }
 

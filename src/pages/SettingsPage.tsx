@@ -5,6 +5,8 @@ import { OptimizationSettingsSection } from '../components/OptimizationSettingsS
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
 import { RuntimeSection } from '../components/RuntimeSection';
+import { ModelStorageSection } from '../components/ModelStorageSection';
+import { ModelManagementSection } from '../components/ModelManagementSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
@@ -144,7 +146,7 @@ function SecondaryButton({ onClick, disabled, children }: { onClick: () => void;
 
 export function SettingsPage() {
   const { hardwareInfo, isDetecting, redetect } = useHardwareInfo();
-  const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError } = useOptimizationSettings();
+  const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError, dbPath } = useOptimizationSettings();
   const { token, username, isValidating, validateToken, clearToken } = useHfToken();
   const {
     addToast,
@@ -284,6 +286,8 @@ export function SettingsPage() {
                   />
                   <RuntimeSection />
                 </div>
+                {dbPath && <ModelStorageSection dbPath={dbPath} />}
+                <ModelManagementSection />
                 {isLoading ? (
                   <SectionCard>
                     <div className="flex flex-col items-center justify-center py-6">

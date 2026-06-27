@@ -142,6 +142,12 @@ pub fn run() {
                             sql: include_str!("../migrations/010_message_attachment.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 11,
+                            description: "add model_download_path column to optimization_settings",
+                            sql: include_str!("../migrations/011_model_download_path.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -179,20 +185,25 @@ pub fn run() {
             
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
-                .map_err(|e| AppError::RuntimeError(format!("Failed to create model root: {}", e)))?;
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create default model root: {}", e)))?;
+
+            // Resolve the actual model root from user settings (may differ from default)
+            let actual_model_root = crate::model_store::models_root_for_app(app.handle())
+                .unwrap_or_else(|_| model_root.clone());
 
             let runtime_root = app.path()
                 .resource_dir()
                 .unwrap_or_else(|_| app_data_dir.clone())
                 .join("llama");
             
-            println!("[SETUP] Model root: {}", model_root.to_string_lossy());
+            println!("[SETUP] Model root: {}", actual_model_root.to_string_lossy());
             println!("[SETUP] Runtime root: {}", runtime_root.to_string_lossy());
             
-            // Clean up orphaned temp files from previous sessions
+            // Clean up orphaned temp files from both default and custom model roots
             let _ = cleanup_temp_files(&model_root);
+            let _ = cleanup_temp_files(&actual_model_root);
             
-            app.manage(local_runtime::RuntimeManager::new(model_root, runtime_root));
+            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root));
             
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
@@ -371,6 +382,8 @@ pub fn run() {
             commands::validate_hf_token,
             commands::get_optimization_settings,
             commands::save_optimization_settings,
+            commands::get_models_root_path,
+            commands::set_models_root_path,
             commands::test_ollama_registration,
             commands::ollama_chat,
             commands::get_model_recommendations,

@@ -221,6 +221,8 @@ pub struct OptimizationSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_gpu_name: Option<String>,
     pub gpu_mode: String, // "balanced" or "gpu_intensive"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_download_path: Option<String>,
 }
 
 /// Canonical runtime spawn parameters derived from hardware detection.

@@ -129,6 +129,7 @@ export interface OptimizationSettings {
   recommended_quantization: string;
   selected_gpu_name?: string | null;
   gpu_mode: string; // "balanced" or "gpu_intensive"
+  model_download_path?: string | null;
 }
 
 export interface InferenceMetrics {
