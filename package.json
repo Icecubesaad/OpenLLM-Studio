@@ -1,7 +1,7 @@
 {
   "name": "openllm-studio",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A beautiful desktop application for managing and interacting with local AI models. Features an autonomous coding agent, model management, and integrated development environment.",
   "author": "OpenLLM Studio Team",
   "license": "MIT",
