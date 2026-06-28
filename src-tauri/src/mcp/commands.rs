@@ -17,9 +17,21 @@ pub async fn mcp_start_all(
 
 #[tauri::command]
 pub async fn mcp_start_server(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     manager: tauri::State<'_, McpManager>,
     name: String,
 ) -> Result<(), String> {
+    license_manager.require_feature(crate::license_manager::Feature::McpServers)?;
+    // Check active server count against tier limit
+    let active = manager.list_servers().await.unwrap_or_default();
+    let active_count = active.iter().filter(|s| s.running).count() as u32;
+    let max = license_manager.max_active_mcp_servers();
+    if active_count >= max {
+        return Err(format!(
+            "MCP server limit reached. Your current tier allows {max} active servers. \
+             Upgrade to Pro for unlimited servers."
+        ));
+    }
     manager.start_one(&name).await
 }
 
