@@ -5,6 +5,8 @@ import { OptimizationSettingsSection } from '../components/OptimizationSettingsS
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
 import { RuntimeSection } from '../components/RuntimeSection';
+import { ModelStorageSection } from '../components/ModelStorageSection';
+import { ModelManagementSection } from '../components/ModelManagementSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
@@ -144,7 +146,7 @@ function SecondaryButton({ onClick, disabled, children }: { onClick: () => void;
 
 export function SettingsPage() {
   const { hardwareInfo, isDetecting, redetect } = useHardwareInfo();
-  const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError } = useOptimizationSettings();
+  const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError, dbPath } = useOptimizationSettings();
   const { token, username, isValidating, validateToken, clearToken } = useHfToken();
   const {
     addToast,
@@ -155,6 +157,7 @@ export function SettingsPage() {
     openRouterModel, setOpenRouterModel,
     claudeModel, setClaudeModel,
     openAiModel, setOpenAiModel,
+    teamConnection, setTeamConnection,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -164,6 +167,107 @@ export function SettingsPage() {
   const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState(openAiApiKey || '');
   const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [hostAddress, setHostAddress] = useState('');
+  const [hostToken, setHostToken] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [profileName, setProfileName] = useState('');
+  const [profileEmail, setProfileEmail] = useState('');
+  const [proxyHttp, setProxyHttp] = useState('');
+  const [proxyHttps, setProxyHttps] = useState('');
+  const [proxyNoProxy, setProxyNoProxy] = useState('');
+  const [connectionStatus, setConnectionStatus] = useState<string | null>(null);
+  const isConnected = !!teamConnection;
+
+  const handleConnect = async () => {
+    setConnecting(true);
+    setConnectionStatus(null);
+    try {
+      const resp = await fetch(`${hostAddress.trim()}/v1/validate_token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: hostToken.trim() }),
+      });
+      if (!resp.ok) throw new Error('Host unreachable');
+      const data = await resp.json();
+      if (data.valid) {
+        setTeamConnection({ host: hostAddress.trim(), token: hostToken.trim() });
+        setConnectionStatus(`Connected to team host`);
+      } else {
+        setConnectionStatus('Invalid auth token');
+      }
+    } catch (e) {
+      setConnectionStatus(`Connection failed: ${e}`);
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = () => {
+    setTeamConnection(null);
+    setHostAddress('');
+    setHostToken('');
+    setConnectionStatus('Disconnected');
+  };
+
+  // Load user profile
+  useEffect(() => {
+    (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const profile = await invoke<{ name: string; email: string }>('get_user_profile');
+        setProfileName(profile.name);
+        setProfileEmail(profile.email);
+      } catch {}
+    })();
+  }, []);
+
+  // Load proxy settings
+  useEffect(() => {
+    (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const proxy = await invoke<{ http_proxy: string; https_proxy: string; no_proxy: string }>('get_proxy_settings');
+        setProxyHttp(proxy.http_proxy);
+        setProxyHttps(proxy.https_proxy);
+        setProxyNoProxy(proxy.no_proxy);
+      } catch {}
+    })();
+  }, []);
+
+  const handleSaveProfile = async () => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('set_user_profile', { name: profileName.trim(), email: profileEmail.trim() });
+      addToast('Profile saved', 'success');
+    } catch (e) {
+      addToast(`Failed to save profile: ${e}`, 'error');
+    }
+  };
+
+  const handleSaveProxy = async () => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('set_proxy_settings', {
+        settings: { http_proxy: proxyHttp.trim(), https_proxy: proxyHttps.trim(), no_proxy: proxyNoProxy.trim() },
+      });
+      addToast('Proxy settings saved', 'success');
+    } catch (e) {
+      addToast(`Failed to save proxy: ${e}`, 'error');
+    }
+  };
+
+  const handleClearProxy = async () => {
+    setProxyHttp(''); setProxyHttps(''); setProxyNoProxy('');
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('set_proxy_settings', {
+        settings: { http_proxy: '', https_proxy: '', no_proxy: '' },
+      });
+      addToast('Proxy settings cleared', 'success');
+    } catch (e) {
+      addToast(`Failed to clear proxy: ${e}`, 'error');
+    }
+  };
 
   useEffect(() => { setOpenRouterApiKeyInput(openRouterApiKey || ''); }, [openRouterApiKey]);
   useEffect(() => { setClaudeApiKeyInput(claudeApiKey || ''); }, [claudeApiKey]);
@@ -284,6 +388,8 @@ export function SettingsPage() {
                   />
                   <RuntimeSection />
                 </div>
+                {dbPath && <ModelStorageSection dbPath={dbPath} />}
+                <ModelManagementSection />
                 {isLoading ? (
                   <SectionCard>
                     <div className="flex flex-col items-center justify-center py-6">
@@ -401,6 +507,32 @@ export function SettingsPage() {
                   </div>
                 </SectionCard>
 
+                {/* Team Connection */}
+                <SectionCard>
+                  <SectionTitle hint="Connect to a team host to access shared models, sessions, and prompts.">Team Connection</SectionTitle>
+                  <div className="space-y-4">
+                    <p className="text-xs text-[#6c6a64]">
+                      Enter the address and auth token provided by your team admin to connect to the shared workspace.
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <SettingsInput label="Host Address" value={hostAddress} onChange={setHostAddress} placeholder="http://192.168.1.100:9876" />
+                      <SettingsInput label="Auth Token" type="password" value={hostToken} onChange={setHostToken} placeholder="Paste your team token" />
+                    </div>
+                    <div className="flex gap-2">
+                      <PrimaryButton onClick={handleConnect} disabled={!hostAddress.trim() || !hostToken.trim()}>
+                        {connecting ? 'Connecting...' : 'Connect'}
+                      </PrimaryButton>
+                      {isConnected && (
+                        <SecondaryButton onClick={handleDisconnect}>Disconnect</SecondaryButton>
+                      )}
+                    </div>
+                    {connectionStatus && (
+                      <p className={`text-xs ${connectionStatus.startsWith('Connected') ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {connectionStatus}
+                      </p>
+                    )}
+                  </div>
+                </SectionCard>
                 <EnvironmentVariablesSection />
               </>
             )}

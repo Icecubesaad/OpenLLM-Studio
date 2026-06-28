@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.1.5';
+export const APP_VERSION = '0.1.7';
 export const RELEASE_MANIFEST_URL = 'https://openllm.studio/version.json';
 
 export interface ReleaseManifest {

@@ -17,6 +17,7 @@ pub mod gdpr_reporter;
 pub mod hardware;
 pub mod hipaa_reporter;
 pub mod huggingface;
+pub mod license_manager;
 pub mod llama_binaries;
 pub mod local_runtime;
 pub mod lsp;
@@ -35,8 +36,11 @@ pub mod quantization;
 pub mod sandbox;
 pub mod search_commands;
 pub mod self_check;
+pub mod team_client;
 pub mod team_config;
+pub mod team_host;
 pub mod telemetry;
+pub mod usage_tracker;
 pub mod terminal;
 pub mod test_generator;
 pub mod web_commands;
@@ -70,7 +74,20 @@ fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    
+
+    // Initialize tracing subscriber for structured logging.
+    // In debug: all traces go to stderr. In release: filtered by env var.
+    {
+        use tracing_subscriber::filter::EnvFilter;
+        let default_level = if cfg!(debug_assertions) { "info" } else { "warn" };
+        let filter = EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new(default_level));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .try_init();
+    }
+
     println!("=== TAURI APP STARTING ===");
     
     tauri::Builder::default()
@@ -142,6 +159,12 @@ pub fn run() {
                             sql: include_str!("../migrations/010_message_attachment.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 11,
+                            description: "add model_download_path column to optimization_settings",
+                            sql: include_str!("../migrations/011_model_download_path.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -179,20 +202,25 @@ pub fn run() {
             
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
-                .map_err(|e| AppError::RuntimeError(format!("Failed to create model root: {}", e)))?;
+                .map_err(|e| AppError::RuntimeError(format!("Failed to create default model root: {}", e)))?;
+
+            // Resolve the actual model root from user settings (may differ from default)
+            let actual_model_root = crate::model_store::models_root_for_app(app.handle())
+                .unwrap_or_else(|_| model_root.clone());
 
             let runtime_root = app.path()
                 .resource_dir()
                 .unwrap_or_else(|_| app_data_dir.clone())
                 .join("llama");
             
-            println!("[SETUP] Model root: {}", model_root.to_string_lossy());
+            println!("[SETUP] Model root: {}", actual_model_root.to_string_lossy());
             println!("[SETUP] Runtime root: {}", runtime_root.to_string_lossy());
             
-            // Clean up orphaned temp files from previous sessions
+            // Clean up orphaned temp files from both default and custom model roots
             let _ = cleanup_temp_files(&model_root);
+            let _ = cleanup_temp_files(&actual_model_root);
             
-            app.manage(local_runtime::RuntimeManager::new(model_root, runtime_root));
+            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root));
             
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
@@ -230,14 +258,29 @@ pub fn run() {
                                 "apple_metal" => crate::models::GpuBackend::AppleMetal,
                                 _ => crate::models::GpuBackend::CpuOnly,
                             };
+                            let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
+                            let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
+                                &backend,
+                                row.get(2)?,
+                                is_shared_memory.unwrap_or(false),
+                            );
                             Ok(crate::models::HardwareInfo {
                                 gpu_name: row.get(0)?,
                                 gpu_backend: backend,
                                 vram_gb: row.get(2)?,
                                 ram_gb: row.get(3)?,
                                 cpu_cores: row.get(4)?,
+                                os: Some(std::env::consts::OS.to_string()),
+                                cpu_name: None,
+                                cpu_vendor: None,
+                                available_ram_gb: None,
+                                usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
+                                    row.get(3)?,
+                                    None,
+                                )),
+                                usable_vram_gb: Some(usable_vram_gb),
                                 disk_space_gb: row.get(5)?,
-                                is_shared_memory: row.get(6).ok().flatten(),
+                                is_shared_memory,
                                 selected_gpu_name: None,
                                 available_gpus: None,
                             })
@@ -255,7 +298,54 @@ pub fn run() {
                 }
             }
 
+            let db_path_clone = db_path.clone();
+            let db_path_for_team = db_path.clone();
             app.manage(db_path);
+            
+            // Create and register LicenseManager for B2B feature gating
+            let license_manager = crate::license_manager::LicenseManager::new(db_path_clone);
+            let _ = license_manager.load_from_db();
+            app.manage(license_manager);
+
+            // Create team host (stopped by default) and client
+            let team_host = std::sync::RwLock::new(None::<crate::team_host::TeamHost>);
+            app.manage(team_host);
+            app.manage(crate::team_client::TeamClient::new());
+
+            // Ensure team host tables exist
+            let _ = crate::team_host::ensure_tables(&db_path_for_team);
+
+            // Register ComplianceSuite for data residency tracking
+            app.manage(crate::compliance::ComplianceSuite::new());
+
+            // Auto-restart team host if configured for daemon mode
+            let db_path_host = db_path_for_team.clone();
+            if let Ok(conn) = rusqlite::Connection::open(&db_path_host) {
+                let json: Result<String, _> = conn.query_row(
+                    "SELECT value FROM enterprise_config WHERE key = 'team_host_persist' ORDER BY applied_at DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                );
+                if let Ok(j) = json {
+                    if let Ok(config) = serde_json::from_str::<crate::commands::TeamHostPersist>(&j) {
+                        if config.auto_start {
+                            println!("[Setup] Auto-starting team host on port {}", config.port);
+                            let mut host = crate::team_host::TeamHost::new(db_path_host);
+                            // block_on is used elsewhere in this setup closure for async init work
+                            let result = tauri::async_runtime::block_on(host.start(config.port));
+                            match result {
+                                Ok(token) => {
+                                    println!("[Setup] Team host auto-started with token {token}");
+                                    if let Ok(mut guard) = app.state::<std::sync::RwLock<Option<crate::team_host::TeamHost>>>().write() {
+                                        *guard = Some(host);
+                                    }
+                                }
+                                Err(e) => println!("[Setup] Team host auto-start failed: {e}"),
+                            }
+                        }
+                    }
+                }
+            }
             
             // Create and store download manager
             let download_manager = download_manager::DownloadManager::new();
@@ -371,6 +461,8 @@ pub fn run() {
             commands::validate_hf_token,
             commands::get_optimization_settings,
             commands::save_optimization_settings,
+            commands::get_models_root_path,
+            commands::set_models_root_path,
             commands::test_ollama_registration,
             commands::ollama_chat,
             commands::get_model_recommendations,
@@ -433,6 +525,51 @@ pub fn run() {
             lsp::commands::lsp_workspace_symbols,
             lsp::commands::lsp_detect_language,
             document_parser::parse_document,
+            // B2B license commands
+            commands::activate_license,
+            commands::get_license_info,
+            commands::get_feature_flags,
+            // Team host commands
+            commands::start_team_host,
+            commands::stop_team_host,
+            commands::get_team_host_status,
+            // Admin / compliance commands
+            commands::query_audit_events,
+            commands::generate_gdpr_report,
+            commands::generate_hipaa_report,
+            commands::generate_data_residency_report,
+            commands::list_agent_sessions_count,
+            // Team member management
+            commands::list_team_members,
+            commands::invite_team_member,
+            commands::revoke_team_member,
+            // Prompt library
+            commands::list_prompts,
+            commands::create_prompt,
+            commands::delete_prompt,
+            // Model registry
+            commands::list_published_models,
+            commands::publish_model_to_registry,
+            commands::unpublish_model,
+            // Shared sessions
+            commands::list_shared_sessions,
+            commands::share_agent_session,
+            // Settings enforcement
+            commands::push_team_enforcement,
+            commands::get_team_enforcement,
+            // Usage tracking
+            commands::get_usage_stats,
+            commands::get_usage_by_member,
+            commands::get_usage_by_model,
+            // User profile
+            commands::get_user_profile,
+            commands::set_user_profile,
+            // Team host persistence
+            commands::get_team_host_persist,
+            commands::set_team_host_persist,
+            // Proxy settings
+            commands::get_proxy_settings,
+            commands::set_proxy_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

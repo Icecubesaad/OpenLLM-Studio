@@ -1,6 +1,6 @@
 {
   "productName": "OpenLLM Studio",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "identifier": "com.openllm.studio",
   "build": {
     "beforeDevCommand": "npm run dev",

@@ -60,7 +60,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
   };
 
   const availableMemory = useMemo(
-    () => hardwareInfo ? Math.max(hardwareInfo.ram_gb, hardwareInfo.vram_gb) : 8,
+    () => hardwareInfo ? (hardwareInfo.usable_ram_gb ?? hardwareInfo.ram_gb) : 8,
     [hardwareInfo],
   );
 
@@ -185,7 +185,9 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
         try {
           if (attempt > 1) setWizardStage(`Retrying AI recommendation… (attempt ${attempt}/2)`);
           const recs = await getModelRecommendations(
-            hardwareInfo.ram_gb, hardwareInfo.vram_gb, useCase,
+            hardwareInfo.ram_gb, hardwareInfo.vram_gb,
+            hardwareInfo.usable_ram_gb, hardwareInfo.usable_vram_gb,
+            useCase,
             activeProvider?.apiKey || undefined,
             activeProvider?.provider || 'openrouter',
             selectedProviderModel,
@@ -459,7 +461,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
               {availableFiles.map((file) => {
                 const isSelected = selectedFile?.filename === file.filename;
                 const isRecommended = file.filename === recommendedFilename;
-                const fits = file.estimated_ram_gb <= availableMemory * 1.15;
+                const fits = file.estimated_ram_gb <= availableMemory;
                 return (
                   <button
                     key={file.filename}
