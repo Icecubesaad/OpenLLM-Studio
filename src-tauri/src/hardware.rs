@@ -41,10 +41,20 @@ impl HardwareDetector {
         preferred_gpu_name: Option<&str>,
     ) -> Result<HardwareInfo, AppError> {
         let detected_gpus = self.detect_gpu_inventory().await?;
-        let selected_gpu = self.select_gpu(&detected_gpus, preferred_gpu_name);
+        let mut selected_gpu = self.select_gpu(&detected_gpus, preferred_gpu_name);
         let ram_gb = self.detect_ram().await?;
+        if selected_gpu.backend == GpuBackend::AppleMetal
+            && selected_gpu.is_shared_memory
+            && selected_gpu.vram_gb <= 0.0
+        {
+            selected_gpu.vram_gb = ram_gb;
+        }
+        let available_ram_gb = self.detect_available_ram().await.ok();
         let cpu_cores = self.detect_cpu_cores();
+        let (cpu_name, cpu_vendor) = self.detect_cpu_identity().await;
         let disk_space_gb = self.detect_disk_space().await?;
+        let usable_ram_gb = calculate_usable_ram_gb(ram_gb, available_ram_gb, &self.platform);
+        let usable_vram_gb = calculate_usable_vram_gb(&selected_gpu);
 
         Ok(HardwareInfo {
             gpu_name: selected_gpu.name.clone(),
@@ -52,6 +62,12 @@ impl HardwareDetector {
             vram_gb: selected_gpu.vram_gb,
             ram_gb,
             cpu_cores,
+            os: Some(std::env::consts::OS.to_string()),
+            cpu_name,
+            cpu_vendor,
+            available_ram_gb,
+            usable_ram_gb: Some(usable_ram_gb),
+            usable_vram_gb: Some(usable_vram_gb),
             disk_space_gb: Some(disk_space_gb),
             is_shared_memory: Some(selected_gpu.is_shared_memory),
             selected_gpu_name: Some(selected_gpu.name.clone()),
@@ -113,11 +129,53 @@ impl HardwareDetector {
         }
     }
 
+    async fn detect_available_ram(&self) -> Result<f64, AppError> {
+        match self.platform {
+            Platform::Windows => self.detect_windows_available_ram().await,
+            Platform::MacOS => self.detect_macos_available_ram().await,
+            Platform::Linux => self.detect_linux_available_ram().await,
+        }
+    }
+
     /// Detect CPU core count
     fn detect_cpu_cores(&self) -> usize {
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4) // Default to 4 cores if detection fails
+    }
+
+    async fn detect_cpu_identity(&self) -> (Option<String>, Option<String>) {
+        let name = match self.platform {
+            Platform::Windows => self
+                .execute_command(
+                    "powershell",
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name",
+                    ],
+                )
+                .await
+                .ok()
+                .and_then(|output| first_nonempty_line(&output)),
+            Platform::MacOS => self
+                .execute_command("sysctl", &["-n", "machdep.cpu.brand_string"])
+                .await
+                .ok()
+                .and_then(|output| first_nonempty_line(&output)),
+            Platform::Linux => tokio::fs::read_to_string("/proc/cpuinfo")
+                .await
+                .ok()
+                .and_then(|content| {
+                    content
+                        .lines()
+                        .find_map(|line| line.strip_prefix("model name").and_then(|rest| rest.split(':').nth(1)))
+                        .map(|value| value.trim().to_string())
+                }),
+        };
+        let vendor = name.as_deref().map(detect_cpu_vendor);
+        (name, vendor)
     }
 
     /// Detect available disk space
@@ -447,6 +505,25 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         Ok(8.0) // Default to 8GB if detection fails
     }
 
+    async fn detect_windows_available_ram(&self) -> Result<f64, AppError> {
+        let query = "Get-CimInstance Win32_OperatingSystem | Select-Object -ExpandProperty FreePhysicalMemory";
+        let output = self
+            .execute_command(
+                "powershell",
+                &["-NoProfile", "-NonInteractive", "-Command", query],
+            )
+            .await?;
+
+        let free_kb = output
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && line.chars().all(|ch| ch.is_ascii_digit()))
+            .and_then(|line| line.parse::<f64>().ok())
+            .ok_or_else(|| AppError::HardwareError(format!("Could not parse available RAM: {}", output)))?;
+
+        Ok(round_gb(free_kb / 1_048_576.0))
+    }
+
     /// macOS GPU detection
     async fn detect_macos_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
         match self
@@ -547,6 +624,40 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         Ok(8.0) // Default to 8GB if detection fails
     }
 
+    async fn detect_macos_available_ram(&self) -> Result<f64, AppError> {
+        let page_size = self
+            .execute_command("sysctl", &["-n", "hw.pagesize"])
+            .await
+            .ok()
+            .and_then(|output| output.trim().parse::<f64>().ok())
+            .unwrap_or(4096.0);
+        let output = self.execute_command("vm_stat", &[]).await?;
+        let mut pages = 0.0;
+
+        for line in output.lines() {
+            let lower = line.to_lowercase();
+            if lower.contains("pages free")
+                || lower.contains("pages inactive")
+                || lower.contains("pages speculative")
+            {
+                if let Some(value) = line
+                    .split(':')
+                    .nth(1)
+                    .map(|s| s.trim().trim_end_matches('.').replace('.', ""))
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    pages += value;
+                }
+            }
+        }
+
+        if pages > 0.0 {
+            Ok(round_gb((pages * page_size) / 1_073_741_824.0))
+        } else {
+            Err(AppError::HardwareError("Could not parse vm_stat available RAM".to_string()))
+        }
+    }
+
     /// Linux GPU detection
     async fn detect_linux_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
         // Try nvidia-smi first
@@ -645,6 +756,17 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         Ok(8.0) // Default to 8GB if detection fails
     }
 
+    async fn detect_linux_available_ram(&self) -> Result<f64, AppError> {
+        let content = tokio::fs::read_to_string("/proc/meminfo").await?;
+        let mem_available_regex = Regex::new(r"MemAvailable:\s*(\d+)\s*kB")?;
+        let kb = mem_available_regex
+            .captures(&content)
+            .and_then(|cap| cap.get(1))
+            .and_then(|kb| kb.as_str().parse::<f64>().ok())
+            .ok_or_else(|| AppError::HardwareError("Could not find MemAvailable in /proc/meminfo".to_string()))?;
+        Ok(round_gb(kb / 1_048_576.0))
+    }
+
     /// Execute a command with timeout (hidden window on Windows)
     #[cfg(target_os = "windows")]
     async fn execute_command(&self, cmd: &str, args: &[&str]) -> Result<String, AppError> {
@@ -707,6 +829,97 @@ fn parse_windows_ram_output(output: &str) -> Option<f64> {
         .map(str::trim)
         .find(|line| !line.is_empty() && line.chars().all(|ch| ch.is_ascii_digit()))
         .and_then(|line| line.parse::<f64>().ok())
+}
+
+fn first_nonempty_line(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.to_string())
+}
+
+fn detect_cpu_vendor(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.contains("intel") {
+        "Intel".to_string()
+    } else if lower.contains("amd") || lower.contains("ryzen") || lower.contains("epyc") {
+        "AMD".to_string()
+    } else if lower.contains("apple") {
+        "Apple".to_string()
+    } else if lower.contains("qualcomm") || lower.contains("snapdragon") {
+        "Qualcomm".to_string()
+    } else if lower.contains("arm") {
+        "ARM".to_string()
+    } else {
+        "Unknown".to_string()
+    }
+}
+
+fn calculate_usable_ram_gb(
+    total_ram_gb: f64,
+    available_ram_gb: Option<f64>,
+    platform: &Platform,
+) -> f64 {
+    let os_reserve = match platform {
+        Platform::Windows => 2.5,
+        Platform::MacOS => 2.0,
+        Platform::Linux => 1.5,
+    };
+    let app_reserve = 0.75;
+    let total_based = (total_ram_gb - os_reserve - app_reserve).max(total_ram_gb * 0.35);
+    let live_based = available_ram_gb
+        .map(|available| {
+            let transient_budget = (available - app_reserve).max(0.5);
+            transient_budget.max(total_based * 0.8)
+        })
+        .unwrap_or(total_based);
+
+    round_gb(total_based.min(live_based).clamp(0.5, total_ram_gb.max(0.5)))
+}
+
+pub fn estimate_usable_ram_gb_for_runtime(total_ram_gb: f64, available_ram_gb: Option<f64>) -> f64 {
+    let platform = match std::env::consts::OS {
+        "windows" => Platform::Windows,
+        "macos" => Platform::MacOS,
+        _ => Platform::Linux,
+    };
+    calculate_usable_ram_gb(total_ram_gb, available_ram_gb, &platform)
+}
+
+fn calculate_usable_vram_gb(gpu: &GpuDevice) -> f64 {
+    if gpu.backend == GpuBackend::CpuOnly || gpu.vram_gb <= 0.0 {
+        return 0.0;
+    }
+
+    if gpu.is_shared_memory && gpu.backend != GpuBackend::AppleMetal {
+        return 0.0;
+    }
+
+    let reserve = if gpu.vram_gb >= 16.0 {
+        1.5
+    } else if gpu.vram_gb >= 8.0 {
+        1.0
+    } else if gpu.vram_gb >= 4.0 {
+        0.75
+    } else {
+        0.5
+    };
+
+    round_gb((gpu.vram_gb - reserve).max(0.0))
+}
+
+pub fn estimate_usable_vram_gb_for_runtime(
+    backend: &GpuBackend,
+    vram_gb: f64,
+    is_shared_memory: bool,
+) -> f64 {
+    calculate_usable_vram_gb(&GpuDevice {
+        name: String::new(),
+        backend: backend.clone(),
+        vram_gb,
+        is_shared_memory,
+    })
 }
 
 /// Check if a GPU name corresponds to an integrated GPU (uses shared system RAM)
@@ -795,7 +1008,7 @@ fn detect_amd_vram_sysfs() -> Result<f64, ()> {
         let path = format!("/sys/class/drm/card{}/device/mem_info_vram_total", card_num);
         if let Ok(content) = std::fs::read_to_string(&path) {
             if let Ok(bytes) = content.trim().parse::<f64>() {
-                let vram_gb = bytes / (1024.0 * 1024.0);
+                let vram_gb = bytes / 1_073_741_824.0;
                 if vram_gb > 0.5 {
                     return Ok(round_gb(vram_gb));
                 }
@@ -900,6 +1113,26 @@ mod tests {
     fn test_parse_windows_ram_output() {
         let output = "TotalPhysicalMemory\r\n34042683392\r\n\r\n";
         assert_eq!(parse_windows_ram_output(output), Some(34_042_683_392.0));
+    }
+
+    #[test]
+    fn test_usable_ram_does_not_collapse_when_live_available_is_low() {
+        let usable = calculate_usable_ram_gb(7.33, Some(1.1), &Platform::Windows);
+        assert!(
+            usable >= 3.0,
+            "usable RAM should use installed-memory budget, got {}",
+            usable
+        );
+    }
+
+    #[test]
+    fn test_usable_ram_caps_to_total_based_budget_when_live_available_is_high() {
+        let usable = calculate_usable_ram_gb(7.33, Some(6.5), &Platform::Windows);
+        assert!(
+            (usable - 4.08).abs() < 0.05,
+            "usable RAM should reserve OS/app memory, got {}",
+            usable
+        );
     }
 
     #[test]

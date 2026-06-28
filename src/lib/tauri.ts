@@ -344,6 +344,8 @@ export function listenToHfDownloadStatus(
 export async function getModelRecommendations(
   ramGb: number,
   vramGb: number,
+  usableRamGb: number | undefined,
+  usableVramGb: number | undefined,
   useCase: string,
   apiKey?: string,
   provider?: string,
@@ -353,6 +355,8 @@ export async function getModelRecommendations(
   console.log('[tauri.ts] getModelRecommendations called with:', {
     ramGb,
     vramGb,
+    usableRamGb,
+    usableVramGb,
     useCase,
     hasApiKey: !!apiKey,
     provider,
@@ -365,6 +369,8 @@ export async function getModelRecommendations(
     const result = await invoke('get_model_recommendations', {
       ramGb,
       vramGb,
+      usableRamGb,
+      usableVramGb,
       useCase,
       apiKey,
       provider: provider || 'openrouter',

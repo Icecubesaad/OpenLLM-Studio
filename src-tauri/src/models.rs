@@ -113,6 +113,18 @@ pub struct HardwareInfo {
     pub ram_gb: f64,
     pub cpu_cores: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_vendor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_ram_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usable_ram_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usable_vram_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_space_gb: Option<f64>,
     /// True if GPU uses shared system RAM (integrated GPUs) rather than dedicated VRAM
     #[serde(skip_serializing_if = "Option::is_none")]

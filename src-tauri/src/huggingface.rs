@@ -225,14 +225,14 @@ impl HfClient {
             .filter(|f| {
                 f["path"]
                     .as_str()
-                    .map(|p| p.ends_with(".gguf"))
+                    .map(|p| p.ends_with(".gguf") && !Self::is_split_gguf_filename(p))
                     .unwrap_or(false)
             })
             .map(|f| {
                 let filename = f["path"].as_str().unwrap_or("unknown.gguf").to_string();
                 let size = f["size"].as_i64().unwrap_or(0);
                 let quantization = Self::parse_quantization(&filename);
-                let estimated_ram_gb = (size as f64 / 1_073_741_824.0) * 1.2;
+                let estimated_ram_gb = (size as f64 / 1_073_741_824.0) * 1.5;
 
                 HfModelFile {
                     filename,
@@ -309,6 +309,14 @@ impl HfClient {
                 .expect("Invalid quantization regex")
         });
         re.find(filename).map(|m| m.as_str().to_uppercase())
+    }
+
+    fn is_split_gguf_filename(filename: &str) -> bool {
+        let lower = filename.to_lowercase();
+        lower.contains("part-")
+            || lower.contains("-00001-of-")
+            || lower.contains(".gguf.")
+            || lower.contains("of-000")
     }
 
     /// Get sort order for quantization (lower is better quality).

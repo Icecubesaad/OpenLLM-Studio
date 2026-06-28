@@ -256,14 +256,29 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
                 _ => crate::models::GpuBackend::CpuOnly,
             };
             
+            let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
+            let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
+                &backend,
+                row.get(2)?,
+                is_shared_memory.unwrap_or(false),
+            );
             Ok(crate::models::HardwareInfo {
                 gpu_name: row.get(0)?,
                 gpu_backend: backend,
                 vram_gb: row.get(2)?,
                 ram_gb: row.get(3)?,
                 cpu_cores: row.get(4)?,
+                os: Some(std::env::consts::OS.to_string()),
+                cpu_name: None,
+                cpu_vendor: None,
+                available_ram_gb: None,
+                usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
+                    row.get(3)?,
+                    None,
+                )),
+                usable_vram_gb: Some(usable_vram_gb),
                 disk_space_gb: row.get(5)?,
-                is_shared_memory: row.get(6).ok().flatten(),
+                is_shared_memory,
                 selected_gpu_name: row.get(0).ok(),
                 available_gpus: None,
             })
@@ -1490,14 +1505,29 @@ pub async fn save_optimization_settings(
                 "apple_metal" => crate::models::GpuBackend::AppleMetal,
                 _ => crate::models::GpuBackend::CpuOnly,
             };
+            let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
+            let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
+                &backend,
+                row.get(2)?,
+                is_shared_memory.unwrap_or(false),
+            );
             Ok(crate::models::HardwareInfo {
                 gpu_name: row.get(0)?,
                 gpu_backend: backend,
                 vram_gb: row.get(2)?,
                 ram_gb: row.get(3)?,
                 cpu_cores: row.get(4)?,
+                os: Some(std::env::consts::OS.to_string()),
+                cpu_name: None,
+                cpu_vendor: None,
+                available_ram_gb: None,
+                usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
+                    row.get(3)?,
+                    None,
+                )),
+                usable_vram_gb: Some(usable_vram_gb),
                 disk_space_gb: row.get(5)?,
-                is_shared_memory: row.get(6).ok().flatten(),
+                is_shared_memory,
                 selected_gpu_name: None,
                 available_gpus: None,
             })
@@ -1666,6 +1696,8 @@ pub async fn get_model_recommendations(
     app_handle: tauri::AppHandle,
     ramGb: f64,
     vramGb: f64,
+    usableRamGb: Option<f64>,
+    usableVramGb: Option<f64>,
     useCase: String,
     apiKey: Option<String>,
     provider: Option<String>,
@@ -1674,6 +1706,7 @@ pub async fn get_model_recommendations(
 ) -> Result<Vec<crate::model_recommender::ModelRecommendation>, String> {
     println!("=== get_model_recommendations CALLED ===");
     println!("[CMD] ramGb: {}, vramGb: {}", ramGb, vramGb);
+    println!("[CMD] usableRamGb: {:?}, usableVramGb: {:?}", usableRamGb, usableVramGb);
     println!("[CMD] useCase: {}", useCase);
     println!("[CMD] apiKey present: {}", apiKey.is_some());
     println!("[CMD] provider: {:?}", provider);
@@ -1704,7 +1737,7 @@ pub async fn get_model_recommendations(
     println!("[CMD] Calling recommend_models...");
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        recommender.recommend_models(ramGb, vramGb, use_case_enum, apiKey, provider_str, model, hfToken, &app_handle),
+        recommender.recommend_models(ramGb, vramGb, usableRamGb, usableVramGb, use_case_enum, apiKey, provider_str, model, hfToken, &app_handle),
     )
     .await
     .map_err(|_| {
