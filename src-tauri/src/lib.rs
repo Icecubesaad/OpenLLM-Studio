@@ -1,9 +1,8 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 // Module declarations
-pub mod audit_logger;
 pub mod app_logging;
-pub mod backend_router;
+pub mod audit_logger;
 pub mod coding_commands;
 pub mod commands;
 pub mod compliance;
@@ -22,18 +21,11 @@ pub mod llama_binaries;
 pub mod local_runtime;
 pub mod lsp;
 pub mod mcp;
-pub mod loop_detector;
-pub mod memory_optimizer;
-pub mod metrics;
 pub mod model_recommender;
-pub mod model_router;
 pub mod models;
 pub mod model_store;
 pub mod optimization;
 pub mod permissions;
-pub mod personalization;
-pub mod quantization;
-pub mod sandbox;
 pub mod search_commands;
 pub mod self_check;
 pub mod team_client;
@@ -42,7 +34,6 @@ pub mod team_host;
 pub mod telemetry;
 pub mod usage_tracker;
 pub mod terminal;
-pub mod test_generator;
 pub mod web_commands;
 
 #[cfg(test)]
