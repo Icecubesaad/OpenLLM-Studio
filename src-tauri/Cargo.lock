@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "openllm-studio"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "arboard",
  "chrono",
