@@ -141,7 +141,26 @@ impl RuntimeManager {
         // both killing and respawning the runtime simultaneously.
         let _lock = self.runtime_lock.lock().await;
 
-        let manifest = model_store::get_manifest(&self.model_root, model_name)?
+        // Search both the configured model_root and the default app_data_dir/models
+        // so models in either location can be loaded.
+        let manifest = model_store::get_manifest(&self.model_root, model_name)?;
+        let manifest = if manifest.is_some() {
+            manifest
+        } else {
+            // Fallback: try the default models directory (app_data_dir/models)
+            let parent = self.model_root.parent().map(|p| p.to_path_buf());
+            if let Some(parent) = parent {
+                let default_models = parent.join("models");
+                if default_models != self.model_root {
+                    model_store::get_manifest(&default_models, model_name).ok().flatten()
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let manifest = manifest
             .ok_or_else(|| AppError::RuntimeError(format!("Model '{}' is not installed", model_name)))?;
         let model_path = PathBuf::from(&manifest.file_path);
 
@@ -873,7 +892,7 @@ ws ::= [ \t\n]*"#
         Ok(())
     }
 
-    async fn unload_if_active(&self, model_name: &str) -> Result<(), AppError> {
+    pub async fn unload_if_active(&self, model_name: &str) -> Result<(), AppError> {
         let should_stop = {
             let state = self.state.lock().await;
             state

@@ -3,7 +3,6 @@ use crate::huggingface::HfClient;
 use tauri::Emitter;
 use serde::{Deserialize, Serialize};
 use std::env;
-use std::io::Read;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +89,8 @@ impl ModelRecommender {
         &self,
         available_ram_gb: f64,
         available_vram_gb: f64,
+        usable_ram_gb: Option<f64>,
+        usable_vram_gb: Option<f64>,
         use_case: UseCase,
         api_key: Option<String>,
         provider: String,
@@ -97,17 +98,22 @@ impl ModelRecommender {
         hf_token: Option<String>,
         app_handle: &tauri::AppHandle,
     ) -> Result<Vec<ModelRecommendation>, AppError> {
-        let available_memory_gb = available_ram_gb.max(available_vram_gb);
+        let safe_ram_gb = usable_ram_gb
+            .unwrap_or_else(|| crate::hardware::estimate_usable_ram_gb_for_runtime(available_ram_gb, None));
+        let safe_vram_gb = usable_vram_gb.unwrap_or_else(|| {
+            if available_vram_gb <= 2.0 { 0.0 } else { (available_vram_gb - 1.0).max(0.0) }
+        });
+        let available_memory_gb = safe_ram_gb;
 
         // ── Step 1 (PRIMARY): Query D1 for all compatible GGUF models ──
         // This is the fast path (~50ms) — no HuggingFace API calls needed.
         // Pass both RAM and VRAM so D1 can distinguish CPU-only from GPU systems.
         let _ = app_handle.emit("wizard-status", "Searching model database...");
-        let d1_results = self.query_d1_models(available_ram_gb, available_vram_gb, &use_case).await;
+        let d1_results = self.query_d1_models(safe_ram_gb, safe_vram_gb, &use_case).await;
 
         match d1_results {
             Ok(models) if !models.is_empty() => {
-                println!("[ModelRecommender] D1 returned {} models", models.len());
+                tracing::info!("[ModelRecommender] D1 returned {} models", models.len());
                 let _ = app_handle.emit("wizard-status", format!("Found {} compatible models", models.len()));
 
                 // Step 2 (OPTIONAL): If AI key available, merge AI suggestions
@@ -119,7 +125,7 @@ impl ModelRecommender {
                 let mut all_models = models;
                 if let Some(key) = resolved_api_key {
                     let _ = app_handle.emit("wizard-status", "Enhancing with AI recommendations...");
-                    match self.get_ai_recommendations(available_ram_gb, available_vram_gb, &use_case, key, provider, model, hf_token, app_handle).await {
+                    match self.get_ai_recommendations(available_ram_gb, available_vram_gb, safe_ram_gb, safe_vram_gb, &use_case, key, provider, model, hf_token, app_handle).await {
                         Ok(ai_recs) => {
                             let existing_ids: Vec<String> = all_models.iter().map(|c| c.model_id.clone()).collect();
                             let existing_names: Vec<String> = all_models.iter().map(|c| c.model_name.to_lowercase()).collect();
@@ -132,7 +138,7 @@ impl ModelRecommender {
                             }
                         }
                         Err(e) => {
-                            println!("[ModelRecommender] AI enhancement failed (non-critical): {}", e);
+                            tracing::warn!("[ModelRecommender] AI enhancement failed (non-critical): {}", e);
                         }
                     }
                 }
@@ -144,7 +150,7 @@ impl ModelRecommender {
             }
             _ => {
                 // ── FALLBACK: D1 unreachable or empty → curated baseline ──
-                println!("[ModelRecommender] D1 query failed or empty, falling back to curated baseline");
+                tracing::info!("[ModelRecommender] D1 query failed or empty, falling back to curated baseline");
                 let _ = app_handle.emit("wizard-status", "Using offline model catalog...");
 
                 let fallback = self.get_curated_baseline(available_memory_gb, &use_case);
@@ -173,35 +179,13 @@ impl ModelRecommender {
         if matches!(use_case, UseCase::Coding) {
             // Fallback: parse "20B", "30B", "70B" etc. from model_id when parameter_count is NULL.
             // Picks the largest number (total params for MoE like "30B-A3B").
-            let extract_params_from_name = |id: &str| -> Option<f64> {
-                let lower = id.to_lowercase();
-                let bytes = lower.as_bytes();
-                let mut best: Option<f64> = None;
-                let mut i = 0;
-                while i < bytes.len() {
-                    if bytes[i].is_ascii_digit() {
-                        let start = i;
-                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                            i += 1;
-                        }
-                        if i < bytes.len() && bytes[i] == b'b' {
-                            if let Ok(n) = lower[start..i].parse::<f64>() {
-                                best = Some(best.map_or(n, |b: f64| b.max(n)));
-                            }
-                        }
-                    } else {
-                        i += 1;
-                    }
-                }
-                best
-            };
             let before = d1_results.len();
             d1_results.retain(|row| {
                 let params = row.parameter_count
-                    .or_else(|| extract_params_from_name(&row.model_id));
+                    .or_else(|| ModelRecommender::extract_params_billions(&row.model_id));
                 params.map_or(false, |p| p >= 20.0)
             });
-            println!(
+            tracing::info!(
                 "[ModelRecommender] Coding filter: {}/{} models passed >=20B threshold",
                 d1_results.len(), before
             );
@@ -242,28 +226,8 @@ impl ModelRecommender {
             );
             let keyword_bonus = self.use_case_keyword_bonus(&model_text, use_case);
 
-            // MoE detection: MoE models use naming patterns like "30B-A3B" (30B total, 3B active),
-            // "235B-A22B", "8x7B", "8x22B", etc. File size comparison doesn't work because
-            // GGUF files store ALL expert weights, so MoE files are normal-sized for total params.
-            let model_lower = row.model_id.to_lowercase();
-            let is_moe = model_lower.contains("-a3b") || model_lower.contains("-a22b")
-                || model_lower.contains("-a4b") || model_lower.contains("-a2b")
-                || model_lower.contains("-a13b") || model_lower.contains("-a8b")
-                || model_lower.contains("8x7b") || model_lower.contains("8x22b")
-                || model_lower.contains("moe");
-
-            // For quality scoring: MoE models are smart because of total params (all experts)
-            // For speed/fit: MoE models are fast because of active params only
-            let quality_params = if is_moe && !has_gpu {
-                // CPU-only: MoE is great — full param quality (smart) + fast inference (active only)
-                row.parameter_count.unwrap_or(0.0)
-            } else if is_moe {
-                // GPU: MoE doesn't fully utilize GPU — use active params estimate
-                let file_gb = row.size_gb.unwrap_or(1.0);
-                (file_gb * 1024.0 / 0.5).min(row.parameter_count.unwrap_or(0.0))
-            } else {
-                row.parameter_count.unwrap_or(0.0)
-            };
+            // MoE penalties are already handled by moe_factor in the D1 client scoring.
+            let quality_params = row.parameter_count.unwrap_or(0.0);
 
             let param_quality = match quality_params {
                 p if p <= 3.0 => 0.50,
@@ -283,22 +247,6 @@ impl ModelRecommender {
                 + 0.10)
             .clamp(0.0, 1.0);
 
-            // TPS estimate: MoE models are faster (only active params compute)
-            // GPU offload also boosts speed significantly
-            let effective_mem_for_tps = if is_moe && !has_gpu {
-                // MoE on CPU: only active params matter for speed, ~10x faster than dense equivalent
-                mem_gb * 0.15 // Rough: active params are ~10-15% of total file
-            } else {
-                mem_gb
-            };
-            let base_tps = (32.0 / effective_mem_for_tps.max(1.0)).clamp(6.0, 40.0);
-            let estimated_tps = if has_gpu && mem_gb <= available_vram_gb {
-                (base_tps * 3.0).clamp(6.0, 80.0) // Full GPU offload: ~3x faster
-            } else if has_gpu {
-                (base_tps * 1.5).clamp(6.0, 60.0) // Partial offload: ~1.5x faster
-            } else {
-                base_tps
-            };
             let model_name = self.repo_id_to_model_name(&row.model_id);
 
             recommendations.push(ModelRecommendation {
@@ -309,7 +257,7 @@ impl ModelRecommender {
                 quantization: row.quantization,
                 suitability_score: suitability,
                 estimated_memory_gb: mem_gb,
-                estimated_tokens_per_sec: estimated_tps,
+                estimated_tokens_per_sec: 0.0,
                 quality_rating: param_quality,
                 description: row.description.unwrap_or_default(),
             });
@@ -347,6 +295,8 @@ impl ModelRecommender {
         &self,
         available_ram_gb: f64,
         available_vram_gb: f64,
+        safe_ram_gb: f64,
+        safe_vram_gb: f64,
         use_case: &UseCase,
         api_key: String,
         provider: String,
@@ -359,17 +309,19 @@ impl ModelRecommender {
             UseCase::Chat => "conversational AI and general-purpose interactions",
             UseCase::Agents => "tool-calling and autonomous task execution",
         };
-        let available_memory_gb = available_ram_gb.max(available_vram_gb);
+        let available_memory_gb = safe_ram_gb;
 
         let prompt = format!(
             "You are an expert in local LLM deployment. Recommend exactly 5 strong local models for the following system.\n\n\
             - Use case: {}\n\
             - Available RAM: {:.1} GB\n\
             - Available VRAM: {:.1} GB\n\
-            - Practical memory budget: {:.1} GB\n\n\
+            - Safe model RAM budget after OS/app/runtime reserve: {:.1} GB\n\
+            - Safe dedicated/unified GPU budget for offload: {:.1} GB\n\n\
             Requirements:\n\
             - Recommend realistic GGUF-friendly local models that are commonly usable with Ollama or llama.cpp.\n\
-            - Favor models that actually fit or nearly fit the available memory budget.\n\
+            - Only recommend models whose full GGUF download fits the safe model RAM budget.\n\
+            - Avoid split/sharded GGUF repos unless the total bundle size fits the safe budget.\n\
             - Avoid duplicates, tiny toy models, and clearly impractical giant models.\n\
             - Prefer the strongest practical recommendations for the stated use case.\n\
             - Assume balanced quantizations such as Q4_K_M or Q5_K_M when estimating memory.\n\
@@ -385,7 +337,7 @@ impl ModelRecommender {
               \"description\": \"Fast and efficient for general tasks\"\n\
             }}]\n\n\
             Return only valid JSON with double-quoted keys and no markdown fences.",
-            use_case_str, available_ram_gb, available_vram_gb, available_memory_gb
+            use_case_str, available_ram_gb, available_vram_gb, available_memory_gb, safe_vram_gb
         );
 
         match provider.as_str() {
@@ -406,8 +358,8 @@ impl ModelRecommender {
         hf_token: Option<String>,
         app_handle: &tauri::AppHandle,
     ) -> Result<Vec<ModelRecommendation>, AppError> {
-        let model_id = model.unwrap_or_else(|| "google/gemma-4-27b-it:free".to_string());
-        println!("[ModelRecommender] OpenRouter using model: {}", model_id);
+        let model_id = model.unwrap_or_else(|| "google/gemma-3-27b-it:free".to_string());
+        tracing::info!("[ModelRecommender] OpenRouter using model: {}", model_id);
 
         let is_thinking_model = model_id.contains("thinking")
             || model_id.contains("deepseek-r1")
@@ -427,35 +379,58 @@ impl ModelRecommender {
             ]
         });
 
-        // Enable reasoning/thinking effort for models that support it
         if is_thinking_model {
             payload["reasoning"] = serde_json::json!({ "effort": "low" });
         }
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(35))
+            .build()
+            .map_err(|e| AppError::HfError(format!("Failed to build HTTP client: {}", e)))?;
 
         let mut last_error: Option<AppError> = None;
         let mut body_text = None;
 
         for attempt in 1..=2 {
-            println!("[ModelRecommender] Sending OpenRouter request to /chat/completions (attempt {})", attempt);
+            tracing::info!("[ModelRecommender] OpenRouter request attempt {}", attempt);
 
-            let api_key = api_key.to_string();
-            let payload = payload.clone();
-
-            let response = tokio::time::timeout(
-                Duration::from_secs(35),
-                tokio::task::spawn_blocking(move || perform_openrouter_request(&api_key, &payload)),
-            )
-            .await
-            .map_err(|_| AppError::HfError("OpenRouter request timed out after 35 seconds".to_string()))?
-            .map_err(|e| AppError::HfError(format!("OpenRouter task failed: {}", e)))?;
+            let response = client
+                .post("https://openrouter.ai/api/v1/chat/completions")
+                .header("Authorization", format!("Bearer {}", api_key))
+                .header("Content-Type", "application/json")
+                .header("HTTP-Referer", "https://openllm.studio")
+                .header("X-Title", "OpenLLM Studio")
+                .json(&payload)
+                .send()
+                .await;
 
             match response {
-                Ok(text) => {
-                    body_text = Some(text);
-                    break;
+                Ok(resp) => {
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let error_text = resp.text().await.unwrap_or_default();
+                        last_error = Some(AppError::HfError(format!(
+                            "OpenRouter API error ({}): {}",
+                            status,
+                            &error_text[..error_text.len().min(300)]
+                        )));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(350 * attempt as u64)).await;
+                        }
+                        continue;
+                    }
+                    match resp.text().await {
+                        Ok(text) => {
+                            body_text = Some(text);
+                            break;
+                        }
+                        Err(e) => {
+                            last_error = Some(AppError::HfError(format!("Failed to read OpenRouter response: {}", e)));
+                        }
+                    }
                 }
-                Err(error) => {
-                    last_error = Some(error);
+                Err(e) => {
+                    last_error = Some(AppError::HfError(format!("OpenRouter request failed: {}", e)));
                     if attempt < 2 {
                         tokio::time::sleep(Duration::from_millis(350 * attempt as u64)).await;
                     }
@@ -467,7 +442,7 @@ impl ModelRecommender {
             last_error.unwrap_or_else(|| AppError::HfError("OpenRouter request failed without a response body".to_string()))
         })?;
 
-        println!("[ModelRecommender] OpenRouter response length: {} bytes", body_text.len());
+        tracing::info!("[ModelRecommender] OpenRouter response length: {} bytes", body_text.len());
 
         let response_json: serde_json::Value = serde_json::from_str(&body_text)
             .map_err(|e| AppError::HfError(format!("Failed to parse OpenRouter JSON: {} | Body: {}", e, &body_text[..body_text.len().min(500)])))?;
@@ -488,7 +463,6 @@ impl ModelRecommender {
         let content = match content {
             Some(c) if !c.trim().is_empty() => c,
             _ => {
-                // Thinking models may exhaust tokens on reasoning, leaving content null
                 if finish_reason == "length" {
                     return Err(AppError::HfError(
                         "The selected AI model ran out of tokens (thinking model). Try a non-thinking model or the recommendations will use the curated baseline.".to_string()
@@ -518,8 +492,8 @@ impl ModelRecommender {
         hf_token: Option<String>,
         app_handle: &tauri::AppHandle,
     ) -> Result<Vec<ModelRecommendation>, AppError> {
-        let model_id = model.unwrap_or_else(|| "claude-sonnet-4-6".to_string());
-        println!("[ModelRecommender] Claude using model: {}", model_id);
+        let model_id = model.unwrap_or_else(|| "claude-3-7-sonnet-20250219".to_string());
+        tracing::info!("[ModelRecommender] Claude using model: {}", model_id);
         
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
@@ -578,8 +552,8 @@ impl ModelRecommender {
         hf_token: Option<String>,
         app_handle: &tauri::AppHandle,
     ) -> Result<Vec<ModelRecommendation>, AppError> {
-        let model_id = model.unwrap_or_else(|| "gpt-5.4".to_string());
-        println!("[ModelRecommender] OpenAI using model: {}", model_id);
+        let model_id = model.unwrap_or_else(|| "gpt-4o".to_string());
+        tracing::info!("[ModelRecommender] OpenAI using model: {}", model_id);
         
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -701,7 +675,7 @@ impl ModelRecommender {
                 .min(0.12);
             let estimated_tokens_per_sec = model["estimated_tokens_per_sec"]
                 .as_f64()
-                .unwrap_or_else(|| (32.0 / mem_req.max(1.0)).clamp(6.0, 40.0));
+                .unwrap_or(0.0);
             let model_suitability = model["suitability_score"].as_f64().unwrap_or(0.0);
             let suitability = (quality * 0.45 + hardware_fit * 0.45 + keyword_bonus + model_suitability * 0.1).clamp(0.0, 1.0);
 
@@ -743,7 +717,7 @@ impl ModelRecommender {
         let mut verified = Vec::new();
 
         for recommendation in &recommendations {
-            println!("[ModelRecommender] Verifying: {} ({})", recommendation.model_id, recommendation.repo_id);
+            tracing::info!("[ModelRecommender] Verifying: {} ({})", recommendation.model_id, recommendation.repo_id);
 
             // For curated models with a real repo_id, skip the search and directly get files
             let repo_result = if !recommendation.repo_id.is_empty() && recommendation.repo_id.contains('/') {
@@ -999,13 +973,13 @@ impl ModelRecommender {
             .find_map(|wanted| {
                 files.iter().find(|file| {
                     file.quantization.as_deref() == Some(*wanted)
-                        && file.estimated_ram_gb <= available_memory_gb * 1.15
+                        && file.estimated_ram_gb <= available_memory_gb
                 })
             })
             .cloned()
             .or_else(|| {
                 files.iter()
-                    .filter(|file| file.estimated_ram_gb <= available_memory_gb * 1.15)
+                    .filter(|file| file.estimated_ram_gb <= available_memory_gb)
                     .min_by(|a, b| {
                         let a_delta = (available_memory_gb - a.estimated_ram_gb).abs();
                         let b_delta = (available_memory_gb - b.estimated_ram_gb).abs();
@@ -1080,8 +1054,7 @@ impl ModelRecommender {
                 continue;
             }
 
-            // Only include models that could fit at some quantization (allow 1.5x headroom)
-            if *mem_req > available_memory_gb * 1.5 {
+            if *mem_req > available_memory_gb {
                 continue;
             }
 
@@ -1092,7 +1065,6 @@ impl ModelRecommender {
             };
 
             let suitability = (hardware_fit * 0.5 + *quality * 0.4 + 0.1).clamp(0.0, 1.0);
-            let estimated_tps = (32.0 / mem_req.max(1.0)).clamp(6.0, 40.0);
 
             recommendations.push(ModelRecommendation {
                 model_id: id.to_string(),
@@ -1102,7 +1074,7 @@ impl ModelRecommender {
                 quantization: None,
                 suitability_score: suitability,
                 estimated_memory_gb: *mem_req,
-                estimated_tokens_per_sec: estimated_tps,
+                estimated_tokens_per_sec: 0.0,
                 quality_rating: *quality,
                 description: desc.to_string(),
             });
@@ -1172,7 +1144,7 @@ impl ModelRecommender {
                 quantization: file.quantization.clone(),
                 suitability_score: suitability,
                 estimated_memory_gb: file.estimated_ram_gb,
-                estimated_tokens_per_sec: (32.0 / file.estimated_ram_gb.max(1.0)).clamp(6.0, 40.0),
+                estimated_tokens_per_sec: 0.0,
                 quality_rating: (suitability * 0.9).clamp(0.5, 1.0),
                 description: details.description.unwrap_or_default(),
             });
@@ -1238,120 +1210,80 @@ impl ModelRecommender {
 
 }
 
-fn perform_openrouter_request(api_key: &str, payload: &serde_json::Value) -> Result<String, AppError> {
-    println!("[ModelRecommender] Preparing OpenRouter HTTP request");
-
-    let request = attohttpc::post("https://openrouter.ai/api/v1/chat/completions")
-        .connect_timeout(Duration::from_secs(8))
-        .proxy_settings(attohttpc::ProxySettings::builder().build())
-        .header("Authorization", format!("Bearer {}", api_key))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .header("Accept-Encoding", "identity")
-        .header("Connection", "close")
-        .header("HTTP-Referer", "https://openllm.studio")
-        .header("X-Title", "OpenLLM Studio")
-        .json(payload)
-        .map_err(|e| AppError::HfError(format!("Failed to serialize OpenRouter request: {}", e)))?;
-
-    println!("[ModelRecommender] OpenRouter send() starting");
-    let response = request
-        .send()
-        .map_err(|e| AppError::HfError(format!("OpenRouter request failed: {}", e)))?;
-    println!("[ModelRecommender] OpenRouter send() finished with status {}", response.status());
-    println!(
-        "[ModelRecommender] OpenRouter headers: content-length={:?}, transfer-encoding={:?}, content-encoding={:?}",
-        response.headers().get("content-length").and_then(|v| v.to_str().ok()),
-        response.headers().get("transfer-encoding").and_then(|v| v.to_str().ok()),
-        response.headers().get("content-encoding").and_then(|v| v.to_str().ok())
-    );
-
-    if !response.is_success() {
-        let status = response.status();
-        let error_text = response
-            .text()
-            .unwrap_or_else(|_| "Unknown error".to_string());
-        return Err(AppError::HfError(format!("OpenRouter API error ({}): {}", status, error_text)));
-    }
-
-    println!("[ModelRecommender] OpenRouter body read starting");
-    let (headers, mut reader) = {
-        let (_status, headers, reader) = response.split();
-        (headers, reader)
-    };
-
-    let body_bytes = if let Some(length) = headers
-        .get("content-length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok())
-    {
-        let mut bytes = vec![0u8; length];
-        reader
-            .read_exact(&mut bytes)
-            .map_err(|e| AppError::HfError(format!("Failed to read OpenRouter response body: {}", e)))?;
-        bytes
-    } else {
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 4096];
-
-        loop {
-            let read = reader
-                .read(&mut chunk)
-                .map_err(|e| AppError::HfError(format!("Failed to read OpenRouter response body: {}", e)))?;
-
-            if read == 0 {
-                break;
-            }
-
-            bytes.extend_from_slice(&chunk[..read]);
-
-            if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() {
-                println!("[ModelRecommender] OpenRouter JSON became complete before EOF");
-                break;
-            }
-        }
-
-        bytes
-    };
-
-    println!("[ModelRecommender] OpenRouter body read finished ({} bytes)", body_bytes.len());
-    Ok(String::from_utf8_lossy(&body_bytes).to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
+
+    #[test]
+    fn test_extract_params_billions_standard() {
+        assert_eq!(ModelRecommender::extract_params_billions("Qwen3-8B-GGUF"), Some(8.0));
+        assert_eq!(ModelRecommender::extract_params_billions("Qwen3-Coder-30B-A3B"), Some(30.0));
+        assert_eq!(ModelRecommender::extract_params_billions("Llama-4-Scout-17B-16E"), Some(17.0));
+        assert_eq!(ModelRecommender::extract_params_billions("mixtral-8x7b"), Some(7.0));
+        assert_eq!(ModelRecommender::extract_params_billions("no-params-here"), None);
+    }
+
+    #[test]
+    fn test_extract_params_billions_moe_picks_largest() {
+        // 30B-A3B should return 30 (total), not 3 (active)
+        assert_eq!(ModelRecommender::extract_params_billions("Qwen3-30B-A3B-Instruct"), Some(30.0));
+        // 80B model with 3B active
+        assert_eq!(ModelRecommender::extract_params_billions("Qwen3-Coder-Next-80B-A3B"), Some(80.0));
+    }
+
+    #[test]
+    fn test_extract_params_billions_edge_cases() {
+        assert_eq!(ModelRecommender::extract_params_billions("phi-3-mini-4k-instruct"), None);
+        assert_eq!(ModelRecommender::extract_params_billions(""), None);
+        assert_eq!(ModelRecommender::extract_params_billions("7b-llama"), Some(7.0));
+        assert_eq!(ModelRecommender::extract_params_billions("gemma-3-27b-it"), Some(27.0));
+    }
+
+    #[test]
+    fn test_curated_baseline_has_valid_repos() {
+        let recommender = ModelRecommender::new();
+        let baseline = recommender.get_curated_baseline(32.0, &UseCase::Chat);
+        assert!(!baseline.is_empty(), "Curated baseline should not be empty");
+
+        for rec in &baseline {
+            assert!(
+                rec.repo_id.contains('/'),
+                "Repo '{}' missing expected author/name format",
+                rec.repo_id
+            );
+            assert!(!rec.repo_id.ends_with('/'), "Repo '{}' ends with /", rec.repo_id);
+            assert!(!rec.repo_id.starts_with('/'), "Repo '{}' starts with /", rec.repo_id);
+        }
+    }
 
     #[tokio::test]
-    async fn openrouter_outer_timeout_is_enforced_on_slow_server() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+    async fn curated_baseline_repos_are_live() {
+        let recommender = ModelRecommender::new();
+        let baseline = recommender.get_curated_baseline(64.0, &UseCase::Chat);
 
-        let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0u8; 1024];
-            let _ = stream.read(&mut buffer);
-            thread::sleep(Duration::from_millis(250));
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-            let _ = stream.write_all(response.as_bytes());
-        });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("Failed to build HTTP client");
 
-        let result = tokio::time::timeout(
-            Duration::from_millis(50),
-            tokio::task::spawn_blocking(move || {
-                attohttpc::post(format!("http://127.0.0.1:{port}"))
-                    .connect_timeout(Duration::from_secs(1))
-                    .json(&serde_json::json!({"ok": true}))
-                    .unwrap()
-                    .send()
-            }),
-        )
-        .await;
-
-        assert!(result.is_err(), "outer timeout should fire before the slow response completes");
-        handle.join().unwrap();
+        for rec in &baseline {
+            let url = format!("https://huggingface.co/api/models/{}", rec.repo_id);
+            match client.get(&url).send().await {
+                Ok(resp) => {
+                    assert!(
+                        resp.status().is_success(),
+                        "Curated baseline repo '{}' returned HTTP {} — may be missing or renamed",
+                        rec.repo_id,
+                        resp.status()
+                    );
+                }
+                Err(e) => {
+                    panic!(
+                        "Curated baseline repo '{}' connectivity failed: {}",
+                        rec.repo_id, e
+                    );
+                }
+            }
+        }
     }
 }

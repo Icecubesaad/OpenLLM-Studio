@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS models (
     downloads INTEGER DEFAULT 0,
     likes INTEGER DEFAULT 0,
     last_modified TEXT,
+    last_seeded TEXT,
     pipeline_tag TEXT,
     license TEXT,
     tags TEXT,
@@ -24,3 +25,4 @@ CREATE TABLE IF NOT EXISTS gguf_files (
 CREATE INDEX IF NOT EXISTS idx_gguf_files_model_id ON gguf_files(model_id);
 CREATE INDEX IF NOT EXISTS idx_gguf_files_ram ON gguf_files(estimated_ram_gb);
 CREATE INDEX IF NOT EXISTS idx_models_downloads ON models(downloads);
+CREATE INDEX IF NOT EXISTS idx_models_last_modified ON models(last_modified);

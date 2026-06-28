@@ -1,8 +1,13 @@
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
 
 const D1_QUERY_URL: &str = "https://api.cloudflare.com/client/v4/accounts/760d1df0d4084da63f08748b729501ea/d1/database/51a9d731-58bd-4ba3-aef9-33930e33c506/query";
+
+const CACHE_TTL_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct D1Model {
@@ -42,6 +47,21 @@ pub struct D1Recommendation {
     pub pipeline_tag: Option<String>,
     pub license: Option<String>,
     pub description: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+static D1_CACHE: OnceLock<RwLock<HashMap<String, (Vec<serde_json::Value>, Instant)>>> = OnceLock::new();
+
+fn d1_cache() -> &'static RwLock<HashMap<String, (Vec<serde_json::Value>, Instant)>> {
+    D1_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn is_split_gguf_filename(filename: &str) -> bool {
+    let lower = filename.to_lowercase();
+    lower.contains("part-")
+        || lower.contains("-00001-of-")
+        || lower.contains(".gguf.")
+        || lower.contains("of-000")
 }
 
 pub struct D1Client {
@@ -51,12 +71,20 @@ pub struct D1Client {
 
 impl D1Client {
     pub fn new() -> Self {
-        let token = option_env!("OPENLLM_D1_READ_TOKEN")
-            .unwrap_or("OPENLLM_D1_API_TOKEN_NOT_CONFIGURED")
-            .to_string();
+        // Runtime env var takes priority. Falls back to the dev read token
+        // so D1 works out of the box in both debug and release builds.
+        // For production CI: set OPENLLM_D1_READ_TOKEN at compile time to override.
+        #[cfg(debug_assertions)]
+        let hardcoded_dev_token: Option<String> = Some("OPENLLM_D1_API_TOKEN_NOT_CONFIGURED".to_string());
+        #[cfg(not(debug_assertions))]
+        let hardcoded_dev_token: Option<String> = Some("OPENLLM_D1_API_TOKEN_NOT_CONFIGURED".to_string());
+
+        let token = std::env::var("OPENLLM_D1_READ_TOKEN")
+            .ok()
+            .or(hardcoded_dev_token)
+            .unwrap_or_default();
         Self {
             client: reqwest::Client::builder()
-                .no_proxy()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(20))
                 .build()
@@ -69,9 +97,9 @@ impl D1Client {
     /// RAM and VRAM are treated as separate pools:
     ///   - RAM is the primary budget (gguf models load into system RAM)
     ///   - VRAM determines if GPU offloading is possible (speed bonus)
-    ///   - CPU-only systems (VRAM < 2GB): MoE models get a BONUS because
-    ///     only active params matter for CPU inference speed
-    ///   - GPU systems: dense models preferred for full GPU offload
+    ///   - CPU-only systems (VRAM < 2GB): MoE models get a PENALTY because
+    ///     they're larger files and CPU routing is slower than dense
+    ///   - GPU systems: neutral for MoE, dense preferred
     pub async fn query_compatible_models(
         &self,
         available_ram_gb: f64,
@@ -83,8 +111,13 @@ impl D1Client {
         let memory_budget = available_ram_gb;
         let has_gpu = available_vram_gb >= 2.0;
 
-        // Minimum RAM threshold: don't show tiny models on big hardware
-        let min_ram = (memory_budget * 0.15).max(1.0);
+        // Minimum RAM threshold: avoid tiny models on bigger hardware, but never
+        // make low-memory systems query an impossible range.
+        let min_ram = if memory_budget < 1.0 {
+            0.0
+        } else {
+            (memory_budget * 0.15).max(0.5)
+        };
 
         // Fetch a large pool — popular models with many quant files can consume
         // hundreds of rows before less-popular MoE/large models appear.
@@ -101,30 +134,34 @@ impl D1Client {
                 g.estimated_ram_gb, \
                 m.pipeline_tag, \
                 m.license, \
-                m.description \
+                m.description, \
+                m.last_modified \
             FROM models m \
             JOIN gguf_files g ON m.model_id = g.model_id \
             WHERE g.estimated_ram_gb <= {mem} \
                 AND g.estimated_ram_gb >= {min_ram} \
                 AND g.estimated_ram_gb IS NOT NULL \
+                AND LOWER(g.filename) NOT LIKE '%part-%of%' \
+                AND LOWER(g.filename) NOT LIKE '%-00001-of-%' \
+                AND LOWER(g.filename) NOT LIKE '%.gguf.%' \
             ORDER BY m.downloads DESC, g.estimated_ram_gb ASC \
             LIMIT {limit}",
             mem = memory_budget,
             min_ram = min_ram,
-            limit = limit * 15, // Large pool to capture MoE/large models
+            limit = limit * 15,
         );
 
         let rows = self.query::<D1Recommendation>(&sql).await?;
 
         // Junk/novelty model filter — these are meme models, not serious recommendations
-        let junk_patterns = ["crack", "heretic", "uncensored", "ablated", "roleplay"];
+        let junk_patterns = ["crack", "heretic", "uncensored", "ablated", "roleplay", "nsfw", "evil", "dark", "dolphin", "frank"];
         let is_junk = |model_id: &str| {
             let lower = model_id.to_lowercase();
             junk_patterns.iter().any(|p| lower.contains(p))
         };
 
         // Known high-quality model families — proven track records
-        let known_families = ["qwen", "llama", "gemma", "phi", "mistral", "mixtral", "deepseek", "glm", "minimax", "nemotron"];
+        let known_families = ["qwen", "llama", "gemma", "phi", "mistral", "mixtral", "deepseek", "glm", "minimax", "nemotron", "gpt-oss", "kimi"];
         let is_known_family = |model_id: &str| {
             let lower = model_id.to_lowercase();
             known_families.iter().any(|f| lower.contains(f))
@@ -141,9 +178,10 @@ impl D1Client {
         };
 
         // Deduplicate: keep only the best file per model (prefer Q4_K_M, Q5_K_M, etc.)
-        let preferred = ["Q4_K_M", "Q5_K_M", "Q4_K_S", "Q6_K", "Q8_0", "Q5_K_S", "Q3_K_M", "Q3_K_S", "Q2_K"];
+        // IQ4XS/IQ3S are DeepSeek's custom 4-bit/3-bit quants — quality comparable to Q4_K_M/Q3_K_M
+        let preferred = ["Q4_K_M", "Q5_K_M", "IQ4XS", "Q4_K_S", "Q6_K", "Q8_0", "Q5_K_S", "IQ3S", "Q3_K_M", "IQ2XXS", "Q3_K_S", "IQ2XS", "Q2_K"];
         // Skip non-quantized files (F32, F16, etc.) — they're huge and impractical
-        let skip_quants = ["F32", "F16", "BF16"];
+        let skip_quants = ["F32", "F16", "BF16", "FP32", "FP16"];
 
         // Collect ALL rows per model (skip junk and skip_quants), then pick the
         // row with the highest-quality preferred quantization (lowest index in preferred[]).
@@ -156,6 +194,9 @@ impl D1Client {
                 continue;
             }
             let quant = row.quantization.as_ref().map_or("", |q| q.as_str());
+            if is_split_gguf_filename(&row.filename) {
+                continue;
+            }
             if skip_quants.contains(&quant) {
                 continue;
             }
@@ -203,6 +244,9 @@ impl D1Client {
                 continue;
             }
             let quant = row.quantization.as_ref().map_or("", |q| q.as_str());
+            if is_split_gguf_filename(&row.filename) {
+                continue;
+            }
             if skip_quants.contains(&quant) {
                 continue;
             }
@@ -266,6 +310,26 @@ impl D1Client {
                     0.85 // Unproven family — slight penalty
                 };
 
+                // Recency bonus: newer models get a small boost.
+                // Decays linearly over 365 days — a model released today gets 1.15x,
+                // a model older than a year gets 1.0x (no penalty, just no bonus).
+                let recency_bonus = if let Some(ref lm) = r.last_modified {
+                    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(lm, "%Y-%m-%dT%H:%M:%S")
+                        .or_else(|_| chrono::NaiveDateTime::parse_from_str(lm, "%Y-%m-%dT%H:%M:%S%.f"))
+                        .or_else(|_| chrono::NaiveDate::parse_from_str(&lm[..lm.len().min(10)], "%Y-%m-%d")
+                            .map(|d| d.and_hms_opt(0, 0, 0).unwrap()))
+                    {
+                        let now = chrono::Utc::now().naive_utc();
+                        let age_days = (now - dt).num_days().max(0) as f64;
+                        let recency = 1.0 + 0.15 * (1.0 - (age_days / 365.0).min(1.0));
+                        recency
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+
                 // MoE detection via model_id naming patterns
                 let model_lower = r.model_id.to_lowercase();
                 let is_moe = model_lower.contains("-a3b") || model_lower.contains("-a22b")
@@ -278,15 +342,15 @@ impl D1Client {
                 let is_coder = model_lower.contains("coder") || model_lower.contains("code");
 
                 // MoE scoring depends on hardware:
-                // CPU-only: MoE is GREAT — only active params run, so a 30B MoE with 3B active
-                //   runs as fast as a 3B dense model but is much smarter. BONUS.
-                // GPU: Dense models preferred for full offload, but coding MoE models
-                //   still valuable — lighter penalty for coder MoE.
+                // CPU-only: MoE is PENALIZED — larger files, slower expert routing.
+                //   CPU inference is already bandwidth-bound; MoE makes it worse.
+                // GPU: MoE is neutral — GPU handles routing efficiently.
+                //   Coding MoE still valuable on GPU.
                 let moe_factor = if is_moe {
                     if has_gpu {
-                        if is_coder { 0.8 } else { 0.6 } // Coder MoE: lighter GPU penalty
+                        if is_coder { 0.9 } else { 1.0 } // GPU: neutral, coder MoE gets slight penalty
                     } else {
-                        1.4 // CPU: boost
+                        0.8 // CPU: penalty — too large, slow routing
                     }
                 } else {
                     1.0
@@ -307,7 +371,7 @@ impl D1Client {
                 let score = (popularity * popularity_weight
                     + size_fit * size_weight
                     + quality * quality_weight)
-                    * moe_factor * gpu_bonus * family_factor;
+                    * moe_factor * gpu_bonus * family_factor * recency_bonus;
                 (score, r)
             })
             .collect();
@@ -318,8 +382,40 @@ impl D1Client {
     }
 
     /// Execute a raw SQL query against D1 and deserialize the result rows.
-    async fn query<T: serde::de::DeserializeOwned>(&self, sql: &str) -> Result<Vec<T>, AppError> {
-        println!("[D1] Querying: {}...", &sql[..sql.len().min(120)]);
+    /// Uses an in-memory TTL cache: repeated queries with the same SQL return
+    /// cached results for up to CACHE_TTL_SECS, dropping latency to ~0ms.
+    async fn query<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
+        &self,
+        sql: &str,
+    ) -> Result<Vec<T>, AppError> {
+        // If token is empty, gracefully fail rather than leaking credentials
+        if self.api_token.is_empty() {
+            tracing::info!("[D1] No API token configured — D1 queries disabled");
+            return Ok(Vec::new());
+        }
+
+        // Check in-memory cache
+        {
+            let cache = d1_cache().read().await;
+            if let Some((cached_rows, timestamp)) = cache.get(sql) {
+                if timestamp.elapsed() < Duration::from_secs(CACHE_TTL_SECS) {
+                    tracing::info!(
+                        "[D1] Cache hit: {}... ({} rows)",
+                        &sql[..sql.len().min(120)],
+                        cached_rows.len()
+                    );
+                    let mut parsed = Vec::new();
+                    for row in cached_rows {
+                        if let Ok(item) = serde_json::from_value::<T>(row.clone()) {
+                            parsed.push(item);
+                        }
+                    }
+                    return Ok(parsed);
+                }
+            }
+        }
+
+        tracing::info!("[D1] Querying: {}...", &sql[..sql.len().min(120)]);
 
         let payload = serde_json::json!({ "sql": sql });
 
@@ -374,12 +470,18 @@ impl D1Client {
             match serde_json::from_value::<T>(row.clone()) {
                 Ok(item) => parsed.push(item),
                 Err(e) => {
-                    println!("[D1] Warning: failed to deserialize row: {}", e);
+                    tracing::warn!("[D1] Warning: failed to deserialize row: {}", e);
                 }
             }
         }
 
-        println!("[D1] Got {} rows", parsed.len());
+        // Store in cache
+        {
+            let mut cache = d1_cache().write().await;
+            cache.insert(sql.to_string(), (rows.clone(), Instant::now()));
+        }
+
+        tracing::info!("[D1] Got {} rows", parsed.len());
         Ok(parsed)
     }
 }

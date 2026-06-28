@@ -578,7 +578,7 @@ mod tests {
 /// * `Result<OptimizationSettings, AppError>` - Settings or database error
 pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::OptimizationSettings, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1)
+        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1), model_download_path
          FROM optimization_settings 
          WHERE id = 1"
     )?;
@@ -595,6 +595,7 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             gpu_mode: row.get(6)?,
             speculative_decoding: row.get(7)?,
             prompt_caching: row.get(8)?,
+            model_download_path: row.get(9)?,
         })
     });
 
@@ -613,6 +614,7 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
                 recommended_quantization: String::new(),
                 selected_gpu_name: None,
                 gpu_mode: "balanced".to_string(),
+                model_download_path: None,
             })
         }
     }
@@ -637,10 +639,10 @@ pub fn save_optimization_settings(
 
     conn.execute(
         "INSERT OR REPLACE INTO optimization_settings 
-         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, created_at, updated_at) 
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?10), 
-                 ?11)",
+         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, model_download_path, created_at, updated_at) 
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?11), 
+                 ?12)",
         rusqlite::params![
             settings.num_ctx,
             settings.num_gpu,
@@ -651,6 +653,7 @@ pub fn save_optimization_settings(
             settings.prompt_caching,
             settings.selected_gpu_name,
             settings.gpu_mode,
+            settings.model_download_path,
             &now,
             &now
         ],
