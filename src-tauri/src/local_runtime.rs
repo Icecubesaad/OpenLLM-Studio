@@ -52,6 +52,12 @@ pub struct RuntimeManager {
     /// Set once at startup. Both chat and coding agent use these
     /// so the runtime is never restarted when switching modes.
     cached_spawn_params: Mutex<Option<RuntimeSpawnParams>>,
+    /// Remote team host URL (e.g. http://192.168.1.50:9876).
+    /// When set, inference is routed to the team host instead of
+    /// spawning a local llama-server.
+    remote_host: Arc<Mutex<Option<String>>>,
+    /// Auth token for the remote team host.
+    remote_token: Arc<Mutex<Option<String>>>,
 }
 
 impl RuntimeManager {
@@ -65,7 +71,23 @@ impl RuntimeManager {
             runtime_lock: Arc::new(Mutex::new(())),
             last_metrics: Arc::new(Mutex::new(None)),
             cached_spawn_params: Mutex::new(None),
+            remote_host: Arc::new(Mutex::new(None)),
+            remote_token: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Set the remote team host for shared inference.
+    /// When set, stream_chat_completion routes to the host instead of local.
+    pub async fn set_remote_host(&self, host: Option<String>, token: Option<String>) {
+        let mut h = self.remote_host.lock().await;
+        let mut t = self.remote_token.lock().await;
+        *h = host;
+        *t = token;
+    }
+
+    /// Check if a remote team host is configured.
+    pub async fn has_remote_host(&self) -> bool {
+        self.remote_host.lock().await.is_some()
     }
 
     /// Set the canonical spawn params derived from hardware detection.
@@ -538,7 +560,18 @@ ws ::= [ \t\n]*"#
             *active_cancel = Some(cancel_token.clone());
         }
 
-        let base_url = self.ensure_model_loaded(model_name).await?;
+        // If a remote team host is configured, route inference there instead
+        // of spawning a local llama-server. This is the shared-compute path.
+        let (base_url, remote_token) = {
+            let remote = self.remote_host.lock().await;
+            let token = self.remote_token.lock().await;
+            if let Some(ref host) = *remote {
+                (host.clone(), token.clone())
+            } else {
+                // Local mode — ensure llama-server is running
+                (self.ensure_model_loaded(model_name).await?, None)
+            }
+        };
 
         // Prepend a system prompt if one isn't already present
         let messages_with_system: Vec<ChatMessage>;
@@ -558,13 +591,13 @@ ws ::= [ \t\n]*"#
 
         self.stream_openai_compatible(
             &base_url,
-            None,
+            remote_token.as_deref(),
             model_name,
             effective_messages,
             options,
             tools,
             force_grammar,
-            true,  // is_local
+            remote_token.is_none(),  // is_local — false when using remote host
             &cancel_token,
             on_token,
             on_tool_delta,

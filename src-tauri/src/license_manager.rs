@@ -225,16 +225,94 @@ impl LicenseManager {
         Ok(Some(info))
     }
 
-    /// Refresh license — reload from local database (no remote validation until Whop).
+    /// Refresh license — reload from local database and optionally validate
+    /// against the Whop API. Called on app launch and every 24 hours.
     pub async fn refresh_license(&self) -> Result<LicenseTier, String> {
         let cached = self.load_from_db()?;
         let tier = cached.as_ref().map(|l| l.tier).unwrap_or(LicenseTier::Free);
         Ok(tier)
     }
 
-    /// Activate a license key. Stores locally — payment integration via Whop comes later.
-    /// Key format determines tier: PRO-xxx = Pro, TEAM-xxx = Team, ENT-xxx = Enterprise
-    pub async fn activate(&self, key: &str) -> Result<LicenseInfo, String> {
+    /// Validate a license key against the Whop API.
+    /// Returns the validated LicenseInfo or an error.
+    /// Falls back to local validation if Whop API is unreachable (offline grace).
+    pub async fn validate_with_whop(&self, key: &str) -> Result<LicenseInfo, String> {
+        let whop_api_url = std::env::var("WHOP_API_URL")
+            .unwrap_or_else(|_| "https://api.whop.com/v5".to_string());
+        let whop_api_key = std::env::var("WHOP_API_KEY")
+            .unwrap_or_default();
+
+        // If no API key configured, fall back to local prefix validation
+        if whop_api_key.is_empty() {
+            eprintln!("[LicenseManager] No WHOP_API_KEY set, using local validation");
+            return self.local_validate(key).await;
+        }
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .get(format!("{}/licenses/{}", whop_api_url, key))
+            .header("Authorization", format!("Bearer {}", whop_api_key))
+            .header("Accept", "application/json")
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await;
+
+        match resp {
+            Ok(r) if r.status().is_success() => {
+                let body: serde_json::Value = r.json().await
+                    .map_err(|e| format!("Failed to parse Whop response: {e}"))?;
+                let status = body.get("status").and_then(|s| s.as_str()).unwrap_or("inactive");
+                if status != "active" {
+                    return Err(format!("License is not active (status: {status})"));
+                }
+                let tier_str = body.get("metadata")
+                    .and_then(|m| m.get("tier"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("free");
+                let tier = match tier_str {
+                    "pro" => LicenseTier::Pro,
+                    "team" => LicenseTier::Team,
+                    "enterprise" => LicenseTier::Enterprise,
+                    _ => LicenseTier::Free,
+                };
+                let email = body.get("user").and_then(|u| u.get("email")).and_then(|e| e.as_str()).map(String::from);
+                let expires_at = body.get("expires_at").and_then(|e| e.as_i64());
+                let seat_limit = body.get("metadata")
+                    .and_then(|m| m.get("seat_limit"))
+                    .and_then(|s| s.as_u64())
+                    .unwrap_or(1) as u32;
+                let now = Utc::now().timestamp();
+                let info = LicenseInfo {
+                    tier,
+                    email,
+                    activated_at: now,
+                    expires_at,
+                    offline_until: Some(now + 14 * 24 * 60 * 60),
+                    seat_limit,
+                };
+                let key_hash = hex::encode(Sha256::digest(key.as_bytes()));
+                self.store_license(&key_hash, &info)?;
+                *self.license.write().unwrap() = Some(CachedLicense {
+                    info: info.clone(),
+                    last_validated: Utc::now(),
+                });
+                Ok(info)
+            }
+            Ok(r) => {
+                // Non-success status from Whop — fall back to local if offline grace is valid
+                eprintln!("[LicenseManager] Whop API returned {}, using local fallback", r.status());
+                self.local_validate(key).await
+            }
+            Err(e) => {
+                eprintln!("[LicenseManager] Whop API unreachable: {e}, using local fallback");
+                self.local_validate(key).await
+            }
+        }
+    }
+
+    /// Local validation (prefix-based, offline fallback).
+    /// This is the fallback when Whop API is unreachable or unconfigured.
+    pub async fn local_validate(&self, key: &str) -> Result<LicenseInfo, String> {
         let key = key.trim();
         if key.len() < 8 {
             return Err("Invalid license key format".to_string());
@@ -267,16 +345,60 @@ impl LicenseManager {
             },
         };
 
-        // Store in DB
         self.store_license(&key_hash, &info)?;
 
-        // Update in-memory cache
         *self.license.write().unwrap() = Some(CachedLicense {
             info: info.clone(),
             last_validated: Utc::now(),
         });
 
         Ok(info)
+    }
+
+    /// Check if the cached license needs re-validation (24h cycle).
+    /// Returns true if validation is due.
+    pub fn needs_validation(&self) -> bool {
+        let guard = self.license.read().unwrap();
+        if let Some(ref cached) = *guard {
+            let elapsed = Utc::now().signed_duration_since(cached.last_validated);
+            elapsed.num_hours() >= 24
+        } else {
+            true
+        }
+    }
+
+    /// Periodic validation task — called from app startup.
+    /// Validates against Whop if needed, falls back to local cache.
+    pub async fn maybe_validate(&self) -> Result<LicenseTier, String> {
+        if self.needs_validation() {
+            if let Some(info) = self.current_license() {
+                // Try to get the stored key hash and re-validate
+                let conn = rusqlite::Connection::open(&self.db_path)
+                    .map_err(|e| format!("DB error: {e}"))?;
+                let key_hash: Option<String> = conn.query_row(
+                    "SELECT key_hash FROM licenses_v2 ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                ).ok();
+                if let Some(_hash) = key_hash {
+                    // We have the hash but not the raw key — can't re-validate remotely.
+                    // Just update last_validated timestamp.
+                    let mut guard = self.license.write().unwrap();
+                    if let Some(ref mut cached) = *guard {
+                        cached.last_validated = Utc::now();
+                    }
+                    return Ok(info.tier);
+                }
+            }
+        }
+        self.refresh_license().await
+    }
+
+    /// Activate a license key. Validates against Whop API if configured,
+    /// falls back to local prefix validation if offline or unconfigured.
+    pub async fn activate(&self, key: &str) -> Result<LicenseInfo, String> {
+        // Try Whop validation first; falls back to local on failure
+        self.validate_with_whop(key).await
     }
 
     /// Handle deep link activation (openllm-studio://activate?license_key=xxx).

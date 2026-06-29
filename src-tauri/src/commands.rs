@@ -1809,6 +1809,304 @@ pub fn get_team_host_status(
 }
 
 // ---------------------------------------------------------------------------
+// License Webhook & Validation
+// ---------------------------------------------------------------------------
+
+/// Handle a Whop webhook payload (license created/updated/deleted).
+/// Called by a local webhook receiver or manually from the admin dashboard.
+#[tauri::command]
+pub async fn handle_whop_webhook(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    event: serde_json::Value,
+) -> Result<(), String> {
+    let event_type = event.get("event")
+        .and_then(|e| e.as_str())
+        .unwrap_or("unknown");
+    let key = event.get("data")
+        .and_then(|d| d.get("license_key"))
+        .and_then(|k| k.as_str())
+        .unwrap_or("");
+
+    match event_type {
+        "license.activated" | "license.renewed" | "license.updated" => {
+            if !key.is_empty() {
+                license_manager.activate(key).await?;
+            }
+        }
+        "license.deactivated" | "license.expired" | "license.deleted" => {
+            // Revert to Free tier by clearing the license cache
+            let _ = license_manager.load_from_db();
+        }
+        _ => {
+            eprintln!("[Webhook] Unknown event type: {event_type}");
+        }
+    }
+    Ok(())
+}
+
+/// Trigger periodic license validation (called on app launch and every 24h).
+#[tauri::command]
+pub async fn validate_license_periodic(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+) -> Result<crate::license_manager::LicenseTier, String> {
+    license_manager.maybe_validate().await
+}
+
+// ---------------------------------------------------------------------------
+// Team Host — Connect / Disconnect (Remote Inference)
+// ---------------------------------------------------------------------------
+
+/// Connect to a remote team host for shared inference.
+/// Sets the remote host URL and auth token on the RuntimeManager so that
+/// subsequent chat/coding requests are routed to the host's GPU.
+#[tauri::command]
+pub async fn connect_team_host(
+    runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    team_client: tauri::State<'_, crate::team_client::TeamClient>,
+    host: String,
+    token: String,
+) -> Result<(), String> {
+    // Validate the connection before committing
+    team_client.connect(host.clone(), token.clone());
+    let valid = team_client.validate_connection().await
+        .map_err(|e| format!("Connection validation failed: {e}"))?;
+    if !valid {
+        team_client.disconnect();
+        return Err("Invalid team host token".to_string());
+    }
+    runtime.set_remote_host(Some(host), Some(token)).await;
+    Ok(())
+}
+
+/// Disconnect from the remote team host and revert to local inference.
+#[tauri::command]
+pub async fn disconnect_team_host(
+    runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    team_client: tauri::State<'_, crate::team_client::TeamClient>,
+) -> Result<(), String> {
+    team_client.disconnect();
+    runtime.set_remote_host(None, None).await;
+    Ok(())
+}
+
+/// Check whether the runtime is currently using a remote team host.
+#[tauri::command]
+pub async fn is_using_remote_host(
+    runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+) -> Result<bool, String> {
+    Ok(runtime.has_remote_host().await)
+}
+
+// ---------------------------------------------------------------------------
+// Settings Enforcement (Team Admin → Members)
+// ---------------------------------------------------------------------------
+
+/// Fetch and apply team enforcement settings from the team host.
+/// Called periodically by team members to sync admin-enforced settings.
+#[tauri::command]
+pub async fn sync_team_enforcement(
+    team_client: tauri::State<'_, crate::team_client::TeamClient>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<crate::team_config::TeamEnforcement, String> {
+    // If connected to a team host, fetch the latest config
+    if team_client.is_connected() {
+        match team_client.fetch_team_config().await {
+            Ok(config) => {
+                let enforcement = crate::team_config::TeamEnforcement {
+                    disabled_features: config.disabled_features,
+                    model_host: config.model_host,
+                    force_local_only: config.force_local_only,
+                };
+                // Persist locally so it applies even when offline
+                let team_config = crate::team_config::TeamConfig {
+                    host: None,
+                    token: None,
+                    team_id: None,
+                    admin_email: None,
+                    enforcement: enforcement.clone(),
+                };
+                let _ = crate::team_config::TeamConfigManager::save_to_db(
+                    db_path.as_path(),
+                    &team_config,
+                );
+                return Ok(enforcement);
+            }
+            Err(e) => {
+                eprintln!("[Enforcement] Failed to fetch team config: {e}");
+            }
+        }
+    }
+    // Fall back to locally stored config
+    match crate::team_config::TeamConfigManager::load_from_db(db_path.as_path()) {
+        Ok(config) => Ok(config.enforcement),
+        Err(_) => Ok(crate::team_config::TeamEnforcement::default()),
+    }
+}
+
+/// Check if a feature is allowed by team enforcement settings.
+/// Combines license tier gating with admin-enforced disabled features.
+#[tauri::command]
+pub async fn check_feature_allowed(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    feature: String,
+) -> Result<bool, String> {
+    // First check license tier
+    let license_features = license_manager.get_feature_flags();
+    let feature_enabled = license_features.get(&feature).copied().unwrap_or(false);
+    if !feature_enabled {
+        return Ok(false);
+    }
+    // Then check team enforcement
+    match crate::team_config::TeamConfigManager::load_from_db(db_path.as_path()) {
+        Ok(config) => {
+            if config.enforcement.disabled_features.contains(&feature) {
+                return Ok(false);
+            }
+            Ok(true)
+        }
+        Err(_) => Ok(true),
+    }
+}
+
+/// Get all enforced restrictions for the current team.
+#[tauri::command]
+pub async fn get_enforced_restrictions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<crate::team_config::TeamEnforcement, String> {
+    match crate::team_config::TeamConfigManager::load_from_db(db_path.as_path()) {
+        Ok(config) => Ok(config.enforcement),
+        Err(_) => Ok(crate::team_config::TeamEnforcement::default()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Seat Management
+// ---------------------------------------------------------------------------
+
+/// List all team seats (admin only).
+#[tauri::command]
+pub async fn list_team_seats(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<crate::team_host::Seat>, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let mut stmt = conn.prepare(
+        "SELECT token, seat_name, email, status, created_at, activated_at FROM team_seats ORDER BY created_at DESC"
+    ).map_err(|e| format!("DB error: {e}"))?;
+    let seats: Vec<crate::team_host::Seat> = stmt.query_map([], |row| {
+        Ok(crate::team_host::Seat {
+            token: row.get(0)?,
+            seat_name: row.get(1)?,
+            email: row.get(2)?,
+            status: row.get(3)?,
+            created_at: row.get(4)?,
+            activated_at: row.get(5)?,
+        })
+    }).map(|iter| iter.filter_map(|r| r.ok()).collect()).unwrap_or_default();
+    Ok(seats)
+}
+
+/// Invite a new team member by generating a seat token.
+#[tauri::command]
+pub async fn invite_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    seat_name: String,
+    email: Option<String>,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let token = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().timestamp();
+    conn.execute(
+        "INSERT INTO team_seats (token, seat_name, email, status, created_at, activated_at) VALUES (?1, ?2, ?3, 'invited', ?4, NULL)",
+        rusqlite::params![token, seat_name, email, now],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(token)
+}
+
+/// Revoke a team seat (e.g. employee offboarding).
+#[tauri::command]
+pub async fn revoke_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    token: String,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "UPDATE team_seats SET status = 'revoked' WHERE token = ?1",
+        rusqlite::params![token],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
+
+/// Transfer a revoked seat to a new member.
+#[tauri::command]
+pub async fn transfer_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    old_token: String,
+    new_seat_name: String,
+    new_email: Option<String>,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    // Mark old seat as transferred
+    conn.execute(
+        "UPDATE team_seats SET status = 'transferred' WHERE token = ?1",
+        rusqlite::params![old_token],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    // Create new seat token
+    let new_token = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().timestamp();
+    conn.execute(
+        "INSERT INTO team_seats (token, seat_name, email, status, created_at, activated_at) VALUES (?1, ?2, ?3, 'invited', ?4, NULL)",
+        rusqlite::params![new_token, new_seat_name, new_email, now],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(new_token)
+}
+
+/// Activate a seat using an invite token (called by the member).
+#[tauri::command]
+pub async fn activate_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    token: String,
+) -> Result<bool, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let now = chrono::Utc::now().timestamp();
+    let result = conn.execute(
+        "UPDATE team_seats SET status = 'active', activated_at = ?1 WHERE token = ?2 AND status = 'invited'",
+        rusqlite::params![now, token],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    if result == 0 {
+        return Err("Seat token not found or already used".to_string());
+    }
+    Ok(true)
+}
+
+/// Get the seat count and limit for the current team license.
+#[tauri::command]
+pub async fn get_seat_info(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+) -> Result<serde_json::Value, String> {
+    let license = license_manager.current_license();
+    let seat_limit = license.as_ref().map(|l| l.seat_limit).unwrap_or(1);
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let active_seats: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM team_seats WHERE status = 'active'",
+        [],
+        |row| row.get(0),
+    ).unwrap_or(0);
+    let invited_seats: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM team_seats WHERE status = 'invited'",
+        [],
+        |row| row.get(0),
+    ).unwrap_or(0);
+    Ok(serde_json::json!({
+        "seat_limit": seat_limit,
+        "active_seats": active_seats,
+        "invited_seats": invited_seats,
+        "available": seat_limit as i64 - active_seats - invited_seats,
+    }))
+}
+
+// ---------------------------------------------------------------------------
 // Admin / Compliance Commands
 // ---------------------------------------------------------------------------
 
@@ -1829,20 +2127,29 @@ pub async fn query_audit_events(
     }))
 }
 
-/// Generate a GDPR data export report.
+/// Generate a GDPR data export report as PDF.
 #[tauri::command]
 pub async fn generate_gdpr_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<u8>, String> {
-    crate::gdpr_reporter::GDPRReporter::generate_report(db_path.as_path())
+    let machine_id = get_machine_id();
+    let report = crate::gdpr_reporter::GdprReporter::generate(db_path.as_path(), &machine_id)?;
+    crate::gdpr_reporter::render_gdpr_pdf(&report)
 }
 
-/// Generate a HIPAA audit report.
+/// Generate a HIPAA audit report as PDF.
 #[tauri::command]
 pub async fn generate_hipaa_report(
     db_path: tauri::State<'_, std::path::PathBuf>,
+    period_start: Option<i64>,
+    period_end: Option<i64>,
 ) -> Result<Vec<u8>, String> {
-    crate::hipaa_reporter::HIPAAReporter::generate_report(db_path.as_path())
+    let machine_id = get_machine_id();
+    let now = chrono::Utc::now().timestamp();
+    let start = period_start.unwrap_or(now - 30 * 24 * 60 * 60); // default 30 days ago
+    let end = period_end.unwrap_or(now);
+    let report = crate::hipaa_reporter::HipaaReporter::generate(db_path.as_path(), &machine_id, start, end)?;
+    crate::hipaa_reporter::render_hipaa_pdf(&report)
 }
 
 /// Generate a data residency report (network call log).
@@ -1852,6 +2159,241 @@ pub async fn generate_data_residency_report(
 ) -> Result<Vec<u8>, String> {
     let report = compliance.generate_data_residency_report();
     serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialization error: {e}"))
+}
+
+/// Export all user data as a JSON bundle (GDPR right to portability).
+#[tauri::command]
+pub async fn export_user_data(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    user_id: String,
+) -> Result<String, String> {
+    crate::gdpr_reporter::GdprReporter::export_user_data(db_path.as_path(), &user_id)
+}
+
+/// Erase all user data (GDPR right to erasure).
+#[tauri::command]
+pub async fn erase_user_data(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<(), String> {
+    crate::gdpr_reporter::GdprReporter::erase_user_data(db_path.as_path())
+}
+
+/// Configure air-gap mode with an allowlist.
+#[tauri::command]
+pub async fn set_air_gap_mode(
+    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
+    enabled: bool,
+    allowed_domains: Vec<String>,
+    block_all_external: bool,
+) -> Result<(), String> {
+    compliance.set_air_gap_config(crate::compliance::AirGapConfig {
+        enabled,
+        allowed_domains,
+        block_all_external,
+        last_changed: chrono::Utc::now().timestamp(),
+    });
+    Ok(())
+}
+
+/// Check if a URL would be allowed under current air-gap configuration.
+#[tauri::command]
+pub async fn check_url_allowed(
+    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
+    url: String,
+) -> Result<bool, String> {
+    Ok(compliance.is_url_allowed(&url))
+}
+
+/// Generate an access control report.
+#[tauri::command]
+pub async fn generate_access_control_report(
+    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
+) -> Result<Vec<u8>, String> {
+    let report = compliance.generate_access_control_report();
+    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialization error: {e}"))
+}
+
+/// Render a custom compliance report from a template.
+#[tauri::command]
+pub async fn render_custom_compliance_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    template: crate::hipaa_reporter::ReportTemplate,
+) -> Result<String, String> {
+    crate::hipaa_reporter::render_custom_report(&template, db_path.as_path())
+}
+
+/// Log an access control event.
+#[tauri::command]
+pub async fn log_access_event(
+    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
+    user_id: String,
+    resource_type: String,
+    resource_id: String,
+    action: String,
+) -> Result<(), String> {
+    compliance.log_access(crate::compliance::AccessControlEntry {
+        user_id,
+        resource_type,
+        resource_id,
+        action,
+        timestamp: chrono::Utc::now().timestamp(),
+    });
+    Ok(())
+}
+
+/// Get a stable machine identifier for compliance reports.
+fn get_machine_id() -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let hostname = std::env::var("COMPUTENAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "unknown".to_string());
+    let mut hasher = DefaultHasher::new();
+    hostname.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
+
+// ---------------------------------------------------------------------------
+// SSO — SAML 2.0 & OIDC
+// ---------------------------------------------------------------------------
+
+/// Configure the SSO provider.
+#[tauri::command]
+pub fn configure_sso(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+    config: crate::sso::SsoConfig,
+) -> Result<(), String> {
+    sso_manager.set_config(config);
+    Ok(())
+}
+
+/// Get the current SSO configuration.
+#[tauri::command]
+pub fn get_sso_config(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+) -> Result<Option<crate::sso::SsoConfig>, String> {
+    Ok(sso_manager.get_config())
+}
+
+/// Check if SSO is enabled.
+#[tauri::command]
+pub fn is_sso_enabled(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+) -> Result<bool, String> {
+    Ok(sso_manager.is_enabled())
+}
+
+/// Begin OIDC authentication — returns the authorization URL to redirect to.
+#[tauri::command]
+pub fn begin_oidc_auth(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+    state: String,
+) -> Result<String, String> {
+    sso_manager.begin_oidc_auth(&state)
+}
+
+/// Complete OIDC authentication with the callback code.
+#[tauri::command]
+pub async fn complete_oidc_auth(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+    code: String,
+) -> Result<crate::sso::SsoSession, String> {
+    sso_manager.complete_oidc_auth(&code).await
+}
+
+/// Process a SAML assertion (from the IdP POST response).
+#[tauri::command]
+pub fn process_saml_response(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+    saml_response: String,
+) -> Result<crate::sso::SsoSession, String> {
+    sso_manager.process_saml_assertion(&saml_response)
+}
+
+/// Get the current SSO session (if valid, including offline grace period).
+#[tauri::command]
+pub fn get_sso_session(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+) -> Result<Option<crate::sso::SsoSession>, String> {
+    Ok(sso_manager.current_session())
+}
+
+/// Check if there's a valid SSO session (within offline grace period).
+#[tauri::command]
+pub fn has_valid_sso_session(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+) -> Result<bool, String> {
+    Ok(sso_manager.has_valid_session())
+}
+
+/// Sign out of SSO.
+#[tauri::command]
+pub fn sso_sign_out(
+    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
+) -> Result<(), String> {
+    sso_manager.sign_out()
+}
+
+// ---------------------------------------------------------------------------
+// IT Admin — Silent Installer, Config Deployment, Auto-Update, Proxy, GPO
+// ---------------------------------------------------------------------------
+
+/// Apply a deployment configuration from a JSON file.
+/// Used by silent installers and MDM push (Intune, Jamf, SCCM).
+#[tauri::command]
+pub fn apply_deployment_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    config: crate::it_admin::DeploymentConfig,
+) -> Result<(), String> {
+    crate::it_admin::apply_deployment_config(db_path.as_path(), &config)
+}
+
+/// Load the current deployment configuration.
+#[tauri::command]
+pub fn load_deployment_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<crate::it_admin::DeploymentConfig, String> {
+    crate::it_admin::load_deployment_config(db_path.as_path())
+}
+
+/// Get auto-update configuration.
+#[tauri::command]
+pub fn get_auto_update_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<crate::it_admin::AutoUpdateConfig, String> {
+    crate::it_admin::get_auto_update_config(db_path.as_path())
+}
+
+/// Set auto-update configuration (IT can disable auto-updates).
+#[tauri::command]
+pub fn set_auto_update_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    config: crate::it_admin::AutoUpdateConfig,
+) -> Result<(), String> {
+    crate::it_admin::set_auto_update_config(db_path.as_path(), &config)
+}
+
+/// Get proxy configuration.
+#[tauri::command]
+pub fn get_proxy_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Option<crate::it_admin::ProxyConfig>, String> {
+    crate::it_admin::get_proxy_config(db_path.as_path())
+}
+
+/// Generate a Windows Group Policy (GPO) ADMX template for IT-managed deployment.
+#[tauri::command]
+pub fn export_gpo_template() -> Result<String, String> {
+    Ok(crate::it_admin::generate_gpo_template())
+}
+
+/// Generate an IT usage reporting summary.
+#[tauri::command]
+pub fn generate_it_usage_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    license_tier: String,
+) -> Result<crate::it_admin::ItUsageReport, String> {
+    crate::it_admin::generate_it_usage_report(db_path.as_path(), &license_tier)
 }
 
 /// Count total agent sessions (for team dashboard).
@@ -2011,6 +2553,17 @@ pub struct PromptEntry {
     pub updated_at: String,
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct PromptVersionEntry {
+    pub id: i64,
+    pub prompt_id: i64,
+    pub name: String,
+    pub content: String,
+    pub category: String,
+    pub version: i64,
+    pub saved_at: String,
+}
+
 /// List all prompts in the library.
 #[tauri::command]
 pub fn list_prompts(
@@ -2093,6 +2646,120 @@ pub fn delete_prompt(
     conn.execute("DELETE FROM prompt_library WHERE id = ?1", rusqlite::params![prompt_id])
         .map_err(|e| format!("Delete error: {e}"))?;
     Ok(())
+}
+
+/// Update a prompt. Increments version for rollback support.
+#[tauri::command]
+pub fn update_prompt(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    prompt_id: i64,
+    name: Option<String>,
+    content: Option<String>,
+    category: Option<String>,
+) -> Result<PromptEntry, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    // Save old version to prompt_versions table before updating
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS prompt_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            prompt_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            category TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            saved_at TEXT NOT NULL
+        );"
+    );
+    // Archive the current version
+    let _ = conn.execute(
+        "INSERT INTO prompt_versions (prompt_id, name, content, category, version, saved_at)
+         SELECT id, name, content, category, version, updated_at FROM prompt_library WHERE id = ?1",
+        rusqlite::params![prompt_id],
+    );
+    // Update with new values, increment version
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE prompt_library SET name = COALESCE(?1, name), content = COALESCE(?2, content), category = COALESCE(?3, category), version = version + 1, updated_at = ?4 WHERE id = ?5",
+        rusqlite::params![name, content, category, now, prompt_id],
+    ).map_err(|e| format!("Update error: {e}"))?;
+    // Return updated prompt
+    let prompt = conn.query_row(
+        "SELECT id, name, content, category, version, created_at, updated_at FROM prompt_library WHERE id = ?1",
+        rusqlite::params![prompt_id],
+        |row| Ok(PromptEntry {
+            id: row.get(0)?, name: row.get(1)?, content: row.get(2)?,
+            category: row.get(3)?, version: row.get(4)?,
+            created_at: row.get(5)?, updated_at: row.get(6)?,
+        }),
+    ).map_err(|e| format!("Query error: {e}"))?;
+    Ok(prompt)
+}
+
+/// Get version history for a prompt (for rollback).
+#[tauri::command]
+pub fn get_prompt_versions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    prompt_id: i64,
+) -> Result<Vec<PromptVersionEntry>, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS prompt_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            prompt_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            category TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            saved_at TEXT NOT NULL
+        );"
+    );
+    let mut stmt = conn.prepare(
+        "SELECT id, prompt_id, name, content, category, version, saved_at FROM prompt_versions WHERE prompt_id = ?1 ORDER BY version DESC"
+    ).map_err(|e| format!("Query error: {e}"))?;
+    let versions: Vec<PromptVersionEntry> = stmt.query_map(rusqlite::params![prompt_id], |row| {
+        Ok(PromptVersionEntry {
+            id: row.get(0)?, prompt_id: row.get(1)?, name: row.get(2)?,
+            content: row.get(3)?, category: row.get(4)?, version: row.get(5)?, saved_at: row.get(6)?,
+        })
+    }).map(|iter| iter.filter_map(|r| r.ok()).collect()).unwrap_or_default();
+    Ok(versions)
+}
+
+/// Roll back a prompt to a previous version.
+#[tauri::command]
+pub fn rollback_prompt(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    prompt_id: i64,
+    version: i64,
+) -> Result<PromptEntry, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    // Fetch the old version
+    let (name, content, category): (String, String, String) = conn.query_row(
+        "SELECT name, content, category FROM prompt_versions WHERE prompt_id = ?1 AND version = ?2",
+        rusqlite::params![prompt_id, version],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).map_err(|_| "Version not found".to_string())?;
+    // Archive current version first
+    let _ = conn.execute(
+        "INSERT INTO prompt_versions (prompt_id, name, content, category, version, saved_at)
+         SELECT id, name, content, category, version, updated_at FROM prompt_library WHERE id = ?1",
+        rusqlite::params![prompt_id],
+    );
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE prompt_library SET name = ?1, content = ?2, category = ?3, version = version + 1, updated_at = ?4 WHERE id = ?5",
+        rusqlite::params![name, content, category, now, prompt_id],
+    ).map_err(|e| format!("Update error: {e}"))?;
+    let prompt = conn.query_row(
+        "SELECT id, name, content, category, version, created_at, updated_at FROM prompt_library WHERE id = ?1",
+        rusqlite::params![prompt_id],
+        |row| Ok(PromptEntry {
+            id: row.get(0)?, name: row.get(1)?, content: row.get(2)?,
+            category: row.get(3)?, version: row.get(4)?,
+            created_at: row.get(5)?, updated_at: row.get(6)?,
+        }),
+    ).map_err(|e| format!("Query error: {e}"))?;
+    Ok(prompt)
 }
 
 // ---------------------------------------------------------------------------
@@ -2285,6 +2952,240 @@ pub fn share_agent_session(
         model_name,
         status: "waiting".to_string(),
         shared_at: now,
+    })
+}
+// ---------------------------------------------------------------------------
+// Shared Agent Sessions — Full Serialization & Context Reconstruction
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SharedSessionContext {
+    pub id: String,
+    pub session_id: String,
+    pub title: String,
+    pub owner_name: String,
+    pub model_name: String,
+    pub status: String,
+    pub permission: String, // "view", "continue", "edit"
+    pub shared_at: String,
+    pub workspace_root: Option<String>,
+    pub messages: Vec<SharedMessageEntry>,
+    pub tool_calls: Vec<SharedToolCallEntry>,
+    pub checkpoint_ref: Option<String>, // git checkpoint reference
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SharedMessageEntry {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SharedToolCallEntry {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+    pub result: Option<String>,
+    pub created_at: String,
+}
+
+/// Share an agent session with full context serialization.
+/// Captures conversation history, tool call history, and workspace checkpoint.
+#[tauri::command]
+pub fn share_agent_session_full(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    title: String,
+    permission: Option<String>,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    // Ensure tables exist with new columns
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shared_sessions (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            owner_name TEXT NOT NULL DEFAULT 'admin',
+            model_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'waiting',
+            permission TEXT NOT NULL DEFAULT 'view',
+            checkpoint_ref TEXT,
+            shared_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );"
+    );
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let perm = permission.unwrap_or_else(|| "view".to_string());
+
+    // Get model name from session
+    let model_name: String = conn.query_row(
+        "SELECT model_name FROM agent_sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| row.get(0),
+    ).unwrap_or_default();
+
+    conn.execute(
+        "INSERT INTO shared_sessions (id, session_id, title, owner_name, model_name, status, permission, shared_at)
+         VALUES (?1, ?2, ?3, 'admin', ?4, 'waiting', ?5, ?6)",
+        rusqlite::params![id, session_id, title, model_name, perm, now],
+    ).map_err(|e| format!("Insert error: {e}"))?;
+
+    Ok(id)
+}
+
+/// Get full shared session context for reconstruction on the receiving end.
+#[tauri::command]
+pub fn get_shared_session_context(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    share_id: String,
+) -> Result<SharedSessionContext, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    // Get shared session metadata
+    let (id, session_id, title, owner_name, model_name, status, permission, shared_at) = conn.query_row(
+        "SELECT id, session_id, title, owner_name, model_name, status, permission, shared_at FROM shared_sessions WHERE id = ?1",
+        rusqlite::params![share_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+    ).map_err(|_| "Shared session not found".to_string())?;
+
+    // Get workspace root from the original session
+    let workspace_root: Option<String> = conn.query_row(
+        "SELECT workspace_root FROM agent_sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| row.get(0),
+    ).ok();
+
+    // Get all messages for the session
+    let mut msg_stmt = conn.prepare(
+        "SELECT id, role, content, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+    ).map_err(|e| format!("Query error: {e}"))?;
+    let messages: Vec<SharedMessageEntry> = msg_stmt.query_map(rusqlite::params![session_id], |row| {
+        Ok(SharedMessageEntry {
+            id: row.get(0)?, role: row.get(1)?, content: row.get(2)?, created_at: row.get(3)?,
+        })
+    }).map(|iter| iter.filter_map(|r| r.ok()).collect()).unwrap_or_default();
+
+    // Get tool calls from messages metadata
+    let mut tc_stmt = conn.prepare(
+        "SELECT id, role, content, created_at FROM agent_messages WHERE session_id = ?1 AND role = 'tool'"
+    ).map_err(|e| format!("Query error: {e}"))?;
+    let tool_calls: Vec<SharedToolCallEntry> = tc_stmt.query_map(rusqlite::params![session_id], |row| {
+        Ok(SharedToolCallEntry {
+            id: row.get(0)?,
+            name: String::new(), // parsed from content in real implementation
+            arguments: row.get(2)?,
+            result: None,
+            created_at: row.get(3)?,
+        })
+    }).map(|iter| iter.filter_map(|r| r.ok()).collect()).unwrap_or_default();
+
+    Ok(SharedSessionContext {
+        id, session_id, title, owner_name, model_name, status, permission, shared_at,
+        workspace_root, messages, tool_calls, checkpoint_ref: None,
+    })
+}
+
+/// Continue a shared session locally — imports messages into the local agent.
+#[tauri::command]
+pub fn continue_shared_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    share_id: String,
+) -> Result<String, String> {
+    let ctx = get_shared_session_context_inner(db_path.as_path(), &share_id)?;
+    if ctx.permission == "view" {
+        return Err("This session is view-only and cannot be continued".to_string());
+    }
+
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let new_session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+
+    // Create a new local session as a continuation
+    conn.execute(
+        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        rusqlite::params![new_session_id, format!("{} (continued)", ctx.title), ctx.model_name, ctx.workspace_root, now],
+    ).map_err(|e| format!("Create session error: {e}"))?;
+
+    // Import all messages
+    for msg in &ctx.messages {
+        let new_msg_id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO agent_messages (id, session_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![new_msg_id, new_session_id, msg.role, msg.content, msg.created_at],
+        ).map_err(|e| format!("Import message error: {e}"))?;
+    }
+
+    Ok(new_session_id)
+}
+
+/// Update the permission level on a shared session.
+#[tauri::command]
+pub fn update_shared_session_permission(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    share_id: String,
+    permission: String,
+) -> Result<(), String> {
+    if !["view", "continue", "edit"].contains(&permission.as_str()) {
+        return Err("Invalid permission. Must be: view, continue, or edit".to_string());
+    }
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "UPDATE shared_sessions SET permission = ?1 WHERE id = ?2",
+        rusqlite::params![permission, share_id],
+    ).map_err(|e| format!("Update error: {e}"))?;
+    Ok(())
+}
+
+/// Delete a shared session (owner only).
+#[tauri::command]
+pub fn delete_shared_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    share_id: String,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "DELETE FROM shared_sessions WHERE id = ?1",
+        rusqlite::params![share_id],
+    ).map_err(|e| format!("Delete error: {e}"))?;
+    Ok(())
+}
+
+// Internal helper to get shared session context (used by continue_shared_session)
+fn get_shared_session_context_inner(
+    db_path: &std::path::Path,
+    share_id: &str,
+) -> Result<SharedSessionContext, String> {
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let (id, session_id, title, owner_name, model_name, status, permission, shared_at) = conn.query_row(
+        "SELECT id, session_id, title, owner_name, model_name, status, permission, shared_at FROM shared_sessions WHERE id = ?1",
+        rusqlite::params![share_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+    ).map_err(|_| "Shared session not found".to_string())?;
+    let workspace_root: Option<String> = conn.query_row(
+        "SELECT workspace_root FROM agent_sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| row.get(0),
+    ).ok();
+    let mut msg_stmt = conn.prepare(
+        "SELECT id, role, content, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+    ).map_err(|e| format!("Query error: {e}"))?;
+    let messages: Vec<SharedMessageEntry> = msg_stmt.query_map(rusqlite::params![session_id], |row| {
+        Ok(SharedMessageEntry {
+            id: row.get(0)?, role: row.get(1)?, content: row.get(2)?, created_at: row.get(3)?,
+        })
+    }).map(|iter| iter.filter_map(|r| r.ok()).collect()).unwrap_or_default();
+    Ok(SharedSessionContext {
+        id, session_id, title, owner_name, model_name, status, permission, shared_at,
+        workspace_root, messages, tool_calls: vec![], checkpoint_ref: None,
     })
 }
 

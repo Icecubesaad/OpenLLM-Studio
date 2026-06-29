@@ -17,6 +17,7 @@ pub mod gdpr_reporter;
 pub mod hardware;
 pub mod hipaa_reporter;
 pub mod huggingface;
+pub mod it_admin;
 pub mod license_manager;
 pub mod llama_binaries;
 pub mod local_runtime;
@@ -36,6 +37,7 @@ pub mod quantization;
 pub mod sandbox;
 pub mod search_commands;
 pub mod self_check;
+pub mod sso;
 pub mod team_client;
 pub mod team_config;
 pub mod team_host;
@@ -315,6 +317,9 @@ pub fn run() {
             app.manage(team_host);
             app.manage(crate::team_client::TeamClient::new());
 
+            // Create SSO manager for SAML/OIDC authentication
+            app.manage(crate::sso::SsoManager::new(db_path_clone.clone()));
+
             // Ensure team host tables exist
             let _ = crate::team_host::ensure_tables(&db_path_for_team);
 
@@ -530,15 +535,56 @@ pub fn run() {
             commands::activate_license,
             commands::get_license_info,
             commands::get_feature_flags,
+            commands::handle_whop_webhook,
+            commands::validate_license_periodic,
             // Team host commands
             commands::start_team_host,
             commands::stop_team_host,
             commands::get_team_host_status,
+            commands::connect_team_host,
+            commands::disconnect_team_host,
+            commands::is_using_remote_host,
+            // Seat management
+            commands::list_team_seats,
+            commands::invite_team_seat,
+            commands::revoke_team_seat,
+            commands::transfer_team_seat,
+            commands::activate_team_seat,
+            commands::get_seat_info,
+            // Settings enforcement
+            commands::sync_team_enforcement,
+            commands::check_feature_allowed,
+            commands::get_enforced_restrictions,
             // Admin / compliance commands
             commands::query_audit_events,
             commands::generate_gdpr_report,
             commands::generate_hipaa_report,
             commands::generate_data_residency_report,
+            commands::export_user_data,
+            commands::erase_user_data,
+            commands::set_air_gap_mode,
+            commands::check_url_allowed,
+            commands::generate_access_control_report,
+            commands::render_custom_compliance_report,
+            commands::log_access_event,
+            // SSO commands
+            commands::configure_sso,
+            commands::get_sso_config,
+            commands::is_sso_enabled,
+            commands::begin_oidc_auth,
+            commands::complete_oidc_auth,
+            commands::process_saml_response,
+            commands::get_sso_session,
+            commands::has_valid_sso_session,
+            commands::sso_sign_out,
+            // IT Admin commands
+            commands::apply_deployment_config,
+            commands::load_deployment_config,
+            commands::get_auto_update_config,
+            commands::set_auto_update_config,
+            commands::get_proxy_config,
+            commands::export_gpo_template,
+            commands::generate_it_usage_report,
             commands::list_agent_sessions_count,
             // Team member management
             commands::list_team_members,
@@ -548,6 +594,9 @@ pub fn run() {
             commands::list_prompts,
             commands::create_prompt,
             commands::delete_prompt,
+            commands::update_prompt,
+            commands::get_prompt_versions,
+            commands::rollback_prompt,
             // Model registry
             commands::list_published_models,
             commands::publish_model_to_registry,
@@ -555,6 +604,11 @@ pub fn run() {
             // Shared sessions
             commands::list_shared_sessions,
             commands::share_agent_session,
+            commands::share_agent_session_full,
+            commands::get_shared_session_context,
+            commands::continue_shared_session,
+            commands::update_shared_session_permission,
+            commands::delete_shared_session,
             // Settings enforcement
             commands::push_team_enforcement,
             commands::get_team_enforcement,
