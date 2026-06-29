@@ -403,3 +403,622 @@ export function listenToWizardStatus(
     callback(event.payload);
   });
 }
+
+// ============================================================================
+// B2B Layer — typed Tauri command wrappers
+// ============================================================================
+
+// --- License ---
+
+export type LicenseTier = 'Free' | 'Pro' | 'Team' | 'Enterprise';
+
+export interface LicenseInfo {
+  tier: LicenseTier;
+  email: string | null;
+  activatedAt: number;
+  expiresAt: number | null;
+  offlineUntil: number | null;
+  seatLimit: number;
+}
+
+export async function activateLicense(key: string): Promise<LicenseInfo> {
+  return invoke<LicenseInfo>('activate_license', { key });
+}
+
+export async function getLicenseInfo(): Promise<LicenseInfo | null> {
+  return invoke<LicenseInfo | null>('get_license_info');
+}
+
+export async function getFeatureFlags(): Promise<Record<string, boolean>> {
+  return invoke<Record<string, boolean>>('get_feature_flags');
+}
+
+export async function handleWhopWebhook(event: Record<string, unknown>): Promise<void> {
+  return invoke('handle_whop_webhook', { event });
+}
+
+export async function validateLicensePeriodic(): Promise<LicenseTier> {
+  return invoke<LicenseTier>('validate_license_periodic');
+}
+
+// --- Team Host ---
+
+export interface TeamHostStatus {
+  running: boolean;
+  addr: string | null;
+  port: number;
+}
+
+export interface TeamHostPersist {
+  autoStart: boolean;
+  port: number;
+}
+
+export async function startTeamHost(port?: number, persist?: boolean): Promise<string> {
+  return invoke<string>('start_team_host', { port, persist });
+}
+
+export async function stopTeamHost(): Promise<void> {
+  return invoke('stop_team_host');
+}
+
+export async function getTeamHostStatus(): Promise<TeamHostStatus> {
+  return invoke<TeamHostStatus>('get_team_host_status');
+}
+
+export async function getTeamHostPersist(): Promise<TeamHostPersist | null> {
+  return invoke<TeamHostPersist | null>('get_team_host_persist');
+}
+
+export async function setTeamHostPersist(config: TeamHostPersist): Promise<void> {
+  return invoke('set_team_host_persist', { config });
+}
+
+export async function connectTeamHost(host: string, token: string): Promise<void> {
+  return invoke('connect_team_host', { host, token });
+}
+
+export async function disconnectTeamHost(): Promise<void> {
+  return invoke('disconnect_team_host');
+}
+
+export async function isUsingRemoteHost(): Promise<boolean> {
+  return invoke<boolean>('is_using_remote_host');
+}
+
+// --- Seat Management ---
+
+export interface Seat {
+  token: string;
+  seatName: string;
+  email: string | null;
+  status: string;
+  createdAt: number;
+  activatedAt: number | null;
+}
+
+export interface SeatInfo {
+  seatLimit: number;
+  activeSeats: number;
+  invitedSeats: number;
+  available: number;
+}
+
+export async function listTeamSeats(): Promise<Seat[]> {
+  return invoke<Seat[]>('list_team_seats');
+}
+
+export async function inviteTeamSeat(seatName: string, email?: string | null): Promise<string> {
+  return invoke<string>('invite_team_seat', { seatName, email });
+}
+
+export async function revokeTeamSeat(token: string): Promise<void> {
+  return invoke('revoke_team_seat', { token });
+}
+
+export async function transferTeamSeat(
+  oldToken: string,
+  newSeatName: string,
+  newEmail?: string | null
+): Promise<string> {
+  return invoke<string>('transfer_team_seat', { oldToken, newSeatName, newEmail });
+}
+
+export async function activateTeamSeat(token: string): Promise<boolean> {
+  return invoke<boolean>('activate_team_seat', { token });
+}
+
+export async function getSeatInfo(): Promise<SeatInfo> {
+  return invoke<SeatInfo>('get_seat_info');
+}
+
+// --- Team Member Management (legacy) ---
+
+export interface TeamMember {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  status: string;
+  joinedAt: string;
+  lastActive: string | null;
+}
+
+export async function listTeamMembers(): Promise<TeamMember[]> {
+  return invoke<TeamMember[]>('list_team_members');
+}
+
+export async function inviteTeamMember(email: string): Promise<TeamMember> {
+  return invoke<TeamMember>('invite_team_member', { email });
+}
+
+export async function revokeTeamMember(memberId: string): Promise<void> {
+  return invoke('revoke_team_member', { memberId });
+}
+
+// --- Settings Enforcement ---
+
+export interface TeamEnforcement {
+  disabledFeatures: string[];
+  modelHost: string | null;
+  forceLocalOnly: boolean;
+}
+
+export interface TeamEnforcementConfig {
+  forceLocalOnly: boolean;
+  enforceModelHost: boolean;
+  disableTelemetry: boolean;
+}
+
+export async function syncTeamEnforcement(): Promise<TeamEnforcement> {
+  return invoke<TeamEnforcement>('sync_team_enforcement');
+}
+
+export async function checkFeatureAllowed(feature: string): Promise<boolean> {
+  return invoke<boolean>('check_feature_allowed', { feature });
+}
+
+export async function getEnforcedRestrictions(): Promise<TeamEnforcement> {
+  return invoke<TeamEnforcement>('get_enforced_restrictions');
+}
+
+export async function pushTeamEnforcement(config: TeamEnforcementConfig): Promise<void> {
+  return invoke('push_team_enforcement', { config });
+}
+
+export async function getTeamEnforcement(): Promise<TeamEnforcementConfig> {
+  return invoke<TeamEnforcementConfig>('get_team_enforcement');
+}
+
+// --- Compliance / Audit ---
+
+export interface AuditFilter {
+  eventType?: string | null;
+  userId?: string | null;
+  fromTimestamp?: number | null;
+  toTimestamp?: number | null;
+  limit?: number | null;
+  offset?: number | null;
+}
+
+export interface AuditEvent {
+  eventType: string;
+  userId: string | null;
+  details: string;
+  timestamp: number;
+}
+
+export interface ReportTemplate {
+  name: string;
+  sections: string[];
+  format: string;
+}
+
+export async function queryAuditEvents(filter?: AuditFilter): Promise<AuditEvent[]> {
+  return invoke<AuditEvent[]>('query_audit_events', { filter });
+}
+
+export async function generateGdprReport(): Promise<Uint8Array> {
+  return invoke<number[]>('generate_gdpr_report').then((arr) => new Uint8Array(arr));
+}
+
+export async function generateHipaaReport(periodStart?: number, periodEnd?: number): Promise<Uint8Array> {
+  return invoke<number[]>('generate_hipaa_report', { periodStart, periodEnd }).then(
+    (arr) => new Uint8Array(arr)
+  );
+}
+
+export async function generateDataResidencyReport(): Promise<Uint8Array> {
+  return invoke<number[]>('generate_data_residency_report').then((arr) => new Uint8Array(arr));
+}
+
+export async function exportUserData(userId: string): Promise<string> {
+  return invoke<string>('export_user_data', { userId });
+}
+
+export async function eraseUserData(): Promise<void> {
+  return invoke('erase_user_data');
+}
+
+export async function setAirGapMode(
+  enabled: boolean,
+  allowedDomains: string[],
+  blockAllExternal: boolean
+): Promise<void> {
+  return invoke('set_air_gap_mode', { enabled, allowedDomains, blockAllExternal });
+}
+
+export async function checkUrlAllowed(url: string): Promise<boolean> {
+  return invoke<boolean>('check_url_allowed', { url });
+}
+
+export async function generateAccessControlReport(): Promise<Uint8Array> {
+  return invoke<number[]>('generate_access_control_report').then((arr) => new Uint8Array(arr));
+}
+
+export async function renderCustomComplianceReport(template: ReportTemplate): Promise<string> {
+  return invoke<string>('render_custom_compliance_report', { template });
+}
+
+export async function logAccessEvent(
+  userId: string,
+  resourceType: string,
+  resourceId: string,
+  action: string
+): Promise<void> {
+  return invoke('log_access_event', { userId, resourceType, resourceId, action });
+}
+
+// --- SSO ---
+
+export interface SsoConfig {
+  providerType: string;
+  providerName: string;
+  issuerUrl: string;
+  clientId: string;
+  clientSecret: string | null;
+  redirectUri: string;
+  scopes: string[];
+  groupTierMapping: Record<string, string>;
+  enforceSso: boolean;
+}
+
+export interface SsoSession {
+  userId: string;
+  email: string | null;
+  groups: string[];
+  resolvedTier: string;
+  token: string;
+  expiresAt: number;
+  providerName: string;
+}
+
+export async function configureSso(config: SsoConfig): Promise<void> {
+  return invoke('configure_sso', { config });
+}
+
+export async function getSsoConfig(): Promise<SsoConfig | null> {
+  return invoke<SsoConfig | null>('get_sso_config');
+}
+
+export async function isSsoEnabled(): Promise<boolean> {
+  return invoke<boolean>('is_sso_enabled');
+}
+
+export async function beginOidcAuth(state: string): Promise<string> {
+  return invoke<string>('begin_oidc_auth', { state });
+}
+
+export async function completeOidcAuth(code: string): Promise<SsoSession> {
+  return invoke<SsoSession>('complete_oidc_auth', { code });
+}
+
+export async function processSamlResponse(samlResponse: string): Promise<SsoSession> {
+  return invoke<SsoSession>('process_saml_response', { samlResponse });
+}
+
+export async function getSsoSession(): Promise<SsoSession | null> {
+  return invoke<SsoSession | null>('get_sso_session');
+}
+
+export async function hasValidSsoSession(): Promise<boolean> {
+  return invoke<boolean>('has_valid_sso_session');
+}
+
+export async function ssoSignOut(): Promise<void> {
+  return invoke('sso_sign_out');
+}
+
+// --- IT Admin / Deployment ---
+
+export interface ProxyConfig {
+  httpProxy: string | null;
+  httpsProxy: string | null;
+  noProxy: string[];
+  proxyAuth: { username: string; password: string } | null;
+}
+
+export interface AutoUpdateConfig {
+  enabled: boolean;
+  updateChannel: string;
+  checkIntervalHours: number;
+  requireAdminApproval: boolean;
+}
+
+export interface DeploymentConfig {
+  licenseKey?: string | null;
+  modelPaths: string[];
+  disabledFeatures: string[];
+  ssoConfig?: SsoConfig | null;
+  proxySettings?: ProxyConfig | null;
+  autoUpdate: AutoUpdateConfig;
+  airGap: boolean;
+  allowedDomains: string[];
+  seatLimit?: number | null;
+  organizationName?: string | null;
+}
+
+export interface ItUsageReport {
+  generatedAt: number;
+  machineId: string;
+  totalSessions: number;
+  totalMessages: number;
+  modelsUsed: string[];
+  activeFeatures: string[];
+  licenseTier: string;
+  diskUsageMb: number;
+}
+
+export interface ProxySettings {
+  httpProxy: string;
+  httpsProxy: string;
+  noProxy: string;
+}
+
+export async function applyDeploymentConfig(config: DeploymentConfig): Promise<void> {
+  return invoke('apply_deployment_config', { config });
+}
+
+export async function loadDeploymentConfig(): Promise<DeploymentConfig> {
+  return invoke<DeploymentConfig>('load_deployment_config');
+}
+
+export async function getAutoUpdateConfig(): Promise<AutoUpdateConfig> {
+  return invoke<AutoUpdateConfig>('get_auto_update_config');
+}
+
+export async function setAutoUpdateConfig(config: AutoUpdateConfig): Promise<void> {
+  return invoke('set_auto_update_config', { config });
+}
+
+export async function getProxyConfig(): Promise<ProxyConfig | null> {
+  return invoke<ProxyConfig | null>('get_proxy_config');
+}
+
+export async function exportGpoTemplate(): Promise<string> {
+  return invoke<string>('export_gpo_template');
+}
+
+export async function generateItUsageReport(licenseTier: string): Promise<ItUsageReport> {
+  return invoke<ItUsageReport>('generate_it_usage_report', { licenseTier });
+}
+
+export async function getProxySettings(): Promise<ProxySettings> {
+  return invoke<ProxySettings>('get_proxy_settings');
+}
+
+export async function setProxySettings(settings: ProxySettings): Promise<void> {
+  return invoke('set_proxy_settings', { settings });
+}
+
+// --- Prompt Library ---
+
+export interface PromptEntry {
+  id: number;
+  name: string;
+  content: string;
+  category: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromptVersionEntry {
+  id: number;
+  promptId: number;
+  name: string;
+  content: string;
+  category: string;
+  version: number;
+  savedAt: string;
+}
+
+export async function listPrompts(): Promise<PromptEntry[]> {
+  return invoke<PromptEntry[]>('list_prompts');
+}
+
+export async function createPrompt(
+  name: string,
+  content: string,
+  category?: string | null
+): Promise<PromptEntry> {
+  return invoke<PromptEntry>('create_prompt', { name, content, category });
+}
+
+export async function deletePrompt(promptId: number): Promise<void> {
+  return invoke('delete_prompt', { promptId });
+}
+
+export async function updatePrompt(
+  promptId: number,
+  name?: string,
+  content?: string,
+  category?: string
+): Promise<PromptEntry> {
+  return invoke<PromptEntry>('update_prompt', { promptId, name, content, category });
+}
+
+export async function getPromptVersions(promptId: number): Promise<PromptVersionEntry[]> {
+  return invoke<PromptVersionEntry[]>('get_prompt_versions', { promptId });
+}
+
+export async function rollbackPrompt(promptId: number, version: number): Promise<PromptEntry> {
+  return invoke<PromptEntry>('rollback_prompt', { promptId, version });
+}
+
+// --- Shared Sessions ---
+
+export interface SharedSessionEntry {
+  id: string;
+  sessionId: string;
+  title: string;
+  ownerName: string;
+  modelName: string;
+  status: string;
+  sharedAt: string;
+}
+
+export interface SharedSessionContext {
+  id: string;
+  sessionId: string;
+  title: string;
+  ownerName: string;
+  modelName: string;
+  status: string;
+  permission: string;
+  sharedAt: string;
+  workspaceRoot: string | null;
+  messages: SharedMessageEntry[];
+  toolCalls: SharedToolCallEntry[];
+  checkpointRef: string | null;
+}
+
+export interface SharedMessageEntry {
+  id: string;
+  role: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface SharedToolCallEntry {
+  id: string;
+  name: string;
+  arguments: string;
+  result: string | null;
+  createdAt: string;
+}
+
+export async function listSharedSessions(): Promise<SharedSessionEntry[]> {
+  return invoke<SharedSessionEntry[]>('list_shared_sessions');
+}
+
+export async function shareAgentSession(sessionId: string, title: string): Promise<SharedSessionEntry> {
+  return invoke<SharedSessionEntry>('share_agent_session', { sessionId, title });
+}
+
+export async function shareAgentSessionFull(
+  sessionId: string,
+  title: string,
+  permission?: string
+): Promise<string> {
+  return invoke<string>('share_agent_session_full', { sessionId, title, permission });
+}
+
+export async function getSharedSessionContext(shareId: string): Promise<SharedSessionContext> {
+  return invoke<SharedSessionContext>('get_shared_session_context', { shareId });
+}
+
+export async function continueSharedSession(shareId: string): Promise<string> {
+  return invoke<string>('continue_shared_session', { shareId });
+}
+
+export async function updateSharedSessionPermission(shareId: string, permission: string): Promise<void> {
+  return invoke('update_shared_session_permission', { shareId, permission });
+}
+
+export async function deleteSharedSession(shareId: string): Promise<void> {
+  return invoke('delete_shared_session', { shareId });
+}
+
+// --- Model Registry ---
+
+export interface PublishedModel {
+  id: string;
+  name: string;
+  path: string;
+  publishedAt: string;
+}
+
+export async function listPublishedModels(): Promise<PublishedModel[]> {
+  return invoke<PublishedModel[]>('list_published_models');
+}
+
+export async function publishModelToRegistry(name: string, path: string): Promise<PublishedModel> {
+  return invoke<PublishedModel>('publish_model_to_registry', { name, path });
+}
+
+export async function unpublishModel(modelId: string): Promise<void> {
+  return invoke('unpublish_model', { modelId });
+}
+
+// --- Usage Tracking ---
+
+export interface UsageQuery {
+  userId?: string | null;
+  modelName?: string | null;
+  fromDate?: string | null;
+  toDate?: string | null;
+  limit?: number | null;
+}
+
+export interface UsageStats {
+  totalSessions: number;
+  totalMessages: number;
+  totalTokens: number;
+  byModel: Record<string, number>;
+  byMember: Record<string, number>;
+}
+
+export interface UsageByMember {
+  userId: string;
+  name: string;
+  sessions: number;
+  messages: number;
+}
+
+export interface UsageByModel {
+  modelName: string;
+  sessions: number;
+  messages: number;
+}
+
+export async function getUsageStats(query?: UsageQuery): Promise<UsageStats> {
+  return invoke<UsageStats>('get_usage_stats', { query });
+}
+
+export async function getUsageByMember(): Promise<UsageByMember[]> {
+  return invoke<UsageByMember[]>('get_usage_by_member');
+}
+
+export async function getUsageByModel(): Promise<UsageByModel[]> {
+  return invoke<UsageByModel[]>('get_usage_by_model');
+}
+
+export async function listAgentSessionsCount(): Promise<number> {
+  return invoke<number>('list_agent_sessions_count');
+}
+
+// --- User Profile ---
+
+export interface UserProfile {
+  name: string;
+  email: string;
+}
+
+export async function getUserProfile(): Promise<UserProfile> {
+  return invoke<UserProfile>('get_user_profile');
+}
+
+export async function setUserProfile(name: string, email: string): Promise<void> {
+  return invoke('set_user_profile', { name, email });
+}

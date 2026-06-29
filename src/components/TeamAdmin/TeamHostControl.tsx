@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { connectTeamHost, disconnectTeamHost, isUsingRemoteHost } from '../../lib/tauri';
 
 export function TeamHostControl({
   teamHostStatus, onStatusChange,
@@ -14,6 +15,12 @@ export function TeamHostControl({
   const [token, setToken] = useState<string | null>(null);
   const [autoStart, setAutoStart] = useState(false);
 
+  // Remote host connection (for team members connecting to a host)
+  const [remoteHostUrl, setRemoteHostUrl] = useState('');
+  const [remoteHostToken, setRemoteHostToken] = useState('');
+  const [connectingRemote, setConnectingRemote] = useState(false);
+  const [usingRemote, setUsingRemote] = useState(false);
+
   // Load persisted config for auto-start toggle
   useEffect(() => {
     (async () => {
@@ -24,6 +31,8 @@ export function TeamHostControl({
           if (config.port > 0) setPort(config.port);
         }
       } catch {}
+      // Check if currently using a remote host
+      isUsingRemoteHost().then(setUsingRemote).catch(() => setUsingRemote(false));
     })();
   }, []);
 
@@ -48,6 +57,28 @@ export function TeamHostControl({
     setStopping(true); setError(null);
     try { await invoke('stop_team_host'); setToken(null); onStatusChange({ running: false, addr: null, port }); }
     catch (e) { setError(String(e)); } finally { setStopping(false); }
+  };
+
+  const handleConnectRemote = async () => {
+    if (!remoteHostUrl.trim() || !remoteHostToken.trim()) {
+      setError('Enter both host URL and auth token');
+      return;
+    }
+    setConnectingRemote(true); setError(null);
+    try {
+      await connectTeamHost(remoteHostUrl.trim(), remoteHostToken.trim());
+      setUsingRemote(true);
+      setRemoteHostUrl('');
+      setRemoteHostToken('');
+    } catch (e) { setError(String(e)); } finally { setConnectingRemote(false); }
+  };
+
+  const handleDisconnectRemote = async () => {
+    setConnectingRemote(true); setError(null);
+    try {
+      await disconnectTeamHost();
+      setUsingRemote(false);
+    } catch (e) { setError(String(e)); } finally { setConnectingRemote(false); }
   };
 
   return (
@@ -118,6 +149,44 @@ export function TeamHostControl({
                 </div>
               )}
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Connect to Team Host (for team members) */}
+      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
+        <div>
+          <h3 className="text-base font-medium text-[#faf9f5]">Connect to Team Host</h3>
+          <p className="text-xs text-[#6c6a64] mt-1">Route inference to your team's shared model host.</p>
+        </div>
+        {usingRemote ? (
+          <div className="space-y-3">
+            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />Connected to remote host
+            </span>
+            <button onClick={handleDisconnectRemote} disabled={connectingRemote}
+              className="px-4 py-2.5 bg-red-900/20 hover:bg-red-900/30 text-red-400 border border-red-800/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+              {connectingRemote ? 'Disconnecting...' : 'Disconnect'}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Host URL</label>
+              <input type="text" value={remoteHostUrl} onChange={e => setRemoteHostUrl(e.target.value)}
+                placeholder="http://192.168.1.50:9876"
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Auth Token</label>
+              <input type="password" value={remoteHostToken} onChange={e => setRemoteHostToken(e.target.value)}
+                placeholder="Token from team admin"
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+            </div>
+            <button onClick={handleConnectRemote} disabled={connectingRemote || !remoteHostUrl.trim() || !remoteHostToken.trim()}
+              className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+              {connectingRemote ? 'Connecting...' : 'Connect'}
+            </button>
           </div>
         )}
       </div>

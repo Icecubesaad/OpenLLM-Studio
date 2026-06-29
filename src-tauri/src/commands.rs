@@ -3149,6 +3149,10 @@ pub fn share_agent_session_full(
     permission: Option<String>,
 ) -> Result<String, String> {
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    // Migrate legacy shared_sessions table (014_team_tables.sql) by adding newer columns
+    // if they don't already exist. ALTER TABLE ADD COLUMN fails on re-run, so we ignore it.
+    let _ = conn.execute("ALTER TABLE shared_sessions ADD COLUMN permission TEXT NOT NULL DEFAULT 'view'", []);
+    let _ = conn.execute("ALTER TABLE shared_sessions ADD COLUMN checkpoint_ref TEXT", []);
     // Ensure tables exist with new columns
     let _ = conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS shared_sessions (

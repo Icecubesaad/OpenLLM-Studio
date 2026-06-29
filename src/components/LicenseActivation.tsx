@@ -1,11 +1,27 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useAppStore } from '../store/appStore';
+import { validateLicensePeriodic } from '../lib/tauri';
 
 export function LicenseActivation() {
   const { licenseTier, licenseEmail, licenseLoading, activateLicense, checkLicense, addToast } = useAppStore();
   const [key, setKey] = useState('');
   const [activating, setActivating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastValidated, setLastValidated] = useState<string | null>(null);
+
+  useEffect(() => {
+    const runValidation = async () => {
+      try {
+        await validateLicensePeriodic();
+        setLastValidated(new Date().toLocaleString());
+      } catch (e) {
+        console.error('License validation failed:', e);
+      }
+    };
+    runValidation();
+    const interval = setInterval(runValidation, 24 * 60 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, []);
 
   const isProOrAbove = licenseTier !== 'free';
 
@@ -37,6 +53,10 @@ export function LicenseActivation() {
 
       {isProOrAbove && licenseEmail && (
         <p className="text-xs text-[#6c6a64] mb-4">Licensed to {licenseEmail}</p>
+      )}
+
+      {lastValidated && (
+        <p className="text-[10px] text-[#6c6a64]">Last validated: {lastValidated}</p>
       )}
 
       {!isProOrAbove ? (

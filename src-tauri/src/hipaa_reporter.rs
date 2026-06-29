@@ -128,7 +128,7 @@ impl HipaaReporter {
 
 /// Render a HIPAA report as a PDF.
 pub fn render_hipaa_pdf(report: &HipaaReport) -> Result<Vec<u8>, String> {
-    use lopdf::{Document, Stream};
+    use lopdf::{dictionary, Document, Object, Stream};
     let content = format!(
         "BT /F1 14 Tf 50 750 Td (HIPAA Compliance Audit Report) Tj ET\n\
          BT /F1 10 Tf 50 720 Td (Machine ID: {}) Tj ET\n\
@@ -217,7 +217,20 @@ pub fn render_custom_report(
                 output.push_str(&format!("## Prompts\nCount: {}\n\n", count));
             }
             "models" => {
-                let count: i64 = conn.query_row("SELECT COUNT(*) FROM model_manifests", [], |row| row.get(0)).unwrap_or(0);
+                // Count installed models by scanning the model root directory for .gguf files.
+                // Falls back to 0 if the directory is missing or unreadable.
+                let models_dir = std::path::PathBuf::from(std::env::var("OPENLLM_MODEL_ROOT").unwrap_or_default());
+                let count: i64 = if models_dir.is_dir() {
+                    std::fs::read_dir(&models_dir)
+                        .map(|d| {
+                            d.filter_map(|e| e.ok())
+                                .filter(|e| e.path().extension().map(|x| x == "gguf").unwrap_or(false))
+                                .count() as i64
+                        })
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 output.push_str(&format!("## Models\nCount: {}\n\n", count));
             }
             _ => {

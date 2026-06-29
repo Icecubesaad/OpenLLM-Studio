@@ -129,6 +129,20 @@ impl GdprReporter {
         let count = |sql: &str| -> i64 {
             conn.query_row(sql, [], |row| row.get(0)).unwrap_or(0)
         };
+        // Count installed models by scanning the model root directory for .gguf files.
+        // Falls back to 0 if the directory is missing or unreadable.
+        let models_dir = std::path::PathBuf::from(std::env::var("OPENLLM_MODEL_ROOT").unwrap_or_default());
+        let models_installed: i64 = if models_dir.is_dir() {
+            std::fs::read_dir(&models_dir)
+                .map(|d| {
+                    d.filter_map(|e| e.ok())
+                        .filter(|e| e.path().extension().map(|x| x == "gguf").unwrap_or(false))
+                        .count() as i64
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
         Ok(GdprDataSummary {
             conversations: count("SELECT COUNT(*) FROM conversations"),
             messages: count("SELECT COUNT(*) FROM messages"),
@@ -136,7 +150,7 @@ impl GdprReporter {
             shared_sessions: count("SELECT COUNT(*) FROM shared_sessions"),
             prompts: count("SELECT COUNT(*) FROM prompt_library"),
             audit_events: count("SELECT COUNT(*) FROM audit_events"),
-            models_installed: count("SELECT COUNT(*) FROM model_manifests"),
+            models_installed,
         })
     }
 
@@ -173,7 +187,7 @@ impl GdprReporter {
 /// Render a GDPR report as a PDF.
 pub fn render_gdpr_pdf(report: &GdprReport) -> Result<Vec<u8>, String> {
     // Build a simple PDF document using lopdf (already in Cargo.toml)
-    use lopdf::{Document, Object, Stream};
+    use lopdf::{dictionary, Document, Object, Stream};
     let content = format!(
         "BT /F1 14 Tf 50 750 Td (GDPR Data Protection Report) Tj ET\n\
          BT /F1 10 Tf 50 720 Td (Generated: {}) Tj ET\n\

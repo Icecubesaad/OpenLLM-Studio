@@ -319,7 +319,7 @@ pub fn generate_it_usage_report(db_path: &Path, license_tier: &str) -> Result<It
 
     Ok(ItUsageReport {
         generated_at: chrono::Utc::now().timestamp(),
-        machine_id: super::commands::get_machine_id_for_it_report(),
+        machine_id: super::commands::get_machine_id(),
         total_sessions,
         total_messages,
         models_used,
