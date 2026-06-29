@@ -143,7 +143,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
         )}
 
         <p className="text-[11px] text-[#6c6a64] leading-relaxed">
-          Only directories containing .gguf files will be scanned. Ollama's blob storage format is not supported — models must be individual .gguf files. Split/sharded GGUF files are skipped.
+          Supports individual .gguf files, split/sharded GGUFs (auto-grouped), and Ollama model directories (manifest + blob format). Files are not moved or copied.
         </p>
       </div>
     </SectionCard>
