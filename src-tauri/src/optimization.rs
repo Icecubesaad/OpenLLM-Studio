@@ -31,6 +31,8 @@ impl OptimizationCalculator {
             }
         } else {
             // Integrated/shared-memory GPU or CPU-only → force CPU inference.
+            // Prompt caching is safe on CPU (disk-based, no GPU needed) and
+            // eliminates system prompt re-processing across sessions.
             RuntimeSpawnParams {
                 num_ctx,
                 num_gpu: 0,
@@ -38,7 +40,7 @@ impl OptimizationCalculator {
                 num_thread: hardware.cpu_cores as i32,
                 use_flash_attention: false,
                 use_speculative_decoding: false,
-                use_prompt_caching: false,
+                use_prompt_caching: true,
             }
         }
     }
@@ -432,7 +434,7 @@ mod tests {
         assert_eq!(params.num_gpu, 0); // force CPU
         assert!(!params.use_flash_attention);
         assert!(!params.use_speculative_decoding);
-        assert!(!params.use_prompt_caching);
+        assert!(params.use_prompt_caching); // CPU path enabled, disk-based caching
     }
 
     #[test]
