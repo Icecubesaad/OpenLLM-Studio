@@ -316,6 +316,14 @@ export async function saveOptimizationSettings(
   });
 }
 
+export async function getModelsRootPath(dbPath: string): Promise<string> {
+  return await invoke<string>('get_models_root_path', { dbPath });
+}
+
+export async function setModelsRootPath(dbPath: string, path: string): Promise<void> {
+  return await invoke<void>('set_models_root_path', { dbPath, path });
+}
+
 // Event listeners for HuggingFace downloads
 export function listenToHfDownloadProgress(
   callback: (progress: HfDownloadProgress) => void
@@ -336,6 +344,8 @@ export function listenToHfDownloadStatus(
 export async function getModelRecommendations(
   ramGb: number,
   vramGb: number,
+  usableRamGb: number | undefined,
+  usableVramGb: number | undefined,
   useCase: string,
   apiKey?: string,
   provider?: string,
@@ -345,6 +355,8 @@ export async function getModelRecommendations(
   console.log('[tauri.ts] getModelRecommendations called with:', {
     ramGb,
     vramGb,
+    usableRamGb,
+    usableVramGb,
     useCase,
     hasApiKey: !!apiKey,
     provider,
@@ -357,6 +369,8 @@ export async function getModelRecommendations(
     const result = await invoke('get_model_recommendations', {
       ramGb,
       vramGb,
+      usableRamGb,
+      usableVramGb,
       useCase,
       apiKey,
       provider: provider || 'openrouter',

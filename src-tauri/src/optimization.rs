@@ -13,9 +13,11 @@ impl OptimizationCalculator {
             && hardware.vram_gb > 2.0
             && hardware.gpu_backend != GpuBackend::CpuOnly;
 
+        let num_ctx = Self::calculate_context_window(hardware);
+
         if is_dedicated_gpu {
             RuntimeSpawnParams {
-                num_ctx: (hardware.vram_gb - 2.0).max(0.0) as i32 * 2048,
+                num_ctx,
                 num_gpu: -1, // all layers on GPU
                 num_batch: match hardware.vram_gb {
                     v if v >= 8.0 => 2048,
@@ -29,11 +31,8 @@ impl OptimizationCalculator {
             }
         } else {
             // Integrated/shared-memory GPU or CPU-only → force CPU inference.
-            // No GPU layers, no flash attention, conservative batch.
-            let available_ram = (hardware.ram_gb * 0.4).max(1.0);
-            let ctx = ((available_ram * 512.0) as i32).clamp(4096, 32768);
             RuntimeSpawnParams {
-                num_ctx: ctx,
+                num_ctx,
                 num_gpu: 0,
                 num_batch: 256,
                 num_thread: hardware.cpu_cores as i32,
@@ -66,6 +65,7 @@ impl OptimizationCalculator {
             recommended_quantization,
             selected_gpu_name: hardware.selected_gpu_name.clone(),
             gpu_mode: "balanced".to_string(),
+            model_download_path: None,
         }
     }
 
@@ -93,8 +93,6 @@ impl OptimizationCalculator {
             // Conservative estimate: 512 tokens per GB of available RAM.
             let available_ram = (hardware.ram_gb * 0.4).max(1.0);
             let tokens = (available_ram * 512.0) as i32;
-            // Minimum 4096 to fit coding agent prompts; cap at 32K for
-            // CPU/integrated to keep inference responsive.
             tokens.clamp(4096, 200000)
         } else {
             let available_vram = (hardware.vram_gb - 2.0).max(0.0);
@@ -145,6 +143,12 @@ mod tests {
             vram_gb: 12.0,
             ram_gb: 32.0,
             cpu_cores: 8,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: None,
             selected_gpu_name: None,
@@ -162,6 +166,12 @@ mod tests {
             vram_gb: 6.0,
             ram_gb: 16.0,
             cpu_cores: 8,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: None,
             selected_gpu_name: None,
@@ -179,6 +189,12 @@ mod tests {
             vram_gb: 1.0,
             ram_gb: 8.0,
             cpu_cores: 4,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: None,
             selected_gpu_name: None,
@@ -196,13 +212,19 @@ mod tests {
             vram_gb: 100.0,
             ram_gb: 128.0,
             cpu_cores: 32,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: None,
             selected_gpu_name: None,
             available_gpus: None,
         };
         let ctx = OptimizationCalculator::calculate_context_window(&hw);
-        assert_eq!(ctx, 131072); // Clamped to maximum
+        assert_eq!(ctx, 200000); // (100 - 2) * 2048 = 200704 → clamped to 200000
     }
 
     #[test]
@@ -261,6 +283,12 @@ mod tests {
             vram_gb: 12.0,
             ram_gb: 32.0,
             cpu_cores: 16,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: Some(500.0),
             is_shared_memory: None,
             selected_gpu_name: Some("NVIDIA GeForce RTX 3060".to_string()),
@@ -289,6 +317,12 @@ mod tests {
             vram_gb: 0.5,
             ram_gb: 16.0,
             cpu_cores: 8,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: Some(true),
             selected_gpu_name: None,
@@ -308,6 +342,12 @@ mod tests {
             vram_gb: 0.0,
             ram_gb: 32.0,
             cpu_cores: 20,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: None,
             selected_gpu_name: None,
@@ -327,6 +367,12 @@ mod tests {
             vram_gb: 8.0,
             ram_gb: 32.0,
             cpu_cores: 16,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: Some(false),
             selected_gpu_name: None,
@@ -345,6 +391,12 @@ mod tests {
             vram_gb: 12.0,
             ram_gb: 32.0,
             cpu_cores: 16,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: Some(false),
             selected_gpu_name: None,
@@ -365,6 +417,12 @@ mod tests {
             vram_gb: 0.5,
             ram_gb: 16.0,
             cpu_cores: 8,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: Some(true),
             selected_gpu_name: None,
@@ -385,6 +443,12 @@ mod tests {
             vram_gb: 0.0,
             ram_gb: 32.0,
             cpu_cores: 20,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
             disk_space_gb: None,
             is_shared_memory: None,
             selected_gpu_name: None,
@@ -399,3 +463,4 @@ mod tests {
         assert_eq!(params.num_batch, 256);
     }
 }
+

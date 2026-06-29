@@ -75,6 +75,7 @@ export function useOptimizationSettings() {
     isLoading,
     isSaving,
     error,
+    dbPath,
     saveSettings,
     reloadSettings: loadSettings,
   };

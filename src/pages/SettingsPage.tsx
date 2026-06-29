@@ -5,6 +5,8 @@ import { OptimizationSettingsSection } from '../components/OptimizationSettingsS
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
 import { RuntimeSection } from '../components/RuntimeSection';
+import { ModelStorageSection } from '../components/ModelStorageSection';
+import { ModelManagementSection } from '../components/ModelManagementSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
@@ -144,7 +146,7 @@ function SecondaryButton({ onClick, disabled, children }: { onClick: () => void;
 
 export function SettingsPage() {
   const { hardwareInfo, isDetecting, redetect } = useHardwareInfo();
-  const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError } = useOptimizationSettings();
+  const { settings, isSaving, saveSettings, reloadSettings, isLoading, error: optimizationError, dbPath } = useOptimizationSettings();
   const { token, username, isValidating, validateToken, clearToken } = useHfToken();
   const {
     addToast,
@@ -386,32 +388,8 @@ export function SettingsPage() {
                   />
                   <RuntimeSection />
                 </div>
-                {/* User Profile */}
-                <SectionCard>
-                  <SectionTitle hint="Your name and email are used for team activity tracking and usage attribution.">User Profile</SectionTitle>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <SettingsInput label="Your Name" value={profileName} onChange={setProfileName} placeholder="e.g. Alice Chen" />
-                    <SettingsInput label="Email" type="email" value={profileEmail} onChange={setProfileEmail} placeholder="alice@company.com" />
-                  </div>
-                  <div className="mt-4">
-                    <PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>
-                  </div>
-                </SectionCard>
-
-                {/* Proxy Settings */}
-                <SectionCard>
-                  <SectionTitle hint="Configure HTTP/HTTPS proxy for enterprise environments with network restrictions.">Network Proxy</SectionTitle>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <SettingsInput label="HTTP Proxy" value={proxyHttp} onChange={setProxyHttp} placeholder="http://proxy:8080" />
-                    <SettingsInput label="HTTPS Proxy" value={proxyHttps} onChange={setProxyHttps} placeholder="http://proxy:8080" />
-                    <SettingsInput label="No Proxy" value={proxyNoProxy} onChange={setProxyNoProxy} placeholder="localhost,127.0.0.1" />
-                  </div>
-                  <div className="mt-4 flex gap-2">
-                    <PrimaryButton onClick={handleSaveProxy}>Save Proxy</PrimaryButton>
-                    <SecondaryButton onClick={handleClearProxy}>Clear</SecondaryButton>
-                  </div>
-                </SectionCard>
-
+                {dbPath && <ModelStorageSection dbPath={dbPath} />}
+                <ModelManagementSection />
                 {isLoading ? (
                   <SectionCard>
                     <div className="flex flex-col items-center justify-center py-6">
