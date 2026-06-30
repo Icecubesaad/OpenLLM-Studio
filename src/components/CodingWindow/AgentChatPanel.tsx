@@ -20,11 +20,15 @@ import { useAppStore } from '../../store/appStore';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
-import { getToolsForLlamaServer, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
-import { detectProjectContext, buildProjectContextPrompt } from '../../lib/coding/projectDetector';
+import { getToolsForModel, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
+import { detectProjectContext, buildProjectContextPrompt, type ProjectContext } from '../../lib/coding/projectDetector';
+import { inferVerificationCommands, type VerificationCommand } from '../../lib/coding/verification';
 import { captureEnvironment, buildEnvBlock, EnvSnapshot } from '../../lib/coding/environment';
 import { shouldCompact, compactMessages } from '../../lib/coding/subagents';
 import { globSearch } from '../../lib/coding/tauri';
+import { AgentPhase, getDefaultNextPhase, canTransitionTo, isToolAllowed, PHASE_LABELS } from '../../lib/coding/agentState';
+import { packAgentContext } from '../../lib/coding/contextPacker';
+import { inferModelTier } from '../../lib/coding/modelTiers';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
@@ -63,29 +67,12 @@ import {
   FAILED_EDIT_THRESHOLD,
   COMPLETION_PATTERNS,
 } from '../../lib/coding/agentConstants';
-import { getPlanModeTools } from '../../lib/coding/tools';
 import { PlanTodoCard } from './PlanTodoCard';
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {
   // Remove ```lang\n...\n``` fences but preserve surrounding text
   return content.replace(/```[\w-]*\n[\s\S]*?\n```/g, '').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function getAgentPhaseLabel(executingTools: { name: string; status?: string }[], streamingContent: string): string {
-  if (streamingContent) return 'Thinking';
-  const currentTool = executingTools[executingTools.length - 1];
-  if (!currentTool) return 'Thinking';
-  const name = currentTool.name;
-  if (['read_file', 'glob', 'grep', 'view_source_code_definitions'].includes(name)) return 'Reading files';
-  if (['write_file', 'edit_file', 'rename_file', 'delete_file'].includes(name)) return 'Writing code';
-  if (['execute_command', 'run_command', 'terminal_run_command', 'run_in_terminal'].includes(name)) return 'Running command';
-  if (['ask_user_question'].includes(name)) return 'Asking for input';
-  if (['attempt_completion', 'attempt_completion_v2'].includes(name)) return 'Finishing up';
-  if (['search_web', 'fetch_url', 'webfetch', 'fetch'].includes(name)) return 'Searching web';
-  if (['start_process', 'read_process_output', 'kill_process', 'list_processes'].includes(name)) return 'Monitoring process';
-  if (['plan_mode_response', 'set_plan_mode', 'finalize_plan'].includes(name)) return 'Planning';
-  return 'Thinking';
 }
 
 // Throttle streaming parse to avoid re-parsing full text on every token
@@ -1100,6 +1087,7 @@ export function AgentChatPanel({
   const [visibleTabIds, setVisibleTabIds] = useState<string[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  const [agentPhase, setAgentPhase] = useState<AgentPhase>(AgentPhase.explore);
   // Track temp→DB ID promotions so lookups always resolve during async gaps
   const sessionIdMapRef = useRef<Record<string, string>>({});
   const resolveSessionId = useCallback((id: string): string => {
@@ -1908,8 +1896,15 @@ export function AgentChatPanel({
     let saturationOverrideUsed = false;
     let completionSignaled = false;
     let completionSummary = '';
-    const isPlanMode = agentMode === 'plan';
-    const tools = await (isPlanMode ? getPlanModeTools() : getToolsForLlamaServer());
+    let currentPhase: AgentPhase = AgentPhase.explore;
+    setAgentPhase(currentPhase);
+    // Phase 4: track files edited this run and the verification/repair state
+    const editedFilesThisRun = new Set<string>();
+    let verificationStatus: 'pending' | 'running' | 'passed' | 'failed' | null = null;
+    let verificationResults: string[] = [];
+    let repairAttempts = 0;
+    let projectContext: ProjectContext | undefined;
+    const tools = await getToolsForModel(selectedModel, agentMode);
     // Grammar mode is now disabled for local models — native llama.cpp
     // function-calling (via the tools field) is used instead, which avoids
     // SSE stream stalls on large grammar-constrained outputs. The frontend
@@ -1920,6 +1915,8 @@ export function AgentChatPanel({
     while (!stopRequestedRef.current) {
       step++;
       setAgentStep(step);
+      // Keep UI in sync with the loop's phase state machine.
+      if (step === 1) setAgentPhase(currentPhase);
       let hadEditThisStep = false;
       // A7: track edits made during this step so Stop can roll them back
       executor.beginStep();
@@ -2006,6 +2003,24 @@ export function AgentChatPanel({
         const systemPrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
         chatMessages.unshift({ role: 'system' as const, content: systemPrompt });
       }
+
+      // Phase 5: inject a compact working-memory block so the model sees the
+      // current phase, progress, changed files, verification status, and budget.
+      const contextPack = packAgentContext({
+        phase: currentPhase,
+        stepCount: step,
+        maxSteps,
+        todos: [],
+        editedFiles: Array.from(editedFilesThisRun),
+        verificationResults,
+        runningProcesses: [],
+        lastResults: [],
+        repairAttempts,
+        projectContext,
+        modelTier: inferModelTier(selectedModel),
+      });
+      chatMessages.push({ role: 'system' as const, content: `[WORKING MEMORY]\n${contextPack.text}` });
+      agentLog(`Step ${step} | Injected context pack: ${contextPack.tokens} tokens`).catch(() => {});
 
       try {
         let result: ChatCompletionResult | undefined;
@@ -2213,6 +2228,17 @@ export function AgentChatPanel({
           pendingEdit?: PendingEdit;
           needsRefresh?: boolean;
         }> {
+          // ─── Phase state-machine gate ───
+          // Enforce that the model only uses tools appropriate to the current
+          // workflow phase. attempt_completion is only allowed in complete.
+          if (!isToolAllowed(currentPhase, call.function.name)) {
+            const nextPhase = getDefaultNextPhase(currentPhase);
+            return {
+              toolCallId: call.id,
+              content: `Error: Tool "${call.function.name}" is not allowed in the "${currentPhase}" phase. Continue with the current phase or advance to ${nextPhase ? `"${nextPhase}"` : 'completion'} when ready.`,
+            };
+          }
+
           // Robust card matching: backend local-runtime sometimes sends empty call.id,
           // so fallback to tool name + path when exact ID doesn't match.
           const matchesCard = (t: typeof executingTools[0]): boolean => {
@@ -2331,6 +2357,11 @@ export function AgentChatPanel({
               successfulEdits++;
               failedEditsPerFile.set(filePath, 0); // reset on success
               onFileModified?.(filePath);
+              editedFilesThisRun.add(filePath);
+            }
+            if (call.function.name === 'apply_patch' || call.function.name === 'batch_patch') {
+              const patchPath = String(args.path || args.file || '');
+              if (patchPath) editedFilesThisRun.add(patchPath);
             }
           }
 
@@ -2482,6 +2513,90 @@ export function AgentChatPanel({
         }
 
         setExecutingTools([]);
+
+        // ─── Phase state machine advancement ───
+        // Advance the loop's phase based on what just happened. The gating in
+        // executeOneToolCall ensures the model can only use tools that match the
+        // current phase, so we must move forward before new tools become legal.
+        const advancePhaseIfReady = () => {
+          if (currentPhase === AgentPhase.complete) return;
+          const resultMap = new Map(toolResultMessages.map(r => [r.tool_call_id, r]));
+          const hadTool = (name: string) => toolCalls.some(c => c.function.name === name);
+          const toolOk = (name: string) => {
+            const call = toolCalls.find(c => c.function.name === name);
+            if (!call) return false;
+            const res = resultMap.get(call.id);
+            return !!res && !res.content.toLowerCase().startsWith('error');
+          };
+          let next: AgentPhase | null = null;
+          if (currentPhase === AgentPhase.explore && step >= 1) {
+            next = AgentPhase.plan;
+          } else if (currentPhase === AgentPhase.plan && step >= 2) {
+            next = AgentPhase.edit;
+          } else if (currentPhase === AgentPhase.edit && (toolOk('write_file') || toolOk('edit_file') || toolOk('apply_patch'))) {
+            next = AgentPhase.verify;
+          } else if (currentPhase === AgentPhase.verify && hadTool('run_tests')) {
+            // If the model explicitly ran tests, trust the result as a fallback.
+            next = toolOk('run_tests') ? AgentPhase.summarize : AgentPhase.repair;
+          } else if (currentPhase === AgentPhase.repair && (toolOk('write_file') || toolOk('edit_file') || toolOk('apply_patch'))) {
+            next = AgentPhase.verify;
+            // A repair edit resets verification state so the next verify phase re-runs.
+            verificationStatus = null;
+          } else if (currentPhase === AgentPhase.summarize) {
+            next = AgentPhase.complete;
+          }
+          if (next && canTransitionTo(currentPhase, next)) {
+            currentPhase = next;
+            setAgentPhase(currentPhase);
+          }
+        };
+        advancePhaseIfReady();
+
+        // ─── Phase 4: automatic verification after edits ───
+        // Once we enter the verify phase, run the cheapest matching verification
+        // command for every edited file. The loop advances to summarize on success
+        // or repair on failure (capped at 3 repair attempts). This makes
+        // verification mandatory and blocks attempt_completion until it passes.
+        if (currentPhase === AgentPhase.verify && verificationStatus !== 'running' && verificationStatus !== 'passed') {
+          verificationStatus = 'running';
+          const verificationCommands = inferVerificationCommands(Array.from(editedFilesThisRun), projectContext);
+          if (verificationCommands.length === 0) {
+            verificationStatus = 'passed';
+            verificationResults = [];
+            currentPhase = AgentPhase.summarize;
+            setAgentPhase(currentPhase);
+          } else {
+            const outputs: string[] = [];
+            let allPassed = true;
+            for (const { command, description } of verificationCommands) {
+              setExecutingTools((prev) => [...prev, { id: `verify-${command}`, name: 'run_command', args: { command }, status: 'executing' }]);
+              const output = await executor.runVerificationCommand(command);
+              setExecutingTools((prev) => prev.filter((t) => t.id !== `verify-${command}`));
+              const failed = output.toLowerCase().startsWith('error') || output.toLowerCase().startsWith('fatal');
+              outputs.push(`$ ${command}${description ? ` (${description})` : ''}\n${output}`);
+              if (failed) allPassed = false;
+            }
+            verificationResults = outputs;
+            verificationStatus = allPassed ? 'passed' : 'failed';
+            const resultMessage = `[SYSTEM: Verification ${verificationStatus} after ${verificationCommands.length} command(s)]\n${outputs.join('\n---\n')}`;
+            chatMessages.push({ role: 'system' as const, content: resultMessage });
+            if (allPassed) {
+              currentPhase = AgentPhase.summarize;
+            } else {
+              if (repairAttempts >= 3) {
+                currentPhase = AgentPhase.summarize;
+                chatMessages.push({
+                  role: 'system' as const,
+                  content: '[SYSTEM: Verification failed after 3 repair attempts. Proceeding to summarize with a failure note. Do not attempt further edits.]',
+                });
+              } else {
+                currentPhase = AgentPhase.repair;
+                repairAttempts++;
+              }
+            }
+            setAgentPhase(currentPhase);
+          }
+        }
 
         // ─── Generic loop detection ───
         // Track (toolName, primaryArg, searchHash, wasError) for each tool call this step.
@@ -3096,8 +3211,8 @@ export function AgentChatPanel({
     // Detect project context for system prompt
     let projectContextStr = '';
     try {
-      const ctx = await detectProjectContext(workspaceRoot);
-      projectContextStr = buildProjectContextPrompt(ctx);
+      projectContext = await detectProjectContext(workspaceRoot);
+      projectContextStr = buildProjectContextPrompt(projectContext);
     } catch { /* ignore */ }
 
     // Read file tree from eager cache (rebuilt on refresh, never stale).
@@ -3170,12 +3285,21 @@ export function AgentChatPanel({
       { role: 'user' as const, content: currentInput + autoContextSuffix },
     ];
 
+    // Tag this run's background processes so Stop can terminate them all.
+    const runId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const startExec = toolExecutorsRef.current[targetSessionId];
+    if (startExec) startExec.setRunId(runId);
+    // Reset phase state machine for the new run.
+    setAgentPhase(AgentPhase.explore);
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
     try {
       await loopPromise;
     } finally {
       runLockRef.current = null;
+      if (startExec) startExec.setRunId(null);
     }
 
     // Plan mode: read the plan file the agent wrote, extract title + todos
@@ -3254,6 +3378,21 @@ export function AgentChatPanel({
     streamSeqRef.current = 0;
     setAgentStep(0);
     setExecutingTools([]);
+    setAgentPhase(AgentPhase.explore);
+    // Kill all background processes owned by the current run BEFORE resetting
+    // state, so the kill request goes out even if the abort tears the loop down.
+    if (activeSessionId) {
+      const stopExec = toolExecutorsRef.current[activeSessionId];
+      if (stopExec) {
+        stopExec.killOwnedProcesses().then((killed) => {
+          if (killed > 0) {
+            console.log(`[agent] Stop: terminated ${killed} owned background process${killed === 1 ? '' : 'es'}.`);
+          }
+        }).catch((err) => {
+          console.warn('[agent] Stop: failed to kill owned processes:', err);
+        });
+      }
+    }
     // Clear plan state so the plan card doesn't reappear after stop
     setLatestPlan(null);
     setPlanName(null);
@@ -3669,15 +3808,16 @@ export function AgentChatPanel({
           </div>
         )}
 
+        {(agentStep > 0 || isStreaming) && (
+          <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
+            {isStreaming && <Spinner className="w-3 h-3 text-[#C15F3C]" />}
+            <span className="text-[10px] text-[#C15F3C] font-medium">{streamingContent ? 'Thinking' : PHASE_LABELS[agentPhase]}</span>
+            <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
+          </div>
+        )}
+
         {isStreaming && (
           <div className="space-y-2" data-testid="agent-streaming">
-            {agentStep > 0 && (
-              <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
-                <Spinner className="w-3 h-3 text-[#C15F3C]" />
-                <span className="text-[10px] text-[#C15F3C] font-medium">{getAgentPhaseLabel(executingTools, streamingContent)}</span>
-                <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
-              </div>
-            )}
             {streamingContent ? (
               <SmartContent text={streamingContent} />
             ) : executingTools.length === 0 ? (

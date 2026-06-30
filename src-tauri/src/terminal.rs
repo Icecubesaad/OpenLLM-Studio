@@ -7,7 +7,9 @@ use std::process::{Child, Command as StdCommand, Stdio};
 use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use tauri::Emitter;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command as TokioCommand;
 
 /// Holds one PTY session: the master, writer, child process, and a reader stop flag.
@@ -63,6 +65,225 @@ impl std::fmt::Display for ShellType {
             ShellType::Sh => write!(f, "sh"),
         }
     }
+}
+
+/// Classification for commands passed to `terminal_run_command`.
+///
+/// LongRunning, Server, and Watcher commands are rejected from the synchronous
+/// runner because they may never terminate. The caller should start them as a
+/// background process via `terminal_start_process` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandClass {
+    Oneshot,
+    LongRunning,
+    Server,
+    Watcher,
+    Install,
+    Test,
+    Dangerous,
+    Unknown,
+}
+
+/// Classify a shell command string.
+///
+/// The classification is intentionally conservative: if a command looks like it
+/// could run forever (dev server, watcher, interactive test runner, etc.) it is
+/// placed in LongRunning/Server/Watcher so that `terminal_run_command` refuses
+/// to run it.
+pub fn classify_command(command: &str) -> CommandClass {
+    let lower = command.to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    if tokens.is_empty() {
+        return CommandClass::Unknown;
+    }
+
+    if is_dangerous(&lower, &tokens) {
+        return CommandClass::Dangerous;
+    }
+
+    if is_install(&tokens) {
+        return CommandClass::Install;
+    }
+
+    if is_test(&tokens) {
+        return CommandClass::Test;
+    }
+
+    if is_long_running(&tokens) {
+        return CommandClass::LongRunning;
+    }
+
+    if is_server(&tokens) {
+        return CommandClass::Server;
+    }
+
+    if is_watcher(&tokens) {
+        return CommandClass::Watcher;
+    }
+
+    if is_oneshot(&tokens) {
+        return CommandClass::Oneshot;
+    }
+
+    CommandClass::Unknown
+}
+
+fn is_dangerous(lower: &str, tokens: &[&str]) -> bool {
+    // rm -rf / or rm -rf /* or similar recursive deletion of the root filesystem
+    if lower.contains("rm")
+        && lower.contains("-rf")
+        && (lower.contains(" /") || lower.contains(" /*") || lower.ends_with(" /"))
+    {
+        return true;
+    }
+
+    // dd writing directly to a block device
+    if tokens.contains(&"dd") && lower.contains("of=/dev/") {
+        return true;
+    }
+
+    // Filesystem formatters
+    if tokens
+        .iter()
+        .any(|t| t.starts_with("mkfs") || t == &"format" || t == &"format.com")
+    {
+        return true;
+    }
+
+    // Classic bash fork bomb
+    if lower.contains(":(){ :|: & };:") {
+        return true;
+    }
+
+    false
+}
+
+fn is_install(tokens: &[&str]) -> bool {
+    let installers = [
+        "npm install",
+        "npm ci",
+        "npm i",
+        "yarn install",
+        "yarn add",
+        "pnpm install",
+        "pnpm add",
+        "cargo install",
+        "pip install",
+        "pip3 install",
+        "go install",
+        "gem install",
+        "bundle install",
+    ];
+    if tokens.len() >= 2 {
+        let pair = format!("{} {}", tokens[0], tokens[1]);
+        if installers.contains(&pair.as_str()) {
+            return true;
+        }
+    }
+    if tokens.len() >= 2 && tokens[0] == "npm" && tokens[1] == "i" {
+        return true;
+    }
+    false
+}
+
+fn is_test(tokens: &[&str]) -> bool {
+    if tokens.len() >= 2 {
+        let pair = format!("{} {}", tokens[0], tokens[1]);
+        let tests = [
+            "cargo test",
+            "npm test",
+            "yarn test",
+            "pnpm test",
+            "go test",
+            "node --test",
+        ];
+        if tests.contains(&pair.as_str()) {
+            return true;
+        }
+    }
+    let test_runners = [
+        "pytest", "jest", "mocha", "ava", "tap", "vitest", "karma",
+    ];
+    if tokens.iter().any(|t| test_runners.contains(t)) {
+        return true;
+    }
+    false
+}
+
+fn is_long_running(tokens: &[&str]) -> bool {
+    // cargo watch is explicitly a long-running watcher
+    if tokens.contains(&"cargo") && tokens.contains(&"watch") {
+        return true;
+    }
+    false
+}
+
+fn is_server(tokens: &[&str]) -> bool {
+    // Package manager "start" scripts (e.g. npm start) are usually servers.
+    for window in tokens.windows(2) {
+        if ["npm", "yarn", "pnpm"].contains(&window[0]) && window[1] == "start" {
+            return true;
+        }
+    }
+
+    // npm/yarn/pnpm run dev|serve
+    for window in tokens.windows(3) {
+        if window[0] == "npm" && window[1] == "run" && (window[2] == "dev" || window[2] == "serve")
+        {
+            return true;
+        }
+    }
+
+    // Framework dev servers
+    for window in tokens.windows(2) {
+        if ["next", "nuxt", "astro", "remix", "gatsby"].contains(&window[0]) && window[1] == "dev"
+        {
+            return true;
+        }
+        if window[0] == "expo" && window[1] == "start" {
+            return true;
+        }
+    }
+
+    // Common standalone dev-server binaries
+    if tokens
+        .iter()
+        .any(|t| ["vite", "serve", "server", "wrangler"].contains(t))
+    {
+        return true;
+    }
+
+    false
+}
+
+fn is_watcher(tokens: &[&str]) -> bool {
+    // npm run watch
+    for window in tokens.windows(3) {
+        if window[0] == "npm" && window[1] == "run" && window[2] == "watch" {
+            return true;
+        }
+    }
+
+    // Build/test tools in watch mode
+    let watchable_tools = [
+        "tsc", "webpack", "rollup", "parcel", "jest", "pytest", "vitest", "mocha",
+    ];
+    let has_watchable_tool = tokens.iter().any(|t| watchable_tools.contains(t));
+    let has_watch_flag = tokens.iter().any(|t| t == &"--watch");
+    if has_watchable_tool && has_watch_flag {
+        return true;
+    }
+
+    false
+}
+
+fn is_oneshot(tokens: &[&str]) -> bool {
+    let oneshots = [
+        "echo", "ls", "cat", "pwd", "cd", "mkdir", "cp", "mv", "rm", "touch", "grep", "find",
+        "git", "curl", "wget", "python", "python3", "node", "ruby", "perl", "cargo", "go",
+        "rustc", "bash", "sh", "zsh", "sleep", "date", "whoami", "which", "dirname", "basename",
+    ];
+    oneshots.contains(&tokens[0])
 }
 
 /// Resolve a ShellType to the actual executable path and args prefix
@@ -350,14 +571,189 @@ pub async fn terminal_kill(
     Ok(())
 }
 
+// Platform-specific helpers for terminating an entire spawned process tree.
+#[cfg(unix)]
+mod unix_process_tree {
+    use std::io;
+    use std::os::unix::process::CommandExt;
+    use tokio::process::Command;
+
+    const SIGKILL: i32 = 9;
+
+    extern "C" {
+        fn setpgid(pid: i32, pgid: i32) -> i32;
+        fn killpg(pgid: i32, sig: i32) -> i32;
+    }
+
+    /// Put the child into a new process group so the whole tree shares one PGID.
+    pub fn setup(cmd: &mut Command) {
+        unsafe {
+            cmd.pre_exec(|| {
+                if setpgid(0, 0) == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+
+    /// Send SIGKILL to every process in the group identified by `pgid`.
+    pub fn kill_group(pgid: i32) {
+        if pgid > 0 {
+            unsafe {
+                let _ = killpg(pgid, SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows_process_tree {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use tokio::process::Child;
+
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+
+    #[repr(C)]
+    struct LargeInteger {
+        quad_part: i64,
+    }
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: LargeInteger,
+        per_job_user_time_limit: LargeInteger,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    extern "system" {
+        fn CreateJobObjectW(lpJobAttributes: *mut c_void, lpName: *const u16) -> *mut c_void;
+        fn AssignProcessToJobObject(hJob: *mut c_void, hProcess: *mut c_void) -> i32;
+        fn TerminateJobObject(hJob: *mut c_void, uExitCode: u32) -> i32;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+        fn SetInformationJobObject(
+            hJob: *mut c_void,
+            JobObjectInformationClass: i32,
+            lpJobObjectInformation: *mut c_void,
+            cbJobObjectInformationLength: u32,
+        ) -> i32;
+    }
+
+    /// Handle to a Windows job object. Closing the handle kills the processes.
+    pub struct JobHandle(*mut c_void);
+
+    impl JobHandle {
+        fn is_valid(&self) -> bool {
+            !self.0.is_null()
+        }
+    }
+
+    impl Drop for JobHandle {
+        fn drop(&mut self) {
+            if self.is_valid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// Create a job object configured with KILL_ON_JOB_CLOSE.
+    pub fn create_job() -> Option<JobHandle> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(JobHandle(job))
+        }
+    }
+
+    /// Assign a spawned child to the job object.
+    pub fn assign_child(child: &Child, job: &JobHandle) -> bool {
+        if !job.is_valid() {
+            return false;
+        }
+        let handle = child.as_raw_handle();
+        unsafe { AssignProcessToJobObject(job.0, handle) != 0 }
+    }
+
+    /// Terminate every process in the job object.
+    pub fn terminate(job: Option<&JobHandle>) {
+        if let Some(job) = job {
+            if job.is_valid() {
+                unsafe {
+                    let _ = TerminateJobObject(job.0, 1);
+                }
+            }
+        }
+    }
+}
+
 /// Run a command and return the output.
 /// Used by the agent to execute commands and get results.
 /// Uses std::process::Command directly (no PTY needed since we just want output).
+///
+/// Commands classified as LongRunning, Server, or Watcher are rejected because
+/// they may never terminate. Commands are also capped at 30 seconds; if they do
+/// not finish in time the child is killed and a TIMEOUT result is returned.
 #[tauri::command]
 pub async fn terminal_run_command(
     command: String,
     cwd: String,
 ) -> Result<String, String> {
+    let class = classify_command(&command);
+    match class {
+        CommandClass::LongRunning | CommandClass::Server | CommandClass::Watcher => {
+            return Err(format!(
+                "Command classified as {:?} and may run forever. Use terminal_start_process instead.",
+                class
+            ));
+        }
+        _ => {}
+    }
+
     let cwd_path = std::path::PathBuf::from(&cwd);
 
     #[cfg(target_os = "windows")]
@@ -400,23 +796,113 @@ pub async fn terminal_run_command(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = cmd.output()
-        .await
-        .map_err(|e| format!("Failed to execute command: {}", e))?;
+    // Place the child in its own process group/job so we can terminate the
+    // whole tree instead of only the immediate shell.
+    #[cfg(unix)]
+    unix_process_tree::setup(&mut cmd);
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    #[cfg(windows)]
+    let job = windows_process_tree::create_job();
+
+    let timeout_duration = Duration::from_secs(30);
+
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn command: {}", e))?;
+
+    #[cfg(unix)]
+    let pgid = child.id().map(|id| id as i32).unwrap_or(0);
+
+    #[cfg(windows)]
+    if let Some(ref job) = job {
+        let _ = windows_process_tree::assign_child(&child, job);
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "No stdout pipe".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "No stderr pipe".to_string())?;
+
+    let stdout_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let stderr_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let stdout_task = {
+        let buf = stdout_buf.clone();
+        tokio::spawn(async move {
+            let mut reader = stdout;
+            let mut local = Vec::new();
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut local).await;
+            if let Ok(mut guard) = buf.lock() {
+                *guard = local;
+            }
+        })
+    };
+
+    let stderr_task = {
+        let buf = stderr_buf.clone();
+        tokio::spawn(async move {
+            let mut reader = stderr;
+            let mut local = Vec::new();
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut local).await;
+            if let Ok(mut guard) = buf.lock() {
+                *guard = local;
+            }
+        })
+    };
+
+    let exit_code = match tokio::time::timeout(timeout_duration, child.wait()).await {
+        Ok(Ok(status)) => {
+            let _ = tokio::time::timeout(Duration::from_secs(5), stdout_task).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), stderr_task).await;
+            status.code().unwrap_or(-1).to_string()
+        }
+        Ok(Err(e)) => {
+            // Make sure a runaway child tree is terminated even if wait() failed.
+            #[cfg(unix)]
+            unix_process_tree::kill_group(pgid);
+            #[cfg(windows)]
+            windows_process_tree::terminate(job.as_ref());
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(format!("Failed to execute command: {}", e));
+        }
+        Err(_) => {
+            // Kill the entire process tree, not just the shell wrapper.
+            #[cfg(unix)]
+            unix_process_tree::kill_group(pgid);
+            #[cfg(windows)]
+            windows_process_tree::terminate(job.as_ref());
+
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), stdout_task).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), stderr_task).await;
+            "TIMEOUT".to_string()
+        }
+    };
+
+    let stdout = stdout_buf.lock().map_err(|e| e.to_string())?;
+    let stderr = stderr_buf.lock().map_err(|e| e.to_string())?;
+
+    let stdout_str = String::from_utf8_lossy(&stdout).to_string();
+    let stderr_str = String::from_utf8_lossy(&stderr).to_string();
 
     let mut result = String::new();
-    if !stdout.is_empty() {
-        result.push_str(&stdout);
+    if !stdout_str.is_empty() {
+        result.push_str(&stdout_str);
     }
-    if !stderr.is_empty() {
+    if !stderr_str.is_empty() {
         if !result.is_empty() {
             result.push_str("\n");
         }
         result.push_str("[stderr] ");
-        result.push_str(&stderr);
+        result.push_str(&stderr_str);
     }
 
     // Truncate oversized command output so the agent UI stays responsive.
@@ -427,7 +913,7 @@ pub async fn terminal_run_command(
 
     Ok(format!(
         "Exit code: {}\n{}",
-        output.status.code().unwrap_or(-1),
+        exit_code,
         result.trim()
     ))
 }
@@ -435,6 +921,7 @@ pub async fn terminal_run_command(
 // ── Background process management ─────────────────────────────────────────
 
 struct BackgroundProcess {
+    owner_run_id: Option<String>,
     child: Arc<Mutex<Option<Child>>>,
     stdout_buf: Arc<Mutex<String>>,
     stderr_buf: Arc<Mutex<String>>,
@@ -459,6 +946,7 @@ pub async fn terminal_start_process(
     id: String,
     command: String,
     cwd: String,
+    owner_run_id: Option<String>,
     manager: tauri::State<'_, ProcessManager>,
 ) -> Result<(), String> {
     {
@@ -545,6 +1033,7 @@ pub async fn terminal_start_process(
     }
 
     let process = BackgroundProcess {
+        owner_run_id,
         child: child_arc,
         stdout_buf,
         stderr_buf,
@@ -649,4 +1138,187 @@ pub async fn terminal_list_processes(
         }
     }
     Ok(running)
+}
+
+/// Kill all background processes owned by the given agent run id.
+/// Returns the number of processes killed.
+#[tauri::command]
+pub async fn terminal_kill_owned_processes(
+    run_id: String,
+    manager: tauri::State<'_, ProcessManager>,
+) -> Result<usize, String> {
+    let mut map = manager.processes.lock().map_err(|e| e.to_string())?;
+    let owned_ids: Vec<String> = map
+        .iter()
+        .filter(|(_, p)| p.owner_run_id.as_deref() == Some(run_id.as_str()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut killed = 0usize;
+    for id in owned_ids {
+        if let Some(proc) = map.remove(&id) {
+            if let Ok(mut child_opt) = proc.child.lock() {
+                if let Some(mut child) = child_opt.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            killed += 1;
+        }
+    }
+    Ok(killed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_npm_run_dev_is_rejected() {
+        let class = classify_command("npm run dev");
+        assert!(
+            matches!(
+                class,
+                CommandClass::LongRunning | CommandClass::Server | CommandClass::Watcher
+            ),
+            "expected dev server class, got {:?}",
+            class
+        );
+    }
+
+    #[test]
+    fn classify_cargo_test_is_test() {
+        assert_eq!(classify_command("cargo test"), CommandClass::Test);
+    }
+
+    #[test]
+    fn classify_echo_hello_is_oneshot() {
+        assert_eq!(classify_command("echo hello"), CommandClass::Oneshot);
+    }
+
+    #[test]
+    fn classify_dangerous_commands() {
+        assert_eq!(classify_command("rm -rf /"), CommandClass::Dangerous);
+        assert_eq!(classify_command("dd if=/dev/zero of=/dev/sda"), CommandClass::Dangerous);
+        assert_eq!(classify_command(":(){ :|: & };:"), CommandClass::Dangerous);
+    }
+
+    #[test]
+    fn classify_install_commands() {
+        assert_eq!(classify_command("npm install"), CommandClass::Install);
+        assert_eq!(classify_command("cargo install foo"), CommandClass::Install);
+    }
+
+    #[test]
+    fn classify_server_commands() {
+        assert_eq!(classify_command("npm start"), CommandClass::Server);
+        assert_eq!(classify_command("vite"), CommandClass::Server);
+        assert_eq!(classify_command("next dev"), CommandClass::Server);
+    }
+
+    #[test]
+    fn classify_watcher_commands() {
+        assert_eq!(classify_command("npm run watch"), CommandClass::Watcher);
+        assert_eq!(classify_command("jest --watch"), CommandClass::Watcher);
+        assert_eq!(classify_command("tsc --watch"), CommandClass::Watcher);
+    }
+
+    #[test]
+    fn classify_long_running_commands() {
+        assert_eq!(classify_command("cargo watch -x run"), CommandClass::LongRunning);
+    }
+
+    #[tokio::test]
+    async fn terminal_run_command_rejects_dev_server() {
+        let result = terminal_run_command("npm run dev".to_string(), ".".to_string()).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("Server") || err.contains("LongRunning") || err.contains("Watcher"));
+        assert!(err.contains("terminal_start_process"));
+    }
+
+    #[tokio::test]
+    async fn terminal_run_command_runs_oneshot() {
+        let result = terminal_run_command("echo hello".to_string(), ".".to_string())
+            .await
+            .expect("echo should succeed");
+        assert!(result.contains("Exit code: 0"), "result: {}", result);
+        assert!(result.contains("hello"), "result: {}", result);
+    }
+
+    /// Ensure a 35-second sleep is killed and reported as TIMEOUT well before 35s.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn terminal_run_command_sleep_35s_times_out() {
+        let start = std::time::Instant::now();
+        let result = terminal_run_command("sleep 35".to_string(), ".".to_string())
+            .await
+            .expect("command should return a result");
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(32),
+            "command ran too long: {:?}",
+            elapsed
+        );
+        assert!(
+            result.contains("Exit code: TIMEOUT"),
+            "expected TIMEOUT result, got: {}",
+            result
+        );
+    }
+
+    /// Unix: a shell that backgrounds a long sleep and waits on it should exit
+    /// quickly when the process group is killed, proving the whole tree died.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_process_group_kill_terminates_tree() {
+        use tokio::process::Command;
+
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 60 & wait");
+
+        super::unix_process_tree::setup(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn shell");
+
+        let pgid = child.id().map(|id| id as i32).unwrap_or(0);
+        // Give the shell a moment to start the background sleep.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        super::unix_process_tree::kill_group(pgid);
+
+        // If the tree was killed, `wait` returns immediately; otherwise it
+        // would block for 60 seconds.
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("child should finish quickly after group kill")
+            .expect("wait should succeed");
+        assert!(!status.success());
+    }
+
+    /// Windows: a child placed in a job object should exit quickly when the
+    /// job is terminated, proving descendant processes are killed.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_job_object_terminates_tree() {
+        use tokio::process::Command;
+
+        let job = super::windows_process_tree::create_job().expect("create job");
+        let mut cmd = Command::new("cmd.exe");
+        cmd.arg("/C").arg("timeout /t 60 /nobreak");
+
+        let mut child = cmd.spawn().expect("spawn cmd");
+        assert!(
+            super::windows_process_tree::assign_child(&child, &job),
+            "assign_child failed"
+        );
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        super::windows_process_tree::terminate(Some(&job));
+
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("child should finish quickly after job termination")
+            .expect("wait should succeed");
+        assert!(!status.success());
+    }
 }

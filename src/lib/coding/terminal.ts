@@ -83,8 +83,18 @@ export async function terminalRunCommand(command: string, cwd: string): Promise<
 // ── Background process management ─────────────────────────────────────────
 
 /** Start a background process and return immediately. */
-export async function terminalStartProcess(id: string, command: string, cwd: string): Promise<void> {
-  return await invoke<void>('terminal_start_process', { id, command, cwd });
+export async function terminalStartProcess(
+  id: string,
+  command: string,
+  cwd: string,
+  runId?: string
+): Promise<void> {
+  return await invoke<void>('terminal_start_process', { id, command, cwd, owner_run_id: runId });
+}
+
+/** Kill all background processes owned by a given agent run id. */
+export async function terminalKillOwnedProcesses(runId: string): Promise<number> {
+  return await invoke<number>('terminal_kill_owned_processes', { runId });
 }
 
 /** Read buffered output from a background process since the last call. */

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
 use ignore::WalkBuilder;
 use globset::{Glob, GlobSetBuilder};
 
@@ -224,47 +226,89 @@ pub async fn run_tests(
         .ok_or_else(|| "No test framework detected (looked for package.json#test, Cargo.toml, pytest.ini, go.mod, tsconfig.json).".to_string())?;
 
     let timeout = Duration::from_secs(timeout_secs.unwrap_or(60).min(300));
-    let cmd_str = command.clone();
-    let root_for_thread = root.clone();
 
-    let handle = tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        let mut cmd = std::process::Command::new("cmd");
-        #[cfg(target_os = "windows")]
-        cmd.args(["/C", &cmd_str]);
-        #[cfg(not(target_os = "windows"))]
-        let mut cmd = {
-            let mut c = std::process::Command::new("sh");
-            c.args(["-c", &cmd_str]);
-            c
-        };
-        cmd.current_dir(&root_for_thread);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.output()
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", &command]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", &command]);
+        c
+    };
+    cmd.current_dir(&root);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to run tests: {}", e))?;
+    let stdout = child.stdout.take().ok_or_else(|| "Failed to capture stdout".to_string())?;
+    let stderr = child.stderr.take().ok_or_else(|| "Failed to capture stderr".to_string())?;
+
+    let stdout_handle = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut reader = tokio::io::BufReader::new(stdout);
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        buf
     });
 
-    let output = match tokio::time::timeout(timeout, handle).await {
-        Ok(Ok(Ok(out))) => out,
-        Ok(Ok(Err(e))) => return Err(format!("Failed to run tests: {}", e)),
-        Ok(Err(e)) => return Err(format!("Test task panicked: {}", e)),
+    let stderr_handle = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut reader = tokio::io::BufReader::new(stderr);
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        buf
+    });
+
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return Err(format!("Failed to run tests: {}", e)),
         Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let stdout_bytes = stdout_handle.await.unwrap_or_default();
+            let stderr_bytes = stderr_handle.await.unwrap_or_default();
+            let mut stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
+            let timeout_msg = format!("Test run timed out after {}s.", timeout.as_secs());
+            if !stderr_text.is_empty() {
+                stderr_text.push('\n');
+            }
+            stderr_text.push_str(&timeout_msg);
             return Ok(TestRunResult {
                 command,
                 exit_code: -1,
-                stdout: String::new(),
-                stderr: format!("Test run timed out after {}s.", timeout.as_secs()),
+                stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+                stderr: stderr_text,
                 timed_out: true,
                 detected_framework: framework,
             });
         }
     };
 
+    let stdout_bytes = stdout_handle.await.unwrap_or_default();
+    let stderr_bytes = stderr_handle.await.unwrap_or_default();
+
     Ok(TestRunResult {
         command,
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        exit_code: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
         timed_out: false,
         detected_framework: framework,
     })

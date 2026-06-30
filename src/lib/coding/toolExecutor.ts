@@ -1,10 +1,11 @@
 import * as codingTauri from './tauri';
-import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses } from './terminal';
+import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses, terminalKillOwnedProcesses } from './terminal';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
 import type { PermissionsMap, ToolPermission } from './permissions';
 import { checkPermission } from './permissions';
+import { inferModelTier } from './modelTiers';
 import { runSubagent } from './subagents';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
@@ -30,6 +31,9 @@ export class ToolExecutor {
   /** Session ID for per-session mutex isolation of subagents. */
   private sessionId: string = 'default';
 
+  /** Agent run id that owns processes started by this executor. */
+  private currentRunId: string | null = null;
+
   /** Set of file paths the parent agent has read. Used to build context seed
    *  for subagents so they don't re-read files the parent already examined. */
   private recentFileReads: Set<string> | null = null;
@@ -41,6 +45,18 @@ export class ToolExecutor {
 
   setSessionId(id: string): void {
     this.sessionId = id;
+  }
+
+  /** Set the agent run id that owns processes started by this executor. */
+  setRunId(runId: string | null): void {
+    this.currentRunId = runId;
+  }
+
+  /** Kill all background processes owned by the given run id (defaults to currentRunId). */
+  async killOwnedProcesses(runId?: string): Promise<number> {
+    const target = runId ?? this.currentRunId;
+    if (!target) return 0;
+    return await terminalKillOwnedProcesses(target);
   }
 
   getSessionId(): string {
@@ -561,7 +577,7 @@ export class ToolExecutor {
         const id = args.id as string;
         const cmd = args.command as string;
         if (!id || !cmd) return { result: 'Error: start_process requires id and command' };
-        await terminalStartProcess(id, cmd, this.workspaceRoot);
+        await terminalStartProcess(id, cmd, this.workspaceRoot, this.currentRunId ?? undefined);
         return { result: `Background process started: ${id}\nCommand: ${cmd}\nUse read_process_output(\"${id}\") to check output.` };
       }
       case 'read_process_output': {
@@ -1341,6 +1357,16 @@ export class ToolExecutor {
     }
   }
 
+  /** Run a verification command without user approval. Used by the phase-4
+   *  auto-verification loop after file edits. */
+  async runVerificationCommand(command: string): Promise<string> {
+    try {
+      return await terminalRunCommand(command, this.workspaceRoot);
+    } catch (err) {
+      return `Error running verification command: ${err}`;
+    }
+  }
+
   async acceptEdit(editId: string): Promise<{ success: boolean; lintIssues?: codingTauri.LintIssue[] }> {
     const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
     const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
@@ -1674,7 +1700,7 @@ export class ToolExecutor {
       return { result: 'Error: start_process requires "id" and "command" arguments.' };
     }
     try {
-      await terminalStartProcess(id, command, this.workspaceRoot);
+      await terminalStartProcess(id, command, this.workspaceRoot, this.currentRunId ?? undefined);
       return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
     } catch (err) {
       return { result: `Error starting process: ${err}` };

@@ -438,6 +438,7 @@ pub fn run() {
             terminal::terminal_kill,
             terminal::terminal_run_command,
             terminal::terminal_start_process,
+            terminal::terminal_kill_owned_processes,
             terminal::terminal_read_process_output,
             terminal::terminal_kill_process,
             terminal::terminal_list_processes,

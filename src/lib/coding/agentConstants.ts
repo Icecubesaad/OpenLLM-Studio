@@ -4,7 +4,7 @@
  * so they always stay in sync.
  */
 
-export const MAX_AGENT_STEPS = 100;
+export const MAX_AGENT_STEPS = 40;
 export const MAX_PLAN_STEPS = 20;
 
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
@@ -38,11 +38,17 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - When implementing an approved plan, do NOT write or overwrite plan.md. That file is owned by the user — implement the code, don't document it in plan.md.
 
 # File Operations
-- Before edit_file, you MUST read_file first (so your search string matches exactly).
-- One edit per tool call. Wait for the result before the next edit.
-- For a large file (>100 lines), write a minimal skeleton first, then add sections via edit_file.
+- Before edit_file or apply_patch, you MUST read_file first (so your search string matches exactly).
+- DEFAULT CHOICE: For any edit that involves more than one distinct search/replace block, or when the total changed lines exceed ~10 lines, use apply_patch. apply_patch is the default for all multi-hunk edits.
+- Use edit_file ONLY for single, surgical edits: exactly one search/replace block and ~10 lines or fewer changed.
+- Examples:
+  - Single 3-line fix → edit_file
+  - Rename a function + update two callers in the same file → apply_patch
+  - Add a new import and update a component export → apply_patch
+  - Insert a new function plus update its callers in the same file → apply_patch
+- One tool call per file operation. Wait for the result before the next edit.
 - NEVER re-read a file you just wrote or edited — you already know its contents.
-- NEVER call write_file on a file that already exists — use edit_file instead.
+- NEVER call write_file on a file that already exists — use edit_file or apply_patch instead.
 - When editing, provide enough context in the search string to ensure unique matches.
 
 # Command Execution
