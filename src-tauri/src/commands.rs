@@ -2090,47 +2090,40 @@ pub fn get_team_host_status(
 // Admin / Compliance Commands
 // ---------------------------------------------------------------------------
 
+
+
+/// Audit event stub type (audit_logger module not yet implemented).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct AuditEvent {
+    pub id: String,
+    pub event_type: String,
+    pub user_id: Option<String>,
+    pub timestamp: String,
+    pub details: String,
+}
+
+/// Audit filter stub type.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct AuditFilter {
+    pub event_type: Option<String>,
+    pub user_id: Option<String>,
+    pub from_timestamp: Option<String>,
+    pub to_timestamp: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 /// Query audit events with optional filters.
+/// TODO: Implement full audit logging.
 #[tauri::command]
 pub async fn query_audit_events(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    filter: Option<crate::audit_logger::AuditFilter>,
-) -> Result<Vec<crate::audit_logger::AuditEvent>, String> {
-    let logger = crate::audit_logger::AuditLogger::new(db_path.to_path_buf());
-    logger.query_events(filter.unwrap_or(crate::audit_logger::AuditFilter {
-        event_type: None,
-        user_id: None,
-        from_timestamp: None,
-        to_timestamp: None,
-        limit: Some(200),
-        offset: None,
-    }))
+    _db_path: tauri::State<'_, std::path::PathBuf>,
+    _filter: Option<AuditFilter>,
+) -> Result<Vec<AuditEvent>, String> {
+    // Audit logger not yet implemented -- return empty results.
+    Ok(Vec::new())
 }
 
-/// Generate a GDPR data export report.
-#[tauri::command]
-pub async fn generate_gdpr_report(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<u8>, String> {
-    crate::gdpr_reporter::GDPRReporter::generate_report(db_path.as_path())
-}
-
-/// Generate a HIPAA audit report.
-#[tauri::command]
-pub async fn generate_hipaa_report(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<u8>, String> {
-    crate::hipaa_reporter::HIPAAReporter::generate_report(db_path.as_path())
-}
-
-/// Generate a data residency report (network call log).
-#[tauri::command]
-pub async fn generate_data_residency_report(
-    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
-) -> Result<Vec<u8>, String> {
-    let report = compliance.generate_data_residency_report();
-    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialization error: {e}"))
-}
 
 /// Count total agent sessions (for team dashboard).
 #[tauri::command]
