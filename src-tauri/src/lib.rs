@@ -2,7 +2,6 @@
 
 // Module declarations
 pub mod app_logging;
-pub mod audit_logger;
 pub mod coding_commands;
 pub mod commands;
 pub mod document_parser;
@@ -24,11 +23,8 @@ pub mod model_store;
 pub mod optimization;
 pub mod permissions;
 pub mod search_commands;
-pub mod self_check;
 pub mod team_client;
-pub mod team_config;
 pub mod team_host;
-pub mod telemetry;
 pub mod usage_tracker;
 pub mod terminal;
 pub mod web_commands;
@@ -310,7 +306,6 @@ pub fn run() {
             let _ = crate::team_host::ensure_tables(&db_path_for_team);
 
             // Register ComplianceSuite for data residency tracking
-            app.manage(crate::compliance::ComplianceSuite::new());
 
             // Auto-restart team host if configured for daemon mode
             let db_path_host = db_path_for_team.clone();
@@ -532,9 +527,6 @@ pub fn run() {
             commands::get_team_host_status,
             // Admin / compliance commands
             commands::query_audit_events,
-            commands::generate_gdpr_report,
-            commands::generate_hipaa_report,
-            commands::generate_data_residency_report,
             commands::list_agent_sessions_count,
             // Team member management
             commands::list_team_members,
