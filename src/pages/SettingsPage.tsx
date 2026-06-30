@@ -6,6 +6,7 @@ import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
 import { RuntimeSection } from '../components/RuntimeSection';
 import { ModelStorageSection } from '../components/ModelStorageSection';
+import { ExternalModelsSection } from '../components/ExternalModelsSection';
 import { ModelManagementSection } from '../components/ModelManagementSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
@@ -389,6 +390,7 @@ export function SettingsPage() {
                   <RuntimeSection />
                 </div>
                 {dbPath && <ModelStorageSection dbPath={dbPath} />}
+                {dbPath && <ExternalModelsSection dbPath={dbPath} />}
                 <ModelManagementSection />
                 {isLoading ? (
                   <SectionCard>

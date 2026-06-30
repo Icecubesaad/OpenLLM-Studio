@@ -4,6 +4,15 @@ export interface Model {
   name: string;
   size: number;
   modified_at: string;
+  source?: string;
+}
+
+export interface ExternalModelPath {
+  id: number;
+  path: string;
+  label?: string;
+  created_at: string;
+  model_count: number;
 }
 
 export interface Conversation {

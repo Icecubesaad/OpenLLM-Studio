@@ -186,6 +186,13 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     Ok(())
 }
 
+fn ensure_external_model_paths_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("../migrations/012_external_model_paths.sql"))
+        .map_err(|e| format!("Failed to create external_model_paths table: {}", e))?;
+
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn fetch_release_manifest(_url: Option<String>) -> Result<ReleaseManifest, String> {
     let query_url = format!("{}/rest/v1/app_versions?select=version,download_url,download_url_mac,download_url_linux,notes&is_active=eq.true&limit=1", SUPABASE_URL);
@@ -355,8 +362,39 @@ pub async fn list_models(
         roots.push(&custom_root);
     }
 
-    crate::model_store::list_installed_models_from_roots(&roots)
-        .map_err(|e| e.to_string())
+    let mut all_models = crate::model_store::list_installed_models_from_roots(&roots)
+        .map_err(|e| e.to_string())?;
+
+    // Also scan external model paths
+    if let Ok(app_data) = app_handle.path().app_data_dir() {
+        let db_path = app_data.join("openllm_studio.db");
+        if db_path.exists() {
+            if let Ok(conn) = Connection::open(&db_path) {
+                let _ = ensure_external_model_paths_schema(&conn);
+                if let Ok(paths) = db::get_external_model_paths(&conn) {
+                    let seen: std::collections::HashSet<String> = all_models
+                        .iter()
+                        .map(|m| m.name.clone())
+                        .collect();
+
+                    for ext_path in paths {
+                        if let Ok(ext_models) = crate::model_store::scan_external_path_for_gguf(
+                            std::path::Path::new(&ext_path.path),
+                        ) {
+                            for model in ext_models {
+                                if !seen.contains(&model.name) {
+                                    all_models.push(model);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    all_models.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    Ok(all_models)
 }
 
 /// Get the currently loaded model
@@ -934,13 +972,15 @@ pub async fn stop_chat_generation(
 /// Delete a model from the model store
 ///
 /// This command removes the model directory and all associated files.
+/// External models (from registered external directories) cannot be deleted individually;
+/// the entire directory must be removed from Settings.
 ///
 /// # Arguments
 /// * `model_name` - Name of the model to delete (e.g., "llama3.2-1b")
 ///
 /// # Returns
 /// - `Ok(())` if the deletion succeeds
-/// - `Err(String)` if the deletion fails
+/// - `Err(String)` if the deletion fails or the model is external
 ///
 /// **Validates: Requirements 6.1**
 #[tauri::command]
@@ -949,6 +989,24 @@ pub async fn delete_model(
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
     model_name: String,
 ) -> Result<(), String> {
+    // Check if this is an external model first
+    if let Ok(app_data) = app_handle.path().app_data_dir() {
+        let db_path = app_data.join("openllm_studio.db");
+        if db_path.exists() {
+            if let Ok(conn) = Connection::open(&db_path) {
+                let _ = ensure_external_model_paths_schema(&conn);
+                if let Some(external_path) = crate::model_store::find_external_gguf_path(&db_path, &model_name)
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err(format!(
+                        "External models cannot be individually deleted. Remove the directory '{}' from Settings > External Model Directories instead.",
+                        external_path.parent().unwrap_or(&external_path).display()
+                    ));
+                }
+            }
+        }
+    }
+
     // Unload from runtime first
     runtime_manager
         .unload_if_active(&model_name)
@@ -1616,6 +1674,78 @@ pub async fn set_models_root_path(
     settings.model_download_path = Some(path);
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())
+}
+
+/// Add an external model directory path.
+/// Validates the directory exists before saving.
+#[tauri::command]
+pub async fn add_external_model_path(
+    db_path: String,
+    path: String,
+    label: Option<String>,
+) -> Result<crate::models::ExternalModelPath, String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("Directory does not exist: {}", path));
+    }
+    if !p.is_dir() {
+        return Err(format!("Path is not a directory: {}", path));
+    }
+
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_external_model_paths_schema(&conn)?;
+
+    let mut ext_path = db::add_external_model_path(&conn, &path, label.as_deref())
+        .map_err(|e| e.to_string())?;
+
+    // Compute model count
+    if let Ok(models) = crate::model_store::scan_external_path_for_gguf(p) {
+        ext_path.model_count = models.len();
+    }
+
+    Ok(ext_path)
+}
+
+/// Remove a registered external model directory by id.
+#[tauri::command]
+pub async fn remove_external_model_path(
+    db_path: String,
+    id: i64,
+) -> Result<(), String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_external_model_paths_schema(&conn)?;
+
+    db::remove_external_model_path(&conn, id)
+        .map_err(|e| e.to_string())
+}
+
+/// Get all registered external model directories with model counts.
+#[tauri::command]
+pub async fn get_external_model_paths(
+    db_path: String,
+) -> Result<Vec<crate::models::ExternalModelPath>, String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_external_model_paths_schema(&conn)?;
+
+    let mut paths = db::get_external_model_paths(&conn)
+        .map_err(|e| e.to_string())?;
+
+    // Compute model counts for each path
+    for ext_path in &mut paths {
+        if let Ok(models) = crate::model_store::scan_external_path_for_gguf(
+            std::path::Path::new(&ext_path.path),
+        ) {
+            ext_path.model_count = models.len();
+        }
+    }
+
+    Ok(paths)
 }
 
 /// Validate an existing GGUF file for the embedded runtime

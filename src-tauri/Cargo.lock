@@ -3472,6 +3472,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-sql",
  "tauri-plugin-store",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tower 0.4.13",

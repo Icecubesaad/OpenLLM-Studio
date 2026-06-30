@@ -62,7 +62,7 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
 
   return (
     <SectionCard>
-      <SectionTitle hint="Choose where new models are downloaded. Existing models stay in their current location.">
+      <SectionTitle hint="Choose where new models downloaded through OpenLLM Studio are stored. To use existing GGUF models from other locations, add them in External Model Directories below.">
         Model Storage
       </SectionTitle>
 
@@ -94,7 +94,7 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
         </div>
 
         <p className="text-[11px] text-[#6c6a64] leading-relaxed">
-          New models will be downloaded to this location. Previously installed models will remain in their current directory and can still be used.
+          New models downloaded through OpenLLM Studio will be stored here. Previously installed models remain in their current directory and can still be used. Directories are not moved.
         </p>
       </div>
     </SectionCard>

@@ -5,16 +5,13 @@ pub mod app_logging;
 pub mod audit_logger;
 pub mod coding_commands;
 pub mod commands;
-pub mod compliance;
 pub mod document_parser;
 pub mod d1_client;
 pub mod db;
 pub mod download_manager;
 pub mod error;
 pub mod file_watcher;
-pub mod gdpr_reporter;
 pub mod hardware;
-pub mod hipaa_reporter;
 pub mod huggingface;
 pub mod license_manager;
 pub mod llama_binaries;
@@ -156,6 +153,12 @@ pub fn run() {
                             sql: include_str!("../migrations/011_model_download_path.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 12,
+                            description: "create external_model_paths table",
+                            sql: include_str!("../migrations/012_external_model_paths.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -211,7 +214,7 @@ pub fn run() {
             let _ = cleanup_temp_files(&model_root);
             let _ = cleanup_temp_files(&actual_model_root);
             
-            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root));
+            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root, db_path.clone()));
             
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
@@ -454,6 +457,9 @@ pub fn run() {
             commands::save_optimization_settings,
             commands::get_models_root_path,
             commands::set_models_root_path,
+            commands::add_external_model_path,
+            commands::remove_external_model_path,
+            commands::get_external_model_paths,
             commands::test_ollama_registration,
             commands::ollama_chat,
             commands::get_model_recommendations,
