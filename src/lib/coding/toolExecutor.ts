@@ -5,7 +5,6 @@ import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
 import type { PermissionsMap, ToolPermission } from './permissions';
 import { checkPermission } from './permissions';
-import { inferModelTier } from './modelTiers';
 import { runSubagent } from './subagents';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
@@ -834,7 +833,7 @@ export class ToolExecutor {
     path: string,
     content: string,
     description: string,
-    overwrite: boolean = false
+    overwrite: boolean = true
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       // Check if it's a directory

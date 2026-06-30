@@ -160,9 +160,9 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      'Create a NEW file only. Do NOT use this for existing files — use edit_file instead to make surgical changes. Using write_file on an existing file will FAIL.',
+      'Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.',
     systemMessageDescription: {
-      prefix: 'To create a NEW file, use write_file with the filepath and the complete file contents.',
+      prefix: 'To create or fully overwrite a file, use write_file with the filepath and the complete file contents.',
       exampleArgs: [['path', 'src/utils.ts'], ['content', 'export function add(a: number, b: number) { return a + b; }'], ['description', 'Create utility file with add function']],
     },
     parameters: {

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::Emitter;
-use tokio::io::AsyncReadExt;
+
 use tokio::process::Command as TokioCommand;
 
 /// Holds one PTY session: the master, writer, child process, and a reader stop flag.
@@ -611,7 +611,6 @@ mod unix_process_tree {
 #[cfg(windows)]
 mod windows_process_tree {
     use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
     use tokio::process::Child;
 
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
@@ -687,6 +686,12 @@ mod windows_process_tree {
         }
     }
 
+    // SAFETY: Windows kernel handles are process-wide identifiers backed by
+    // kernel objects that are reference-counted and safe to use across threads.
+    unsafe impl Send for JobHandle {}
+    unsafe impl Sync for JobHandle {}
+
+
     /// Create a job object configured with KILL_ON_JOB_CLOSE.
     pub fn create_job() -> Option<JobHandle> {
         unsafe {
@@ -715,11 +720,12 @@ mod windows_process_tree {
         if !job.is_valid() {
             return false;
         }
-        let handle = child.as_raw_handle();
+        let handle = match child.raw_handle() {
+            Some(h) => h,
+            None => return false,
+        };
         unsafe { AssignProcessToJobObject(job.0, handle) != 0 }
     }
-
-    /// Terminate every process in the job object.
     pub fn terminate(job: Option<&JobHandle>) {
         if let Some(job) = job {
             if job.is_valid() {

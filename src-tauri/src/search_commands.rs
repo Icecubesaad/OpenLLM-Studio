@@ -5,8 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use ignore::WalkBuilder;

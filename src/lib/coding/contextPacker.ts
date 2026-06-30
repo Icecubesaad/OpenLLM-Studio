@@ -52,13 +52,12 @@ function formatList(items: string[]): string {
 function formatProjectContext(ctx: ProjectContext | undefined): string {
   if (!ctx) return 'none';
   const parts: string[] = [];
-  if (ctx.type) parts.push(`type: ${ctx.type}`);
   if (ctx.language) parts.push(`language: ${ctx.language}`);
   if (ctx.framework) parts.push(`framework: ${ctx.framework}`);
+  if (ctx.entryPoint) parts.push(`entryPoint: ${ctx.entryPoint}`);
   if (ctx.packageManager) parts.push(`packageManager: ${ctx.packageManager}`);
-  if (ctx.buildTool) parts.push(`buildTool: ${ctx.buildTool}`);
+  if (ctx.buildCommand) parts.push(`buildCommand: ${ctx.buildCommand}`);
   if (ctx.testCommand) parts.push(`testCommand: ${ctx.testCommand}`);
-  if (ctx.lintCommand) parts.push(`lintCommand: ${ctx.lintCommand}`);
   return parts.join(', ') || JSON.stringify(ctx);
 }
 

@@ -22,11 +22,10 @@ import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
 import { getToolsForModel, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt, type ProjectContext } from '../../lib/coding/projectDetector';
-import { inferVerificationCommands, type VerificationCommand } from '../../lib/coding/verification';
 import { captureEnvironment, buildEnvBlock, EnvSnapshot } from '../../lib/coding/environment';
 import { shouldCompact, compactMessages } from '../../lib/coding/subagents';
 import { globSearch } from '../../lib/coding/tauri';
-import { AgentPhase, getDefaultNextPhase, canTransitionTo, isToolAllowed, PHASE_LABELS } from '../../lib/coding/agentState';
+import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import { packAgentContext } from '../../lib/coding/contextPacker';
 import { inferModelTier } from '../../lib/coding/modelTiers';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
@@ -65,7 +64,6 @@ import {
   MAX_TEXT_RETRIES,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
-  COMPLETION_PATTERNS,
 } from '../../lib/coding/agentConstants';
 import { PlanTodoCard } from './PlanTodoCard';
 
@@ -1898,11 +1896,10 @@ export function AgentChatPanel({
     let completionSummary = '';
     let currentPhase: AgentPhase = AgentPhase.explore;
     setAgentPhase(currentPhase);
-    // Phase 4: track files edited this run and the verification/repair state
+    // Track files edited this run and recent tool results for working memory.
     const editedFilesThisRun = new Set<string>();
-    let verificationStatus: 'pending' | 'running' | 'passed' | 'failed' | null = null;
     let verificationResults: string[] = [];
-    let repairAttempts = 0;
+    let lastToolResults: string[] = [];
     let projectContext: ProjectContext | undefined;
     const tools = await getToolsForModel(selectedModel, agentMode);
     // Grammar mode is now disabled for local models — native llama.cpp
@@ -1911,6 +1908,8 @@ export function AgentChatPanel({
     // text-recovery parsers (parseToolCallsFromResponse) handle models that
     // output tool calls as text instead of native tool_calls chunks.
     const grammarAlwaysOn = false;
+    const isPlanMode = agentMode === 'plan';
+
 
     while (!stopRequestedRef.current) {
       step++;
@@ -2010,12 +2009,12 @@ export function AgentChatPanel({
         phase: currentPhase,
         stepCount: step,
         maxSteps,
-        todos: [],
+        todos: executor.getTodos(),
         editedFiles: Array.from(editedFilesThisRun),
         verificationResults,
         runningProcesses: [],
-        lastResults: [],
-        repairAttempts,
+        lastResults: lastToolResults,
+        repairAttempts: 0,
         projectContext,
         modelTier: inferModelTier(selectedModel),
       });
@@ -2042,7 +2041,9 @@ export function AgentChatPanel({
             if (stopRequestedRef.current) break;
             const signal = abortControllerRef.current?.signal;
             const provParam = selectedModel.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
+            console.log(`[agent] Step ${step} attempt ${attempt}: calling codingAgentChat`, { model: selectedModel, provider: prov, hasApiKey: !!apiKey, msgCount: chatMessages.length, toolCount: tools?.length });
             result = await codingAgentChat(selectedModel, chatMessages, tools, apiKey, provParam, grammarAlwaysOn, signal);
+            console.log(`[agent] Step ${step} attempt ${attempt}: codingAgentChat returned`, { contentLen: result.content?.length, toolCalls: result.tool_calls?.length });
             // ─── Raw LLM output logging for debugging (visible in terminal) ───
             const logData = {
               content: result.content?.slice(0, 500),
@@ -2062,7 +2063,7 @@ export function AgentChatPanel({
           } catch (err) {
             // Break immediately on abort (stop requested)
             if (err instanceof DOMException && err.name === 'AbortError') break;
-            lastErr = err;
+            lastErr = err; console.error(`[agent] Step ${step} attempt ${attempt}: codingAgentChat error`, err);
             if (attempt < 2 && !stopRequestedRef.current) {
               // Compact messages before retry — retrying with the same overflowing
               // context is useless (llama-server will keep truncating output JSON).
@@ -2228,17 +2229,6 @@ export function AgentChatPanel({
           pendingEdit?: PendingEdit;
           needsRefresh?: boolean;
         }> {
-          // ─── Phase state-machine gate ───
-          // Enforce that the model only uses tools appropriate to the current
-          // workflow phase. attempt_completion is only allowed in complete.
-          if (!isToolAllowed(currentPhase, call.function.name)) {
-            const nextPhase = getDefaultNextPhase(currentPhase);
-            return {
-              toolCallId: call.id,
-              content: `Error: Tool "${call.function.name}" is not allowed in the "${currentPhase}" phase. Continue with the current phase or advance to ${nextPhase ? `"${nextPhase}"` : 'completion'} when ready.`,
-            };
-          }
-
           // Robust card matching: backend local-runtime sometimes sends empty call.id,
           // so fallback to tool name + path when exact ID doesn't match.
           const matchesCard = (t: typeof executingTools[0]): boolean => {
@@ -2514,90 +2504,6 @@ export function AgentChatPanel({
 
         setExecutingTools([]);
 
-        // ─── Phase state machine advancement ───
-        // Advance the loop's phase based on what just happened. The gating in
-        // executeOneToolCall ensures the model can only use tools that match the
-        // current phase, so we must move forward before new tools become legal.
-        const advancePhaseIfReady = () => {
-          if (currentPhase === AgentPhase.complete) return;
-          const resultMap = new Map(toolResultMessages.map(r => [r.tool_call_id, r]));
-          const hadTool = (name: string) => toolCalls.some(c => c.function.name === name);
-          const toolOk = (name: string) => {
-            const call = toolCalls.find(c => c.function.name === name);
-            if (!call) return false;
-            const res = resultMap.get(call.id);
-            return !!res && !res.content.toLowerCase().startsWith('error');
-          };
-          let next: AgentPhase | null = null;
-          if (currentPhase === AgentPhase.explore && step >= 1) {
-            next = AgentPhase.plan;
-          } else if (currentPhase === AgentPhase.plan && step >= 2) {
-            next = AgentPhase.edit;
-          } else if (currentPhase === AgentPhase.edit && (toolOk('write_file') || toolOk('edit_file') || toolOk('apply_patch'))) {
-            next = AgentPhase.verify;
-          } else if (currentPhase === AgentPhase.verify && hadTool('run_tests')) {
-            // If the model explicitly ran tests, trust the result as a fallback.
-            next = toolOk('run_tests') ? AgentPhase.summarize : AgentPhase.repair;
-          } else if (currentPhase === AgentPhase.repair && (toolOk('write_file') || toolOk('edit_file') || toolOk('apply_patch'))) {
-            next = AgentPhase.verify;
-            // A repair edit resets verification state so the next verify phase re-runs.
-            verificationStatus = null;
-          } else if (currentPhase === AgentPhase.summarize) {
-            next = AgentPhase.complete;
-          }
-          if (next && canTransitionTo(currentPhase, next)) {
-            currentPhase = next;
-            setAgentPhase(currentPhase);
-          }
-        };
-        advancePhaseIfReady();
-
-        // ─── Phase 4: automatic verification after edits ───
-        // Once we enter the verify phase, run the cheapest matching verification
-        // command for every edited file. The loop advances to summarize on success
-        // or repair on failure (capped at 3 repair attempts). This makes
-        // verification mandatory and blocks attempt_completion until it passes.
-        if (currentPhase === AgentPhase.verify && verificationStatus !== 'running' && verificationStatus !== 'passed') {
-          verificationStatus = 'running';
-          const verificationCommands = inferVerificationCommands(Array.from(editedFilesThisRun), projectContext);
-          if (verificationCommands.length === 0) {
-            verificationStatus = 'passed';
-            verificationResults = [];
-            currentPhase = AgentPhase.summarize;
-            setAgentPhase(currentPhase);
-          } else {
-            const outputs: string[] = [];
-            let allPassed = true;
-            for (const { command, description } of verificationCommands) {
-              setExecutingTools((prev) => [...prev, { id: `verify-${command}`, name: 'run_command', args: { command }, status: 'executing' }]);
-              const output = await executor.runVerificationCommand(command);
-              setExecutingTools((prev) => prev.filter((t) => t.id !== `verify-${command}`));
-              const failed = output.toLowerCase().startsWith('error') || output.toLowerCase().startsWith('fatal');
-              outputs.push(`$ ${command}${description ? ` (${description})` : ''}\n${output}`);
-              if (failed) allPassed = false;
-            }
-            verificationResults = outputs;
-            verificationStatus = allPassed ? 'passed' : 'failed';
-            const resultMessage = `[SYSTEM: Verification ${verificationStatus} after ${verificationCommands.length} command(s)]\n${outputs.join('\n---\n')}`;
-            chatMessages.push({ role: 'system' as const, content: resultMessage });
-            if (allPassed) {
-              currentPhase = AgentPhase.summarize;
-            } else {
-              if (repairAttempts >= 3) {
-                currentPhase = AgentPhase.summarize;
-                chatMessages.push({
-                  role: 'system' as const,
-                  content: '[SYSTEM: Verification failed after 3 repair attempts. Proceeding to summarize with a failure note. Do not attempt further edits.]',
-                });
-              } else {
-                currentPhase = AgentPhase.repair;
-                repairAttempts++;
-              }
-            }
-            setAgentPhase(currentPhase);
-          }
-        }
-
         // ─── Generic loop detection ───
         // Track (toolName, primaryArg, searchHash, wasError) for each tool call this step.
         // primaryArg is the first useful string arg (path, command, query, etc.)
@@ -2831,31 +2737,13 @@ export function AgentChatPanel({
         setStreamingContent('');
 
         // --- Text-only response handling (no tool calls) ---
-        // The model returned text without tool calls. Several scenarios:
-        //   A) Explicit completion signals (COMPLETION_PATTERNS, <summary>) -> done
-        //   B) Conversational response on step 1 -> done (no coding task)
-        //   C) Text between tool calls (common for local models that explain
-        //      before acting) -> nudge to continue with tools
-        //   D) Repeated text-only turns after nudging -> treat as done
+        // The agent decides when it is done via attempt_completion. A text-only
+        // turn is not a completion signal; nudge once, then keep looping.
         if (toolCalls.length === 0 && result.content) {
-          const effectiveMaxRetries = MAX_TEXT_RETRIES;
-
-          // Extract original user message for task classification
+          // Allow plain conversational replies on step 1 to finish naturally.
           const userMessages = chatMessages.filter(m => m.role === 'user');
           const originalUserMessage = userMessages.length > 0 ? userMessages[0].content : '';
           const hasCodingKeywords = /\b(build|create|write|implement|fix|refactor|update|edit|add|generate)\b/i.test(originalUserMessage);
-
-          // Explicit completion signals - always respect these
-          const looksComplete = COMPLETION_PATTERNS.some(re => re.test(result.content));
-          const hasSummaryTag = /<summary>/i.test(result.content);
-          if (looksComplete || hasSummaryTag) {
-            agentLog(`Step ${step} | Text signals completion - treating as done`).catch(() => {});
-            break;
-          }
-
-          // Conversational response: plain text, no code blocks, no tool refs, step 1
-          // BUT: if the user's message is clearly a coding task, don't break —
-          // the model is planning instead of acting. Nudge it to use tools.
           const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
           const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(result.content);
           if (step === 1 && !hasCodeBlock && !hasToolRef && !hasCodingKeywords) {
@@ -2863,41 +2751,18 @@ export function AgentChatPanel({
             break;
           }
 
-          // Combined counter: text-only responses AND malformed tool call turns
-          // both count as "non-useful" to prevent oscillation.
-          const effectiveNonUsefulTurns = textOnlyRetries + consecutiveNonUsefulTurns;
-
-          // After successful edits, a text-only response COULD mean the model
-          // is done, but for multi-file projects the model often explains
-          // between tool calls. Only break if we've already nudged it and it
-          // still produced text (effectiveNonUsefulTurns >= effectiveMaxRetries), which
-          // means it genuinely has nothing left to do.
-          if (successfulEdits > 0 && effectiveNonUsefulTurns >= effectiveMaxRetries) {
-            agentLog(`Step ${step} | Repeated text-only after ${successfulEdits} edit(s) and ${effectiveNonUsefulTurns} non-useful turns - treating as done`).catch(() => {});
-            break;
-          }
-
-          // Nudge the model to use tools instead of just explaining.
-          // This applies both before any edits (planning instead of working)
-          // and between edits (explaining instead of continuing).
-          if (effectiveNonUsefulTurns < effectiveMaxRetries) {
+          if (textOnlyRetries < MAX_TEXT_RETRIES) {
             textOnlyRetries++;
-            agentLog(`Step ${step} | Corrective re-prompt ${effectiveNonUsefulTurns + 1}/${effectiveMaxRetries}: model output text without tools`).catch(() => {});
-
+            agentLog(`Step ${step} | Corrective re-prompt ${textOnlyRetries}/${MAX_TEXT_RETRIES}: model output text without tools`).catch(() => {});
             chatMessages.push(
               { role: 'assistant' as const, content: result.content },
-              {
-                role: 'system' as const,
-                content: hasCodeBlock
-                  ? `${ACTION_HINT_PROMPT} You pasted code in chat instead of using a tool. Call write_file or edit_file with the code as the "content" or "replace" argument.`
-                  : `${ACTION_HINT_PROMPT}`,
-              },
+              { role: 'system' as const, content: ACTION_HINT_PROMPT },
             );
             continue;
           }
 
-          // Exhausted retries — model keeps producing non-useful output, treat as done
-          agentLog(`Step ${step} | Max retries exhausted (${effectiveNonUsefulTurns}) - treating as done`).catch(() => {});
+          // Model keeps explaining instead of acting — stop to avoid burning steps.
+          agentLog(`Step ${step} | Max text-only retries exhausted - stopping`).catch(() => {});
           break;
         } else if (toolCalls.length > 0) {
           // Reset non-useful turn counters on any successful tool turn
@@ -3209,6 +3074,7 @@ export function AgentChatPanel({
     }
 
     // Detect project context for system prompt
+    let projectContext: ProjectContext | undefined;
     let projectContextStr = '';
     try {
       projectContext = await detectProjectContext(workspaceRoot);
