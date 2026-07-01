@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { Model, Conversation, Message, LoadedModel, HardwareInfo, OptimizationSettings, HfDownloadProgress } from '../lib/types';
 import type { ToastMessage } from '../components/ToastContainer';
 import type { ReleaseManifest } from '../lib/release';
+import type { AgentDefinition } from '../lib/coding/agents';
+import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -92,9 +94,20 @@ interface AppState {
   // Workspace / project root
   workspaceRoot: string | null;
 
+  // Coding agent: post-edit LSP/linter diagnostics toggle.
+  // When false, toolExecutor skips runLinter after write_file/edit_file/
+  // apply_patch/batch_patch so the model doesn't see lint output.
+  lspEnabled: boolean;
+
+  // Custom agents loaded from `.openllm/agents/*.md` in the current workspace.
+  customAgents: AgentDefinition[];
+
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
+  setLspEnabled: (enabled: boolean) => void;
+  setCustomAgents: (agents: AgentDefinition[]) => void;
+  loadCustomAgents: () => Promise<void>;
   setOllamaConnected: (connected: boolean) => void;
   setOllamaVersion: (version: string | null) => void;
   setInstalledModels: (models: Model[]) => void;
@@ -171,6 +184,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   editorPreferences: loadEditorPreferences(),
 
   workspaceRoot: null,
+
+  lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
+
+  customAgents: [],
 
   // Actions
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
@@ -356,4 +373,32 @@ export const useAppStore = create<AppState>((set, get) => ({
   }),
 
   setWorkspaceRoot: (path) => set({ workspaceRoot: path }),
+
+  setCustomAgents: (agents) => set({ customAgents: agents }),
+
+  loadCustomAgents: async () => {
+    const state = get();
+    const root = state.workspaceRoot;
+    if (!root) {
+      set({ customAgents: [] });
+      return;
+    }
+    try {
+      const { listWorkspaceFiles, readWorkspaceFile } = await import('../lib/coding/tauri');
+      const configs = await loadCustomAgents(root, {
+        listFiles: listWorkspaceFiles,
+        readFile: readWorkspaceFile,
+      });
+      set({ customAgents: configs.map(toAgentDefinition) });
+    } catch {
+      set({ customAgents: [] });
+    }
+  },
+
+  setLspEnabled: (enabled) => {
+    try {
+      localStorage.setItem('openllm-lsp-enabled', String(enabled));
+    } catch { /* ignore */ }
+    set({ lspEnabled: enabled });
+  },
 }));

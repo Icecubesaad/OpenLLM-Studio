@@ -429,6 +429,7 @@ pub fn run() {
             coding_commands::create_workspace_directory,
             coding_commands::delete_workspace_path,
             coding_commands::rename_workspace_path,
+            coding_commands::duplicate_workspace_path,
             coding_commands::git_checkpoint,
             coding_commands::git_undo_checkpoint,
             coding_commands::agent_log,

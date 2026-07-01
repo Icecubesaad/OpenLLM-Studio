@@ -1,11 +1,15 @@
 import * as codingTauri from './tauri';
-import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses, terminalKillOwnedProcesses } from './terminal';
+import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses, terminalKillOwnedProcesses, listenToCommandOutput, listenToCommandStatus, listenToCommandExit } from './terminal';
+import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExitEvent } from './terminal';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
 import type { PermissionsMap, ToolPermission } from './permissions';
 import { checkPermission } from './permissions';
 import { runSubagent } from './subagents';
+import { getAgent, listAgents } from './agents';
+import type { AgentDefinition } from './agents';
+import { SessionFileRegistry } from './sessionFileRegistry';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 export class ToolExecutor {
@@ -27,6 +31,10 @@ export class ToolExecutor {
   /** When true, only write_file to plan.md is allowed. */
   private planModeActive: boolean = false;
 
+  /** When true (default), run the linter after every write/edit/patch and
+   *  append diagnostics to the tool result so the model can self-correct. */
+  private lspEnabled: boolean = true;
+
   /** Session ID for per-session mutex isolation of subagents. */
   private sessionId: string = 'default';
 
@@ -36,6 +44,16 @@ export class ToolExecutor {
   /** Set of file paths the parent agent has read. Used to build context seed
    *  for subagents so they don't re-read files the parent already examined. */
   private recentFileReads: Set<string> | null = null;
+
+  /** Custom agents loaded from `.openllm/agents/*.md`. Used to resolve agent
+   *  names in the `task` tool beyond the built-in definitions. */
+  private customAgents: AgentDefinition[] = [];
+
+  /** Registry that tracks every file mutation performed by the agent. */
+  public fileRegistry: SessionFileRegistry = new SessionFileRegistry();
+
+  /** Step number of the current agent turn; used when recording file events. */
+  private currentStepNumber: number = 0;
 
   trackFileRead(path: string): void {
     if (!this.recentFileReads) this.recentFileReads = new Set();
@@ -66,6 +84,12 @@ export class ToolExecutor {
     this.planModeActive = active;
   }
 
+  /** Enable/disable post-edit linter (LSP-style) diagnostics. When disabled,
+   *  getLintDiagnostics returns '' so tool results stay clean and quiet. */
+  setLspEnabled(enabled: boolean): void {
+    this.lspEnabled = enabled;
+  }
+
   private static readonly BINARY_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.ico', '.bmp', '.webp',
     '.woff', '.woff2', '.ttf', '.otf', '.eot',
@@ -81,12 +105,26 @@ export class ToolExecutor {
     this.modelName = modelName;
   }
 
+  /** Set the current agent step number so file events can be tagged. */
+  setStepNumber(step: number): void {
+    this.currentStepNumber = step;
+  }
+
+  /** Return the current agent step number used for file-event tagging. */
+  getStepNumber(): number {
+    return this.currentStepNumber;
+  }
+
   setPermissions(perms: PermissionsMap): void {
     this.permissions = perms;
   }
 
   setApiKey(key: string | null): void {
     this.apiKey = key;
+  }
+
+  setCustomAgents(agents: AgentDefinition[]): void {
+    this.customAgents = agents;
   }
 
   /** Returns the effective permission for a tool. */
@@ -102,8 +140,11 @@ export class ToolExecutor {
     this.abortSignal = signal;
   }
 
-  beginStep(): void {
+  beginStep(stepNumber?: number): void {
     this.currentStepEditIds.clear();
+    if (stepNumber !== undefined) {
+      this.currentStepNumber = stepNumber;
+    }
   }
 
   /** A7: revert any edits created during the current step. Returns count. */
@@ -427,6 +468,7 @@ export class ToolExecutor {
         const pendingEdits: PendingEdit[] = [];
         for (const snap of snapshots) {
           await codingTauri.writeWorkspaceFile(snap.path, snap.newContent, this.workspaceRoot);
+          this.fileRegistry.recordEdit(snap.path, this.currentStepNumber);
           const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
           const edit = this.upsertPendingEdit({
             id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -469,6 +511,11 @@ export class ToolExecutor {
         if (!agentName || !description) {
           return { result: 'Error: task requires both "agent" and "description" arguments.' };
         }
+        const agentDef = getAgent(agentName, this.customAgents);
+        if (!agentDef) {
+          const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
+          return { result: `Error: Unknown agent "${agentName}". Available agents: ${available}` };
+        }
         // Build context seed from parent's recent file reads
         const parentReads = Array.from(this.recentFileReads || []);
         const contextSeed = parentReads.length > 0
@@ -481,6 +528,7 @@ export class ToolExecutor {
           description,
           workspaceRoot: this.workspaceRoot,
           modelName: this.modelName,
+          modelOverride: args.model as string | undefined,
           apiKey: this.apiKey,
           signal: this.abortSignal ?? undefined,
           sessionId: this.sessionId,
@@ -553,7 +601,8 @@ export class ToolExecutor {
         if (!cmd || cmd.trim().length === 0) {
           return { result: 'Error: run_command called with empty command' };
         }
-        const output = await this.runApprovedCommand(cmd);
+        const maxTime = args.max_time_secs as number | undefined;
+        const output = await this.runApprovedCommand(cmd, maxTime);
         return { result: output };
       }
       case 'delete_path': {
@@ -561,6 +610,7 @@ export class ToolExecutor {
         if (!rawPath) return { result: 'Error: delete_path requires a path' };
         const resolved = this.resolvePath(rawPath);
         await codingTauri.deleteWorkspacePath(resolved, this.workspaceRoot);
+        this.fileRegistry.recordDelete(resolved, this.currentStepNumber);
         return { result: `Deleted: ${this.relativizePath(resolved)}` };
       }
       case 'rename_path': {
@@ -570,6 +620,7 @@ export class ToolExecutor {
         const oldResolved = this.resolvePath(oldRaw);
         const newResolved = this.resolvePath(newRaw);
         await codingTauri.renameWorkspacePath(oldResolved, newResolved, this.workspaceRoot);
+        this.fileRegistry.recordRename(oldResolved, newResolved, this.currentStepNumber);
         return { result: `Renamed: ${this.relativizePath(oldResolved)} -> ${this.relativizePath(newResolved)}` };
       }
       case 'start_process': {
@@ -801,6 +852,7 @@ export class ToolExecutor {
 
       // Apply immediately so subsequent model steps see the updated file state.
       await codingTauri.writeWorkspaceFile(path, proposed, this.workspaceRoot);
+      this.fileRegistry.recordEdit(path, this.currentStepNumber);
 
       // Track the edit as pending user review so it can still be reverted.
       const edit = this.upsertPendingEdit({
@@ -892,6 +944,7 @@ export class ToolExecutor {
 
       const normalizedContent = normalizeLineEndings(content);
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
+      this.fileRegistry.recordWrite(path, this.currentStepNumber);
 
       const relPath = this.relativizePath(path);
       const lintDiag = await this.getLintDiagnostics(relPath);
@@ -1023,6 +1076,7 @@ export class ToolExecutor {
       if (operation.startsWith('__DELETE__')) {
         const path = operation.slice('__DELETE__'.length);
         await codingTauri.deleteWorkspacePath(path, this.workspaceRoot);
+        this.fileRegistry.recordDelete(path, this.currentStepNumber);
         return `Successfully deleted: ${path}`;
       }
       if (operation.startsWith('__RENAME__')) {
@@ -1032,6 +1086,7 @@ export class ToolExecutor {
         const oldPath = rest.slice(0, sep);
         const newPath = rest.slice(sep + 2);
         await codingTauri.renameWorkspacePath(oldPath, newPath, this.workspaceRoot);
+        this.fileRegistry.recordRename(oldPath, newPath, this.currentStepNumber);
         return `Successfully renamed: ${oldPath} -> ${newPath}`;
       }
       // Fall through to regular command execution
@@ -1253,6 +1308,7 @@ export class ToolExecutor {
     } catch { /* non-blocking */ }
 
     await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
+    this.fileRegistry.recordEdit(rawPath, this.currentStepNumber);
 
     const edit = this.upsertPendingEdit({
       id: `patch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1346,10 +1402,76 @@ export class ToolExecutor {
     return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
   }
 
-  /** Run a command that was previously approved by the user (bypasses confirmation check) */
-  async runApprovedCommand(command: string): Promise<string> {
+  /** Run a command that was previously approved by the user (bypasses confirmation check).
+   *  Optionally streams stdout/stderr chunks, status heartbeats, and the exit event
+   *  via callbacks so the UI can show live progress. */
+  async runApprovedCommand(
+    command: string,
+    maxTimeSecs?: number,
+    handlers?: {
+      onOutput?: (chunk: string, isStderr: boolean) => void;
+      onStatus?: (elapsedSecs: number, stillRunning: boolean) => void;
+      onExit?: (result: CommandOutput) => void;
+    }
+  ): Promise<string> {
     try {
-      const output = await terminalRunCommand(command, this.workspaceRoot);
+      const result = await terminalRunCommand(command, this.workspaceRoot, maxTimeSecs);
+
+      // If the caller asked for streaming, subscribe to events immediately.
+      // We still rely on the final invoke result, but events may have already
+      // been emitted while the command ran.
+      let unlistenOutput: (() => void) | undefined;
+      let unlistenStatus: (() => void) | undefined;
+      let unlistenExit: (() => void) | undefined;
+
+      if (handlers && (handlers.onOutput || handlers.onStatus || handlers.onExit)) {
+        try {
+          unlistenOutput = await listenToCommandOutput((event: CommandOutputEvent) => {
+            if (event.stdout_chunk && handlers.onOutput) {
+              handlers.onOutput(event.stdout_chunk, false);
+            }
+            if (event.stderr_chunk && handlers.onOutput) {
+              handlers.onOutput(event.stderr_chunk, true);
+            }
+          });
+          unlistenStatus = await listenToCommandStatus((event: CommandStatusEvent) => {
+            handlers.onStatus?.(event.elapsed_secs, event.still_running);
+          });
+          unlistenExit = await listenToCommandExit((event: CommandExitEvent) => {
+            // onExit is signalled once; the invoke Promise already carries the
+            // same result so we just forward the lightweight event here.
+            handlers.onExit?.({
+              run_id: event.run_id,
+              stdout: '',
+              stderr: '',
+              exit_code: event.exit_code,
+              timed_out: event.timed_out,
+              elapsed_secs: event.elapsed_secs,
+              truncated: false,
+            });
+          });
+        } catch {
+          // Event streaming is best-effort; ignore listener setup failures.
+        }
+      }
+
+      let output = '';
+      if (result.stdout) output += result.stdout;
+      if (result.stderr) {
+        if (output) output += '\n';
+        output += `[stderr] ${result.stderr}`;
+      }
+      if (result.timed_out) {
+        output += `\n\n[Command timed out after ${result.elapsed_secs}s]`;
+      }
+      if (result.truncated) {
+        output += '\n[Output truncated at 50KB]';
+      }
+
+      unlistenOutput?.();
+      unlistenStatus?.();
+      unlistenExit?.();
+
       return output;
     } catch (err) {
       return `Error running command: ${err}`;
@@ -1360,7 +1482,20 @@ export class ToolExecutor {
    *  auto-verification loop after file edits. */
   async runVerificationCommand(command: string): Promise<string> {
     try {
-      return await terminalRunCommand(command, this.workspaceRoot);
+      const result = await terminalRunCommand(command, this.workspaceRoot, 180);
+      let output = '';
+      if (result.stdout) output += result.stdout;
+      if (result.stderr) {
+        if (output) output += '\n';
+        output += `[stderr] ${result.stderr}`;
+      }
+      if (result.exit_code !== 0 && !result.timed_out) {
+        output += `\n\nExit code: ${result.exit_code}`;
+      }
+      if (result.timed_out) {
+        output += `\n\n[Verification timed out after ${result.elapsed_secs}s]`;
+      }
+      return output;
     } catch (err) {
       return `Error running verification command: ${err}`;
     }
@@ -1563,6 +1698,7 @@ export class ToolExecutor {
    * Returns empty string if no issues found or linter is unavailable.
    */
   private async getLintDiagnostics(relPath: string): Promise<string> {
+    if (!this.lspEnabled) return '';
     try {
       const issues = await codingTauri.runLinter(relPath, this.workspaceRoot);
       if (issues.length === 0) return '';

@@ -1,0 +1,150 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ToolExecutor } from './toolExecutor';
+import { SessionFileRegistry } from './sessionFileRegistry';
+
+const writeWorkspaceFile = vi.fn().mockResolvedValue(undefined);
+const readWorkspaceFile = vi.fn().mockResolvedValue('');
+const deleteWorkspacePath = vi.fn().mockResolvedValue(undefined);
+const renameWorkspacePath = vi.fn().mockResolvedValue(undefined);
+const createWorkspaceDirectory = vi.fn().mockResolvedValue(undefined);
+const listWorkspaceFiles = vi.fn().mockRejectedValue(new Error('not a dir'));
+const runLinter = vi.fn().mockResolvedValue([]);
+const gitCheckpoint = vi.fn().mockResolvedValue(undefined);
+const applyDiff = vi.fn().mockImplementation((_search: string, replace: string) => Promise.resolve(replace));
+
+vi.mock('./tauri', () => ({
+  writeWorkspaceFile: (...args: unknown[]) => writeWorkspaceFile(...args),
+  readWorkspaceFile: (...args: unknown[]) => readWorkspaceFile(...args),
+  deleteWorkspacePath: (...args: unknown[]) => deleteWorkspacePath(...args),
+  renameWorkspacePath: (...args: unknown[]) => renameWorkspacePath(...args),
+  createWorkspaceDirectory: (...args: unknown[]) => createWorkspaceDirectory(...args),
+  listWorkspaceFiles: (...args: unknown[]) => listWorkspaceFiles(...args),
+  runLinter: (...args: unknown[]) => runLinter(...args),
+  gitCheckpoint: (...args: unknown[]) => gitCheckpoint(...args),
+  applyDiff: (...args: unknown[]) => applyDiff(...args),
+}));
+
+describe('ToolExecutor file registry integration', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readWorkspaceFile.mockResolvedValue('');
+    listWorkspaceFiles.mockRejectedValue(new Error('not a dir'));
+    executor = new ToolExecutor(workspaceRoot);
+  });
+
+  it('exposes a SessionFileRegistry instance', () => {
+    expect(executor.fileRegistry).toBeInstanceOf(SessionFileRegistry);
+  });
+
+  it('defaults step number to 0', () => {
+    expect(executor.getStepNumber()).toBe(0);
+  });
+
+  it('setStepNumber updates the step number', () => {
+    executor.setStepNumber(7);
+    expect(executor.getStepNumber()).toBe(7);
+  });
+
+  it('beginStep optionally sets the step number', () => {
+    executor.beginStep(3);
+    expect(executor.getStepNumber()).toBe(3);
+  });
+
+  it('records write_file events after a successful write', async () => {
+    executor.setStepNumber(2);
+    await executor.executeTool('write_file', { path: 'foo.txt', content: 'hello' });
+    expect(executor.fileRegistry.getFileHistory('/workspace/foo.txt')).toEqual([
+      { step: 2, action: 'write' },
+    ]);
+  });
+
+  it('records edit_file events after a successful edit', async () => {
+    executor.setStepNumber(4);
+    readWorkspaceFile.mockResolvedValue('old content');
+    await executor.executeTool('edit_file', {
+      path: 'foo.txt',
+      search: 'old content',
+      replace: 'new content',
+    });
+    expect(executor.fileRegistry.getFileHistory('/workspace/foo.txt')).toEqual([
+      { step: 4, action: 'edit' },
+    ]);
+  });
+
+  it('records apply_patch events after a successful patch', async () => {
+    executor.setStepNumber(5);
+    readWorkspaceFile.mockResolvedValue('old content');
+    await executor.executeTool('apply_patch', {
+      path: 'foo.txt',
+      diff: '===search===\nold content\n===replace===\nnew content',
+    });
+    expect(executor.fileRegistry.getFileHistory('/workspace/foo.txt')).toEqual([
+      { step: 5, action: 'edit' },
+    ]);
+  });
+
+  it('records batch_patch events after successful atomic writes', async () => {
+    executor.setStepNumber(6);
+    readWorkspaceFile.mockResolvedValue('original');
+    await executor.executeTool('batch_patch', {
+      patches: JSON.stringify([
+        {
+          path: 'a.txt',
+          diff: '===search===\noriginal\n===replace===\nupdated',
+          description: 'update a',
+        },
+        {
+          path: 'b.txt',
+          diff: '===search===\noriginal\n===replace===\nupdated',
+          description: 'update b',
+        },
+      ]),
+    });
+    expect(executor.fileRegistry.getFileHistory('/workspace/a.txt')).toEqual([
+      { step: 6, action: 'edit' },
+    ]);
+    expect(executor.fileRegistry.getFileHistory('/workspace/b.txt')).toEqual([
+      { step: 6, action: 'edit' },
+    ]);
+  });
+
+  it('records delete_path events when permission is allow', async () => {
+    executor.setStepNumber(7);
+    executor.setPermissions({ delete_path: 'allow' });
+    await executor.executeToolWithLimits('delete_path', { path: 'old.txt' });
+    expect(executor.fileRegistry.getFileHistory('/workspace/old.txt')).toEqual([
+      { step: 7, action: 'delete' },
+    ]);
+  });
+
+  it('records rename_path events when permission is allow', async () => {
+    executor.setStepNumber(8);
+    executor.setPermissions({ rename_path: 'allow' });
+    await executor.executeToolWithLimits('rename_path', {
+      old_path: 'old.txt',
+      new_path: 'new.txt',
+    });
+    expect(executor.fileRegistry.getFileHistory('/workspace/old.txt')).toEqual([
+      { step: 8, action: 'rename', newPath: '/workspace/new.txt' },
+    ]);
+  });
+
+  it('records approved delete operations', async () => {
+    executor.setStepNumber(9);
+    await executor.runApprovedFileOperation('__DELETE__/workspace/approved.txt');
+    expect(executor.fileRegistry.getFileHistory('/workspace/approved.txt')).toEqual([
+      { step: 9, action: 'delete' },
+    ]);
+  });
+
+  it('records approved rename operations', async () => {
+    executor.setStepNumber(10);
+    await executor.runApprovedFileOperation('__RENAME__/workspace/from.txt::/workspace/to.txt');
+    expect(executor.fileRegistry.getFileHistory('/workspace/from.txt')).toEqual([
+      { step: 10, action: 'rename', newPath: '/workspace/to.txt' },
+    ]);
+  });
+});

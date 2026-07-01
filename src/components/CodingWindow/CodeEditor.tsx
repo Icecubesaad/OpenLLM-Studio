@@ -10,28 +10,26 @@ interface CodeEditorProps {
   path: string;
   readOnly?: boolean;
   wordWrap?: boolean;
+  zoom?: number;
   onChange?: (value: string) => void;
   /** A4: emitted when the user changes selection — empty string when nothing selected. */
   onSelectionChange?: (text: string) => void;
 }
 
-// Inject once: Monaco italic style
-(function injectMonacoItalic() {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById('monaco-italic-style')) return;
-  const style = document.createElement('style');
-  style.id = 'monaco-italic-style';
-  style.textContent = '.monaco-editor .view-lines { font-style: italic !important; }';
-  document.head.appendChild(style);
-})();
-
-export function CodeEditor({ content, path, readOnly = false, wordWrap = false, onChange, onSelectionChange }: CodeEditorProps) {
+export function CodeEditor({ content, path, readOnly = false, wordWrap = false, zoom = 0, onChange, onSelectionChange }: CodeEditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const viewStatesRef = useRef<Record<string, editor.ICodeEditorViewState | null>>({});
   const editorPreferences = useAppStore((s) => s.editorPreferences);
   const shouldWrap = wordWrap || editorPreferences.wordWrap;
 
   const handleMount = useCallback((editorInstance: editor.IStandaloneCodeEditor, monacoInstance: any) => {
     editorRef.current = editorInstance;
+
+    // Restore cursor/scroll position for this file if we have one saved.
+    const saved = viewStatesRef.current[path];
+    if (saved) {
+      editorInstance.restoreViewState(saved);
+    }
 
     // A4: stream the current selection text to the parent so the agent
     // can auto-attach it as context.
@@ -50,28 +48,51 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
     // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
     monacoInstance.editor.setTheme(OPENLLM_DARK_THEME);
 
-    // Set editor options — from user preferences or defaults
+    // Cursor / editor options tuned for a smooth, Cursor-like feel.
+    const zoomFactor = Math.pow(1.1, zoom);
     editorInstance.updateOptions({
-      fontSize: editorPreferences.fontSize,
+      fontSize: Math.round(editorPreferences.fontSize * zoomFactor * 10) / 10,
       fontFamily: editorPreferences.fontFamily,
-      minimap: { enabled: editorPreferences.minimapEnabled, scale: 0.5, renderCharacters: false },
+      fontLigatures: true,
+      lineHeight: 1.6,
+      letterSpacing: 0.3,
+      minimap: { enabled: editorPreferences.minimapEnabled, scale: 0.5, renderCharacters: false, showSlider: 'always' },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
-      cursorBlinking: 'expand',
+      cursorBlinking: 'smooth',
+      cursorStyle: 'line',
       cursorWidth: 2,
       cursorSmoothCaretAnimation: 'on',
-      renderLineHighlight: 'all',
-      padding: { top: 8 },
+      renderLineHighlight: 'line',
+      renderWhitespace: 'selection',
+      padding: { top: 12, bottom: 12 },
       lineNumbers: editorPreferences.lineNumbersEnabled ? 'on' : 'off',
       glyphMargin: false,
       folding: true,
       tabSize: editorPreferences.tabSize,
       bracketPairColorization: { enabled: true },
+      guides: { bracketPairs: true, indentation: true },
       automaticLayout: true,
       readOnly,
       wordWrap: shouldWrap ? 'on' : 'off',
+      quickSuggestions: true,
+      suggestOnTriggerCharacters: true,
+      acceptSuggestionOnEnter: 'on',
+      hover: { enabled: true, delay: 300 },
+      formatOnType: true,
+      formatOnPaste: true,
+      renderValidationDecorations: 'on',
     });
-  }, [readOnly, onSelectionChange, editorPreferences, shouldWrap]);
+  }, [path, readOnly, onSelectionChange, editorPreferences, shouldWrap]);
+
+  // Save view state when switching files so cursor/scroll position is preserved.
+  useEffect(() => {
+    return () => {
+      if (editorRef.current) {
+        viewStatesRef.current[path] = editorRef.current.saveViewState();
+      }
+    };
+  }, [path]);
 
   // Dynamically toggle word wrap when the prop or preference changes
   useEffect(() => {
@@ -80,13 +101,24 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
     }
   }, [shouldWrap]);
 
+  // Sync zoom changes that happen after mount
+  useEffect(() => {
+    if (editorRef.current) {
+      const zoomFactor = Math.pow(1.1, zoom);
+      editorRef.current.updateOptions({
+        fontSize: Math.round(editorPreferences.fontSize * zoomFactor * 10) / 10,
+      });
+    }
+  }, [zoom, editorPreferences.fontSize]);
+
   // Sync other preference changes that happen after mount
   useEffect(() => {
     if (editorRef.current) {
+      const zoomFactor = Math.pow(1.1, zoom);
       editorRef.current.updateOptions({
-        fontSize: editorPreferences.fontSize,
+        fontSize: Math.round(editorPreferences.fontSize * zoomFactor * 10) / 10,
         fontFamily: editorPreferences.fontFamily,
-        minimap: { enabled: editorPreferences.minimapEnabled, scale: 0.5, renderCharacters: false },
+        minimap: { enabled: editorPreferences.minimapEnabled, scale: 0.5, renderCharacters: false, showSlider: 'always' },
         lineNumbers: editorPreferences.lineNumbersEnabled ? 'on' : 'off',
         tabSize: editorPreferences.tabSize,
       });
@@ -106,7 +138,7 @@ export function CodeEditor({ content, path, readOnly = false, wordWrap = false, 
 
   if (!path) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#1a1a18] bg-[linear-gradient(90deg,rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.025)_1px,transparent_1px)] bg-[size:28px_28px]">
+      <div className="flex items-center justify-center h-full bg-[#0A0A0A] bg-[linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:28px_28px]">
         <div className="text-center max-w-sm px-6">
           <img src="/animation-logo.gif" alt="" className="w-20 h-20 mx-auto mb-4 object-contain" />
           <h3 className="text-lg font-semibold text-white mb-1">Ready for files</h3>

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Streamdown } from 'streamdown';
 import { stopChatGeneration } from '../../lib/tauri';
@@ -22,9 +22,10 @@ import { ToolExecutor } from '../../lib/coding/toolExecutor';
 import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
 import { getToolsForModel, buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt, type ProjectContext } from '../../lib/coding/projectDetector';
-import { captureEnvironment, buildEnvBlock, EnvSnapshot } from '../../lib/coding/environment';
+import { captureEnvironment, buildEnvBlock } from '../../lib/coding/environment';
 import { shouldCompact, compactMessages } from '../../lib/coding/subagents';
-import { globSearch } from '../../lib/coding/tauri';
+import { globSearch, lspDocumentSymbols } from '../../lib/coding/tauri';
+import { getOrBuildCodebaseIndex, formatCodebaseMap, clearCodebaseIndexCache } from '../../lib/coding/codebaseIndex';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import { packAgentContext } from '../../lib/coding/contextPacker';
 import { inferModelTier } from '../../lib/coding/modelTiers';
@@ -57,14 +58,16 @@ interface AgentChatPanelProps {
 
 import {
   MAX_AGENT_STEPS,
-  SYSTEM_PROMPT,
   PLAN_PROMPT,
   MAX_PLAN_STEPS,
   ACTION_HINT_PROMPT,
   MAX_TEXT_RETRIES,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
+  STUCK_RECOVERY_PROMPT,
 } from '../../lib/coding/agentConstants';
+import { getSystemPromptForModel } from '../../lib/coding/prompts';
+import { computeStuckScore, STUCK_RECOVERY_COOLDOWN_STEPS } from '../../lib/coding/stuckDetection';
 import { PlanTodoCard } from './PlanTodoCard';
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
@@ -131,40 +134,12 @@ function ContextStatusBar({
   messages,
   activeFilePath,
   activeSelection,
-  workspaceRoot,
 }: {
   messages: AgentMessage[];
   activeFilePath?: string | null;
   activeSelection?: string | null;
-  workspaceRoot?: string | null;
 }) {
-  const [showPopover, setShowPopover] = useState(false);
-  const [envData, setEnvData] = useState<{ env: EnvSnapshot | null }>({ env: null });
-  const popoverRef = useRef<HTMLDivElement>(null);
-
-  // Close on click outside
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
-        setShowPopover(false);
-      }
-    }
-    if (showPopover) document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showPopover]);
-
-  const togglePopover = async () => {
-    if (!showPopover && workspaceRoot) {
-      try {
-        const env = await captureEnvironment(workspaceRoot);
-        setEnvData({ env });
-      } catch { /* ignore */ }
-    }
-    setShowPopover(!showPopover);
-  };
-
   const tokens = useMemo(() => {
-    // Calculate actual context tokens including tool results and tool calls
     let total = 0;
     for (const m of messages) {
       total += (m.content?.length || 0);
@@ -180,66 +155,30 @@ function ContextStatusBar({
     }
     return Math.ceil(total / 4);
   }, [messages]);
-  // Coding agent uses 200000 effective ctx
+
   const budget = 200000;
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
-  const tokenColor = danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : 'text-[#8FA1B8]';
+  const tokenColor = danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : 'text-[#6c6a64]';
   const selBytes = activeSelection ? activeSelection.length : 0;
-  
-  return (
-    <div className="relative" ref={popoverRef}>
-      <button 
-        onClick={togglePopover}
-        className="flex items-center gap-2 flex-wrap text-[10px] hover:bg-white/5 px-2 py-1.5 rounded-lg transition-all duration-300 border border-transparent hover:border-white/10"
-        title="Agent Knowledge Base & Context"
-      >
-        <svg className={`w-3.5 h-3.5 transition-colors duration-300 ${showPopover ? 'text-[#C15F3C]' : 'text-[#5B6D86]'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-        
-        {activeFilePath && (
-          <span className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1] flex items-center gap-1">
-            <span className="text-[#C15F3C]">@</span>
-            <span className="truncate max-w-[150px]">{activeFilePath.split(/[\\/]/).pop()}</span>
-          </span>
-        )}
-        {selBytes > 0 && (
-          <span className="px-2 py-0.5 rounded-full bg-[#1A2028] border border-[#2A303A] text-[#B1ADA1]">
-            sel ({selBytes}b)
-          </span>
-        )}
-        <span className={`ml-auto font-mono ${tokenColor}`}>
-          {tokens.toLocaleString()} / {budget.toLocaleString()} ctx
-        </span>
-      </button>
 
-      {showPopover && (
-        <div className="absolute bottom-full left-0 mb-2 w-72 bg-[#1A1A18]/95 backdrop-blur-xl border border-white/10 rounded-xl shadow-2xl p-4 z-50 animate-in fade-in slide-in-from-bottom-2">
-          <div className="flex items-center gap-2 mb-4 pb-3 border-b border-white/5">
-            <svg className="w-4 h-4 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 002-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
-            <h3 className="text-[#e8e4dc] font-medium text-[12px] tracking-wide">Agent Knowledge Inspector</h3>
-          </div>
-          <div className="space-y-4">
-            <div>
-              <div className="text-[9px] text-[#5B6D86] font-semibold uppercase tracking-wider mb-2">System Environment</div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] text-[#8FA1B8]">
-                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">OS</span> <span className="font-medium text-[#e8e4dc]">{envData.env?.os || 'Loading...'}</span></div>
-                <div className="bg-[#1f1e1b] border border-white/5 p-2 rounded flex flex-col gap-0.5"><span className="text-[#5B6D86] text-[9px] uppercase">Git Branch</span> <span className="font-medium text-[#e8e4dc] truncate max-w-full" title={envData.env?.gitBranch}>{envData.env?.gitBranch || '-'}</span></div>
-              </div>
-            </div>
-            <div>
-              <div className="text-[9px] text-[#5B6D86] font-semibold uppercase tracking-wider mb-2">Context Window</div>
-              <div className="w-full bg-[#1f1e1b] rounded-full h-1.5 mb-1.5 overflow-hidden">
-                <div className={`h-1.5 rounded-full transition-all duration-500 ${danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#C15F3C]'}`} style={{ width: `${pct}%` }}></div>
-              </div>
-              <div className="flex justify-between text-[10px] text-[#5B6D86] font-mono">
-                <span className={tokenColor}>{tokens.toLocaleString()} tokens</span>
-                <span>{budget.toLocaleString()} max</span>
-              </div>
-            </div>
-          </div>
-        </div>
+  return (
+    <div className="flex items-center gap-2 flex-wrap text-[10px]">
+      {activeFilePath && (
+        <span className="px-1.5 py-0.5 rounded bg-[#1A2028]/60 border border-[#2A303A]/60 text-[#B1ADA1] flex items-center gap-1">
+          <span className="text-[#C15F3C]">@</span>
+          <span className="truncate max-w-[90px]">{activeFilePath.split(/[\\/]/).pop()}</span>
+        </span>
       )}
+      {selBytes > 0 && (
+        <span className="px-1.5 py-0.5 rounded bg-[#1A2028]/60 border border-[#2A303A]/60 text-[#B1ADA1]">
+          sel {selBytes}b
+        </span>
+      )}
+      <span className={`ml-auto font-mono ${tokenColor}`} title="Estimated context tokens">
+        {tokens.toLocaleString()} / {budget.toLocaleString()}
+      </span>
     </div>
   );
 }
@@ -735,6 +674,7 @@ function CommandRunCard({
   workspaceRoot,
   status,
   output,
+  elapsedSecs,
   isPendingApproval,
   onRun,
   onSkip,
@@ -744,6 +684,7 @@ function CommandRunCard({
   workspaceRoot: string;
   status: 'pending' | 'executing' | 'completed' | 'failed';
   output?: string;
+  elapsedSecs?: number;
   isPendingApproval?: boolean;
   onRun?: () => void;
   onSkip?: () => void;
@@ -835,12 +776,14 @@ function CommandRunCard({
       {isInProgress && (
         <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
           <Spinner className="w-3 h-3 text-[#D4A843]" />
-          <span className="text-[10px] text-[#D4A843]">Running...</span>
+          <span className="text-[10px] text-[#D4A843]">
+            Running{elapsedSecs !== undefined ? ` (${elapsedSecs}s)` : ''}...
+          </span>
         </div>
       )}
 
-      {/* Output */}
-      {isDone && output && (
+      {/* Output — shown live while executing and final when done */}
+      {(isDone || isInProgress) && output && (
         <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
           <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{displayOutput}</pre>
           {truncated && (
@@ -1032,7 +975,7 @@ function MarkdownContent({ content }: { content: string }) {
 
 /* ─── Zed-inspired feel: add click-scale to interactive elements ─── */
 
-export function AgentChatPanel({
+export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelProps>(function AgentChatPanel({
   workspaceRoot,
   categorizedModels,
   onAcceptEdit,
@@ -1046,7 +989,7 @@ export function AgentChatPanel({
   pendingEdits,
   activeFilePath,
   activeSelection,
-}: AgentChatPanelProps) {
+}: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
     container: 'agent-chat-panel',
@@ -1079,6 +1022,12 @@ export function AgentChatPanel({
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
+  // LSP/linter diagnostics toggle for the coding agent (persisted)
+  const lspEnabled = useAppStore((s) => s.lspEnabled);
+  const setLspEnabled = useAppStore((s) => s.setLspEnabled);
+  // Custom agents loaded from `.openllm/agents/*.md`
+  const customAgents = useAppStore((s) => s.customAgents);
+  const loadCustomAgents = useAppStore((s) => s.loadCustomAgents);
 
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -1086,6 +1035,8 @@ export function AgentChatPanel({
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(AgentPhase.explore);
+  // Doom-loop / stuck indicator surfaced to the UI
+  const [agentStuck, setAgentStuck] = useState(false);
   // Track temp→DB ID promotions so lookups always resolve during async gaps
   const sessionIdMapRef = useRef<Record<string, string>>({});
   const resolveSessionId = useCallback((id: string): string => {
@@ -1097,6 +1048,13 @@ export function AgentChatPanel({
   useEffect(() => {
     setSessionsLoaded(false);
   }, [workspaceRoot]);
+
+  // Reload custom agents whenever the workspace changes.
+  useEffect(() => {
+    if (workspaceRoot) {
+      loadCustomAgents().catch(() => {});
+    }
+  }, [workspaceRoot, loadCustomAgents]);
 
   // Load sessions from DB on mount (or create default)
   useEffect(() => {
@@ -1226,6 +1184,11 @@ export function AgentChatPanel({
   useEffect(() => {
     setLatestPlan(null);
     setPlanName(null);
+    // Reset scroll state so the "jump to latest" pill doesn't appear immediately
+    // in a fresh chat just because the user had scrolled up in a previous session.
+    hasManuallyScrolledRef.current = false;
+    isAtBottomRef.current = true;
+    setIsAtBottom(true);
   }, [activeSessionId]);
 
   // Auto-send next queued message when streaming finishes
@@ -1365,7 +1328,7 @@ export function AgentChatPanel({
   }, [onFileExplorerRefreshProp, rebuildFileTreeCache]);
 
   // ─── Live tool execution display ───
-  const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed' }>>([]);
+  const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed'; output?: string; elapsedSecs?: number }>>([]);
 
   // ─── Command approval queue ───
   const [pendingApproval, setPendingApproval] = useState<{ command: string; toolCallId: string } | null>(null);
@@ -1382,6 +1345,7 @@ export function AgentChatPanel({
     if (!toolExecutorsRef.current[sessionId]) {
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
       executor.setSessionId(sessionId);
+      executor.setCustomAgents(customAgents);
       // Load persisted permission overrides from .openllm/permissions.json
       loadPermissions(workspaceRoot).then((perms) => {
         if (perms && Object.keys(perms).length > 0) {
@@ -1390,6 +1354,8 @@ export function AgentChatPanel({
       }).catch(() => { /* file may not exist yet */ });
       toolExecutorsRef.current[sessionId] = executor;
     } else {
+      // Keep custom agents in sync when definitions change
+      toolExecutorsRef.current[sessionId].setCustomAgents(customAgents);
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
     }
@@ -1407,16 +1373,63 @@ export function AgentChatPanel({
     toolExecutorsRef.current[sessionId].setApiKey(resolvedKey);
     // Sync abort signal so subagents can be cancelled
     toolExecutorsRef.current[sessionId].setAbortSignal(abortControllerRef.current?.signal ?? null);
+    // Keep LSP diagnostics toggle in sync with the store
+    toolExecutorsRef.current[sessionId].setLspEnabled(lspEnabled);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents]);
 
   // Reset executors and file tree cache when workspace changes
   useEffect(() => {
     toolExecutorsRef.current = {};
     fileTreeCacheRef.current = null;
+    clearCodebaseIndexCache();
   }, [workspaceRoot]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
+
+  // Expose accept/reject/accept-all/reject-all handlers so CodingWindow's
+  // PendingEditsList and DiffViewer can drive file writes through the
+  // ToolExecutor (otherwise edits only get marked in React state and never
+  // touch disk).
+  useImperativeHandle(ref, () => ({
+    acceptEdit: async (id: string) => {
+      if (processedEditIdsRef.current.has(id)) return;
+      processedEditIdsRef.current.add(id);
+      const edit = toolExecutor.getPendingEdits().find((e) => e.id === id);
+      if (!edit) return;
+      const { success } = await toolExecutor.acceptEdit(id);
+      if (success) {
+        onAcceptEdit(id);
+        onFileModified?.(edit.path);
+        onFileExplorerRefreshProp();
+      }
+    },
+    rejectEdit: async (id: string) => {
+      if (processedEditIdsRef.current.has(id)) return;
+      processedEditIdsRef.current.add(id);
+      const edit = toolExecutor.getPendingEdits().find((e) => e.id === id);
+      if (!edit) return;
+      const success = await toolExecutor.rejectEdit(id);
+      if (success) {
+        onRejectEdit(id);
+        onFileExplorerRefreshProp();
+      }
+    },
+    acceptAllEdits: async () => {
+      const paths = toolExecutor.getPendingEdits().map((e) => e.path);
+      await toolExecutor.acceptAllPending();
+      onEditsUpdate(toolExecutor.getPendingEdits());
+      for (const p of paths) onFileModified?.(p);
+      onFileExplorerRefreshProp();
+    },
+    rejectAllEdits: async () => {
+      const paths = toolExecutor.getPendingEdits().map((e) => e.path);
+      await toolExecutor.rejectAllPending();
+      onEditsUpdate(toolExecutor.getPendingEdits());
+      for (const p of paths) onFileModified?.(p);
+      onFileExplorerRefreshProp();
+    },
+  }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp]);
 
 
   // ─── Streaming write tracking ───
@@ -1894,6 +1907,13 @@ export function AgentChatPanel({
     let saturationOverrideUsed = false;
     let completionSignaled = false;
     let completionSummary = '';
+    // Doom-loop / stuck detection state (reset on successful edits via loopHistory)
+    let stuckLastRecoveryStep = -100;
+    // How many times we've injected a loop nudge for a given loopKey. The model
+    // gets ONE nudge to change course; a second nudge for the SAME key with no
+    // behavior change means it's truly stuck and the loop stops. This is the
+    // difference between "burns all 40 steps" and Codex-style decisive stops.
+    const loopNudgesByKey = new Map<string, number>();
     let currentPhase: AgentPhase = AgentPhase.explore;
     setAgentPhase(currentPhase);
     // Track files edited this run and recent tool results for working memory.
@@ -1965,13 +1985,25 @@ export function AgentChatPanel({
         dbSaveMessage(sessionId, trimmedMessage);
       }
 
-      // No-progress termination: if 15+ consecutive steps without meaningful action, stop.
-      // "Meaningful action" = file edits, commands, processes, tests — not reads/greps.
-      if (stepsWithoutEdit >= 15 && successfulEdits > 0) {
+      // No-progress termination: stop when the agent stalls AFTER it has started
+      // making changes. Reading the codebase for many steps before writing is
+      // legitimate exploration and must NOT be cut off — so this guard only
+      // applies once at least one edit has landed (successfulEdits > 0).
+      // Genuine "reads the same file forever" loops are caught separately by the
+      // loopKey detector further down, which is the right tool for that job.
+      const STALL_AFTER_EDIT_THRESHOLD = 10;
+      const NO_EDIT_CEILING = 30; // never explored-then-stalled, just spun forever
+      if (
+        (successfulEdits > 0 && stepsWithoutEdit >= STALL_AFTER_EDIT_THRESHOLD) ||
+        (successfulEdits === 0 && stepsWithoutEdit >= NO_EDIT_CEILING)
+      ) {
+        const editsPart = successfulEdits > 0
+          ? `${successfulEdits} edit(s) were made before the agent got stuck. `
+          : 'The agent explored but never made any edits. ';
         const stuckMessage: AgentMessage = {
           id: `msg-${Date.now()}-stuck`,
           role: 'assistant',
-          content: `No progress detected for ${stepsWithoutEdit} steps — stopping. ${successfulEdits} edit(s) were made before the agent got stuck. You can continue by sending another message.`,
+          content: `No progress detected for ${stepsWithoutEdit} steps — stopping. ${editsPart}You can continue by sending another message.`,
           createdAt: new Date().toISOString(),
         };
         updateSessionMessages(sessionId, (prev) => [...prev, stuckMessage]);
@@ -1999,7 +2031,7 @@ export function AgentChatPanel({
       // compaction or any other logic drops it, Rust will inject a generic
       // "You are a helpful assistant" fallback, which breaks tool usage.
       if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
-        const systemPrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
+        const systemPrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(selectedModel);
         chatMessages.unshift({ role: 'system' as const, content: systemPrompt });
       }
 
@@ -2207,12 +2239,30 @@ export function AgentChatPanel({
         // "pending" → "executing" → "completed" so the user sees what's happening.
         const allToolCalls = toolCalls.length > 0 ? toolCalls : result.tool_calls;
         if (allToolCalls.length > 0) {
-          setExecutingTools(allToolCalls.map((call) => ({
-            id: call.id || `text-tool-${Date.now()}-${call.function.name}`,
-            name: call.function.name,
-            args: (() => { try { return JSON.parse(call.function.arguments || '{}'); } catch { return {}; } })(),
-            status: 'pending' as const,
-          })));
+          setExecutingTools(allToolCalls.map((call) => {
+            const rawArgs = call.function.arguments || '{}';
+            let parsedArgs: Record<string, unknown>;
+            try {
+              parsedArgs = JSON.parse(rawArgs);
+            } catch {
+              // Strict parse can fail when content/replace contain unescaped newlines.
+              // Fall back to regex extraction so the tool card shows the file name
+              // immediately instead of the generic "Creating file..." placeholder.
+              const fallback: Record<string, unknown> = {};
+              const keyRegex = (k: string) => new RegExp(`"${k}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`);
+              for (const k of ['path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source', 'command', 'query']) {
+                const m = rawArgs.match(keyRegex(k));
+                if (m) fallback[k] = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+              }
+              parsedArgs = fallback;
+            }
+            return {
+              id: call.id || `text-tool-${Date.now()}-${call.function.name}`,
+              name: call.function.name,
+              args: parsedArgs,
+              status: 'pending' as const,
+            };
+          }));
         } else {
           setExecutingTools([]);
         }
@@ -2339,6 +2389,14 @@ export function AgentChatPanel({
             }
             if (call.function.name === 'write_file' && filePath) {
               filesRead.add(filePath); // file exists, allow edit_file
+              // Count the "already exists" failure toward failedEditsPerFile so
+              // the forced-overwrite rescue (above) and the FAILED_EDIT_THRESHOLD
+              // escalation actually arm. Previously only edit_file fed this
+              // counter, so the rescue designed for exactly this loop never
+              // triggered — the model kept re-calling write_file on an existing
+              // file and nothing escalated.
+              const failCount = (failedEditsPerFile.get(filePath) || 0) + 1;
+              failedEditsPerFile.set(filePath, failCount);
             }
           } else {
             // Successful tool — track edits for re-read invalidation + counters
@@ -2375,13 +2433,33 @@ export function AgentChatPanel({
 
             let resultContent: string;
             if (approved) {
-              const output = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
-                ? await executor.runApprovedFileOperation(cmd)
-                : await executor.runApprovedCommand(cmd);
-              resultContent = cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')
-                ? output
-                : `Command: ${cmd}\n${output}`;
-              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'completed' as const } : t));
+              let output: string;
+              if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+                output = await executor.runApprovedFileOperation(cmd);
+                resultContent = output;
+              } else {
+                output = await executor.runApprovedCommand(cmd, undefined, {
+                  onOutput: (chunk, isStderr) => {
+                    setExecutingTools((prev) =>
+                      prev.map((t) =>
+                        matchesCard(t)
+                          ? {
+                              ...t,
+                              output: (t.output || '') + (isStderr ? `[stderr] ${chunk}` : chunk),
+                            }
+                          : t
+                      )
+                    );
+                  },
+                  onStatus: (elapsedSecs) => {
+                    setExecutingTools((prev) =>
+                      prev.map((t) => (matchesCard(t) ? { ...t, elapsedSecs } : t))
+                    );
+                  },
+                });
+                resultContent = `Command: ${cmd}\n${output}`;
+              }
+              setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'completed' as const, output } : t));
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 onFileExplorerRefresh();
                 // Extract path from the encoded command and notify editor
@@ -2488,18 +2566,38 @@ export function AgentChatPanel({
           if (PROGRESS_TOOLS.has(call.function.name) && !r.content.toLowerCase().startsWith('error') && !r.content.includes('skipped')) {
             hadEditThisStep = true;
             stepsWithoutEdit = 0;
+            // Successful progress — the next computeStuckScore call will see
+            // the non-error tail and recompute from scratch; clear the badge.
+            if (agentStuck) setAgentStuck(false);
           }
           if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
         }
 
         // ─── Non-useful turn detection ───
-        // Increment counter on failed tool calls (malformed JSON, empty results, etc.)
-        // so the model doesn't oscillate: text → malformed call → text → malformed call
+        // Count turns where EVERY tool call errored (malformed JSON, blocked
+        // writes, etc.) and STOP once it happens 3 times in a row. Previously this
+        // counter was incremented and reset but never read — pure dead code — so
+        // the model could spend 20 steps hammering failing calls (steps 21→40 in
+        // the logs were exactly this).
         if (toolCalls.length > 0) {
           const allErrors = toolResultMessages.length === 0 || toolResultMessages.every(r => r.content.toLowerCase().startsWith('error'));
           if (allErrors) {
             consecutiveNonUsefulTurns++;
           }
+        }
+        if (consecutiveNonUsefulTurns >= 3) {
+          const editsPart = successfulEdits > 0
+            ? `${successfulEdits} edit(s) were made before this. `
+            : '';
+          const failMessage: AgentMessage = {
+            id: `msg-${Date.now()}-nonuseful`,
+            role: 'assistant',
+            content: `Stopping after ${consecutiveNonUsefulTurns} consecutive turns where every tool call failed. ${editsPart}You can continue by sending another message.`,
+            createdAt: new Date().toISOString(),
+          };
+          updateSessionMessages(sessionId, (prev) => [...prev, failMessage]);
+          dbSaveMessage(sessionId, failMessage);
+          break;
         }
 
         setExecutingTools([]);
@@ -2531,63 +2629,78 @@ export function AgentChatPanel({
         }
 
         if (step > 1) {
-          // ─── Loop detection: exact repeat + oscillation ───
-          // Scope this to the recent window. Using the whole run kept surfacing
-          // stale loop keys even after the model moved on to other files.
-          const recentLoopWindow = loopHistory.slice(-6);
+          // ─── Loop detection (single source of truth) ───
+          // computeStuckScore inspects the recent window and attributes a loopKey
+          // to the CURRENT (last) call when it is itself part of an active
+          // repetition. This replaces the old inline detector, which picked the
+          // duplicate key from anywhere in the window and so reported
+          // "write_file on fastapi_app.py" while the model was actually calling
+          // read_file — an incoherent nudge the model correctly ignored.
+          const stuck = computeStuckScore(loopHistory);
+          const consecutiveErrors = stuck.signals.consecutiveErrors;
 
-          // Exact repeat: same (toolName + primaryArg) appeared 3+ times recently.
-          const seen = new Map<string, number>();
-          let duplicateKey = '';
-          for (const entry of recentLoopWindow) {
-            // For edit_file, include the searchHash so different edits to the
-            // same file are NOT treated as loops. Only identical edits (same
-            // file + same search string) should count as repeated.
-            const key = entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
-              ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
-              : `${entry.toolName}::${entry.primaryArg}`;
-            const count = (seen.get(key) || 0) + 1;
-            seen.set(key, count);
-            if (count >= 3 && entry.primaryArg) { duplicateKey = key; break; }
-          }
-
-          // Oscillation: any key repeats >= 3 times across the full window
-          // (catches A→B→A→B→A patterns that the exact-repeat check misses
-          // because it only fires when the same key appears 3 times in a row).
-          let oscillationKey = '';
-          if (!duplicateKey && recentLoopWindow.length >= 6) {
-            const allCounts = new Map<string, number>();
-            for (const entry of recentLoopWindow) {
-              if (!entry.primaryArg) continue;
-              const key = entry.searchHash && (entry.toolName === 'edit_file' || entry.toolName === 'write_file')
-                ? `${entry.toolName}::${entry.primaryArg}::${entry.searchHash}`
-                : `${entry.toolName}::${entry.primaryArg}`;
-              const count = (allCounts.get(key) || 0) + 1;
-              allCounts.set(key, count);
-              if (count >= 3) { oscillationKey = key; break; }
+          // Active repetition involving the current call. nudgeCount tracks how
+          // many times we've already nudged for THIS key: the model gets ONE
+          // chance to change course; a second detection for the same key with
+          // no behavior change means it is truly stuck and the loop stops.
+          // (Codex/OpenCode behavior — you don't get 16 chances to repeat.)
+          if (stuck.loopKey) {
+            const nudgeCount = (loopNudgesByKey.get(stuck.loopKey) || 0) + 1;
+            loopNudgesByKey.set(stuck.loopKey, nudgeCount);
+            if (nudgeCount === 1) {
+              // First nudge: name the tool the model is calling RIGHT NOW and
+              // tell it exactly what to do differently.
+              const reason = `You have called the same tool on the same target repeatedly (${stuck.loopKey.split('::').join(' on ')}).`;
+              agentLog(`Step ${step} | LOOP DETECTED: ${reason} Injecting nudge (1st).`).catch(() => {});
+              chatMessages.push({
+                role: 'system' as const,
+                content: `SYSTEM: ${reason} You are stuck in a loop. **DO NOT call this tool again with the same arguments.** Either call attempt_completion if the task is done, or choose a genuinely different next step (a different file, a different tool, or ask the user for clarification).`,
+              });
+              setAgentStuck(true);
+            } else {
+              // Already nudged once for this exact repetition and the model
+              // repeated it anyway — stop cleanly instead of burning the rest of
+              // the step budget.
+              const editsPart = successfulEdits > 0
+                ? `${successfulEdits} edit(s) were made before this. `
+                : '';
+              agentLog(`Step ${step} | LOOP DETECTED again (${stuck.loopKey}) after nudge — stopping.`).catch(() => {});
+              const stopMessage: AgentMessage = {
+                id: `msg-${Date.now()}-loop`,
+                role: 'assistant',
+                content: `Stopping — repeated the same action (${stuck.loopKey.split('::').join(' on ')}) after being told to stop. ${editsPart}You can continue by sending another message.`,
+                createdAt: new Date().toISOString(),
+              };
+              updateSessionMessages(sessionId, (prev) => [...prev, stopMessage]);
+              dbSaveMessage(sessionId, stopMessage);
+              break;
             }
+          } else if (consecutiveErrors >= 3) {
+            // 3+ consecutive errors on WRITE tools at the tail. Read-only tools
+            // don't count (exploratory). Distinct from the loopKey path above
+            // because here there may be no single repeated key — just a failing
+            // streak. Nudge once via the recovery prompt below.
+            agentLog(`Step ${step} | LOOP DETECTED: last ${consecutiveErrors} tool calls all errored.`).catch(() => {});
+          } else if (!stuck.isStuck) {
+            // Score dropped below the threshold; clear the stuck indicator.
+            if (agentStuck) setAgentStuck(false);
           }
 
-          // Detect: 3+ consecutive errors on WRITE tools at the end of history.
-          // Read-only tools (read_file, list_directory, search_code) don't count
-          // — they're exploratory, not signs of a stuck loop.
-          const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'delete_path', 'rename_path', 'run_command']);
-          let consecutiveErrors = 0;
-          for (let i = loopHistory.length - 1; i >= 0; i--) {
-            if (loopHistory[i].wasError && WRITE_TOOLS.has(loopHistory[i].toolName)) consecutiveErrors++;
-            else break;
-          }
-
-          const loopKey = duplicateKey || oscillationKey;
-          if (loopKey || consecutiveErrors >= 3) {
-            const reason = loopKey
-              ? `You have called the same tool on the same target multiple times (${loopKey.split('::').join(' on ')}).`
-              : `Your last ${consecutiveErrors} tool calls all returned errors.`;
-            agentLog(`Step ${step} | LOOP DETECTED: ${reason} Injecting nudge.`).catch(() => {});
+          // ─── Doom-loop / stuck recovery ───
+          // A stronger, strategy-offering prompt, cooldown-gated so it isn't
+          // spammed every step. Fires on a high stuck score (multiple signals)
+          // regardless of whether loopKey was set — e.g. a long error streak.
+          if (
+            stuck.isStuck &&
+            (step - stuckLastRecoveryStep) >= STUCK_RECOVERY_COOLDOWN_STEPS
+          ) {
+            stuckLastRecoveryStep = step;
+            agentLog(`Step ${step} | DOOM-LOOP RECOVERY (score=${stuck.score}): ${stuck.reason}`).catch(() => {});
             chatMessages.push({
               role: 'system' as const,
-              content: `SYSTEM ERROR: ${reason} You are stuck in a loop. **DO NOT call this tool again with the same arguments.** Explain step-by-step why the previous call failed, and formulate a completely new approach.`,
+              content: STUCK_RECOVERY_PROMPT,
             });
+            setAgentStuck(true);
           }
 
           // ─── Guard-saturation override ──
@@ -2847,6 +2960,19 @@ export function AgentChatPanel({
           ...feedbackMessages,
           ...editRecoveryMessages,
         );
+
+        // ─── LSP nudge ───
+        // If any tool result reported lint errors, inject a system reminder
+        // so the model addresses them before running tests or completing.
+        const lintMatch = feedbackMessages
+          .map((r) => /\bLint:\s*(\d+)\s+error\(s\)/.exec(r.content))
+          .find((m) => m !== null);
+        if (lintMatch && parseInt(lintMatch[1], 10) > 0) {
+          chatMessages.push({
+            role: 'system' as const,
+            content: '[SYSTEM: LSP diagnostics reported errors in recent edits. Fix the reported errors before calling run_tests or attempt_completion.]',
+          });
+        }
       } catch (err) {
         isStreamingRef.current = false;
         setIsStreaming(false);
@@ -2973,6 +3099,52 @@ export function AgentChatPanel({
     setPlanName(null);
 
     if (!activeSession || !activeSessionId || !input.trim() || !!pendingApproval || !selectedModel) return;
+
+    // ─── Slash commands (e.g. /lsp, /help) ───
+    // Intercept at the top so slash input never reaches the model. Feedback is
+    // posted to the active session and persisted like any assistant message.
+    const trimmedInput = input.trim();
+    if (trimmedInput.startsWith('/')) {
+      const lcCmd = trimmedInput.split(/\s+/, 1)[0].toLowerCase();
+      const arg = trimmedInput.split(/\s+/)[1]?.toLowerCase();
+      let handled = false;
+      let feedbackText = '';
+      let newState: boolean | null = null;
+      if (lcCmd === '/lsp' || lcCmd === '/lint') {
+        handled = true;
+        if (arg === 'on') {
+          newState = true;
+          feedbackText = '✅ LSP/linter diagnostics enabled. Errors and warnings will appear after every edit.';
+        } else if (arg === 'off') {
+          newState = false;
+          feedbackText = '⛔ LSP/linter diagnostics disabled. Tool results will no longer include lint output.';
+        } else if (arg === 'status') {
+          feedbackText = `LSP/linter diagnostics are currently ${lspEnabled ? 'enabled' : 'disabled'}. Use /lsp on or /lsp off to change.`;
+        } else if (!arg) {
+          newState = !lspEnabled;
+          feedbackText = `🔁 LSP/linter diagnostics ${newState ? 'enabled' : 'disabled'} (toggled).`;
+        } else {
+          feedbackText = `Unknown /lsp argument: "${arg}". Usage: /lsp [on|off|status]`;
+        }
+      } else if (lcCmd === '/help') {
+        handled = true;
+        feedbackText = 'Available commands:\n  /lsp [on|off|status] — toggle post-edit linter diagnostics\n  /help — show this help';
+      }
+      const sid = resolveSessionId(activeSessionId);
+      const slashMsg: AgentMessage = {
+        id: `msg-${Date.now()}-slash`,
+        role: 'assistant',
+        content: handled ? feedbackText : `Unknown command: ${lcCmd}. Try /help.`,
+        createdAt: new Date().toISOString(),
+      };
+      if (handled && newState !== null) setLspEnabled(newState);
+      updateSessionMessages(sid, (prev) => [...prev, slashMsg]);
+      dbSaveMessage(sid, slashMsg);
+      setInput('');
+      const ta = inputRefA3.current;
+      if (ta) { ta.style.height = 'auto'; }
+      return;
+    }
 
     // Queue message if agent is currently streaming
     if (isStreaming) {
@@ -3109,6 +3281,16 @@ export function AgentChatPanel({
       } catch { /* no instruction file — that's fine */ }
     }
 
+    // Build a lightweight codebase index and inject a compact map into the prompt.
+    let codebaseMapStr = '';
+    try {
+      const index = await getOrBuildCodebaseIndex(workspaceRoot, {
+        globSearch,
+        lspDocumentSymbols,
+      });
+      codebaseMapStr = formatCodebaseMap(index);
+    } catch { /* ignore index failures — exploration still works without it */ }
+
     // §1.7 Environment injection (cwd, OS, date, git branch + dirty count)
     let envBlock = '';
     try {
@@ -3116,7 +3298,7 @@ export function AgentChatPanel({
       envBlock = '\n\n' + buildEnvBlock(env);
     } catch { /* ignore */ }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${instructionFile ? '\n\n## Project Instructions\n' + instructionFile : ''}`;
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${instructionFile ? '\n\n## Project Instructions\n' + instructionFile : ''}`;
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.
@@ -3140,7 +3322,7 @@ export function AgentChatPanel({
     // the frontend text-recovery parsers instead. Large models keep the
     // original separate-system-message behaviour completely unchanged.
     const isPlanMode = agentMode === 'plan';
-    const basePrompt = isPlanMode ? PLAN_PROMPT : SYSTEM_PROMPT;
+    const basePrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(selectedModel);
     const mcpSystemMessage = await buildMcpToolsSystemMessage();
 
     const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = [
@@ -3521,6 +3703,11 @@ export function AgentChatPanel({
           onCloseTab={handleCloseTab}
           onDeleteSession={deleteSession}
           onRenameSession={renameSession}
+          onPinSession={(id, pinned) => {
+            setSessions((prev) => prev.map((s) => s.id === id ? { ...s, pinned } : s));
+          }}
+          isStreaming={isStreaming}
+          streamingSessionIds={isStreaming && activeSessionId ? new Set([activeSessionId]) : undefined}
         />
       </div>
 
@@ -3678,6 +3865,15 @@ export function AgentChatPanel({
           <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
             {isStreaming && <Spinner className="w-3 h-3 text-[#C15F3C]" />}
             <span className="text-[10px] text-[#C15F3C] font-medium">{streamingContent ? 'Thinking' : PHASE_LABELS[agentPhase]}</span>
+            {agentStuck && (
+              <span
+                className="text-[9px] font-semibold text-[#f59e0b] bg-[rgba(245,158,11,0.12)] border border-[rgba(245,158,11,0.35)] rounded px-1.5 py-0.5"
+                title="Agent appears stuck — a recovery strategy prompt has been injected."
+                data-testid="agent-stuck-badge"
+              >
+                ⚠ Stuck
+              </span>
+            )}
             <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
           </div>
         )}
@@ -3706,6 +3902,8 @@ export function AgentChatPanel({
                         command={String(tool.args.command || '')}
                         workspaceRoot={workspaceRoot}
                         status={tool.status}
+                        output={tool.output}
+                        elapsedSecs={tool.elapsedSecs}
                         isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
                         onRun={() => approvalQueueRef.current[0]?.resolve(true)}
                         onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
@@ -4046,4 +4244,4 @@ export function AgentChatPanel({
     </div>
     </AgentErrorBoundary>
   );
-}
+  });

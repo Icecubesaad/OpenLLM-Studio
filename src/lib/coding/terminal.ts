@@ -76,8 +76,52 @@ export async function terminalWriteToActive(data: string): Promise<void> {
 }
 
 /** Run a command and return the output (used by the agent) */
-export async function terminalRunCommand(command: string, cwd: string): Promise<string> {
-  return await invoke<string>('terminal_run_command', { command, cwd });
+export interface CommandOutput {
+  run_id: string;
+  stdout: string;
+  stderr: string;
+  exit_code: number;
+  timed_out: boolean;
+  elapsed_secs: number;
+  truncated: boolean;
+}
+
+export interface CommandOutputEvent {
+  run_id: string;
+  stdout_chunk: string | null;
+  stderr_chunk: string | null;
+}
+
+export interface CommandStatusEvent {
+  run_id: string;
+  elapsed_secs: number;
+  still_running: boolean;
+}
+
+export interface CommandExitEvent {
+  run_id: string;
+  exit_code: number;
+  timed_out: boolean;
+  elapsed_secs: number;
+}
+
+export async function terminalRunCommand(command: string, cwd: string, maxTimeSecs?: number): Promise<CommandOutput> {
+  return await invoke<CommandOutput>('terminal_run_command', { command, cwd, maxTimeSecs: maxTimeSecs ?? null });
+}
+
+/** Subscribe to stdout/stderr chunks emitted while a command runs. */
+export function listenToCommandOutput(callback: (event: CommandOutputEvent) => void): Promise<() => void> {
+  return listen<CommandOutputEvent>('command-output', (event) => callback(event.payload));
+}
+
+/** Subscribe to status heartbeats emitted while a command runs. */
+export function listenToCommandStatus(callback: (event: CommandStatusEvent) => void): Promise<() => void> {
+  return listen<CommandStatusEvent>('command-status', (event) => callback(event.payload));
+}
+
+/** Subscribe to the final event emitted when a command finishes or times out. */
+export function listenToCommandExit(callback: (event: CommandExitEvent) => void): Promise<() => void> {
+  return listen<CommandExitEvent>('command-exit', (event) => callback(event.payload));
 }
 
 // ── Background process management ─────────────────────────────────────────

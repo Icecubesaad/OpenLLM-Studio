@@ -78,6 +78,22 @@ export const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the t
 
 export const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
 
+/**
+ * Doom-loop / stuck recovery prompt.
+ *
+ * Injected into the conversation when the agent accumulates a high stuckScore
+ * (repeated failed edits, oscillation, or many consecutive error turns). Forces
+ * the model to change strategy instead of retrying the same failing action.
+ */
+export const STUCK_RECOVERY_PROMPT = `[SYSTEM: You appear to be stuck — the same approach has failed repeatedly. STOP and pick ONE of these strategies instead of retrying:
+
+1. Read a different file you have not examined yet to find the real issue.
+2. Use run_command to inspect runtime behavior (logs, process output, environment).
+3. Ask the user a clarifying question if the requirements are ambiguous.
+4. Call attempt_completion if the task is genuinely done — do not keep retrying.
+
+Do NOT repeat the same tool call with the same arguments. A fresh approach is required.]`;
+
 export const MAX_TEXT_RETRIES = 3;
 export const REREAD_COOLDOWN_STEPS = 8;
 export const FAILED_EDIT_THRESHOLD = 2;

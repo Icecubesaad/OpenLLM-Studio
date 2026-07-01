@@ -24,6 +24,43 @@ struct PtySession {
     alive: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Return value for `terminal_run_command` with progressive timeout.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandOutput {
+    pub run_id: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub elapsed_secs: u64,
+    pub truncated: bool,
+}
+
+/// Real-time stdout/stderr chunk emitted while a command runs.
+#[derive(Debug, Clone, Serialize)]
+struct CommandOutputEvent {
+    pub run_id: String,
+    pub stdout_chunk: Option<String>,
+    pub stderr_chunk: Option<String>,
+}
+
+/// Status heartbeat emitted at each poll interval while a command runs.
+#[derive(Debug, Clone, Serialize)]
+struct CommandStatusEvent {
+    pub run_id: String,
+    pub elapsed_secs: u64,
+    pub still_running: bool,
+}
+
+/// Final event emitted when a command finishes or times out.
+#[derive(Debug, Clone, Serialize)]
+struct CommandExitEvent {
+    pub run_id: String,
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub elapsed_secs: u64,
+}
+
 /// Shell types the user can choose from
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ShellType {
@@ -742,13 +779,31 @@ mod windows_process_tree {
 /// Uses std::process::Command directly (no PTY needed since we just want output).
 ///
 /// Commands classified as LongRunning, Server, or Watcher are rejected because
-/// they may never terminate. Commands are also capped at 30 seconds; if they do
-/// not finish in time the child is killed and a TIMEOUT result is returned.
+/// they may never terminate.
+///
+/// Uses progressive timeout polling: checks if the child has exited at
+/// increasing intervals (5s, 10s, 20s, 30s, 60s, 90s…).  While the command
+/// runs, stdout/stderr chunks and status heartbeats are emitted as Tauri
+/// events (`command-output`, `command-status`) so the UI can show live
+/// progress.  The final accumulated output is still returned in
+/// `CommandOutput` when the process exits or `max_time_secs` is reached.
 #[tauri::command]
 pub async fn terminal_run_command(
     command: String,
     cwd: String,
-) -> Result<String, String> {
+    max_time_secs: Option<u64>,
+    app_handle: tauri::AppHandle,
+) -> Result<CommandOutput, String> {
+    terminal_run_command_inner(command, cwd, max_time_secs, Some(app_handle)).await
+}
+
+async fn terminal_run_command_inner(
+    command: String,
+    cwd: String,
+    max_time_secs: Option<u64>,
+    app_handle: Option<tauri::AppHandle>,
+) -> Result<CommandOutput, String> {
+    let run_id = uuid::Uuid::new_v4().to_string();
     let class = classify_command(&command);
     match class {
         CommandClass::LongRunning | CommandClass::Server | CommandClass::Watcher => {
@@ -810,7 +865,7 @@ pub async fn terminal_run_command(
     #[cfg(windows)]
     let job = windows_process_tree::create_job();
 
-    let timeout_duration = Duration::from_secs(30);
+    let max_time = max_time_secs.unwrap_or(30);
 
     let mut child = cmd
         .stdout(Stdio::piped())
@@ -818,8 +873,10 @@ pub async fn terminal_run_command(
         .spawn()
         .map_err(|e| format!("Failed to spawn command: {}", e))?;
 
+    let pid = child.id();
+
     #[cfg(unix)]
-    let pgid = child.id().map(|id| id as i32).unwrap_or(0);
+    let pgid = pid.map(|id| id as i32).unwrap_or(0);
 
     #[cfg(windows)]
     if let Some(ref job) = job {
@@ -838,60 +895,142 @@ pub async fn terminal_run_command(
     let stdout_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let stderr_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
 
+    // Spawn streaming reader tasks that accumulate output and emit chunks.
     let stdout_task = {
         let buf = stdout_buf.clone();
+        let handle = app_handle.clone();
+        let rid = run_id.clone();
         tokio::spawn(async move {
             let mut reader = stdout;
-            let mut local = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut local).await;
-            if let Ok(mut guard) = buf.lock() {
-                *guard = local;
+            let mut chunk = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut reader, &mut chunk).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = buf.lock() {
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                        if let Some(h) = handle {
+                            let text = String::from_utf8_lossy(&chunk[..n]).to_string();
+                            let _ = h.emit(
+                                "command-output",
+                                &CommandOutputEvent {
+                                    run_id: rid.clone(),
+                                    stdout_chunk: Some(text),
+                                    stderr_chunk: None,
+                                },
+                            );
+                        }
+                    }
+                    Err(_) => break,
+                }
             }
         })
     };
 
     let stderr_task = {
         let buf = stderr_buf.clone();
+        let handle = app_handle.clone();
+        let rid = run_id.clone();
         tokio::spawn(async move {
             let mut reader = stderr;
-            let mut local = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut local).await;
-            if let Ok(mut guard) = buf.lock() {
-                *guard = local;
+            let mut chunk = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut reader, &mut chunk).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = buf.lock() {
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                        if let Some(h) = handle {
+                            let text = String::from_utf8_lossy(&chunk[..n]).to_string();
+                            let _ = h.emit(
+                                "command-output",
+                                &CommandOutputEvent {
+                                    run_id: rid.clone(),
+                                    stdout_chunk: None,
+                                    stderr_chunk: Some(text),
+                                },
+                            );
+                        }
+                    }
+                    Err(_) => break,
+                }
             }
         })
     };
 
-    let exit_code = match tokio::time::timeout(timeout_duration, child.wait()).await {
-        Ok(Ok(status)) => {
-            let _ = tokio::time::timeout(Duration::from_secs(5), stdout_task).await;
-            let _ = tokio::time::timeout(Duration::from_secs(5), stderr_task).await;
-            status.code().unwrap_or(-1).to_string()
-        }
-        Ok(Err(e)) => {
-            // Make sure a runaway child tree is terminated even if wait() failed.
-            #[cfg(unix)]
-            unix_process_tree::kill_group(pgid);
-            #[cfg(windows)]
-            windows_process_tree::terminate(job.as_ref());
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(format!("Failed to execute command: {}", e));
-        }
-        Err(_) => {
-            // Kill the entire process tree, not just the shell wrapper.
-            #[cfg(unix)]
-            unix_process_tree::kill_group(pgid);
-            #[cfg(windows)]
-            windows_process_tree::terminate(job.as_ref());
+    // ── Progressive polling loop ──────────────────────────────────────────
+    // Check at increasing intervals so install/test commands that produce
+    // progress output get checked faster early on.  The stdout/stderr reader
+    // tasks run in the background, emitting chunks as they arrive; we emit a
+    // status heartbeat at each poll so the UI can show elapsed time.
+    let intervals = [5u64, 10, 20, 30, 60, 90, 120, 180, 240, 300];
+    let mut elapsed: u64 = 0;
+    let mut timed_out = false;
 
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            let _ = tokio::time::timeout(Duration::from_secs(5), stdout_task).await;
-            let _ = tokio::time::timeout(Duration::from_secs(5), stderr_task).await;
-            "TIMEOUT".to_string()
+    let emit_status = |elapsed: u64, still_running: bool| {
+        if let Some(h) = app_handle.clone() {
+            let _ = h.emit(
+                "command-status",
+                &CommandStatusEvent {
+                    run_id: run_id.clone(),
+                    elapsed_secs: elapsed,
+                    still_running,
+                },
+            );
         }
     };
+
+    let exit_code = 'poll: loop {
+        for &interval in &intervals {
+            let sleep_duration = if elapsed + interval > max_time {
+                max_time.saturating_sub(elapsed)
+            } else {
+                interval
+            };
+            if sleep_duration > 0 {
+                tokio::time::sleep(Duration::from_secs(sleep_duration)).await;
+                elapsed += sleep_duration;
+            }
+
+            // Notify UI that the command is still alive.
+            emit_status(elapsed, true);
+
+            // Check if the child exited
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    break 'poll status.code().unwrap_or(-1);
+                }
+                Ok(None) => {
+                    // Still running — continue polling
+                    if elapsed >= max_time {
+                        timed_out = true;
+                        break 'poll -1;
+                    }
+                }
+                Err(e) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(format!("Command failed after {}s: {}", elapsed, e));
+                }
+            }
+        }
+    };
+
+    if timed_out {
+        // Kill the entire process tree
+        #[cfg(unix)]
+        unix_process_tree::kill_group(pgid);
+        #[cfg(windows)]
+        windows_process_tree::terminate(job.as_ref());
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+    // Let the reader tasks finish draining remaining pipe data now that the
+    // child has exited or been killed.
+    let _ = tokio::time::timeout(Duration::from_secs(3), stdout_task).await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), stderr_task).await;
 
     let stdout = stdout_buf.lock().map_err(|e| e.to_string())?;
     let stderr = stderr_buf.lock().map_err(|e| e.to_string())?;
@@ -899,29 +1038,43 @@ pub async fn terminal_run_command(
     let stdout_str = String::from_utf8_lossy(&stdout).to_string();
     let stderr_str = String::from_utf8_lossy(&stderr).to_string();
 
-    let mut result = String::new();
-    if !stdout_str.is_empty() {
-        result.push_str(&stdout_str);
+    let mut truncated = false;
+    let mut out_stdout = stdout_str;
+    let mut out_stderr = stderr_str;
+
+    if out_stdout.len() > 50_000 {
+        out_stdout.truncate(50_000);
+        out_stdout.push_str("\n... [output truncated at 50KB]");
+        truncated = true;
     }
-    if !stderr_str.is_empty() {
-        if !result.is_empty() {
-            result.push_str("\n");
-        }
-        result.push_str("[stderr] ");
-        result.push_str(&stderr_str);
+    if out_stderr.len() > 50_000 {
+        out_stderr.truncate(50_000);
+        out_stderr.push_str("\n... [stderr truncated at 50KB]");
+        truncated = true;
     }
 
-    // Truncate oversized command output so the agent UI stays responsive.
-    if result.len() > 50_000 {
-        result.truncate(50_000);
-        result.push_str("\n... [output truncated at 50KB]");
+    // Notify listeners that the command finished.
+    if let Some(h) = app_handle.clone() {
+        let _ = h.emit(
+            "command-exit",
+            &CommandExitEvent {
+                run_id: run_id.clone(),
+                exit_code,
+                timed_out,
+                elapsed_secs: elapsed,
+            },
+        );
     }
 
-    Ok(format!(
-        "Exit code: {}\n{}",
+    Ok(CommandOutput {
+        run_id,
+        stdout: out_stdout,
+        stderr: out_stderr,
         exit_code,
-        result.trim()
-    ))
+        timed_out,
+        elapsed_secs: elapsed,
+        truncated,
+    })
 }
 
 // ── Background process management ─────────────────────────────────────────
@@ -1235,7 +1388,7 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_run_command_rejects_dev_server() {
-        let result = terminal_run_command("npm run dev".to_string(), ".".to_string()).await;
+        let result = terminal_run_command_inner("npm run dev".to_string(), ".".to_string(), None, None).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.contains("Server") || err.contains("LongRunning") || err.contains("Watcher"));
@@ -1244,11 +1397,11 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_run_command_runs_oneshot() {
-        let result = terminal_run_command("echo hello".to_string(), ".".to_string())
+        let result = terminal_run_command_inner("echo hello".to_string(), ".".to_string(), None, None)
             .await
             .expect("echo should succeed");
-        assert!(result.contains("Exit code: 0"), "result: {}", result);
-        assert!(result.contains("hello"), "result: {}", result);
+        assert_eq!(result.exit_code, 0, "result: {:?}", result);
+        assert!(result.stdout.contains("hello"), "result: {:?}", result);
     }
 
     /// Ensure a 35-second sleep is killed and reported as TIMEOUT well before 35s.
@@ -1256,7 +1409,7 @@ mod tests {
     #[tokio::test]
     async fn terminal_run_command_sleep_35s_times_out() {
         let start = std::time::Instant::now();
-        let result = terminal_run_command("sleep 35".to_string(), ".".to_string())
+        let result = terminal_run_command_inner("sleep 35".to_string(), ".".to_string(), None, None)
             .await
             .expect("command should return a result");
         let elapsed = start.elapsed();
@@ -1267,8 +1420,8 @@ mod tests {
             elapsed
         );
         assert!(
-            result.contains("Exit code: TIMEOUT"),
-            "expected TIMEOUT result, got: {}",
+            result.timed_out,
+            "expected timed_out=true, got: {:?}",
             result
         );
     }

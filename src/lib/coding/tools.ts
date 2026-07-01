@@ -207,7 +207,10 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. Commands time out after 30 seconds.',
+      'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. ' +
+      'Times out after max_time_secs (default 30s) using progressive polling: the command is checked at 5s, 10s, 20s, 30s… intervals. ' +
+      'Partial output is returned so you can see progress (e.g. "Downloading packages (23%)"). ' +
+      'For long-running processes (servers, watchers) use terminal_start_process instead.',
     systemMessageDescription: {
       prefix: 'To run a shell command (build, test, install, etc.), use run_command with the command string.',
       exampleArgs: [['command', 'npm test']],
@@ -217,6 +220,11 @@ export const CODING_TOOLS: ToolDefinition[] = [
         type: 'string',
         required: true,
         description: 'The command to execute (e.g., "npm test", "python main.py", "ls -la")',
+      },
+      max_time_secs: {
+        type: 'number',
+        required: false,
+        description: 'Maximum seconds to wait before timing out (default 30). Increase for installs/large builds.',
       },
     },
   },
@@ -500,12 +508,17 @@ export const CODING_TOOLS: ToolDefinition[] = [
       agent: {
         type: 'string',
         required: true,
-        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops)',
+        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.',
       },
       description: {
         type: 'string',
         required: true,
         description: 'What the subtask agent should do. Be specific about the goal and expected output.',
+      },
+      model: {
+        type: 'string',
+        required: false,
+        description: 'Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.',
       },
     },
   },

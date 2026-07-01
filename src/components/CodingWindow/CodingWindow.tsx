@@ -1,8 +1,10 @@
 import { useState, useCallback, useEffect, useRef, useLayoutEffect } from 'react';
 import { FileExplorer, FileExplorerHandle } from './FileExplorer';
+import { FileIcon } from '../../lib/coding/fileIcons';
+import { PendingEditsList } from './PendingEditsList';
 import { CodeEditor } from './CodeEditor';
 import { DiffViewer } from './DiffViewer';
-import { AgentChatPanel } from './AgentChatPanel';
+import { AgentChatPanel, type AgentChatPanelHandle } from './AgentChatPanel';
 import { InlineEditModal } from './InlineEditModal';
 import { TerminalPanel } from './TerminalPanel';
 import { SearchPanel } from './SearchPanel';
@@ -30,6 +32,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string>('');
   const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
+  const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
   // streamingWritePath tracks which file is being live-written so we can
   // clear the preview once the tool call finishes.
   const [streamingWritePath, setStreamingWritePath] = useState<string | null>(null);
@@ -45,6 +48,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const [isDraggingAgent, setIsDraggingAgent] = useState(false);
   const [isDraggingTerminal, setIsDraggingTerminal] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
+  const [editorZoom, setEditorZoom] = useState(0);
   const [showShortcuts, setShowShortcuts] = useState(false);
   // A4: current editor selection — surfaced to the agent for auto-context.
   const [editorSelection, setEditorSelection] = useState<string>('');
@@ -55,6 +59,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
+  const agentPanelRef = useRef<AgentChatPanelHandle>(null);
   const agentDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: computeDefaultAgentWidth() });
   const explorerDragStartRef = useRef<{ x: number; width: number }>({ x: 0, width: 220 });
   const [recentProjects, setRecentProjects] = useState<string[]>([]);
@@ -62,7 +67,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   latestRef.current = { explorerWidth, agentWidth, showAgentPanel, activeActivity, workspaceRoot, mcpPageOpen };
   const rafRef = useRef(0);
   const explorerPanelRef = useRef<HTMLDivElement>(null);
-  const agentPanelRef = useRef<HTMLDivElement>(null);
+  const agentPanelDivRef = useRef<HTMLDivElement>(null);
   const recalcRef = useRef<() => void>(() => {});
   recalcRef.current = () => {
     const s = latestRef.current;
@@ -264,18 +269,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     [activeFile]
   );
 
-  const handleAcceptEdit = useCallback((id: string) => {
-    setPendingEdits((prev) =>
-      prev.map((e) => (e.id === id ? { ...e, status: 'accepted' as const } : e))
-    );
-    if (activeFile) {
-      setUnsavedChanges((prev) => {
-        const next = { ...prev };
-        delete next[activeFile];
-        return next;
-      });
-    }
-  }, [activeFile]);
+  const handleAcceptEdit = useCallback(async (id: string) => {
+    await agentPanelRef.current?.acceptEdit(id);
+  }, []);
 
   const handleFileModified = useCallback(
     async (path: string) => {
@@ -303,18 +299,28 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     [activeFile, workspaceRoot, unsavedChanges]
   );
 
-  const handleRejectEdit = useCallback((id: string) => {
-    setPendingEdits((prev) =>
-      prev.map((e) => (e.id === id ? { ...e, status: 'rejected' as const } : e))
-    );
-    if (activeFile) {
-      setUnsavedChanges((prev) => {
-        const next = { ...prev };
-        delete next[activeFile];
-        return next;
-      });
+  const handleRejectEdit = useCallback(async (id: string) => {
+    await agentPanelRef.current?.rejectEdit(id);
+    if (selectedEditId === id) setSelectedEditId(null);
+  }, [selectedEditId]);
+
+  const handleSelectEdit = useCallback((edit: PendingEdit) => {
+    setSelectedEditId(edit.id);
+    setActiveFile(edit.path);
+    if (!openFiles.includes(edit.path)) {
+      setOpenFiles((prev) => [...prev, edit.path]);
     }
-  }, [activeFile]);
+  }, [openFiles]);
+
+  const handleAcceptAllEdits = useCallback(async () => {
+    await agentPanelRef.current?.acceptAllEdits();
+    setSelectedEditId(null);
+  }, []);
+
+  const handleRejectAllEdits = useCallback(async () => {
+    await agentPanelRef.current?.rejectAllEdits();
+    setSelectedEditId(null);
+  }, []);
 
   const handleEditsUpdate = useCallback((edits: PendingEdit[]) => {
     setPendingEdits(edits);
@@ -362,6 +368,19 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
       if ((e.ctrlKey || e.metaKey) && e.key === '/') {
         e.preventDefault();
         setShowShortcuts((prev) => !prev);
+      }
+      // Editor zoom: Ctrl/Cmd + Plus/Minus/0
+      if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+' || e.key === 'Equal')) {
+        e.preventDefault();
+        setEditorZoom((prev) => Math.min(prev + 1, 6));
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === '-' || e.key === 'Minus')) {
+        e.preventDefault();
+        setEditorZoom((prev) => Math.max(prev - 1, -4));
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+        e.preventDefault();
+        setEditorZoom(0);
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'F' || e.key === 'f')) {
         e.preventDefault();
@@ -444,9 +463,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
           const maxW = W - activityW - explorerW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
           const delta = agentDragStartRef.current.x - clientX;
           const nextWidth = clampPanelWidth(agentDragStartRef.current.width + delta, MIN_AGENT_WIDTH, maxW);
-          if (agentPanelRef.current) {
-            agentPanelRef.current.style.width = nextWidth + 'px';
-            agentPanelRef.current.style.maxWidth = nextWidth + 'px';
+          if (agentPanelDivRef.current) {
+            agentPanelDivRef.current.style.width = nextWidth + 'px';
+            agentPanelDivRef.current.style.maxWidth = nextWidth + 'px';
           }
         });
       }
@@ -469,8 +488,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         const w = parseFloat(explorerPanelRef.current.style.width);
         if (!isNaN(w)) setExplorerWidth(w);
       }
-      if (isDraggingAgent && agentPanelRef.current) {
-        const w = parseFloat(agentPanelRef.current.style.width);
+      if (isDraggingAgent && agentPanelDivRef.current) {
+        const w = parseFloat(agentPanelDivRef.current?.style.width ?? '0');
         if (!isNaN(w)) setAgentWidth(w);
       }
       setIsDraggingExplorer(false);
@@ -508,10 +527,13 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   }, [activeFile, workspaceRoot, unsavedChanges]);
 
   // If the active file has a pending edit, show the diff viewer in the main editor
-  const activePendingEdit = pendingEdits.find((e) => {
-    const normalize = (p: string) => p.replace(/\\/g, '/');
-    return normalize(e.path) === normalize(activeFile || '') && e.status === 'pending';
-  });
+  const pendingEditsList = pendingEdits.filter((e) => e.status === 'pending');
+  const activePendingEdit =
+    pendingEditsList.find((e) => e.id === selectedEditId) ||
+    pendingEditsList.find((e) => {
+      const normalize = (p: string) => p.replace(/\\/g, '/');
+      return normalize(e.path) === normalize(activeFile || '');
+    });
 
   // Add user-select: none during drag to prevent text selection
   useEffect(() => {
@@ -614,7 +636,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
         {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
           <>
-            <div ref={explorerPanelRef} style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
+            <div ref={explorerPanelRef} style={{ width: Math.max(safePanelWidths.explorerWidth, MIN_EXPLORER_WIDTH), maxWidth: Math.max(safePanelWidths.explorerWidth, MIN_EXPLORER_WIDTH) }} className="flex-shrink-0 min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
               {activeActivity === 'explorer' && (
                 <FileExplorer
                   ref={fileExplorerRef}
@@ -655,53 +677,61 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
           {/* Left: Editor + Terminal stacked vertically */}
           <div className="flex-1 flex flex-col min-w-[200px] overflow-hidden">
-            {/* Tab bar — compact, Zed-inspired */}
-            {openFiles.length > 0 && (
-              <div className="flex items-center h-[34px] bg-[#1a1a18] overflow-x-auto">
-              {/* File tabs */}
-              <div className="flex items-center flex-shrink-0">
-                {openFiles.map((filePath) => {
-                  const baseName = filePath.split(/[\\/]/).pop() || filePath;
-                  const isActive = filePath === activeFile;
-                  const isUnsaved = unsavedChanges[filePath] !== undefined;
-                  const hasPendingDiff = pendingEdits.some((edit) => {
-                    const normalize = (p: string) => p.replace(/\\/g, '/');
-                    return normalize(edit.path) === normalize(filePath) && edit.status === 'pending';
-                  });
-                  const tabName = hasPendingDiff ? `Diff ${baseName}` : baseName;
-                  return (
-                    <div
-                      key={filePath}
-                      className={`click-scale flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium cursor-pointer transition-colors duration-100 relative border-r border-[rgba(250,249,245,0.04)] min-w-[90px] ${
-                        isActive 
-                          ? 'bg-[#222220] text-[#E0E0E0] shadow-[inset_0_-1px_0_#C15F3C]' 
-                          : 'bg-[#1a1a18] text-[#777] hover:bg-[#222220] hover:text-[#D4D4D4]'
-                      }`}
-                      onClick={() => handleFileSelect(filePath)}
-                    >
-                      <span className="truncate max-w-[100px]">{tabName}</span>
-                      {isUnsaved && <span className="text-[#C15F3C] text-[8px]">●</span>}
-                      {savedFile === filePath && (
-                        <svg className="w-3 h-3 text-[#7AC090] animate-fade-in-soft" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                        </svg>
-                      )}
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleCloseTab(filePath); }}
-                        className="text-[#555] hover:text-white transition-colors ml-0.5 opacity-40 hover:opacity-100"
+            {/* Tab bar — compact, VS Code-inspired. Hidden on project selection screen. */}
+            {workspaceRoot && (
+              <div className="flex items-center h-9 bg-[#0A0A0A] overflow-x-auto border-b border-[rgba(250,249,245,0.06)]">
+                {/* File tabs */}
+                <div className="flex items-center flex-shrink-0">
+                  {openFiles.map((filePath) => {
+                    const baseName = filePath.split(/[\\/]/).pop() || filePath;
+                    const isActive = filePath === activeFile;
+                    const isUnsaved = unsavedChanges[filePath] !== undefined;
+                    const hasPendingDiff = pendingEdits.some((edit) => {
+                      const normalize = (p: string) => p.replace(/\\/g, '/');
+                      return normalize(edit.path) === normalize(filePath) && edit.status === 'pending';
+                    });
+                    const tabName = hasPendingDiff ? `Diff ${baseName}` : baseName;
+                    return (
+                      <div
+                        key={filePath}
+                        className={`group flex items-center gap-2 pl-3 pr-2 py-2 text-[12px] cursor-pointer transition-colors duration-100 relative border-r border-[rgba(250,249,245,0.05)] min-w-[100px] max-w-[180px] ${
+                          isActive
+                            ? 'bg-[#141414] text-[#faf9f5]'
+                            : 'bg-[#0A0A0A] text-[#888888] hover:bg-[#111111] hover:text-[#D4D4D4]'
+                        }`}
+                        onClick={() => handleFileSelect(filePath)}
+                        title={filePath}
                       >
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex-1" />
+                        {isActive && (
+                          <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#C15F3C]" />
+                        )}
+                        <FileIcon name={baseName} size={14} />
+                        <span className="truncate flex-1">{tabName}</span>
+                        {isUnsaved && <span className="w-[6px] h-[6px] rounded-full bg-[#C15F3C] flex-shrink-0" />}
+                        {savedFile === filePath && !isUnsaved && (
+                          <svg className="w-3 h-3 text-[#7AC090] animate-fade-in-soft flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                          </svg>
+                        )}
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleCloseTab(filePath); }}
+                          className={`flex-shrink-0 rounded-md p-0.5 transition-all ${
+                            isActive
+                              ? 'text-[#888888] hover:text-white hover:bg-[#2A2A2A] opacity-100'
+                              : 'text-[#888888] hover:text-white hover:bg-[#2A2A2A] opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="flex-1" />
 
-              {/* Terminal toggle */}
-              {workspaceRoot && (
+                {/* Terminal toggle */}
                 <button
                   onClick={() => setShowTerminal(prev => !prev)}
                   className={`click-scale p-1.5 rounded-lg transition-all mr-1 ${
@@ -711,33 +741,29 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                   }`}
                   title={showTerminal ? 'Hide Terminal (Ctrl+`)' : 'Show Terminal (Ctrl+`)'}
                 >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} viewBox="0 0 24 24">
+                    <rect x="2" y="4" width="20" height="16" rx="2" />
+                    <path d="M6 8l4 4-4 4" />
+                    <path d="M12 16h6" />
                   </svg>
                 </button>
-              )}
 
-              {/* Agent toggle */}
-              <button
-                onClick={() => setShowAgentPanel(!showAgentPanel)}
-                className={`click-scale p-1.5 rounded-lg transition-all ${
-                  showAgentPanel
-                    ? 'text-[#C15F3C] bg-[#1C1C1C]'
-                    : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
-                }`}
-                title={showAgentPanel ? 'Hide Agent Panel' : 'Show Agent Panel'}
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"
-                  />
-                </svg>
-              </button>
-            </div>
-          )}
+                {/* Agent toggle — only show when a project/workspace is selected */}
+                <button
+                  onClick={() => setShowAgentPanel(!showAgentPanel)}
+                  className={`click-scale p-1.5 rounded-lg transition-all ${
+                    showAgentPanel
+                      ? 'text-[#C15F3C] bg-[#1C1C1C]'
+                      : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
+                  }`}
+                  title={showAgentPanel ? 'Hide Agent Panel' : 'Show Agent Panel'}
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} viewBox="0 0 24 24">
+                    <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" />
+                  </svg>
+                </button>
+              </div>
+            )}
 
             {/* Breadcrumbs — show path relative to workspace root, with the project folder as the first crumb */}
             {activeFile && (() => {
@@ -754,22 +780,45 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                 relSegments = fileNorm.split('/').filter(Boolean);
               }
               return (
-                <div className="flex items-center h-8 px-4 bg-[#0B0B0B] border-b border-[rgba(250,249,245,0.06)] text-[11px] text-[#777] gap-2 overflow-x-auto">
-                  {relSegments.map((segment, i, arr) => (
-                    <span key={i} className="flex items-center gap-1 flex-shrink-0">
-                      <span className={`transition-colors duration-200 ${
-                        i === arr.length - 1 ? 'text-[#D4D4D4]' : 'hover:text-[#B1ADA1] cursor-pointer'
-                      }`}>
-                        {segment}
+                <div className="flex items-center h-8 px-3 bg-[#0A0A0A] border-b border-[rgba(250,249,245,0.06)] text-[11px] gap-2 overflow-x-auto">
+                  {relSegments.map((segment, i, arr) => {
+                    const isLast = i === arr.length - 1;
+                    return (
+                      <span key={i} className="flex items-center gap-1 flex-shrink-0">
+                        <button
+                          className={`px-1.5 py-0.5 rounded transition-colors duration-150 ${
+                            isLast
+                              ? 'text-[#faf9f5] font-medium hover:bg-[#1f1f1f]'
+                              : 'text-[#777777] hover:text-[#B1ADA1] hover:bg-[#1f1f1f] cursor-pointer'
+                          }`}
+                          title={isLast ? activeFile : undefined}
+                        >
+                          {segment}
+                        </button>
+                        {!isLast && (
+                          <svg className="w-3 h-3 text-[#555555] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                          </svg>
+                        )}
                       </span>
-                      {i < arr.length - 1 && (
-                        <svg className="w-3 h-3 text-[#555] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                        </svg>
-                      )}
-                    </span>
-                  ))}
+                    );
+                  })}
                   <div className="flex-1" />
+                  {activeFile && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(activeFile);
+                        } catch { /* ignore */ }
+                      }}
+                      className="text-[#777777] hover:text-[#B1ADA1] p-1 rounded hover:bg-[#1f1f1f] transition-colors"
+                      title="Copy full path"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                      </svg>
+                    </button>
+                  )}
                   {wordWrap && (
                     <span className="text-[10px] text-[#C15F3C] font-medium flex-shrink-0">Wrapping</span>
                   )}
@@ -853,11 +902,28 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                   </div>
                 </div>
               ) : activePendingEdit ? (
-                <DiffViewer
-                  edit={activePendingEdit}
-                  onAccept={handleAcceptEdit}
-                  onReject={handleRejectEdit}
-                />
+                <div className="flex flex-1 min-h-0">
+                  {pendingEditsList.length > 1 && (
+                    <div className="w-[280px] flex-shrink-0">
+                      <PendingEditsList
+                        edits={pendingEditsList}
+                        activeEditId={activePendingEdit.id}
+                        onSelect={handleSelectEdit}
+                        onAccept={handleAcceptEdit}
+                        onReject={handleRejectEdit}
+                        onAcceptAll={handleAcceptAllEdits}
+                        onRejectAll={handleRejectAllEdits}
+                      />
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <DiffViewer
+                      edit={activePendingEdit}
+                      onAccept={handleAcceptEdit}
+                      onReject={handleRejectEdit}
+                    />
+                  </div>
+                </div>
               ) : (
                 <CodeEditor
                   content={fileContent}
@@ -865,6 +931,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                   onChange={handleContentChange}
                   onSelectionChange={setEditorSelection}
                   wordWrap={wordWrap}
+                  zoom={editorZoom}
                   readOnly={streamingWritePath !== null}
                 />
               )}
@@ -904,9 +971,10 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
           )}
 
             {/* Agent Chat Panel — slide in/out with transition */}
-            {showAgentPanel && workspaceRoot && (
-              <div ref={agentPanelRef} style={{ width: safePanelWidths.agentWidth, maxWidth: safePanelWidths.agentWidth }} className="shrink min-w-0 bg-[#141413] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden">
+            {showAgentPanel && workspaceRoot && !mcpPageOpen && (
+              <div ref={agentPanelDivRef} style={{ width: Math.max(safePanelWidths.agentWidth, MIN_AGENT_WIDTH), maxWidth: Math.max(safePanelWidths.agentWidth, MIN_AGENT_WIDTH) }} className="flex-shrink-0 min-w-0 bg-[#141413] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden">
                 <AgentChatPanel
+                  ref={agentPanelRef}
                   workspaceRoot={workspaceRoot}
                   categorizedModels={categorizedModels}
                   pendingEdits={pendingEdits}
