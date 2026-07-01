@@ -10,6 +10,11 @@ interface ChatSessionTabsProps {
   onCloseTab: (id: string) => void;
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
+  onPinSession: (id: string, pinned: boolean) => void;
+  /** Whether the agent is currently streaming on the active session. */
+  isStreaming?: boolean;
+  /** Set of session ids that are streaming in the background. */
+  streamingSessionIds?: Set<string>;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -33,6 +38,9 @@ export function ChatSessionTabs({
   onCloseTab,
   onDeleteSession,
   onRenameSession,
+  onPinSession,
+  isStreaming = false,
+  streamingSessionIds,
 }: ChatSessionTabsProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -82,9 +90,20 @@ export function ChatSessionTabs({
         ref={tabsContainerRef}
         className="flex items-center overflow-x-auto scrollbar-none flex-1 h-full"
       >
-        {sessions.filter(s => visibleTabIds.includes(s.id)).map((session) => {
+        {sessions
+          .filter(s => visibleTabIds.includes(s.id))
+          .sort((a, b) => {
+            // Pinned sessions float to the front.
+            if ((b.pinned ? 1 : 0) !== (a.pinned ? 1 : 0)) {
+              return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+            }
+            return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+          })
+          .map((session) => {
           const isActive = session.id === activeSessionId;
           const isEditing = session.id === editingId;
+          const isBackgroundStreaming =
+            !!streamingSessionIds?.has(session.id) && !isActive;
 
           return (
             <div
@@ -116,7 +135,42 @@ export function ChatSessionTabs({
                   onClick={(e) => e.stopPropagation()}
                 />
               ) : (
-                <span className="truncate flex-1">{session.title}</span>
+                <>
+                  {/* Running indicator */}
+                  {(isActive ? isStreaming : isBackgroundStreaming) && (
+                    <span className="relative inline-flex h-2 w-2 flex-shrink-0" title="Agent is running">
+                      <span className="absolute inline-flex h-full w-full rounded-full bg-[#C15F3C] opacity-40 animate-ping"></span>
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-[#C15F3C]"></span>
+                    </span>
+                  )}
+                  {/* Pin indicator */}
+                  {session.pinned && (
+                    <svg className="w-2.5 h-2.5 text-[#C15F3C] flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" title="Pinned">
+                      <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/>
+                    </svg>
+                  )}
+                  <span className="truncate flex-1">{session.title}</span>
+                </>
+              )}
+
+              {/* Pin toggle */}
+              {!isEditing && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPinSession(session.id, !session.pinned);
+                  }}
+                  className={`flex-shrink-0 p-0.5 rounded transition-all ${
+                    session.pinned
+                      ? 'text-[#C15F3C] opacity-100'
+                      : 'text-[#888] opacity-0 group-hover:opacity-100 hover:text-[#C15F3C]'
+                  }`}
+                  title={session.pinned ? 'Unpin tab' : 'Pin tab'}
+                >
+                  <svg className="w-3 h-3" fill={session.pinned ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+                  </svg>
+                </button>
               )}
 
               {/* Close tab button */}
@@ -223,6 +277,16 @@ export function ChatSessionTabs({
           className="fixed z-50 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1 min-w-[140px]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
+          <button
+            className="w-full text-left px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#252320] transition-colors"
+            onClick={() => {
+              const session = sessions.find((s) => s.id === contextMenu.id);
+              if (session) onPinSession(session.id, !session.pinned);
+              setContextMenu(null);
+            }}
+          >
+            {sessions.find((s) => s.id === contextMenu.id)?.pinned ? 'Unpin' : 'Pin'}
+          </button>
           <button
             className="w-full text-left px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#252320] transition-colors"
             onClick={() => {

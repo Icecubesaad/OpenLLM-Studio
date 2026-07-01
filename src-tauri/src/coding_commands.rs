@@ -320,6 +320,92 @@ pub async fn rename_workspace_path(
         .map_err(|e| format!("Failed to rename: {}", e))
 }
 
+/// Duplicate a file or directory within the workspace.
+/// The new path must not already exist.
+#[tauri::command]
+pub async fn duplicate_workspace_path(
+    path: String,
+    workspace_root: String,
+) -> Result<String, String> {
+    let validated = validate_path(&path, &workspace_root)?;
+
+    let mut counter = 1;
+    let duplicate_path = loop {
+        let new_path = if validated.is_file() {
+            let parent = validated.parent().unwrap_or_else(|| Path::new(""));
+            let stem = validated.file_stem().and_then(|s| s.to_str()).unwrap_or("copy");
+            let ext = validated.extension().and_then(|s| s.to_str()).unwrap_or("");
+            let suffix = if counter == 1 {
+                "-copy".to_string()
+            } else {
+                format!("-copy{}", counter)
+            };
+            let new_name = if ext.is_empty() {
+                format!("{}{}", stem, suffix)
+            } else {
+                format!("{}{}.{}", stem, suffix, ext)
+            };
+            parent.join(new_name)
+        } else {
+            let parent = validated.parent().unwrap_or_else(|| Path::new(""));
+            let name = validated.file_name().and_then(|s| s.to_str()).unwrap_or("copy");
+            let suffix = if counter == 1 {
+                "-copy".to_string()
+            } else {
+                format!("-copy{}", counter)
+            };
+            parent.join(format!("{}{}", name, suffix))
+        };
+
+        if !new_path.exists() {
+            break new_path;
+        }
+        counter += 1;
+        if counter > 99 {
+            return Err("Could not find a unique copy name".to_string());
+        }
+    };
+
+    if validated.is_file() {
+        tokio::fs::copy(&validated, &duplicate_path)
+            .await
+            .map_err(|e| format!("Failed to duplicate file: {}", e))?;
+    } else if validated.is_dir() {
+        copy_dir(&validated, &duplicate_path).await?;
+    } else {
+        return Err("Path is not a file or directory".to_string());
+    }
+
+    Ok(duplicate_path.to_string_lossy().to_string())
+}
+
+async fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    tokio::fs::create_dir_all(dst)
+        .await
+        .map_err(|e| format!("Failed to create duplicate directory: {}", e))?;
+    let mut entries = tokio::fs::read_dir(src)
+        .await
+        .map_err(|e| format!("Failed to read directory: {}", e))?;
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Err(e) => return Err(format!("Failed to read directory entry: {}", e)),
+        };
+        let file_type = entry.file_type().await.map_err(|e| e.to_string())?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            Box::pin(copy_dir(&src_path, &dst_path)).await?;
+        } else {
+            tokio::fs::copy(&src_path, &dst_path)
+                .await
+                .map_err(|e| format!("Failed to copy file: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(

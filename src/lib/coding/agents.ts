@@ -7,6 +7,18 @@ export interface AgentDefinition {
   systemPrompt?: string;
   temperature?: number;
   maxSteps?: number;
+  /** Optional model override used when this agent runs as a subagent. */
+  model?: string;
+}
+
+/** Return every known agent definition (built-in + optional custom). */
+export function listAgents(custom: AgentDefinition[] = []): AgentDefinition[] {
+  return [...Object.values(AGENT_DEFINITIONS), ...custom];
+}
+
+/** Look up any agent by name, including custom definitions. */
+export function getAgent(name: string, custom: AgentDefinition[] = []): AgentDefinition | undefined {
+  return AGENT_DEFINITIONS[name] || custom.find((a) => a.name === name);
 }
 
 export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
@@ -91,9 +103,7 @@ export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
   },
 };
 
-export function getAgent(name: string): AgentDefinition | undefined {
-  return AGENT_DEFINITIONS[name];
-}
+
 
 export function getAgentsByMode(mode: 'primary' | 'sub' | 'hidden'): AgentDefinition[] {
   return Object.values(AGENT_DEFINITIONS).filter((a) => a.mode === mode);

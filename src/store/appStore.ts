@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { Model, Conversation, Message, LoadedModel, HardwareInfo, OptimizationSettings, HfDownloadProgress } from '../lib/types';
 import type { ToastMessage } from '../components/ToastContainer';
 import type { ReleaseManifest } from '../lib/release';
+import type { AgentDefinition } from '../lib/coding/agents';
+import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -92,40 +94,20 @@ interface AppState {
   // Workspace / project root
   workspaceRoot: string | null;
 
-  // B2B Licensing
-  licenseTier: 'free' | 'pro' | 'team' | 'enterprise';
-  licenseEmail: string | null;
-  licenseExpiry: number | null;
-  featureFlags: Record<string, boolean>;
-  licenseLoading: boolean;
-  showUpgradeBanner: string | null; // feature name that triggered it
-  upgradeBannerFeature: string | null;
+  // Coding agent: post-edit LSP/linter diagnostics toggle.
+  // When false, toolExecutor skips runLinter after write_file/edit_file/
+  // apply_patch/batch_patch so the model doesn't see lint output.
+  lspEnabled: boolean;
 
-  // Team connection
-  teamConnection: { host: string; token: string } | null;
-
-  // Enterprise
-  isAirGapped: boolean;
-  autoUpdateDisabled: boolean;
+  // Custom agents loaded from `.openllm/agents/*.md` in the current workspace.
+  customAgents: AgentDefinition[];
 
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
-
-  // B2B Actions
-  setLicenseTier: (tier: 'free' | 'pro' | 'team' | 'enterprise') => void;
-  setLicenseInfo: (info: { tier: string; email: string | null; expiresAt: number | null }) => void;
-  setFeatureFlags: (flags: Record<string, boolean>) => void;
-  setLicenseLoading: (loading: boolean) => void;
-  triggerUpgradeBanner: (feature: string) => void;
-  dismissUpgradeBanner: () => void;
-  setTeamConnection: (connection: { host: string; token: string } | null) => void;
-  setAirGapped: (isAirGapped: boolean) => void;
-  setAutoUpdateDisabled: (disabled: boolean) => void;
-  activateLicense: (key: string) => Promise<{ tier: string; email: string | null; activatedAt: number; expiresAt: number | null; seat_limit: number }>;
-  checkLicense: () => Promise<void>;
-  connectToTeam: (host: string, token: string) => Promise<void>;
-  startTeamHost: () => Promise<void>;
+  setLspEnabled: (enabled: boolean) => void;
+  setCustomAgents: (agents: AgentDefinition[]) => void;
+  loadCustomAgents: () => Promise<void>;
   setOllamaConnected: (connected: boolean) => void;
   setOllamaVersion: (version: string | null) => void;
   setInstalledModels: (models: Model[]) => void;
@@ -203,19 +185,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   workspaceRoot: null,
 
-  // B2B Licensing — default to free until validated
-  licenseTier: 'free',
-  licenseEmail: null,
-  licenseExpiry: null,
-  featureFlags: {},
-  licenseLoading: true,
-  showUpgradeBanner: null,
-  upgradeBannerFeature: null,
+  lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
 
-  teamConnection: null,
-
-  isAirGapped: false,
-  autoUpdateDisabled: false,
+  customAgents: [],
 
   // Actions
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
@@ -402,80 +374,31 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setWorkspaceRoot: (path) => set({ workspaceRoot: path }),
 
-  // B2B Licensing actions
-  setLicenseTier: (tier) => set({ licenseTier: tier }),
-  setLicenseInfo: (info: { tier: string; email: string | null; expiresAt: number | null }) => set({
-    licenseTier: info.tier as 'free' | 'pro' | 'team' | 'enterprise',
-    licenseEmail: info.email ?? null,
-    licenseExpiry: info.expiresAt ?? null,
-  }),
-  setFeatureFlags: (flags) => set({ featureFlags: flags, licenseLoading: false }),
-  setLicenseLoading: (loading) => set({ licenseLoading: loading }),
+  setCustomAgents: (agents) => set({ customAgents: agents }),
 
-  triggerUpgradeBanner: (feature: string) => set({ showUpgradeBanner: feature, upgradeBannerFeature: feature }),
-  dismissUpgradeBanner: () => set({ showUpgradeBanner: null, upgradeBannerFeature: null }),
-
-  setTeamConnection: (connection) => set({ teamConnection: connection }),
-  setAirGapped: (isAirGapped) => set({ isAirGapped }),
-  setAutoUpdateDisabled: (disabled) => set({ autoUpdateDisabled: disabled }),
-
-  activateLicense: async (key: string) => {
-    const { invoke } = await import('@tauri-apps/api/core');
+  loadCustomAgents: async () => {
+    const state = get();
+    const root = state.workspaceRoot;
+    if (!root) {
+      set({ customAgents: [] });
+      return;
+    }
     try {
-      set({ licenseLoading: true });
-      const result = await invoke('activate_license', { key }) as {
-        tier: string;
-        email: string | null;
-        activatedAt: number;
-        expiresAt: number | null;
-        seat_limit: number;
-      };
-      set({
-        licenseTier: result.tier as 'free' | 'pro' | 'team' | 'enterprise',
-        licenseEmail: result.email ?? null,
-        licenseExpiry: result.expiresAt ?? null,
-        licenseLoading: false,
+      const { listWorkspaceFiles, readWorkspaceFile } = await import('../lib/coding/tauri');
+      const configs = await loadCustomAgents(root, {
+        listFiles: listWorkspaceFiles,
+        readFile: readWorkspaceFile,
       });
-      const flags = await invoke('get_feature_flags') as Record<string, boolean>;
-      set({ featureFlags: flags });
-      return result;
-    } catch (e) {
-      set({ licenseLoading: false });
-      throw e;
-    }
-  },
-
-  checkLicense: async () => {
-    const { invoke } = await import('@tauri-apps/api/core');
-    try {
-      set({ licenseLoading: true });
-      const info = await invoke('get_license_info') as {
-        tier: string;
-        email: string | null;
-        expiresAt: number | null;
-        activatedAt: number;
-      } | null;
-      if (info && info.tier !== 'free') {
-        set({
-          licenseTier: info.tier as 'free' | 'pro' | 'team' | 'enterprise',
-          licenseEmail: info.email ?? null,
-          licenseExpiry: info.expiresAt ?? null,
-        });
-      }
-      const flags = await invoke('get_feature_flags') as Record<string, boolean>;
-      set({ featureFlags: flags, licenseLoading: false });
+      set({ customAgents: configs.map(toAgentDefinition) });
     } catch {
-      // Offline or first run — stay on free tier
-      set({ licenseLoading: false });
+      set({ customAgents: [] });
     }
   },
 
-  connectToTeam: async (host: string, token: string) => {
-    set({ teamConnection: { host, token } });
-  },
-
-  startTeamHost: async () => {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke('start_team_host');
+  setLspEnabled: (enabled) => {
+    try {
+      localStorage.setItem('openllm-lsp-enabled', String(enabled));
+    } catch { /* ignore */ }
+    set({ lspEnabled: enabled });
   },
 }));

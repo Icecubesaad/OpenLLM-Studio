@@ -92,6 +92,9 @@ export interface SubagentParams {
   /** Session ID for per-session mutex isolation. Subagents in different
    *  sessions run in parallel; subagents in the same session serialize. */
   sessionId?: string;
+  /** Optional per-call model override. Takes precedence over the agent's
+   *  default model and the parent model. */
+  modelOverride?: string;
   /** Context seed to inherit from the parent agent. Contains file reads,
    *  directory listings, and grep results the parent already performed.
    *  Injected as "## Parent Context" so the subagent doesn't waste steps
@@ -118,12 +121,15 @@ function estimateTokenCount(text: string): number {
  * Uses the global model mutex so only one model call runs at a time.
  */
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
-  const { agentName, description, workspaceRoot, modelName, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed } = params;
+  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed } = params;
 
   const agentDef = getAgent(agentName);
   if (!agentDef) {
     return { result: `Error: Unknown agent "${agentName}"`, stepsUsed: 0, completed: false };
   }
+
+  // Resolve effective model: explicit override > agent default > parent model
+  const effectiveModel = modelOverride ?? agentDef.model ?? modelName;
 
   const maxSteps = agentDef.maxSteps ?? 25;
   let systemPrompt = agentDef.systemPrompt || buildDefaultSubagentPrompt(agentDef);
@@ -159,8 +165,8 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // Create executor with all tools allowed (the restricted set is enforced by
   // the tool definitions sent to the model — the executor handles the full set
   // so that the subagent's tool output processing works for any allowed tool)
-  const executor = new ToolExecutor(workspaceRoot, modelName);
-  executor.setModelName(modelName);
+  const executor = new ToolExecutor(workspaceRoot, effectiveModel);
+  executor.setModelName(effectiveModel);
 
   // Build initial messages
   const apiMessages = buildMessages(systemPrompt, description);
@@ -229,9 +235,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     const mutexSessionId = sessionId ?? 'default';
     const response = await callWithMutex(async () => {
       if (apiKey) {
-        return await codingAgentChat(modelName, apiMessages, toolDefs, apiKey, null, undefined, signal);
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal);
       }
-      return await codingAgentChat(modelName, apiMessages, toolDefs, undefined, null, undefined, signal);
+      return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal);
     }, mutexSessionId);
 
     stepsUsed++;
