@@ -12,6 +12,7 @@ pub mod error;
 pub mod file_watcher;
 pub mod hardware;
 pub mod huggingface;
+pub mod license_manager;
 pub mod llama_binaries;
 pub mod local_runtime;
 pub mod lsp;
@@ -22,6 +23,9 @@ pub mod model_store;
 pub mod optimization;
 pub mod permissions;
 pub mod search_commands;
+pub mod team_client;
+pub mod team_host;
+pub mod usage_tracker;
 pub mod terminal;
 pub mod web_commands;
 
@@ -284,7 +288,53 @@ pub fn run() {
                 }
             }
 
+            let db_path_clone = db_path.clone();
+            let db_path_for_team = db_path.clone();
             app.manage(db_path);
+            
+            // Create and register LicenseManager for B2B feature gating
+            let license_manager = crate::license_manager::LicenseManager::new(db_path_clone);
+            let _ = license_manager.load_from_db();
+            app.manage(license_manager);
+
+            // Create team host (stopped by default) and client
+            let team_host = std::sync::RwLock::new(None::<crate::team_host::TeamHost>);
+            app.manage(team_host);
+            app.manage(crate::team_client::TeamClient::new());
+
+            // Ensure team host tables exist
+            let _ = crate::team_host::ensure_tables(&db_path_for_team);
+
+            // Register ComplianceSuite for data residency tracking
+
+            // Auto-restart team host if configured for daemon mode
+            let db_path_host = db_path_for_team.clone();
+            if let Ok(conn) = rusqlite::Connection::open(&db_path_host) {
+                let json: Result<String, _> = conn.query_row(
+                    "SELECT value FROM enterprise_config WHERE key = 'team_host_persist' ORDER BY applied_at DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                );
+                if let Ok(j) = json {
+                    if let Ok(config) = serde_json::from_str::<crate::commands::TeamHostPersist>(&j) {
+                        if config.auto_start {
+                            println!("[Setup] Auto-starting team host on port {}", config.port);
+                            let mut host = crate::team_host::TeamHost::new(db_path_host);
+                            // block_on is used elsewhere in this setup closure for async init work
+                            let result = tauri::async_runtime::block_on(host.start(config.port));
+                            match result {
+                                Ok(token) => {
+                                    println!("[Setup] Team host auto-started with token {token}");
+                                    if let Ok(mut guard) = app.state::<std::sync::RwLock<Option<crate::team_host::TeamHost>>>().write() {
+                                        *guard = Some(host);
+                                    }
+                                }
+                                Err(e) => println!("[Setup] Team host auto-start failed: {e}"),
+                            }
+                        }
+                    }
+                }
+            }
             
             // Create and store download manager
             let download_manager = download_manager::DownloadManager::new();
@@ -469,6 +519,48 @@ pub fn run() {
             lsp::commands::lsp_workspace_symbols,
             lsp::commands::lsp_detect_language,
             document_parser::parse_document,
+            // B2B license commands
+            commands::activate_license,
+            commands::get_license_info,
+            commands::get_feature_flags,
+            // Team host commands
+            commands::start_team_host,
+            commands::stop_team_host,
+            commands::get_team_host_status,
+            // Admin / compliance commands
+            commands::query_audit_events,
+            commands::list_agent_sessions_count,
+            // Team member management
+            commands::list_team_members,
+            commands::invite_team_member,
+            commands::revoke_team_member,
+            // Prompt library
+            commands::list_prompts,
+            commands::create_prompt,
+            commands::delete_prompt,
+            // Model registry
+            commands::list_published_models,
+            commands::publish_model_to_registry,
+            commands::unpublish_model,
+            // Shared sessions
+            commands::list_shared_sessions,
+            commands::share_agent_session,
+            // Settings enforcement
+            commands::push_team_enforcement,
+            commands::get_team_enforcement,
+            // Usage tracking
+            commands::get_usage_stats,
+            commands::get_usage_by_member,
+            commands::get_usage_by_model,
+            // User profile
+            commands::get_user_profile,
+            commands::set_user_profile,
+            // Team host persistence
+            commands::get_team_host_persist,
+            commands::set_team_host_persist,
+            // Proxy settings
+            commands::get_proxy_settings,
+            commands::set_proxy_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
