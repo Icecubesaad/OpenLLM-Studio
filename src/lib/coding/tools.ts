@@ -1,3 +1,5 @@
+import { filterToolsByModel } from './modelTiers';
+
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
   prefix: string;
@@ -18,6 +20,8 @@ export interface ToolParameter {
   required: boolean;
   description: string;
 }
+
+export type AgentMode = 'plan' | 'build' | 'auto';
 
 export const PROCESS_TOOLS: ToolDefinition[] = [
   {
@@ -125,9 +129,9 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'edit_file',
     description:
-      'Edit an existing file using search/replace. The search block must match existing code in the file. The replace block will replace the matched code. You MUST read_file before calling edit_file on any file you haven\'t read in this conversation, or the edit will fail.',
+      'Edit an existing file with a single search/replace block. The search block must match existing code in the file. The replace block will replace the matched code. Use edit_file ONLY for single, surgical edits (one search/replace block and ~10 lines or fewer changed). For any multi-hunk change (more than one search/replace block, or >10 lines changed), use apply_patch instead. You MUST read_file before calling edit_file on any file you haven\'t read in this conversation, or the edit will fail.',
     systemMessageDescription: {
-      prefix: 'To modify an existing file, use edit_file with the filepath, the exact code to find (search), and the replacement code (replace). Always read_file first!',
+      prefix: 'To make a single surgical change to an existing file, use edit_file with the filepath, the exact code to find (search), and the replacement code (replace). Always read_file first! Use apply_patch as the default for any multi-hunk edit (more than one search/replace block or >10 lines changed).',
       exampleArgs: [['path', 'src/App.tsx'], ['search', 'const count = 0'], ['replace', 'const count = 1'], ['description', 'Initialize count to 1']],
     },
     parameters: {
@@ -156,9 +160,9 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      'Create a NEW file only. Do NOT use this for existing files — use edit_file instead to make surgical changes. Using write_file on an existing file will FAIL.',
+      'Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.',
     systemMessageDescription: {
-      prefix: 'To create a NEW file, use write_file with the filepath and the complete file contents.',
+      prefix: 'To create or fully overwrite a file, use write_file with the filepath and the complete file contents.',
       exampleArgs: [['path', 'src/utils.ts'], ['content', 'export function add(a: number, b: number) { return a + b; }'], ['description', 'Create utility file with add function']],
     },
     parameters: {
@@ -203,7 +207,10 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. Commands time out after 30 seconds.',
+      'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. ' +
+      'Times out after max_time_secs (default 30s) using progressive polling: the command is checked at 5s, 10s, 20s, 30s… intervals. ' +
+      'Partial output is returned so you can see progress (e.g. "Downloading packages (23%)"). ' +
+      'For long-running processes (servers, watchers) use terminal_start_process instead.',
     systemMessageDescription: {
       prefix: 'To run a shell command (build, test, install, etc.), use run_command with the command string.',
       exampleArgs: [['command', 'npm test']],
@@ -213,6 +220,11 @@ export const CODING_TOOLS: ToolDefinition[] = [
         type: 'string',
         required: true,
         description: 'The command to execute (e.g., "npm test", "python main.py", "ls -la")',
+      },
+      max_time_secs: {
+        type: 'number',
+        required: false,
+        description: 'Maximum seconds to wait before timing out (default 30). Increase for installs/large builds.',
       },
     },
   },
@@ -429,9 +441,9 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'apply_patch',
     description:
-      'Apply multiple search/replace hunks to a file in one call. Each hunk has a SEARCH block (the exact code to find) and a REPLACE block (the new code). Use this when you have several edits for the same file — it is more efficient than calling edit_file multiple times. The diff format is: `===search===\\n<exact code>\\n===replace===\\n<new code>` between hunks. You MUST read_file before calling apply_patch on any file you haven\'t read.',
+      'Default for multi-hunk edits. Apply multiple search/replace hunks to a file in one call. Each hunk has a SEARCH block (the exact code to find) and a REPLACE block (the new code). Prefer apply_patch as the default for any multi-hunk change: use it when you have more than one distinct search/replace block to make in a file, or when the total changed lines exceed ~10 lines. The diff format is: `===search===\\n<exact code>\\n===replace===\\n<new code>` between hunks. You MUST read_file before calling apply_patch on any file you haven\'t read.',
     systemMessageDescription: {
-      prefix: 'To apply multiple edits to the same file in one call, use apply_patch with the file path, a multi-hunk diff, and a description.',
+      prefix: 'To apply multiple edits to the same file in one call, use apply_patch with the file path, a multi-hunk diff, and a description. Prefer apply_patch for multi-hunk edits; use edit_file only for single, surgical edits.',
       exampleArgs: [['path', 'src/App.tsx'], ['diff', '===search===\nconst x = 1\n===replace===\nconst x = 2\n===search===\nfunction old()\n===replace===\nfunction new()'], ['description', 'Update constants and rename function']],
     },
     parameters: {
@@ -496,12 +508,17 @@ export const CODING_TOOLS: ToolDefinition[] = [
       agent: {
         type: 'string',
         required: true,
-        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops)',
+        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.',
       },
       description: {
         type: 'string',
         required: true,
         description: 'What the subtask agent should do. Be specific about the goal and expected output.',
+      },
+      model: {
+        type: 'string',
+        required: false,
+        description: 'Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.',
       },
     },
   },
@@ -548,6 +565,9 @@ export function formatToolsForOllama(): string {
 
 const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
 
+/** Tools exposed when the agent is in plan mode (read/search/list only). */
+const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp']);
+
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {
     type: 'function',
@@ -592,23 +612,34 @@ export async function getPlanModeTools(): Promise<unknown[]> {
   return base;
 }
 
-export async function getToolsForLlamaServer(): Promise<unknown[]> {
+export async function getToolsForModel(
+  selectedModel: unknown,
+  mode?: AgentMode
+): Promise<unknown[]> {
   // Hide create_directory — write_file creates parent dirs automatically,
   // and small models waste steps calling it unnecessarily.
   const HIDDEN_TOOLS = new Set(['create_directory']);
-  const base = CODING_TOOLS
-    .filter((tool) => !HIDDEN_TOOLS.has(tool.name))
-    .map(toolToOpenAI);
+  const base = CODING_TOOLS.filter(
+    (tool) => !HIDDEN_TOOLS.has(tool.name)
+  ).map(toolToOpenAI) as { function: { name: string } }[];
+
+  let allTools: { function: { name: string } }[] = base;
   try {
     const { mcpListTools } = await import('./tauri');
     const mcpTools = await mcpListTools();
     const mcpFormatted = mcpTools
       .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
-      .map(mcpToolToOpenAI);
-    return [...base, ...mcpFormatted];
+      .map(mcpToolToOpenAI) as { function: { name: string } }[];
+    allTools = [...base, ...mcpFormatted];
   } catch {
-    return base;
+    // MCP unavailable — fall back to built-in tools only.
   }
+
+  if (mode === 'plan') {
+    return allTools.filter((tool) => PLAN_MODE_TOOL_NAMES.has(tool.function.name));
+  }
+
+  return filterToolsByModel(allTools, selectedModel);
 }
 
 function isLikelyMutating(t: { tool_name: string; description: string }): boolean {

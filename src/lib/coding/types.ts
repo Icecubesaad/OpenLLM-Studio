@@ -78,6 +78,10 @@ export interface ChatSession {
   modelName: string;
   createdAt: string;
   lastActiveAt: string;
+  /** Pinned sessions are kept open and shown first in the tab strip. */
+  pinned?: boolean;
+  /** Cumulative input + output tokens used by this session. */
+  cumulativeTokens?: number;
 }
 
 export function getLanguageFromPath(path: string): string {

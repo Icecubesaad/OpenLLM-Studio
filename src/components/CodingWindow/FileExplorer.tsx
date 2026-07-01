@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { listWorkspaceFiles, openFolderDialog, createWorkspaceDirectory, deleteWorkspacePath, renameWorkspacePath, writeWorkspaceFile, startWorkspaceWatch, stopWorkspaceWatch } from '../../lib/coding/tauri';
+import { listWorkspaceFiles, openFolderDialog, createWorkspaceDirectory, deleteWorkspacePath, renameWorkspacePath, duplicateWorkspacePath, writeWorkspaceFile, startWorkspaceWatch, stopWorkspaceWatch } from '../../lib/coding/tauri';
 import { getRecentProjects, addRecentProject, removeRecentProject } from '../../lib/coding/workspace';
 import type { FileNode } from '../../lib/coding/types';
 import { FileIcon, FolderIcon } from '../../lib/coding/fileIcons';
@@ -34,6 +34,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
   const [creating, setCreating] = useState<{ parentPath: string; type: 'file' | 'directory' } | null>(null);
   const [createValue, setCreateValue] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<{ path: string; type: string } | null>(null);
+  const [showHiddenFiles, setShowHiddenFiles] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
 
@@ -305,6 +306,29 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
     setConfirmDelete(null);
   }, [workspaceRoot, loadDirectory]);
 
+  const handleDuplicate = useCallback(async (path: string) => {
+    if (!workspaceRoot) return;
+    try {
+      const newPath = await duplicateWorkspacePath(path, workspaceRoot);
+      // Refresh the parent directory so the duplicate appears.
+      const parentDir = newPath.split(/[\\/]/).slice(0, -1).join(newPath.includes('\\') ? '\\' : '/');
+      await loadDirectory(parentDir || workspaceRoot);
+    } catch (err) {
+      console.error('Failed to duplicate:', err);
+    }
+  }, [workspaceRoot, loadDirectory]);
+
+  const getRelativePath = useCallback((fullPath: string): string => {
+    if (!workspaceRoot) return fullPath;
+    const normFull = fullPath.replace(/\\/g, '/');
+    const normRoot = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normFull.toLowerCase() === normRoot.toLowerCase()) return '';
+    if (normFull.toLowerCase().startsWith(normRoot.toLowerCase() + '/')) {
+      return normFull.slice(normRoot.length + 1);
+    }
+    return fullPath;
+  }, [workspaceRoot]);
+
   const handleContextMenu = useCallback((e: React.MouseEvent, path: string, type: string) => {
     e.preventDefault();
     e.stopPropagation();
@@ -397,7 +421,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
   return (
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
-      <div className="px-4 py-3 flex items-center justify-between">
+      <div className="px-3 py-2.5 flex items-center justify-between">
         <div className="flex items-center justify-between w-full">
           <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">
             Explorer
@@ -414,6 +438,24 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
               onClick={() => handleCreateFolder(activeDir || workspaceRoot)}
               className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
               title="New Folder"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+            </button>
+            <button
+              onClick={() => setShowHiddenFiles((prev) => !prev)}
+              className={`click-scale p-1.5 rounded-lg transition-all ${
+                showHiddenFiles
+                  ? 'text-[#C15F3C] bg-[#1C1C1C]'
+                  : 'text-[#a09d96] hover:text-white hover:bg-[#2A2A30]'
+              }`}
+              title={showHiddenFiles ? 'Hide hidden files' : 'Show hidden files'}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <button
+              onClick={() => setExpandedDirs(new Set(workspaceRoot ? [workspaceRoot] : []))}
+              className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+              title="Collapse all folders"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
             </button>
@@ -463,7 +505,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
                 name: workspaceName,
                 path: workspaceRoot,
                 type: 'directory',
-                children: tree,
+                children: showHiddenFiles ? tree : filterHiddenNodes(tree),
               }
             ]}
             expandedDirs={expandedDirs}
@@ -528,6 +570,44 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
             </svg>
             Rename
+          </button>
+          <button
+            onClick={() => { handleDuplicate(contextMenu.path); setContextMenu(null); }}
+            className="click-scale w-full text-left px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#252320] flex items-center gap-2"
+          >
+            <svg className="w-3.5 h-3.5 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <rect x="9" y="9" width="11" height="11" rx="2" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15V5a2 2 0 012-2h10" />
+            </svg>
+            Duplicate
+          </button>
+          <button
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(contextMenu.path);
+              } catch { /* ignore */ }
+              setContextMenu(null);
+            }}
+            className="click-scale w-full text-left px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#252320] flex items-center gap-2"
+          >
+            <svg className="w-3.5 h-3.5 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            Copy Path
+          </button>
+          <button
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(getRelativePath(contextMenu.path));
+              } catch { /* ignore */ }
+              setContextMenu(null);
+            }}
+            className="click-scale w-full text-left px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#252320] flex items-center gap-2"
+          >
+            <svg className="w-3.5 h-3.5 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+            </svg>
+            Copy Relative Path
           </button>
           <button
             onClick={() => { setConfirmDelete({ path: contextMenu.path, type: contextMenu.type }); setContextMenu(null); }}
@@ -635,14 +715,38 @@ function FileTree({
 
   const handleDrop = useCallback(async (e: React.DragEvent, targetDir: string) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragOverPath(null);
     const sourcePath = e.dataTransfer.getData('text/plain');
     if (!sourcePath) return;
     await onDropFile?.(sourcePath, targetDir);
   }, [onDropFile]);
 
+  const handleRootDragOver = useCallback((e: React.DragEvent) => {
+    if (!rootPath) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverPath(rootPath);
+  }, [rootPath]);
+
+  const handleRootDrop = useCallback(async (e: React.DragEvent) => {
+    if (!rootPath) return;
+    e.preventDefault();
+    setDragOverPath(null);
+    const sourcePath = e.dataTransfer.getData('text/plain');
+    if (!sourcePath) return;
+    // If the drop already happened on a child, the child's stopPropagation
+    // prevented this from firing. So reaching here means the drop landed on
+    // empty space within the tree — move to the workspace root.
+    await onDropFile?.(sourcePath, rootPath);
+  }, [rootPath, onDropFile]);
+
   return (
-    <div>
+    <div
+      onDragOver={handleRootDragOver}
+      onDrop={handleRootDrop}
+      className="min-h-[60px]"
+    >
       {nodes.map((node) => {
         const isExpanded = expandedDirs.has(node.path);
         const isActive = activeFile === node.path;
@@ -669,7 +773,7 @@ function FileTree({
                 </div>
               ) : (
                 <div className="px-2">
-                  <button
+                  <div
                     draggable
                     onClick={() => onToggleDir(node.path)}
                     onContextMenu={(e) => onContextMenu(e, node.path, 'directory')}
@@ -677,7 +781,7 @@ function FileTree({
                     onDragOver={(e) => handleDragOver(e, node.path)}
                     onDragLeave={() => setDragOverPath(null)}
                     onDrop={(e) => handleDrop(e, node.path)}
-                    className={`click-scale w-full text-left px-2 py-[2px] text-[12px] rounded-[6px] transition-colors flex items-center gap-1.5 group ${
+                    className={`cursor-pointer w-full text-left px-2 py-[2px] text-[12px] rounded-[6px] transition-colors flex items-center gap-1.5 group ${
                       dragOverPath === node.path
                         ? 'bg-[#C15F3C]/20 ring-1 ring-[#C15F3C]/40'
                         : 'hover:bg-[#2A2A30]'
@@ -685,7 +789,7 @@ function FileTree({
                     style={{ paddingLeft }}
                   >
                     <svg
-                      className={`w-[12px] h-[12px] text-[#606060] group-hover:text-[#999] transition-all duration-200 ease-editorial flex-shrink-0 ${
+                      className={`w-[12px] h-[12px] text-[#808080] group-hover:text-[#bbbbbb] transition-transform duration-150 flex-shrink-0 ${
                         isExpanded ? 'rotate-0' : '-rotate-90'
                       }`}
                       fill="none"
@@ -697,16 +801,12 @@ function FileTree({
                     </svg>
                     <FolderIcon open={isExpanded} size={14} />
                     <span className="text-[#C8C8C8] truncate">{node.name}</span>
-                  </button>
+                  </div>
                 </div>
               )}
-              {/* Animated expand — uses max-height transition for smooth reveal */}
-              <div
-                className={`overflow-hidden transition-all duration-200 ease-editorial ${
-                  isExpanded && node.children ? 'max-h-[9999px] opacity-100' : 'max-h-0 opacity-0'
-                }`}
-              >
-                {node.children && (
+              {/* Expanded children */}
+              {isExpanded && node.children && (
+                <div className="animate-fade-in-soft">
                   <FileTree
                     nodes={node.children}
                     expandedDirs={expandedDirs}
@@ -730,8 +830,8 @@ function FileTree({
                     depth={depth + 1}
                     rootPath={rootPath}
                   />
-                )}
-              </div>
+                </div>
+              )}
               {/* Inline create input at the top of an expanded directory (suppressed for root — shown at container level) */}
               {isExpanded && creating?.parentPath === node.path && node.path !== rootPath && (
                 <div style={{ paddingLeft: paddingLeft + 16 }} className="flex items-center gap-1 px-2 py-[3px]">
@@ -777,22 +877,22 @@ function FileTree({
               </div>
             ) : (
               <div className="px-2">
-                <button
+                <div
                   draggable
                   onClick={() => onFileSelect(node.path)}
                   onContextMenu={(e) => onContextMenu(e, node.path, 'file')}
                   onDragStart={(e) => handleDragStart(e, node.path)}
-                  className={`click-scale w-full text-left px-2 py-[2px] text-[12px] transition-colors flex items-center gap-1.5 group rounded-[6px] ${
+                  className={`cursor-pointer w-full text-left px-2 py-[3px] text-[12px] transition-colors flex items-center gap-1.5 group rounded-[5px] ${
                     isActive
-                      ? 'bg-[#2A2A30] text-white font-medium'
-                      : 'hover:bg-[#222226] text-[#A0A0A0] hover:text-[#E0E0E0]'
+                      ? 'bg-[#C15F3C]/15 text-white font-medium ring-1 ring-inset ring-[#C15F3C]/30'
+                      : 'hover:bg-[#2A2A30] text-[#A0A0A0] hover:text-[#E0E0E0]'
                   }`}
                   style={{ paddingLeft: paddingLeft + 24 }}
                   title={node.name}
                 >
                   <FileIcon name={node.name} size={14} />
                   <span className="truncate">{node.name}</span>
-                </button>
+                </div>
               </div>
             )}
           </div>
@@ -831,6 +931,18 @@ function removeNode(tree: FileNode[], path: string): FileNode[] {
     .map((node) => {
       if (node.children) {
         return { ...node, children: removeNode(node.children, path) };
+      }
+      return node;
+    });
+}
+
+/** Recursively filter out files/folders whose names start with '.' (hidden). */
+function filterHiddenNodes(nodes: FileNode[]): FileNode[] {
+  return nodes
+    .filter((node) => !node.name.startsWith('.'))
+    .map((node) => {
+      if (node.children) {
+        return { ...node, children: filterHiddenNodes(node.children) };
       }
       return node;
     });

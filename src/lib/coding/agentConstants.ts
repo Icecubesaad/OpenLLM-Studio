@@ -4,7 +4,7 @@
  * so they always stay in sync.
  */
 
-export const MAX_AGENT_STEPS = 100;
+export const MAX_AGENT_STEPS = 40;
 export const MAX_PLAN_STEPS = 20;
 
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
@@ -38,11 +38,17 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - When implementing an approved plan, do NOT write or overwrite plan.md. That file is owned by the user — implement the code, don't document it in plan.md.
 
 # File Operations
-- Before edit_file, you MUST read_file first (so your search string matches exactly).
-- One edit per tool call. Wait for the result before the next edit.
-- For a large file (>100 lines), write a minimal skeleton first, then add sections via edit_file.
+- Before edit_file or apply_patch, you MUST read_file first (so your search string matches exactly).
+- DEFAULT CHOICE: For any edit that involves more than one distinct search/replace block, or when the total changed lines exceed ~10 lines, use apply_patch. apply_patch is the default for all multi-hunk edits.
+- Use edit_file ONLY for single, surgical edits: exactly one search/replace block and ~10 lines or fewer changed.
+- Examples:
+  - Single 3-line fix → edit_file
+  - Rename a function + update two callers in the same file → apply_patch
+  - Add a new import and update a component export → apply_patch
+  - Insert a new function plus update its callers in the same file → apply_patch
+- One tool call per file operation. Wait for the result before the next edit.
 - NEVER re-read a file you just wrote or edited — you already know its contents.
-- NEVER call write_file on a file that already exists — use edit_file instead.
+- NEVER call write_file on a file that already exists — use edit_file or apply_patch instead.
 - When editing, provide enough context in the search string to ensure unique matches.
 
 # Command Execution
@@ -71,6 +77,22 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 export const ACTION_HINT_PROMPT = `STOP explaining. USE A TOOL NOW. Output the tool call in this EXACT format: {"name": "tool_name", "arguments": {...}}. Do NOT run echo. Do NOT re-read files you just wrote. If the entire task is done, call attempt_completion.`;
 
 export const DONE_HINT_PROMPT = `If the task is complete, call attempt_completion({"summary":"..."}) now. Otherwise, call the next tool needed.`;
+
+/**
+ * Doom-loop / stuck recovery prompt.
+ *
+ * Injected into the conversation when the agent accumulates a high stuckScore
+ * (repeated failed edits, oscillation, or many consecutive error turns). Forces
+ * the model to change strategy instead of retrying the same failing action.
+ */
+export const STUCK_RECOVERY_PROMPT = `[SYSTEM: You appear to be stuck — the same approach has failed repeatedly. STOP and pick ONE of these strategies instead of retrying:
+
+1. Read a different file you have not examined yet to find the real issue.
+2. Use run_command to inspect runtime behavior (logs, process output, environment).
+3. Ask the user a clarifying question if the requirements are ambiguous.
+4. Call attempt_completion if the task is genuinely done — do not keep retrying.
+
+Do NOT repeat the same tool call with the same arguments. A fresh approach is required.]`;
 
 export const MAX_TEXT_RETRIES = 3;
 export const REREAD_COOLDOWN_STEPS = 8;

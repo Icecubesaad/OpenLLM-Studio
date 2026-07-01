@@ -158,6 +158,10 @@ export async function renameWorkspacePath(oldPath: string, newPath: string, work
   return await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
 }
 
+export async function duplicateWorkspacePath(path: string, workspaceRoot: string): Promise<string> {
+  return await invoke<string>('duplicate_workspace_path', { path, workspaceRoot });
+}
+
 export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
   return await invoke<void>('git_checkpoint', { workspaceRoot, message });
 }
