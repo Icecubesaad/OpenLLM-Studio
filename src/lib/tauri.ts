@@ -12,6 +12,7 @@ export interface Model {
   name: string;
   size: number;
   modified_at: string;
+  source?: string;
 }
 
 export interface LoadedModel {
@@ -322,6 +323,18 @@ export async function getModelsRootPath(dbPath: string): Promise<string> {
 
 export async function setModelsRootPath(dbPath: string, path: string): Promise<void> {
   return await invoke<void>('set_models_root_path', { dbPath, path });
+}
+
+export async function addExternalModelPath(dbPath: string, path: string, label?: string): Promise<import('./types').ExternalModelPath> {
+  return await invoke<import('./types').ExternalModelPath>('add_external_model_path', { dbPath, path, label: label || null });
+}
+
+export async function removeExternalModelPath(dbPath: string, id: number): Promise<void> {
+  return await invoke<void>('remove_external_model_path', { dbPath, id });
+}
+
+export async function getExternalModelPaths(dbPath: string): Promise<import('./types').ExternalModelPath[]> {
+  return await invoke<import('./types').ExternalModelPath[]>('get_external_model_paths', { dbPath });
 }
 
 // Event listeners for HuggingFace downloads

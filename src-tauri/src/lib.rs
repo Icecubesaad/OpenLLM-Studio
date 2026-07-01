@@ -1,50 +1,32 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 // Module declarations
-pub mod audit_logger;
 pub mod app_logging;
-pub mod backend_router;
 pub mod coding_commands;
 pub mod commands;
-pub mod compliance;
 pub mod document_parser;
 pub mod d1_client;
 pub mod db;
 pub mod download_manager;
 pub mod error;
 pub mod file_watcher;
-pub mod gdpr_reporter;
 pub mod hardware;
-pub mod hipaa_reporter;
 pub mod huggingface;
-pub mod it_admin;
 pub mod license_manager;
 pub mod llama_binaries;
 pub mod local_runtime;
 pub mod lsp;
 pub mod mcp;
-pub mod loop_detector;
-pub mod memory_optimizer;
-pub mod metrics;
 pub mod model_recommender;
-pub mod model_router;
 pub mod models;
 pub mod model_store;
 pub mod optimization;
 pub mod permissions;
-pub mod personalization;
-pub mod quantization;
-pub mod sandbox;
 pub mod search_commands;
-pub mod self_check;
-pub mod sso;
 pub mod team_client;
-pub mod team_config;
 pub mod team_host;
-pub mod telemetry;
 pub mod usage_tracker;
 pub mod terminal;
-pub mod test_generator;
 pub mod web_commands;
 
 #[cfg(test)]
@@ -167,6 +149,12 @@ pub fn run() {
                             sql: include_str!("../migrations/011_model_download_path.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 12,
+                            description: "create external_model_paths table",
+                            sql: include_str!("../migrations/012_external_model_paths.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -222,7 +210,7 @@ pub fn run() {
             let _ = cleanup_temp_files(&model_root);
             let _ = cleanup_temp_files(&actual_model_root);
             
-            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root));
+            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root, db_path.clone()));
             
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
@@ -314,14 +302,10 @@ pub fn run() {
             app.manage(team_host);
             app.manage(crate::team_client::TeamClient::new());
 
-            // Create SSO manager for SAML/OIDC authentication
-            app.manage(crate::sso::SsoManager::new(db_path_clone.clone()));
-
             // Ensure team host tables exist
             let _ = crate::team_host::ensure_tables(&db_path_for_team);
 
             // Register ComplianceSuite for data residency tracking
-            app.manage(crate::compliance::ComplianceSuite::new());
 
             // Auto-restart team host if configured for daemon mode
             let db_path_host = db_path_for_team.clone();
@@ -468,6 +452,9 @@ pub fn run() {
             commands::save_optimization_settings,
             commands::get_models_root_path,
             commands::set_models_root_path,
+            commands::add_external_model_path,
+            commands::remove_external_model_path,
+            commands::get_external_model_paths,
             commands::test_ollama_registration,
             commands::ollama_chat,
             commands::get_model_recommendations,
@@ -543,47 +530,9 @@ pub fn run() {
             commands::connect_team_host,
             commands::disconnect_team_host,
             commands::is_using_remote_host,
-            // Seat management
-            commands::list_team_seats,
-            commands::invite_team_seat,
-            commands::revoke_team_seat,
-            commands::transfer_team_seat,
-            commands::activate_team_seat,
-            commands::get_seat_info,
-            // Settings enforcement
-            commands::sync_team_enforcement,
-            commands::check_feature_allowed,
-            commands::get_enforced_restrictions,
             // Admin / compliance commands
             commands::query_audit_events,
-            commands::generate_gdpr_report,
-            commands::generate_hipaa_report,
-            commands::generate_data_residency_report,
-            commands::export_user_data,
-            commands::erase_user_data,
-            commands::set_air_gap_mode,
-            commands::check_url_allowed,
-            commands::generate_access_control_report,
-            commands::render_custom_compliance_report,
-            commands::log_access_event,
-            // SSO commands
-            commands::configure_sso,
-            commands::get_sso_config,
-            commands::is_sso_enabled,
-            commands::begin_oidc_auth,
-            commands::complete_oidc_auth,
-            commands::process_saml_response,
-            commands::get_sso_session,
-            commands::has_valid_sso_session,
-            commands::sso_sign_out,
-            // IT Admin commands
-            commands::apply_deployment_config,
-            commands::load_deployment_config,
-            commands::get_auto_update_config,
-            commands::set_auto_update_config,
-            commands::get_proxy_config,
-            commands::export_gpo_template,
-            commands::generate_it_usage_report,
+
             commands::list_agent_sessions_count,
             // Team member management
             commands::list_team_members,
@@ -600,6 +549,7 @@ pub fn run() {
             commands::list_published_models,
             commands::publish_model_to_registry,
             commands::unpublish_model,
+
             // Shared sessions
             commands::list_shared_sessions,
             commands::share_agent_session,

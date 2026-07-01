@@ -12,6 +12,19 @@ pub struct Model {
     pub name: String,
     pub size: i64,
     pub modified_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// An external directory path registered by the user containing GGUF models
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalModelPath {
+    pub id: i64,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub created_at: String,
+    pub model_count: usize,
 }
 
 /// Conversation stored in the database
@@ -297,6 +310,7 @@ mod tests {
             name: "llama3.2:1b".to_string(),
             size: 1300000000,
             modified_at: "2024-01-15T10:30:00Z".to_string(),
+            source: None,
         };
         
         let json = serde_json::to_string(&model).unwrap();
@@ -305,6 +319,7 @@ mod tests {
         assert_eq!(model.name, deserialized.name);
         assert_eq!(model.size, deserialized.size);
         assert_eq!(model.modified_at, deserialized.modified_at);
+        assert_eq!(model.source, deserialized.source);
     }
 
     #[test]

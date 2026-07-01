@@ -159,12 +159,22 @@ export function MyLibrary() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => deleteModel(model.name)}
-                      className="flex-1 px-3 py-2 bg-[#1a1a18] hover:bg-[#252320] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] text-xs rounded-lg transition-colors"
-                    >
-                      Delete
-                    </button>
+                    {model.source === 'external' ? (
+                      <button
+                        disabled
+                        className="flex-1 px-3 py-2 bg-[#1a1a18] border border-[rgba(250,249,245,0.05)] text-[#6c6a64] text-xs rounded-lg opacity-50 cursor-not-allowed"
+                        title="External models are managed in Settings > External Model Directories"
+                      >
+                        External
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => deleteModel(model.name)}
+                        className="flex-1 px-3 py-2 bg-[#1a1a18] hover:bg-[#252320] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] text-xs rounded-lg transition-colors"
+                      >
+                        Delete
+                      </button>
+                    )}
                     <button
                       onClick={() => handleUseInChat(model.name)}
                       className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-xs font-medium rounded-lg transition-colors"

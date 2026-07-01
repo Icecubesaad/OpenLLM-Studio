@@ -72,18 +72,35 @@ export function ModelManagementSection() {
                 className="flex items-center justify-between p-4 bg-[#1a1a18] rounded-xl border border-[rgba(250,249,245,0.05)] hover:border-[rgba(250,249,245,0.1)] transition-colors"
               >
                 <div className="min-w-0 flex-1">
-                  <h4 className="text-sm font-medium text-[#e8e4dc] truncate">{model.name}</h4>
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-sm font-medium text-[#e8e4dc] truncate">{model.name}</h4>
+                    {model.source === 'external' && (
+                      <span className="px-1.5 py-0.5 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] rounded text-[10px] text-[#6c6a64] flex-shrink-0">
+                        external
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-[#6c6a64] font-mono mt-0.5">
                     {sizeDisplay} · {modifiedDate}
                   </p>
                 </div>
-                <button
-                  onClick={() => handleDelete(model.name)}
-                  disabled={isDeleting}
-                  className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(193,95,60,0.08)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
-                >
-                  Delete
-                </button>
+                {model.source === 'external' ? (
+                  <button
+                    disabled
+                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#6c6a64] bg-[rgba(250,249,245,0.03)] rounded-lg opacity-50 cursor-not-allowed whitespace-nowrap"
+                    title="External models are managed in Settings > External Model Directories"
+                  >
+                    External
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleDelete(model.name)}
+                    disabled={isDeleting}
+                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(193,95,60,0.08)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Delete
+                  </button>
+                )}
               </div>
             );
           })}

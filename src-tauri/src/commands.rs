@@ -186,6 +186,13 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     Ok(())
 }
 
+fn ensure_external_model_paths_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("../migrations/012_external_model_paths.sql"))
+        .map_err(|e| format!("Failed to create external_model_paths table: {}", e))?;
+
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn fetch_release_manifest(_url: Option<String>) -> Result<ReleaseManifest, String> {
     let query_url = format!("{}/rest/v1/app_versions?select=version,download_url,download_url_mac,download_url_linux,notes&is_active=eq.true&limit=1", SUPABASE_URL);
@@ -355,8 +362,39 @@ pub async fn list_models(
         roots.push(&custom_root);
     }
 
-    crate::model_store::list_installed_models_from_roots(&roots)
-        .map_err(|e| e.to_string())
+    let mut all_models = crate::model_store::list_installed_models_from_roots(&roots)
+        .map_err(|e| e.to_string())?;
+
+    // Also scan external model paths
+    if let Ok(app_data) = app_handle.path().app_data_dir() {
+        let db_path = app_data.join("openllm_studio.db");
+        if db_path.exists() {
+            if let Ok(conn) = Connection::open(&db_path) {
+                let _ = ensure_external_model_paths_schema(&conn);
+                if let Ok(paths) = db::get_external_model_paths(&conn) {
+                    let seen: std::collections::HashSet<String> = all_models
+                        .iter()
+                        .map(|m| m.name.clone())
+                        .collect();
+
+                    for ext_path in paths {
+                        if let Ok(ext_models) = crate::model_store::scan_external_path_for_gguf(
+                            std::path::Path::new(&ext_path.path),
+                        ) {
+                            for model in ext_models {
+                                if !seen.contains(&model.name) {
+                                    all_models.push(model);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    all_models.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    Ok(all_models)
 }
 
 /// Get the currently loaded model
@@ -934,13 +972,15 @@ pub async fn stop_chat_generation(
 /// Delete a model from the model store
 ///
 /// This command removes the model directory and all associated files.
+/// External models (from registered external directories) cannot be deleted individually;
+/// the entire directory must be removed from Settings.
 ///
 /// # Arguments
 /// * `model_name` - Name of the model to delete (e.g., "llama3.2-1b")
 ///
 /// # Returns
 /// - `Ok(())` if the deletion succeeds
-/// - `Err(String)` if the deletion fails
+/// - `Err(String)` if the deletion fails or the model is external
 ///
 /// **Validates: Requirements 6.1**
 #[tauri::command]
@@ -949,6 +989,24 @@ pub async fn delete_model(
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
     model_name: String,
 ) -> Result<(), String> {
+    // Check if this is an external model first
+    if let Ok(app_data) = app_handle.path().app_data_dir() {
+        let db_path = app_data.join("openllm_studio.db");
+        if db_path.exists() {
+            if let Ok(conn) = Connection::open(&db_path) {
+                let _ = ensure_external_model_paths_schema(&conn);
+                if let Some(external_path) = crate::model_store::find_external_gguf_path(&db_path, &model_name)
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err(format!(
+                        "External models cannot be individually deleted. Remove the directory '{}' from Settings > External Model Directories instead.",
+                        external_path.parent().unwrap_or(&external_path).display()
+                    ));
+                }
+            }
+        }
+    }
+
     // Unload from runtime first
     runtime_manager
         .unload_if_active(&model_name)
@@ -1618,6 +1676,78 @@ pub async fn set_models_root_path(
         .map_err(|e| e.to_string())
 }
 
+/// Add an external model directory path.
+/// Validates the directory exists before saving.
+#[tauri::command]
+pub async fn add_external_model_path(
+    db_path: String,
+    path: String,
+    label: Option<String>,
+) -> Result<crate::models::ExternalModelPath, String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("Directory does not exist: {}", path));
+    }
+    if !p.is_dir() {
+        return Err(format!("Path is not a directory: {}", path));
+    }
+
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_external_model_paths_schema(&conn)?;
+
+    let mut ext_path = db::add_external_model_path(&conn, &path, label.as_deref())
+        .map_err(|e| e.to_string())?;
+
+    // Compute model count
+    if let Ok(models) = crate::model_store::scan_external_path_for_gguf(p) {
+        ext_path.model_count = models.len();
+    }
+
+    Ok(ext_path)
+}
+
+/// Remove a registered external model directory by id.
+#[tauri::command]
+pub async fn remove_external_model_path(
+    db_path: String,
+    id: i64,
+) -> Result<(), String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_external_model_paths_schema(&conn)?;
+
+    db::remove_external_model_path(&conn, id)
+        .map_err(|e| e.to_string())
+}
+
+/// Get all registered external model directories with model counts.
+#[tauri::command]
+pub async fn get_external_model_paths(
+    db_path: String,
+) -> Result<Vec<crate::models::ExternalModelPath>, String> {
+    let conn = Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    ensure_external_model_paths_schema(&conn)?;
+
+    let mut paths = db::get_external_model_paths(&conn)
+        .map_err(|e| e.to_string())?;
+
+    // Compute model counts for each path
+    for ext_path in &mut paths {
+        if let Ok(models) = crate::model_store::scan_external_path_for_gguf(
+            std::path::Path::new(&ext_path.path),
+        ) {
+            ext_path.model_count = models.len();
+        }
+    }
+
+    Ok(paths)
+}
+
 /// Validate an existing GGUF file for the embedded runtime
 #[tauri::command]
 pub async fn test_ollama_registration(file_path: String, model_name: String) -> Result<String, String> {
@@ -2046,503 +2176,46 @@ pub async fn is_using_remote_host(
 }
 
 // ---------------------------------------------------------------------------
-// Settings Enforcement (Team Admin → Members)
-// ---------------------------------------------------------------------------
-
-/// Fetch and apply team enforcement settings from the team host.
-/// Called periodically by team members to sync admin-enforced settings.
-#[tauri::command]
-pub async fn sync_team_enforcement(
-    team_client: tauri::State<'_, crate::team_client::TeamClient>,
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<crate::team_config::TeamEnforcement, String> {
-    // If connected to a team host, fetch the latest config
-    if team_client.is_connected() {
-        match team_client.fetch_team_config().await {
-            Ok(config) => {
-                let enforcement = crate::team_config::TeamEnforcement {
-                    disabled_features: config.disabled_features,
-                    model_host: config.model_host,
-                    force_local_only: config.force_local_only,
-                };
-                // Persist locally so it applies even when offline
-                let team_config = crate::team_config::TeamConfig {
-                    host: None,
-                    token: None,
-                    team_id: None,
-                    admin_email: None,
-                    enforcement: enforcement.clone(),
-                };
-                let _ = crate::team_config::TeamConfigManager::save_to_db(
-                    db_path.as_path(),
-                    &team_config,
-                );
-                return Ok(enforcement);
-            }
-            Err(e) => {
-                eprintln!("[Enforcement] Failed to fetch team config: {e}");
-            }
-        }
-    }
-    // Fall back to locally stored config
-    match crate::team_config::TeamConfigManager::load_from_db(db_path.as_path()) {
-        Ok(config) => Ok(config.enforcement),
-        Err(_) => Ok(crate::team_config::TeamEnforcement::default()),
-    }
-}
-
-/// Check if a feature is allowed by team enforcement settings.
-/// Combines license tier gating with admin-enforced disabled features.
-#[tauri::command]
-pub async fn check_feature_allowed(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
-    feature: String,
-) -> Result<bool, String> {
-    // First check license tier
-    let license_features = license_manager.get_feature_flags();
-    let feature_enabled = license_features.get(&feature).copied().unwrap_or(false);
-    if !feature_enabled {
-        return Ok(false);
-    }
-    // Then check team enforcement
-    match crate::team_config::TeamConfigManager::load_from_db(db_path.as_path()) {
-        Ok(config) => {
-            if config.enforcement.disabled_features.contains(&feature) {
-                return Ok(false);
-            }
-            Ok(true)
-        }
-        Err(_) => Ok(true),
-    }
-}
-
-/// Get all enforced restrictions for the current team.
-#[tauri::command]
-pub async fn get_enforced_restrictions(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<crate::team_config::TeamEnforcement, String> {
-    match crate::team_config::TeamConfigManager::load_from_db(db_path.as_path()) {
-        Ok(config) => Ok(config.enforcement),
-        Err(_) => Ok(crate::team_config::TeamEnforcement::default()),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Seat Management
-// ---------------------------------------------------------------------------
-
-/// List all team seats (admin only).
-#[tauri::command]
-pub async fn list_team_seats(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<crate::team_host::Seat>, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let mut stmt = conn.prepare(
-        "SELECT token, seat_name, email, status, created_at, activated_at FROM team_seats ORDER BY created_at DESC"
-    ).map_err(|e| format!("DB error: {e}"))?;
-    let seats: Vec<crate::team_host::Seat> = stmt.query_map([], |row| {
-        Ok(crate::team_host::Seat {
-            token: row.get(0)?,
-            seat_name: row.get(1)?,
-            email: row.get(2)?,
-            status: row.get(3)?,
-            created_at: row.get(4)?,
-            activated_at: row.get(5)?,
-        })
-    }).map(|iter| iter.filter_map(|r| r.ok()).collect()).unwrap_or_default();
-    Ok(seats)
-}
-
-/// Invite a new team member by generating a seat token.
-#[tauri::command]
-pub async fn invite_team_seat(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    seat_name: String,
-    email: Option<String>,
-) -> Result<String, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let token = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().timestamp();
-    conn.execute(
-        "INSERT INTO team_seats (token, seat_name, email, status, created_at, activated_at) VALUES (?1, ?2, ?3, 'invited', ?4, NULL)",
-        rusqlite::params![token, seat_name, email, now],
-    ).map_err(|e| format!("DB error: {e}"))?;
-    Ok(token)
-}
-
-/// Revoke a team seat (e.g. employee offboarding).
-#[tauri::command]
-pub async fn revoke_team_seat(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    token: String,
-) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    conn.execute(
-        "UPDATE team_seats SET status = 'revoked' WHERE token = ?1",
-        rusqlite::params![token],
-    ).map_err(|e| format!("DB error: {e}"))?;
-    Ok(())
-}
-
-/// Transfer a revoked seat to a new member.
-#[tauri::command]
-pub async fn transfer_team_seat(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    old_token: String,
-    new_seat_name: String,
-    new_email: Option<String>,
-) -> Result<String, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    // Mark old seat as transferred
-    conn.execute(
-        "UPDATE team_seats SET status = 'transferred' WHERE token = ?1",
-        rusqlite::params![old_token],
-    ).map_err(|e| format!("DB error: {e}"))?;
-    // Create new seat token
-    let new_token = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().timestamp();
-    conn.execute(
-        "INSERT INTO team_seats (token, seat_name, email, status, created_at, activated_at) VALUES (?1, ?2, ?3, 'invited', ?4, NULL)",
-        rusqlite::params![new_token, new_seat_name, new_email, now],
-    ).map_err(|e| format!("DB error: {e}"))?;
-    Ok(new_token)
-}
-
-/// Activate a seat using an invite token (called by the member).
-#[tauri::command]
-pub async fn activate_team_seat(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    token: String,
-) -> Result<bool, String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let now = chrono::Utc::now().timestamp();
-    let result = conn.execute(
-        "UPDATE team_seats SET status = 'active', activated_at = ?1 WHERE token = ?2 AND status = 'invited'",
-        rusqlite::params![now, token],
-    ).map_err(|e| format!("DB error: {e}"))?;
-    if result == 0 {
-        return Err("Seat token not found or already used".to_string());
-    }
-    Ok(true)
-}
-
-/// Get the seat count and limit for the current team license.
-#[tauri::command]
-pub async fn get_seat_info(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
-) -> Result<serde_json::Value, String> {
-    let license = license_manager.current_license();
-    let seat_limit = license.as_ref().map(|l| l.seat_limit).unwrap_or(1);
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let active_seats: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM team_seats WHERE status = 'active'",
-        [],
-        |row| row.get(0),
-    ).unwrap_or(0);
-    let invited_seats: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM team_seats WHERE status = 'invited'",
-        [],
-        |row| row.get(0),
-    ).unwrap_or(0);
-    Ok(serde_json::json!({
-        "seat_limit": seat_limit,
-        "active_seats": active_seats,
-        "invited_seats": invited_seats,
-        "available": seat_limit as i64 - active_seats - invited_seats,
-    }))
-}
-
-// ---------------------------------------------------------------------------
 // Admin / Compliance Commands
 // ---------------------------------------------------------------------------
 
+
+
+/// Audit event stub type (audit_logger module not yet implemented).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct AuditEvent {
+    pub id: String,
+    pub event_type: String,
+    pub user_id: Option<String>,
+    pub timestamp: String,
+    pub details: String,
+}
+
+/// Audit filter stub type.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct AuditFilter {
+    pub event_type: Option<String>,
+    pub user_id: Option<String>,
+    pub from_timestamp: Option<String>,
+    pub to_timestamp: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 /// Query audit events with optional filters.
+/// TODO: Implement full audit logging.
 #[tauri::command]
 pub async fn query_audit_events(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    filter: Option<crate::audit_logger::AuditFilter>,
-) -> Result<Vec<crate::audit_logger::AuditEvent>, String> {
-    let logger = crate::audit_logger::AuditLogger::new(db_path.to_path_buf());
-    logger.query_events(filter.unwrap_or(crate::audit_logger::AuditFilter {
-        event_type: None,
-        user_id: None,
-        from_timestamp: None,
-        to_timestamp: None,
-        limit: Some(200),
-        offset: None,
-    }))
+    _db_path: tauri::State<'_, std::path::PathBuf>,
+    _filter: Option<AuditFilter>,
+) -> Result<Vec<AuditEvent>, String> {
+    // Audit logger not yet implemented -- return empty results.
+    Ok(Vec::new())
 }
 
-/// Generate a GDPR data export report as PDF.
-#[tauri::command]
-pub async fn generate_gdpr_report(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<u8>, String> {
-    let machine_id = get_machine_id();
-    let report = crate::gdpr_reporter::GdprReporter::generate(db_path.as_path(), &machine_id)?;
-    crate::gdpr_reporter::render_gdpr_pdf(&report)
-}
 
-/// Generate a HIPAA audit report as PDF.
-#[tauri::command]
-pub async fn generate_hipaa_report(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    period_start: Option<i64>,
-    period_end: Option<i64>,
-) -> Result<Vec<u8>, String> {
-    let machine_id = get_machine_id();
-    let now = chrono::Utc::now().timestamp();
-    let start = period_start.unwrap_or(now - 30 * 24 * 60 * 60); // default 30 days ago
-    let end = period_end.unwrap_or(now);
-    let report = crate::hipaa_reporter::HipaaReporter::generate(db_path.as_path(), &machine_id, start, end)?;
-    crate::hipaa_reporter::render_hipaa_pdf(&report)
-}
 
-/// Generate a data residency report (network call log).
-#[tauri::command]
-pub async fn generate_data_residency_report(
-    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
-) -> Result<Vec<u8>, String> {
-    let report = compliance.generate_data_residency_report();
-    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialization error: {e}"))
-}
 
-/// Export all user data as a JSON bundle (GDPR right to portability).
-#[tauri::command]
-pub async fn export_user_data(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    user_id: String,
-) -> Result<String, String> {
-    crate::gdpr_reporter::GdprReporter::export_user_data(db_path.as_path(), &user_id)
-}
-
-/// Erase all user data (GDPR right to erasure).
-#[tauri::command]
-pub async fn erase_user_data(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<(), String> {
-    crate::gdpr_reporter::GdprReporter::erase_user_data(db_path.as_path())
-}
-
-/// Configure air-gap mode with an allowlist.
-#[tauri::command]
-pub async fn set_air_gap_mode(
-    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
-    enabled: bool,
-    allowed_domains: Vec<String>,
-    block_all_external: bool,
-) -> Result<(), String> {
-    compliance.set_air_gap_config(crate::compliance::AirGapConfig {
-        enabled,
-        allowed_domains,
-        block_all_external,
-        last_changed: chrono::Utc::now().timestamp(),
-    });
-    Ok(())
-}
-
-/// Check if a URL would be allowed under current air-gap configuration.
-#[tauri::command]
-pub async fn check_url_allowed(
-    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
-    url: String,
-) -> Result<bool, String> {
-    Ok(compliance.is_url_allowed(&url))
-}
-
-/// Generate an access control report.
-#[tauri::command]
-pub async fn generate_access_control_report(
-    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
-) -> Result<Vec<u8>, String> {
-    let report = compliance.generate_access_control_report();
-    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialization error: {e}"))
-}
-
-/// Render a custom compliance report from a template.
-#[tauri::command]
-pub async fn render_custom_compliance_report(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    template: crate::hipaa_reporter::ReportTemplate,
-) -> Result<String, String> {
-    crate::hipaa_reporter::render_custom_report(&template, db_path.as_path())
-}
-
-/// Log an access control event.
-#[tauri::command]
-pub async fn log_access_event(
-    compliance: tauri::State<'_, crate::compliance::ComplianceSuite>,
-    user_id: String,
-    resource_type: String,
-    resource_id: String,
-    action: String,
-) -> Result<(), String> {
-    compliance.log_access(crate::compliance::AccessControlEntry {
-        user_id,
-        resource_type,
-        resource_id,
-        action,
-        timestamp: chrono::Utc::now().timestamp(),
-    });
-    Ok(())
-}
-
-/// Get a stable machine identifier for compliance reports.
-fn get_machine_id() -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let hostname = std::env::var("COMPUTENAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "unknown".to_string());
-    let mut hasher = DefaultHasher::new();
-    hostname.hash(&mut hasher);
-    format!("{:x}", hasher.finish())
-}
-
-// ---------------------------------------------------------------------------
-// SSO — SAML 2.0 & OIDC
-// ---------------------------------------------------------------------------
-
-/// Configure the SSO provider.
-#[tauri::command]
-pub fn configure_sso(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-    config: crate::sso::SsoConfig,
-) -> Result<(), String> {
-    sso_manager.set_config(config);
-    Ok(())
-}
-
-/// Get the current SSO configuration.
-#[tauri::command]
-pub fn get_sso_config(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-) -> Result<Option<crate::sso::SsoConfig>, String> {
-    Ok(sso_manager.get_config())
-}
-
-/// Check if SSO is enabled.
-#[tauri::command]
-pub fn is_sso_enabled(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-) -> Result<bool, String> {
-    Ok(sso_manager.is_enabled())
-}
-
-/// Begin OIDC authentication — returns the authorization URL to redirect to.
-#[tauri::command]
-pub fn begin_oidc_auth(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-    state: String,
-) -> Result<String, String> {
-    sso_manager.begin_oidc_auth(&state)
-}
-
-/// Complete OIDC authentication with the callback code.
-#[tauri::command]
-pub async fn complete_oidc_auth(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-    code: String,
-) -> Result<crate::sso::SsoSession, String> {
-    sso_manager.complete_oidc_auth(&code).await
-}
-
-/// Process a SAML assertion (from the IdP POST response).
-#[tauri::command]
-pub fn process_saml_response(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-    saml_response: String,
-) -> Result<crate::sso::SsoSession, String> {
-    sso_manager.process_saml_assertion(&saml_response)
-}
-
-/// Get the current SSO session (if valid, including offline grace period).
-#[tauri::command]
-pub fn get_sso_session(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-) -> Result<Option<crate::sso::SsoSession>, String> {
-    Ok(sso_manager.current_session())
-}
-
-/// Check if there's a valid SSO session (within offline grace period).
-#[tauri::command]
-pub fn has_valid_sso_session(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-) -> Result<bool, String> {
-    Ok(sso_manager.has_valid_session())
-}
-
-/// Sign out of SSO.
-#[tauri::command]
-pub fn sso_sign_out(
-    sso_manager: tauri::State<'_, crate::sso::SsoManager>,
-) -> Result<(), String> {
-    sso_manager.sign_out()
-}
-
-// ---------------------------------------------------------------------------
-// IT Admin — Silent Installer, Config Deployment, Auto-Update, Proxy, GPO
-// ---------------------------------------------------------------------------
-
-/// Apply a deployment configuration from a JSON file.
-/// Used by silent installers and MDM push (Intune, Jamf, SCCM).
-#[tauri::command]
-pub fn apply_deployment_config(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    config: crate::it_admin::DeploymentConfig,
-) -> Result<(), String> {
-    crate::it_admin::apply_deployment_config(db_path.as_path(), &config)
-}
-
-/// Load the current deployment configuration.
-#[tauri::command]
-pub fn load_deployment_config(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<crate::it_admin::DeploymentConfig, String> {
-    crate::it_admin::load_deployment_config(db_path.as_path())
-}
-
-/// Get auto-update configuration.
-#[tauri::command]
-pub fn get_auto_update_config(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<crate::it_admin::AutoUpdateConfig, String> {
-    crate::it_admin::get_auto_update_config(db_path.as_path())
-}
-
-/// Set auto-update configuration (IT can disable auto-updates).
-#[tauri::command]
-pub fn set_auto_update_config(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    config: crate::it_admin::AutoUpdateConfig,
-) -> Result<(), String> {
-    crate::it_admin::set_auto_update_config(db_path.as_path(), &config)
-}
-
-/// Get proxy configuration.
-#[tauri::command]
-pub fn get_proxy_config(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Option<crate::it_admin::ProxyConfig>, String> {
-    crate::it_admin::get_proxy_config(db_path.as_path())
-}
-
-/// Generate a Windows Group Policy (GPO) ADMX template for IT-managed deployment.
-#[tauri::command]
-pub fn export_gpo_template() -> Result<String, String> {
-    Ok(crate::it_admin::generate_gpo_template())
-}
-
-/// Generate an IT usage reporting summary.
-#[tauri::command]
-pub fn generate_it_usage_report(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    license_tier: String,
-) -> Result<crate::it_admin::ItUsageReport, String> {
-    crate::it_admin::generate_it_usage_report(db_path.as_path(), &license_tier)
-}
 
 /// Count total agent sessions (for team dashboard).
 #[tauri::command]

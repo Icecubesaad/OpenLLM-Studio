@@ -6,6 +6,7 @@ import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
 import { RuntimeSection } from '../components/RuntimeSection';
 import { ModelStorageSection } from '../components/ModelStorageSection';
+import { ExternalModelsSection } from '../components/ExternalModelsSection';
 import { ModelManagementSection } from '../components/ModelManagementSection';
 import { useHardwareInfo } from '../hooks/useHardwareInfo';
 import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
@@ -614,6 +615,7 @@ export function SettingsPage() {
                   <RuntimeSection />
                 </div>
                 {dbPath && <ModelStorageSection dbPath={dbPath} />}
+                {dbPath && <ExternalModelsSection dbPath={dbPath} />}
                 <ModelManagementSection />
                 {isLoading ? (
                   <SectionCard>
@@ -642,6 +644,32 @@ export function SettingsPage() {
                     </button>
                   </SectionCard>
                 )}
+
+                {/* User Profile */}
+                <SectionCard>
+                  <SectionTitle hint="Your display name and email for team features">User Profile</SectionTitle>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <SettingsInput label="Name" value={profileName} onChange={setProfileName} placeholder="Your name" />
+                    <SettingsInput label="Email" type="email" value={profileEmail} onChange={setProfileEmail} placeholder="you@example.com" />
+                  </div>
+                  <div className="flex gap-2 mt-4">
+                    <PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>
+                  </div>
+                </SectionCard>
+
+                {/* Proxy Settings */}
+                <SectionCard>
+                  <SectionTitle hint="Configure HTTP/HTTPS proxy for model downloads">Proxy Settings</SectionTitle>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <SettingsInput label="HTTP Proxy" value={proxyHttp} onChange={setProxyHttp} placeholder="http://proxy:8080" />
+                    <SettingsInput label="HTTPS Proxy" value={proxyHttps} onChange={setProxyHttps} placeholder="https://proxy:8443" />
+                    <SettingsInput label="No Proxy" value={proxyNoProxy} onChange={setProxyNoProxy} placeholder="localhost,127.0.0.1" />
+                  </div>
+                  <div className="flex gap-2 mt-4">
+                    <PrimaryButton onClick={handleSaveProxy}>Save Proxy</PrimaryButton>
+                    <SecondaryButton onClick={handleClearProxy}>Clear</SecondaryButton>
+                  </div>
+                </SectionCard>
               </>
             )}
 

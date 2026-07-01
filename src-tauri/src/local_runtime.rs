@@ -39,6 +39,7 @@ struct ActiveRuntime {
 pub struct RuntimeManager {
     model_root: PathBuf,
     runtime_root: PathBuf,
+    db_path: PathBuf,
     client: reqwest::Client,
     state: Arc<Mutex<Option<ActiveRuntime>>>,
     active_chat_cancel: Arc<Mutex<Option<CancellationToken>>>,
@@ -61,10 +62,11 @@ pub struct RuntimeManager {
 }
 
 impl RuntimeManager {
-    pub fn new(model_root: PathBuf, runtime_root: PathBuf) -> Self {
+    pub fn new(model_root: PathBuf, runtime_root: PathBuf, db_path: PathBuf) -> Self {
         Self {
             model_root,
             runtime_root,
+            db_path,
             client: reqwest::Client::new(),
             state: Arc::new(Mutex::new(None)),
             active_chat_cancel: Arc::new(Mutex::new(None)),
@@ -182,9 +184,30 @@ impl RuntimeManager {
                 None
             }
         };
-        let manifest = manifest
-            .ok_or_else(|| AppError::RuntimeError(format!("Model '{}' is not installed", model_name)))?;
-        let model_path = PathBuf::from(&manifest.file_path);
+
+        let (model_path, model_size) = if let Some(manifest) = manifest {
+            (PathBuf::from(&manifest.file_path), manifest.size)
+        } else {
+            // Fallback 2: search external model paths for a bare GGUF file
+            eprintln!("[RuntimeManager] model '{}' not found via manifest, searching external paths", model_name);
+            match model_store::find_external_gguf_path(&self.db_path, model_name) {
+                Ok(Some(path)) => {
+                    eprintln!("[RuntimeManager] found external GGUF at: {}", path.display());
+                    let size = std::fs::metadata(&path)
+                        .map(|m| m.len() as i64)
+                        .unwrap_or(0);
+                    (path, size)
+                }
+                Ok(None) => {
+                    eprintln!("[RuntimeManager] model '{}' not found in any external path", model_name);
+                    return Err(AppError::RuntimeError(format!("Model '{}' is not installed", model_name)));
+                }
+                Err(e) => {
+                    eprintln!("[RuntimeManager] error searching external paths for '{}': {}", model_name, e);
+                    return Err(AppError::RuntimeError(format!("Failed to search external paths for '{}': {}", model_name, e)));
+                }
+            }
+        };
 
         // Use canonical spawn params derived from hardware detection.
         // Both chat and coding agent share these so the runtime is never
@@ -258,8 +281,8 @@ impl RuntimeManager {
 
         let mut state = self.state.lock().await;
         *state = Some(ActiveRuntime {
-            model_name: manifest.name,
-            model_size: manifest.size,
+            model_name: model_name.to_string(),
+            model_size: model_size,
             port,
             process,
             spawn_opts: requested,
@@ -912,15 +935,6 @@ ws ::= [ \t\n]*"#
                 // Give the OS a moment to release the port before we re-bind.
                 tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             }
-            // Clean up stale prompt cache files from this session.
-            let cache_dir = self.runtime_root.join(".cache");
-            if cache_dir.exists() {
-                for entry in std::fs::read_dir(&cache_dir).into_iter().flatten() {
-                    if let Ok(entry) = entry {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
-            }
         }
         Ok(())
     }
@@ -1026,11 +1040,18 @@ ws ::= [ \t\n]*"#
             command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");
         }
         if prompt_caching {
-            let model_name = model_path.file_stem().unwrap_or_default().to_string_lossy();
+            use std::hash::{Hash, Hasher};
             let cache_dir = self.runtime_root.join(".cache");
             let _ = std::fs::create_dir_all(&cache_dir);
-            let cache_path = cache_dir.join(format!("llama_prompt_cache_{}.bin", model_name));
-            command.arg("--prompt-cache").arg(cache_path).arg("--prompt-cache-all");
+            // Key cache by model path + ctx size so different models or
+            // different context lengths don't share a stale cache file.
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            model_path.hash(&mut hasher);
+            num_ctx.hash(&mut hasher);
+            let hash = hasher.finish();
+            let cache_path = cache_dir.join(format!("prompt_cache_{:016x}.bin", hash));
+            command.arg("--prompt-cache").arg(&cache_path).arg("--prompt-cache-all");
+            eprintln!("[RuntimeManager] prompt cache: {}", cache_path.display());
         }
 
         command

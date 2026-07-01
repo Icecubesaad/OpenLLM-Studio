@@ -301,7 +301,7 @@ impl HfClient {
     /// Parse quantization type from filename using flexible regex matching.
     /// Handles standard K-quants (Q4_K_M, Q5_K_S, ...), legacy quants (Q4_0, Q5_1, ...),
     /// importance-aware quants (IQ4_NL, IQ3_S, IQ2_XXS, ...), and float types (F16, F32).
-    fn parse_quantization(filename: &str) -> Option<String> {
+    pub fn parse_quantization(filename: &str) -> Option<String> {
         use std::sync::OnceLock;
         static RE: OnceLock<regex::Regex> = OnceLock::new();
         let re = RE.get_or_init(|| {

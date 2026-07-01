@@ -377,6 +377,68 @@ pub fn save_message_with_id(
     })
 }
 
+/// Add a directory path to the external_model_paths table.
+pub fn add_external_model_path(
+    conn: &Connection,
+    path: &str,
+    label: Option<&str>,
+) -> Result<crate::models::ExternalModelPath, AppError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO external_model_paths (path, label, created_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params![path, label, &now],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok(crate::models::ExternalModelPath {
+        id,
+        path: path.to_string(),
+        label: label.map(String::from),
+        created_at: now,
+        model_count: 0,
+    })
+}
+
+/// Remove an external_model_paths row by id.
+pub fn remove_external_model_path(
+    conn: &Connection,
+    id: i64,
+) -> Result<(), AppError> {
+    let rows = conn.execute(
+        "DELETE FROM external_model_paths WHERE id = ?1",
+        rusqlite::params![id],
+    )?;
+    if rows == 0 {
+        return Err(AppError::RuntimeError(format!(
+            "External model path with id {} not found",
+            id
+        )));
+    }
+    Ok(())
+}
+
+/// Get all registered external model paths.
+pub fn get_external_model_paths(
+    conn: &Connection,
+) -> Result<Vec<crate::models::ExternalModelPath>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, path, label, created_at FROM external_model_paths ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(crate::models::ExternalModelPath {
+            id: row.get(0)?,
+            path: row.get(1)?,
+            label: row.get(2)?,
+            created_at: row.get(3)?,
+            model_count: 0,
+        })
+    })?;
+    let mut paths = Vec::new();
+    for row in rows {
+        paths.push(row?);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
