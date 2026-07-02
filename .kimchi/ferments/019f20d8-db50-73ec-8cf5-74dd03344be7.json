@@ -2,7 +2,7 @@
   "id": "019f20d8-db50-73ec-8cf5-74dd03344be7",
   "name": "B2B Rollout Website Update",
   "description": "Complete the remaining Team/Enterprise rollout blockers (Git bridge, usage metering, RBAC, compliance/enterprise hardening) and update the marketing website to reflect the full B2B feature set, pricing, and enterprise positioning.",
-  "status": "planned",
+  "status": "complete",
   "worktree": {
     "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
     "branch": "ver/B2B-Layer",
@@ -550,7 +550,7 @@
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T03:21:50.668Z",
-  "updatedAt": "2026-07-02T06:00:33.933Z",
+  "updatedAt": "2026-07-02T06:28:13.441Z",
   "goal": "Complete the remaining Team/Enterprise rollout blockers (Git bridge, usage metering, RBAC, compliance/enterprise hardening) and update the marketing website to reflect the full B2B feature set, pricing, and enterprise positioning.",
   "successCriteria": [
     "Git bridge commands and UI let teams create PRs, push branches, and sync code from agent sessions",
@@ -568,5 +568,10 @@
     "Re-use existing audit logs, usage_tracker, team_host, license_manager where possible",
     "Cargo/Node availability is limited; verify with available tools and defer compilation to user's environment when necessary"
   ],
-  "lastActiveAt": "2026-07-02T05:44:49.341Z"
+  "lastActiveAt": "2026-07-02T05:44:49.341Z",
+  "grade": {
+    "grade": "B",
+    "rationale": "All phases are complete and the C-gates pass, but verification is largely proxy: C3 notes Cargo/Node were unavailable, so the unit tests in files like team_host.rs, it_admin.rs, and commands.rs were not executed, and the website build/npm checks were deferred to static inspection. The F1 rationales rely on grep/file-existence checks rather than running artifacts, which falls short of the real-execution bar for an A. The scope is clearly implemented and two genuine UI bugs were fixed, so a B is warranted despite the weak verification.",
+    "gradedAt": "2026-07-02T06:28:13.349Z"
+  }
 }
