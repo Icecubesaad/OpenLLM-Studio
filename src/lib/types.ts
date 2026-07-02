@@ -309,6 +309,32 @@ export interface TeamUsageReport {
   total_cost_cents: number;
 }
 
+export interface DataResidencyConfig {
+  data_region: string;
+  residency_requirement: string;
+  offline_mode: boolean;
+  air_gapped: boolean;
+  updated_at: number;
+}
+
+export interface EvidenceArtifact {
+  id: string;
+  control: string;
+  title: string;
+  generated_at: string;
+  format: string;
+  payload: string;
+}
+
+export interface Soc2EvidencePackage {
+  generated_at: string;
+  organization: string | null;
+  period_start: string;
+  period_end: string;
+  sha256: string;
+  artifacts: EvidenceArtifact[];
+}
+
 export interface UsageStats {
   total_completions: number;
   total_prompt_tokens: number;

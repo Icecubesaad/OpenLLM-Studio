@@ -11,6 +11,7 @@ import { TeamCompliance } from '../components/TeamAdmin/TeamCompliance';
 import { TeamHostControl } from '../components/TeamAdmin/TeamHostControl';
 import { TeamUsage } from '../components/TeamAdmin/TeamUsage';
 import { SavedSessions } from '../components/TeamAdmin/SavedSessions';
+import { WhopPaywall } from '../components/WhopPaywall';
 
 type AdminTab = 'dashboard' | 'members' | 'models' | 'sessions' | 'saved' | 'prompts' | 'audit' | 'compliance' | 'usage' | 'settings';
 
@@ -64,14 +65,7 @@ export function TeamAdminPage() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
               </svg>
             </div>
-            <h2 className="font-display text-xl tracking-display text-[#e8e4dc] mb-2">Team Admin</h2>
-            <p className="text-sm text-[#6c6a64] mb-6">
-              This panel is available on <span className="text-[#C15F3C] font-medium">Team</span> and{' '}
-              <span className="text-[#C15F3C] font-medium">Enterprise</span> plans.
-            </p>
-            <button className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
-              Upgrade to Team
-            </button>
+            <WhopPaywall tier="team" feature="Team Admin" />
           </div>
         </div>
       </div>

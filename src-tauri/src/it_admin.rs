@@ -1,6 +1,69 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::path::Path;
+
+/// Data residency and offline/air-gapped appliance settings.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DataResidencyConfig {
+    pub data_region: String,
+    pub residency_requirement: String,
+    pub offline_mode: bool,
+    pub air_gapped: bool,
+    pub updated_at: i64,
+}
+
+pub fn get_data_residency_config(db_path: &std::path::Path) -> Result<DataResidencyConfig, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS data_residency_config (
+            id INTEGER PRIMARY KEY,
+            data_region TEXT NOT NULL DEFAULT 'us-east',
+            residency_requirement TEXT NOT NULL DEFAULT 'none',
+            offline_mode INTEGER NOT NULL DEFAULT 0,
+            air_gapped INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );"
+    ).map_err(|e| format!("DB error: {e}"))?;
+    let result = conn.query_row(
+        "SELECT data_region, residency_requirement, offline_mode, air_gapped, updated_at FROM data_residency_config WHERE id = 1",
+        [],
+        |row| {
+            Ok(DataResidencyConfig {
+                data_region: row.get(0)?,
+                residency_requirement: row.get(1)?,
+                offline_mode: row.get::<_, i32>(2)? != 0,
+                air_gapped: row.get::<_, i32>(3)? != 0,
+                updated_at: row.get(4)?,
+            })
+        },
+    );
+    match result {
+        Ok(c) => Ok(c),
+        Err(_) => Ok(DataResidencyConfig::default()),
+    }
+}
+
+pub fn set_data_residency_config(db_path: &std::path::Path, config: &DataResidencyConfig) -> Result<(), String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS data_residency_config (
+            id INTEGER PRIMARY KEY,
+            data_region TEXT NOT NULL DEFAULT 'us-east',
+            residency_requirement TEXT NOT NULL DEFAULT 'none',
+            offline_mode INTEGER NOT NULL DEFAULT 0,
+            air_gapped INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );"
+    ).map_err(|e| format!("DB error: {e}"))?;
+    let updated_at = chrono::Utc::now().timestamp();
+    conn.execute(
+        "INSERT OR REPLACE INTO data_residency_config (id, data_region, residency_requirement, offline_mode, air_gapped, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![config.data_region, config.residency_requirement, config.offline_mode as i32, config.air_gapped as i32, updated_at],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
 
 /// IT deployment configuration applied via JSON file at install time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -327,4 +390,317 @@ pub fn generate_it_usage_report(db_path: &Path, license_tier: &str) -> Result<It
         license_tier: license_tier.to_string(),
         disk_usage_mb: 0.0,
     })
+}
+
+// ---------------------------------------------------------------------------
+// ComplianceSuite — Enterprise evidence package generation
+// ---------------------------------------------------------------------------
+
+/// A single evidence artifact inside a SOC 2 package.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceArtifact {
+    pub id: String,
+    pub control: String,
+    pub title: String,
+    pub generated_at: String,
+    pub format: String,
+    pub payload: String,
+}
+
+/// A tamper-evident SOC 2 evidence package.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Soc2EvidencePackage {
+    pub generated_at: String,
+    pub organization: Option<String>,
+    pub period_start: String,
+    pub period_end: String,
+    pub sha256: String,
+    pub artifacts: Vec<EvidenceArtifact>,
+}
+
+pub struct ComplianceSuite;
+
+impl ComplianceSuite {
+    /// Generate a SOC 2 evidence package for the given period.
+    pub fn generate_soc2_evidence_package(
+        db_path: &std::path::Path,
+        period_start: &str,
+        period_end: &str,
+    ) -> Result<Soc2EvidencePackage, String> {
+        let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+        let now = chrono::Utc::now();
+        let org = Self::organization_name(&conn)?;
+
+        let mut artifacts = Vec::new();
+
+        // CC6.1 / CC7.2 — Logical access and audit logging.
+        let audit_payload = crate::audit_logger::export_audit_events(
+            db_path.to_string_lossy().as_ref(),
+            crate::audit_logger::AuditFilter {
+                from_timestamp: Some(period_start.to_string()),
+                to_timestamp: Some(period_end.to_string()),
+                limit: Some(10_000),
+                ..Default::default()
+            },
+            crate::audit_logger::AuditExportFormat::Json,
+        )
+        .map_err(|e| format!("Audit export failed: {e}"))?;
+
+        artifacts.push(EvidenceArtifact {
+            id: format!("soc2-audit-{}-{}-{}", period_start, period_end, now.timestamp()),
+            control: "CC7.2".to_string(),
+            title: "Audit logging evidence".to_string(),
+            generated_at: now.to_rfc3339(),
+            format: "json".to_string(),
+            payload: audit_payload,
+        });
+
+        // CC6.1 — Access control report.
+        let access_payload = Self::access_control_snapshot(&conn)?;
+        artifacts.push(EvidenceArtifact {
+            id: format!("soc2-access-{}-{}-{}", period_start, period_end, now.timestamp()),
+            control: "CC6.1".to_string(),
+            title: "Logical access control snapshot".to_string(),
+            generated_at: now.to_rfc3339(),
+            format: "json".to_string(),
+            payload: access_payload,
+        });
+
+        // CC6.3 — Data residency configuration.
+        let residency_payload = Self::data_residency_snapshot(&conn)?;
+        artifacts.push(EvidenceArtifact {
+            id: format!("soc2-residency-{}-{}-{}", period_start, period_end, now.timestamp()),
+            control: "CC6.3".to_string(),
+            title: "Data residency and air-gap configuration".to_string(),
+            generated_at: now.to_rfc3339(),
+            format: "json".to_string(),
+            payload: residency_payload,
+        });
+
+        // A1.2 — Team policy / enforcement configuration.
+        let policy_payload = Self::policy_snapshot(&conn)?;
+        artifacts.push(EvidenceArtifact {
+            id: format!("soc2-policy-{}-{}-{}", period_start, period_end, now.timestamp()),
+            control: "A1.2".to_string(),
+            title: "Team policy enforcement snapshot".to_string(),
+            generated_at: now.to_rfc3339(),
+            format: "json".to_string(),
+            payload: policy_payload,
+        });
+
+        // Compute a top-level integrity hash over sorted artifact ids + payloads.
+        let mut hasher_inputs: Vec<String> = artifacts
+            .iter()
+            .map(|a| format!("{}:{}", a.id, a.payload))
+            .collect();
+        hasher_inputs.sort();
+        let combined = hasher_inputs.join("\n");
+        let sha256 = format!("{:x}", sha2::Sha256::digest(combined.as_bytes()));
+
+        Ok(Soc2EvidencePackage {
+            generated_at: now.to_rfc3339(),
+            organization: org,
+            period_start: period_start.to_string(),
+            period_end: period_end.to_string(),
+            sha256,
+            artifacts,
+        })
+    }
+
+    fn organization_name(conn: &Connection) -> Result<Option<String>, String> {
+        let json: Option<String> = conn
+            .query_row("SELECT config_json FROM deployment_config WHERE id = 1", [], |row| row.get(0))
+            .ok();
+        if let Some(json) = json {
+            let config: DeploymentConfig = serde_json::from_str(&json)
+                .map_err(|e| format!("Deserialize deployment config: {e}"))?;
+            return Ok(config.organization_name);
+        }
+        Ok(None)
+    }
+
+    pub fn access_control_snapshot(conn: &Connection) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct AccessEntry {
+            email: String,
+            role: String,
+            status: String,
+            last_active: Option<String>,
+        }
+        let mut stmt = conn
+            .prepare("SELECT email, role, status, last_active FROM team_members ORDER BY email")
+            .map_err(|e| format!("Prepare error: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(AccessEntry {
+                    email: row.get(0)?,
+                    role: row.get(1)?,
+                    status: row.get(2)?,
+                    last_active: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("Query error: {e}"))?;
+        let entries: Vec<AccessEntry> = rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row error: {e}"))?;
+        serde_json::to_string(&entries).map_err(|e| format!("Serialize error: {e}"))
+    }
+
+    pub fn data_residency_snapshot(conn: &Connection) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct ResidencySnapshot {
+            air_gap: bool,
+            allowed_domains: Vec<String>,
+            data_region: String,
+        }
+        let json: Option<String> = conn
+            .query_row("SELECT config_json FROM deployment_config WHERE id = 1", [], |row| row.get(0))
+            .ok();
+        let (air_gap, allowed_domains) = if let Some(json) = json {
+            let config: DeploymentConfig = serde_json::from_str(&json)
+                .map_err(|e| format!("Deserialize deployment config: {e}"))?;
+            (config.air_gap, config.allowed_domains)
+        } else {
+            (false, vec![])
+        };
+        let snapshot = ResidencySnapshot {
+            air_gap,
+            allowed_domains,
+            data_region: std::env::var("OPENLLM_DATA_REGION").unwrap_or_else(|_| "us-east".to_string()),
+        };
+        serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {e}"))
+    }
+
+    fn policy_snapshot(conn: &Connection) -> Result<String, String> {
+        let json: Option<String> = conn
+            .query_row("SELECT config FROM team_enforcement_config WHERE team_id = 'default'", [], |row| row.get(0))
+            .ok();
+        Ok(json.unwrap_or_else(|| "{}".to_string()))
+    }
+}
+
+#[cfg(test)]
+mod compliance_tests {
+    use super::*;
+    use crate::audit_logger;
+    use std::path::PathBuf;
+
+    fn temp_db_path() -> PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!("openllm-compliance-test-{}.db", std::process::id()));
+        path
+    }
+
+    fn setup_audit_events(db_path: &std::path::Path) {
+        let conn = Connection::open(db_path).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                user_id TEXT,
+                session_id TEXT,
+                conversation_id TEXT,
+                details TEXT NOT NULL,
+                ip_address TEXT,
+                timestamp TEXT NOT NULL,
+                integrity_hash TEXT
+            );"
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO audit_events (event_type, severity, details, timestamp, integrity_hash)
+             VALUES ('login', 'info', 'admin login', '2026-06-01T00:00:00Z', 'hash-1')",
+            [],
+        ).unwrap();
+    }
+
+    fn setup_deployment_config(db_path: &std::path::Path) {
+        let conn = Connection::open(db_path).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS deployment_config (
+                id INTEGER PRIMARY KEY,
+                config_json TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );"
+        ).unwrap();
+        let config = DeploymentConfig {
+            license_key: None,
+            model_paths: vec![],
+            disabled_features: vec![],
+            sso_config: None,
+            proxy_settings: None,
+            auto_update: AutoUpdateConfig::default(),
+            air_gap: true,
+            allowed_domains: vec!["internal.local".to_string()],
+            seat_limit: None,
+            organization_name: Some("Acme Corp".to_string()),
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO deployment_config (id, config_json, applied_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![json, "2026-06-01T00:00:00Z"],
+        ).unwrap();
+    }
+
+    #[test]
+    fn compliance_evidence_package_has_artifacts() {
+        let db_path = temp_db_path();
+        let _ = std::fs::remove_file(&db_path);
+        setup_deployment_config(&db_path);
+        setup_audit_events(&db_path);
+
+        let pkg = ComplianceSuite::generate_soc2_evidence_package(
+            &db_path,
+            "2026-06-01",
+            "2026-06-30",
+        )
+        .expect("generate package");
+
+        assert_eq!(pkg.organization, Some("Acme Corp".to_string()));
+        assert_eq!(pkg.period_start, "2026-06-01");
+        assert_eq!(pkg.period_end, "2026-06-30");
+        assert!(!pkg.sha256.is_empty());
+        assert!(!pkg.artifacts.is_empty());
+
+        let controls: Vec<&str> = pkg.artifacts.iter().map(|a| a.control.as_str()).collect();
+        assert!(controls.contains(&"CC7.2"));
+        assert!(controls.contains(&"CC6.1"));
+        assert!(controls.contains(&"CC6.3"));
+        assert!(controls.contains(&"A1.2"));
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn compliance_data_residency_default() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        let json = ComplianceSuite::data_residency_snapshot(&conn).expect("snapshot");
+        assert!(json.contains("\"air_gap\":false"));
+        assert!(json.contains("\"data_region\":\"us-east\""));
+    }
+
+    #[test]
+    fn compliance_access_control_snapshot() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_members (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                status TEXT NOT NULL DEFAULT 'active',
+                invite_token TEXT,
+                joined_at TEXT NOT NULL,
+                last_active TEXT
+            );"
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO team_members (id, email, name, role, status, joined_at)
+             VALUES ('m1', 'a@example.com', 'Admin', 'admin', 'active', '2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+
+        let json = ComplianceSuite::access_control_snapshot(&conn).expect("snapshot");
+        assert!(json.contains("a@example.com"));
+        assert!(json.contains("admin"));
+    }
 }

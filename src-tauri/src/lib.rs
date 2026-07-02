@@ -13,6 +13,7 @@ pub mod error;
 pub mod file_watcher;
 pub mod hardware;
 pub mod huggingface;
+pub mod it_admin;
 pub mod license_manager;
 pub mod llama_binaries;
 pub mod local_runtime;
@@ -55,6 +56,25 @@ fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error
         }
     }
     Ok(())
+}
+
+fn is_air_gapped_launch(db_path: &std::path::Path) -> bool {
+    if std::env::var("OPENLLM_AIR_GAPPED").ok().map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false) {
+        return true;
+    }
+    let conn = match rusqlite::Connection::open(db_path) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let json: Option<String> = conn
+        .query_row("SELECT config_json FROM deployment_config WHERE id = 1", [], |row| row.get(0))
+        .ok();
+    if let Some(json) = json {
+        if let Ok(config) = serde_json::from_str::<crate::it_admin::DeploymentConfig>(&json) {
+            return config.air_gap;
+        }
+    }
+    false
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -205,6 +225,12 @@ pub fn run() {
                             sql: include_str!("../migrations/024_team_rbac.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 25,
+                            description: "add data residency config table",
+                            sql: include_str!("../migrations/025_data_residency.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -351,6 +377,11 @@ pub fn run() {
             let db_path_clone = db_path.clone();
             let db_path_for_team = db_path.clone();
             app.manage(db_path);
+
+            // Determine whether this launch is air-gapped from environment or deployment config.
+            let air_gapped = is_air_gapped_launch(&db_path_for_team);
+            log::info!("Air-gapped launch: {air_gapped}");
+            app.manage(air_gapped);
             
             // Create and register LicenseManager for B2B feature gating
             let license_manager = crate::license_manager::LicenseManager::new(db_path_clone);
@@ -594,6 +625,7 @@ pub fn run() {
             commands::activate_license,
             commands::get_license_info,
             commands::get_feature_flags,
+            commands::get_whop_checkout_url,
             commands::handle_whop_webhook,
             commands::validate_license_periodic,
             // Team host commands
@@ -606,6 +638,14 @@ pub fn run() {
             // Admin / compliance commands
             commands::query_audit_events,
             commands::export_audit_events,
+            commands::set_air_gap_mode,
+            commands::check_url_allowed,
+            commands::generate_access_control_report,
+            commands::generate_soc2_evidence_package,
+            commands::render_custom_compliance_report,
+            commands::log_access_event,
+            commands::get_data_residency_config,
+            commands::set_data_residency_config,
 
             commands::list_agent_sessions_count,
             // Team member management

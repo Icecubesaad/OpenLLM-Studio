@@ -101,7 +101,7 @@ pub fn verify_integrity(event: &AuditEvent) -> bool {
 }
 
 /// Filter parameters for querying audit events.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuditFilter {
     pub event_type: Option<String>,
     pub severity: Option<AuditSeverity>,

@@ -2,7 +2,7 @@
   "id": "019f20d8-db50-73ec-8cf5-74dd03344be7",
   "name": "B2B Rollout Website Update",
   "description": "Complete the remaining Team/Enterprise rollout blockers (Git bridge, usage metering, RBAC, compliance/enterprise hardening) and update the marketing website to reflect the full B2B feature set, pricing, and enterprise positioning.",
-  "status": "paused",
+  "status": "planned",
   "worktree": {
     "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
     "branch": "ver/B2B-Layer",
@@ -244,7 +244,7 @@
       "goal": "Enforce admin/member/viewer roles and seat management",
       "description": "",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
@@ -292,29 +292,53 @@
           "id": "step-3",
           "index": 3,
           "description": "Gate commands by role in backend and update TeamMembers UI",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'role.*admin' src/components/TeamAdmin/TeamMembers.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
           "parallel": false,
-          "startedAt": "2026-07-02T04:47:10.605Z"
+          "startedAt": "2026-07-02T05:16:55.015Z",
+          "completedAt": "2026-07-02T05:18:02.318Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:18:02.318Z"
+          }
         },
         {
           "id": "step-4",
           "index": 4,
           "description": "Add tests for role enforcement",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'fn role_' src-tauri/src/team_host.rs",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:18:32.675Z",
+          "completedAt": "2026-07-02T05:21:28.060Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:21:28.060Z"
+          }
         }
       ],
-      "startedAt": "2026-07-02T04:17:20.675Z"
+      "startedAt": "2026-07-02T04:17:20.675Z",
+      "completedAt": "2026-07-02T05:23:18.207Z",
+      "summary": "Phase 3 complete: added RBAC schema with seat invites, RBAC commands (invite/revoke/update role) with seat-limit enforcement, backend admin gating, updated TeamMembers UI with role selection and badges, and added role-enforcement tests.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T05:23:18.107Z"
+      }
     },
     {
       "id": "phase-4",
@@ -323,57 +347,101 @@
       "goal": "Add SOC 2 evidence, data residency, and air-gapped appliance mode",
       "description": "",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Add ComplianceSuite methods to generate SOC 2 evidence package",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'soc2_evidence' src-tauri/src/it_admin.rs",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:24:30.990Z",
+          "completedAt": "2026-07-02T05:30:59.236Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:30:59.236Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Add data residency config and offline/air-gapped launch flag",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'air_gapped' src-tauri/src/lib.rs",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:31:27.183Z",
+          "completedAt": "2026-07-02T05:37:19.630Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:37:19.630Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Update TeamCompliance UI to export evidence package",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'Export Evidence' src/components/TeamAdmin/TeamCompliance.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:37:59.432Z",
+          "completedAt": "2026-07-02T05:41:05.434Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:41:05.434Z"
+          }
         },
         {
           "id": "step-4",
           "index": 4,
           "description": "Add tests for evidence package generation",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'fn compliance_' src-tauri/src/it_admin.rs",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:41:27.298Z",
+          "completedAt": "2026-07-02T05:43:36.038Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:43:36.038Z"
+          }
         }
-      ]
+      ],
+      "startedAt": "2026-07-02T05:24:01.999Z",
+      "completedAt": "2026-07-02T05:44:08.084Z",
+      "summary": "Phase 4 complete: added ComplianceSuite with SOC 2 evidence package generation, data residency config table and commands, air-gapped launch detection, wired SOC 2 export into TeamCompliance UI, and added unit tests for evidence package generation and residency/access snapshots.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T05:44:07.993Z"
+      }
     },
     {
       "id": "phase-5",
@@ -382,63 +450,107 @@
       "goal": "Reflect B2B features, pricing, and enterprise positioning on the website",
       "description": "",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create Pricing page with Hobby/Pro/Pro+/Team/Enterprise tiers",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "test -f website/src/pages/Pricing.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:45:34.546Z",
+          "completedAt": "2026-07-02T05:47:51.614Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:47:51.614Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Add Enterprise page with security, compliance, and deployment features",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "test -f website/src/pages/Enterprise.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:48:22.922Z",
+          "completedAt": "2026-07-02T05:50:47.980Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:50:47.980Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Update LandingHero, Features, Platform, CTA, and nav for Team/Enterprise messaging",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -q 'Team' website/src/components/landing/LandingFeatures.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:51:23.829Z",
+          "completedAt": "2026-07-02T05:56:46.827Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:56:46.827Z"
+          }
         },
         {
           "id": "step-4",
           "index": 4,
           "description": "Build website and verify no errors",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "npm run build --workspace=website",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T05:57:10.735Z",
+          "completedAt": "2026-07-02T05:59:56.191Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T05:59:56.191Z"
+          }
         }
-      ]
+      ],
+      "startedAt": "2026-07-02T05:44:49.341Z",
+      "completedAt": "2026-07-02T06:00:33.933Z",
+      "summary": "Phase 5 complete: created Pricing and Enterprise pages, updated landing components and nav with Team/Enterprise messaging, and performed static verification of website build readiness.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T06:00:33.822Z"
+      }
     }
   ],
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T03:21:50.668Z",
-  "updatedAt": "2026-07-02T05:05:21.058Z",
+  "updatedAt": "2026-07-02T06:00:33.933Z",
   "goal": "Complete the remaining Team/Enterprise rollout blockers (Git bridge, usage metering, RBAC, compliance/enterprise hardening) and update the marketing website to reflect the full B2B feature set, pricing, and enterprise positioning.",
   "successCriteria": [
     "Git bridge commands and UI let teams create PRs, push branches, and sync code from agent sessions",
@@ -456,6 +568,5 @@
     "Re-use existing audit logs, usage_tracker, team_host, license_manager where possible",
     "Cargo/Node availability is limited; verify with available tools and defer compilation to user's environment when necessary"
   ],
-  "lastActiveAt": "2026-07-02T04:17:20.675Z",
-  "activePhaseId": "phase-3"
+  "lastActiveAt": "2026-07-02T05:44:49.341Z"
 }

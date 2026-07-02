@@ -1391,6 +1391,44 @@ mod tests {
     async fn test_send_chat_message_signature() {
         assert!(true);
     }
+
+    #[test]
+    fn test_get_whop_checkout_url_defaults() {
+        assert_eq!(
+            get_whop_checkout_url("pro".to_string()).unwrap(),
+            "https://whop.com/checkout/pro-plan"
+        );
+        assert_eq!(
+            get_whop_checkout_url("pro_plus".to_string()).unwrap(),
+            "https://whop.com/checkout/pro-plus-plan"
+        );
+        assert_eq!(
+            get_whop_checkout_url("team".to_string()).unwrap(),
+            "https://whop.com/checkout/team-plan"
+        );
+        assert_eq!(
+            get_whop_checkout_url("enterprise".to_string()).unwrap(),
+            "https://whop.com/checkout/enterprise-contact"
+        );
+        assert_eq!(
+            get_whop_checkout_url("unknown".to_string()).unwrap(),
+            "https://whop.com"
+        );
+    }
+
+    #[test]
+    fn test_get_whop_checkout_url_env_override() {
+        let tier = "pro";
+        let var_name = "WHOP_CHECKOUT_URL_PRO";
+        let expected = "https://example.com/pro";
+        unsafe { std::env::set_var(var_name, expected) };
+        assert_eq!(get_whop_checkout_url(tier.to_string()).unwrap(), expected);
+        unsafe { std::env::remove_var(var_name) };
+        assert_eq!(
+            get_whop_checkout_url(tier.to_string()).unwrap(),
+            "https://whop.com/checkout/pro-plan"
+        );
+    }
 }
 
 /// Detect hardware specifications
@@ -2103,6 +2141,25 @@ pub async fn get_feature_flags(
     Ok(license_manager.get_feature_flags())
 }
 
+/// Return the Whop checkout URL for a given tier.
+/// Reads from the `WHOP_CHECKOUT_URL_<TIER>` environment variable if set,
+/// otherwise returns a sensible default.
+#[tauri::command]
+pub fn get_whop_checkout_url(tier: String) -> Result<String, String> {
+    let var_name = format!("WHOP_CHECKOUT_URL_{}", tier.to_uppercase());
+    let url = std::env::var(&var_name)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match tier.as_str() {
+            "pro" => "https://whop.com/checkout/pro-plan".to_string(),
+            "pro_plus" => "https://whop.com/checkout/pro-plus-plan".to_string(),
+            "team" => "https://whop.com/checkout/team-plan".to_string(),
+            "enterprise" => "https://whop.com/checkout/enterprise-contact".to_string(),
+            _ => "https://whop.com".to_string(),
+        });
+    Ok(url)
+}
+
 // ---------------------------------------------------------------------------
 // Team Host Commands
 // ---------------------------------------------------------------------------
@@ -2323,6 +2380,155 @@ pub async fn export_audit_events(
     .map_err(|e| format!("Audit export failed: {e}"))
 }
 
+/// Custom compliance report template.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ReportTemplate {
+    pub name: String,
+    pub sections: Vec<String>,
+    pub format: String,
+}
+
+/// Get the current data residency configuration.
+#[tauri::command]
+pub fn get_data_residency_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<crate::it_admin::DataResidencyConfig, String> {
+    crate::it_admin::get_data_residency_config(db_path.as_path())
+}
+
+/// Set the data residency configuration.
+#[tauri::command]
+pub fn set_data_residency_config(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    config: crate::it_admin::DataResidencyConfig,
+) -> Result<(), String> {
+    crate::it_admin::set_data_residency_config(db_path.as_path(), &config)
+}
+
+/// Enable or disable air-gap mode and update allowed domains.
+#[tauri::command]
+pub fn set_air_gap_mode(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    enabled: bool,
+    allowed_domains: Vec<String>,
+    block_all_external: bool,
+) -> Result<(), String> {
+    let mut config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
+    config.air_gapped = enabled;
+    config.offline_mode = enabled || block_all_external;
+    crate::it_admin::set_data_residency_config(db_path.as_path(), &config)?;
+
+    // Persist allowed domains in deployment config for URL checks.
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deployment_config (
+            id INTEGER PRIMARY KEY,
+            config_json TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        );"
+    );
+    let json: Option<String> = conn
+        .query_row("SELECT config_json FROM deployment_config WHERE id = 1", [], |row| row.get(0))
+        .ok();
+    let mut deployment = json
+        .and_then(|j| serde_json::from_str::<crate::it_admin::DeploymentConfig>(&j).ok())
+        .unwrap_or_default();
+    deployment.air_gap = enabled;
+    deployment.allowed_domains = allowed_domains;
+    let new_json = serde_json::to_string(&deployment).map_err(|e| format!("Serialize error: {e}"))?;
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT OR REPLACE INTO deployment_config (id, config_json, applied_at) VALUES (1, ?1, ?2)",
+        rusqlite::params![new_json, now],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
+
+/// Check whether a URL is allowed under the current air-gap policy.
+#[tauri::command]
+pub fn check_url_allowed(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    url: String,
+) -> Result<bool, String> {
+    let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
+    if !config.air_gapped && !config.offline_mode {
+        return Ok(true);
+    }
+    let deployment = crate::it_admin::load_deployment_config(db_path.as_path()).unwrap_or_default();
+    if deployment.allowed_domains.is_empty() {
+        return Ok(false);
+    }
+    Ok(deployment.allowed_domains.iter().any(|d| url.contains(d)))
+}
+
+/// Generate an access control report as a JSON byte payload.
+#[tauri::command]
+pub fn generate_access_control_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<u8>, String> {
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let report = crate::it_admin::ComplianceSuite::access_control_snapshot(&conn)
+        .unwrap_or_else(|_| "[]".to_string());
+    Ok(report.into_bytes())
+}
+
+/// Generate a tamper-evident SOC 2 evidence package for the given period.
+#[tauri::command]
+pub fn generate_soc2_evidence_package(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    period_start: String,
+    period_end: String,
+) -> Result<crate::it_admin::Soc2EvidencePackage, String> {
+    crate::it_admin::ComplianceSuite::generate_soc2_evidence_package(
+        db_path.as_path(),
+        &period_start,
+        &period_end,
+    )
+}
+
+/// Render a custom compliance report from a template.
+#[tauri::command]
+pub fn render_custom_compliance_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    template: ReportTemplate,
+) -> Result<String, String> {
+    let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
+    let lines: Vec<String> = template.sections.iter().map(|section| match section.as_str() {
+        "data_region" => format!("Data region: {}", config.data_region),
+        "residency_requirement" => format!("Residency requirement: {}", config.residency_requirement),
+        "air_gapped" => format!("Air-gapped: {}", config.air_gapped),
+        "offline_mode" => format!("Offline mode: {}", config.offline_mode),
+        _ => format!("{section}: not configured"),
+    }).collect();
+    Ok(lines.join("\n"))
+}
+
+/// Log an access event to the audit trail.
+#[tauri::command]
+pub fn log_access_event(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    user_id: String,
+    resource_type: String,
+    resource_id: String,
+    action: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let details = serde_json::json!({
+        "resource_type": resource_type,
+        "resource_id": resource_id,
+        "action": action,
+    }).to_string();
+    crate::audit_logger::log_audit_event(
+        &conn,
+        "access_event",
+        crate::audit_logger::AuditSeverity::Info,
+        Some(&user_id),
+        None,
+        None,
+        &details,
+    ).map_err(|e| format!("Audit log error: {e}"))
+}
+
 
 
 
@@ -2345,7 +2551,7 @@ pub fn list_agent_sessions_count(
 // Team Member Management
 // ---------------------------------------------------------------------------
 
-fn is_team_admin(conn: &rusqlite::Connection) -> Result<bool, String> {
+pub(crate) fn is_team_admin(conn: &rusqlite::Connection) -> Result<bool, String> {
     let user_email: Option<String> = conn
         .query_row("SELECT email FROM user_profile ORDER BY id DESC LIMIT 1", [], |row| row.get(0))
         .ok();

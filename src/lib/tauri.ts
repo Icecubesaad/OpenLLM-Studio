@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, InferenceBackend, SavedAgentSession, AgentSession, GitBranchRequest, GitCommitRequest, GitPushRequest, GitPullRequest, CreatePrRequest, TeamBillingStats, TeamMember, InviteMemberRequest, UpdateRoleRequest } from './types';
+import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, InferenceBackend, SavedAgentSession, AgentSession, GitBranchRequest, GitCommitRequest, GitPushRequest, GitPullRequest, CreatePrRequest, TeamBillingStats, TeamMember, InviteMemberRequest, UpdateRoleRequest, DataResidencyConfig, Soc2EvidencePackage } from './types';
 import type { ReleaseManifest } from './release';
 
 // Type definitions matching Rust structs
@@ -446,6 +446,10 @@ export async function getFeatureFlags(): Promise<Record<string, boolean>> {
   return invoke<Record<string, boolean>>('get_feature_flags');
 }
 
+export async function getWhopCheckoutUrl(tier: string): Promise<string> {
+  return await invoke<string>('get_whop_checkout_url', { tier });
+}
+
 export async function handleWhopWebhook(event: Record<string, unknown>): Promise<void> {
   return invoke('handle_whop_webhook', { event });
 }
@@ -694,6 +698,13 @@ export async function generateDataResidencyReport(): Promise<Uint8Array> {
   return invoke<number[]>('generate_data_residency_report').then((arr) => new Uint8Array(arr));
 }
 
+export async function generateSoc2EvidencePackage(
+  period_start: string,
+  period_end: string,
+): Promise<Soc2EvidencePackage> {
+  return await invoke<Soc2EvidencePackage>('generate_soc2_evidence_package', { period_start, period_end });
+}
+
 export async function exportUserData(userId: string): Promise<string> {
   return invoke<string>('export_user_data', { userId });
 }
@@ -729,6 +740,14 @@ export async function logAccessEvent(
   action: string
 ): Promise<void> {
   return invoke('log_access_event', { userId, resourceType, resourceId, action });
+}
+
+export async function getDataResidencyConfig(): Promise<DataResidencyConfig> {
+  return await invoke<DataResidencyConfig>('get_data_residency_config');
+}
+
+export async function setDataResidencyConfig(config: DataResidencyConfig): Promise<void> {
+  return await invoke<void>('set_data_residency_config', { config });
 }
 
 // --- SSO ---

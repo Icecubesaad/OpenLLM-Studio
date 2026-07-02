@@ -942,6 +942,7 @@ pub fn delete_shared_inference_endpoint(conn: &Connection, id: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::{is_team_admin, TeamMember, TeamRole};
 
     fn in_memory_db_path() -> std::path::PathBuf {
         // In-memory connections cannot be reopened by path, so tests use the
@@ -1106,5 +1107,85 @@ mod tests {
             assert!(result.endpoint.is_some());
             assert_eq!(result.endpoint.as_ref().unwrap().id, "ep-2");
         }
+    }
+
+    #[test]
+    fn role_parsing_roundtrip() {
+        use std::str::FromStr;
+        assert_eq!(TeamRole::from_str("admin").unwrap(), TeamRole::Admin);
+        assert_eq!(TeamRole::from_str("member").unwrap(), TeamRole::Member);
+        assert_eq!(TeamRole::from_str("viewer").unwrap(), TeamRole::Viewer);
+        assert!(TeamRole::from_str("superuser").is_err());
+        assert_eq!(TeamRole::default(), TeamRole::Member);
+    }
+
+    #[test]
+    fn role_admin_check_allows_admin() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS user_profile (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS team_members (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                status TEXT NOT NULL DEFAULT 'active',
+                invite_token TEXT,
+                joined_at TEXT NOT NULL,
+                last_active TEXT
+            );"
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO user_profile (id, name, email) VALUES (1, 'Owner', 'owner@example.com')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO team_members (id, email, name, role, status, joined_at)
+             VALUES ('m1', 'owner@example.com', 'Owner', 'admin', 'active', '2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+        assert!(is_team_admin(&conn).expect("query should succeed"));
+    }
+
+    #[test]
+    fn role_member_is_not_admin() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS user_profile (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS team_members (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                status TEXT NOT NULL DEFAULT 'active',
+                invite_token TEXT,
+                joined_at TEXT NOT NULL,
+                last_active TEXT
+            );"
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO user_profile (id, name, email) VALUES (1, 'Member', 'member@example.com')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO team_members (id, email, name, role, status, joined_at)
+             VALUES ('m1', 'member@example.com', 'Member', 'member', 'active', '2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+        assert!(!is_team_admin(&conn).expect("query should succeed"));
+    }
+
+    #[test]
+    fn role_no_profile_defaults_to_not_admin() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        assert!(!is_team_admin(&conn).expect("query should succeed"));
     }
 }
