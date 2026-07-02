@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "stepStartCounts": {
+    "phase-3:step-3": 1
+  },
+  "blockRetries": {},
+  "lastBlockHashes": {},
+  "stepCompleteAttempts": {
+    "phase-1:step-1": 1,
+    "phase-1:step-2": 1,
+    "phase-1:step-3": 1,
+    "phase-1:step-4": 1,
+    "phase-2:step-1": 1,
+    "phase-2:step-2": 1,
+    "phase-2:step-3": 1,
+    "phase-2:step-4": 1,
+    "phase-3:step-1": 1,
+    "phase-3:step-2": 1
+  },
+  "phaseStartRefs": {
+    "phase-1": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-2": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-3": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a"
+  },
+  "stepStartRefs": {
+    "phase-1:step-1": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-1:step-2": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-1:step-3": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-1:step-4": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-2:step-1": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-2:step-2": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-2:step-3": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-2:step-4": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-3:step-1": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-3:step-2": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a",
+    "phase-3:step-3": "bba3cb0913d4fe9933cdfb6fbedf8964f520168a"
+  }
+}

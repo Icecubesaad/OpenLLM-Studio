@@ -431,6 +431,11 @@ impl LicenseManager {
         self.license.read().unwrap().as_ref().map(|c| c.info.clone())
     }
 
+    /// Return the maximum number of seats allowed by the current license.
+    pub fn max_seats(&self) -> Option<usize> {
+        self.current_license().map(|info| info.seat_limit as usize)
+    }
+
     /// Check if the given feature is available at the current tier.
     /// This is the primary gating function — commands call this early.
     pub fn require_feature(&self, feature: Feature) -> Result<(), String> {

@@ -238,3 +238,144 @@ export interface SavedAgentSession {
   created_at: number;
   updated_at: number;
 }
+
+export interface GitBridgeSettings {
+  workspace_root: string;
+  remote_name: string;
+  default_branch: string;
+  pr_template?: string;
+  updated_at: number;
+}
+
+export interface GitBridgeRemote {
+  id: string;
+  workspace_root: string;
+  remote_name: string;
+  remote_url: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface GitBranchRequest {
+  workspace_root: string;
+  branch_name: string;
+  base_branch?: string;
+}
+
+export interface GitCommitRequest {
+  workspace_root: string;
+  message: string;
+  files?: string[];
+}
+
+export interface GitPushRequest {
+  workspace_root: string;
+  remote_name?: string;
+  branch_name: string;
+}
+
+export interface GitPullRequest {
+  workspace_root: string;
+  remote_name?: string;
+  branch_name?: string;
+}
+
+export interface CreatePrRequest {
+  workspace_root: string;
+  title: string;
+  body?: string;
+  head_branch: string;
+  base_branch?: string;
+}
+
+export interface TeamUsageRow {
+  period: string;
+  user_id: string;
+  model_name: string;
+  provider?: string;
+  completions: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_cents: number;
+  updated_at: string;
+}
+
+export interface TeamUsageReport {
+  period: string;
+  rows: TeamUsageRow[];
+  total_completions: number;
+  total_tokens: number;
+  total_cost_cents: number;
+}
+
+export interface UsageStats {
+  total_completions: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  total_duration_ms: number;
+  total_cost_cents: number;
+}
+
+export interface UsageByMember {
+  user_id: string;
+  completions: number;
+  total_tokens: number;
+  total_cost_cents: number;
+  last_active?: string;
+}
+
+export interface UsageByModel {
+  model_name: string;
+  completions: number;
+  total_tokens: number;
+  total_cost_cents: number;
+}
+
+export interface TeamBillingStats {
+  period: string;
+  seats: number;
+  active_users: number;
+  total_completions: number;
+  total_tokens: number;
+  estimated_cost_cents: number;
+  seat_cost_cents: number;
+  total_due_cents: number;
+  by_member: UsageByMember[];
+  by_model: UsageByModel[];
+}
+
+export type TeamRole = 'admin' | 'member' | 'viewer';
+
+export interface TeamMember {
+  id: string;
+  email: string;
+  name: string;
+  role: TeamRole;
+  status: string;
+  invited_by?: string;
+  joined_at?: number;
+}
+
+export interface SeatInvite {
+  id: string;
+  email: string;
+  role: TeamRole;
+  token: string;
+  invited_by?: string;
+  expires_at: number;
+  created_at: number;
+}
+
+export interface InviteMemberRequest {
+  email: string;
+  name?: string;
+  role: TeamRole;
+}
+
+export interface UpdateRoleRequest {
+  member_id: string;
+  role: TeamRole;
+}
+

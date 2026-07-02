@@ -24,6 +24,62 @@ fn extract_attachment_name(content: &str) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitBridgeSettings {
+    pub workspace_root: String,
+    pub remote_name: String,
+    pub default_branch: String,
+    pub pr_template: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitBridgeRemote {
+    pub id: String,
+    pub workspace_root: String,
+    pub remote_name: String,
+    pub remote_url: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitBranchRequest {
+    pub workspace_root: String,
+    pub branch_name: String,
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCommitRequest {
+    pub workspace_root: String,
+    pub message: String,
+    pub files: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitPushRequest {
+    pub workspace_root: String,
+    pub remote_name: Option<String>,
+    pub branch_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitPullRequest {
+    pub workspace_root: String,
+    pub remote_name: Option<String>,
+    pub branch_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePrRequest {
+    pub workspace_root: String,
+    pub title: String,
+    pub body: Option<String>,
+    pub head_branch: String,
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseManifest {
     pub latest_version: String,
@@ -2285,18 +2341,21 @@ pub fn list_agent_sessions_count(
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // Team Member Management
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct TeamMember {
-    pub id: String,
-    pub email: String,
-    pub name: String,
-    pub role: String,
-    pub status: String,
-    pub joined_at: String,
-    pub last_active: Option<String>,
+fn is_team_admin(conn: &rusqlite::Connection) -> Result<bool, String> {
+    let user_email: Option<String> = conn
+        .query_row("SELECT email FROM user_profile ORDER BY id DESC LIMIT 1", [], |row| row.get(0))
+        .ok();
+    if let Some(email) = user_email {
+        let role: Option<String> = conn
+            .query_row("SELECT role FROM team_members WHERE email = ?1 AND status = 'active'", [&email], |row| row.get(0))
+            .ok();
+        return Ok(role.as_deref() == Some("admin"));
+    }
+    Ok(false)
 }
 
 /// List all team members.
@@ -2320,24 +2379,23 @@ pub fn list_team_members(
     );
 
     let mut stmt = conn.prepare(
-        "SELECT id, email, name, role, status, joined_at, last_active FROM team_members ORDER BY joined_at DESC"
-    ).map_err(|e| format!("Query error: {e}"))?;
-
-    let members = stmt.query_map([], |row| {
+        "SELECT id, email, name, role, status, invite_token, joined_at, last_active FROM team_members ORDER BY joined_at DESC"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let rows = stmt.query_map([], |row| {
+        let role_str: String = row.get(3)?;
+        let joined_at_str: String = row.get(6)?;
         Ok(TeamMember {
             id: row.get(0)?,
             email: row.get(1)?,
             name: row.get(2)?,
-            role: row.get(3)?,
+            role: role_str.parse().unwrap_or_default(),
             status: row.get(4)?,
-            joined_at: row.get(5)?,
-            last_active: row.get(6)?,
+            invited_by: None,
+            joined_at: joined_at_str.parse::<i64>().ok(),
         })
-    }).map_err(|e| format!("Query error: {e}"))?
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(|e| format!("Row error: {e}"))?;
+    }).map_err(|e| format!("Query error: {e}"))?;
 
-    Ok(members)
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {e}"))
 }
 
 /// Invite a team member by email. Generates an invite token stored in the DB.
@@ -2346,9 +2404,12 @@ pub fn list_team_members(
 pub fn invite_team_member(
     db_path: tauri::State<'_, std::path::PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
-    email: String,
+    request: InviteMemberRequest,
 ) -> Result<TeamMember, String> {
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    if !is_team_admin(&conn)? {
+        return Err("Only team admins can manage seats and roles.".to_string());
+    }
     let _ = conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS team_members (
             id TEXT PRIMARY KEY,
@@ -2359,58 +2420,104 @@ pub fn invite_team_member(
             invite_token TEXT,
             joined_at TEXT NOT NULL,
             last_active TEXT
+        );
+        CREATE TABLE IF NOT EXISTS seat_invites (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            role TEXT NOT NULL DEFAULT 'member',
+            token TEXT NOT NULL UNIQUE,
+            invited_by TEXT,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
         );"
     );
 
     // Enforce seat limit
-    let license_info = license_manager.current_license();
-    if let Some(info) = license_info {
-        let active_count: u32 = conn.query_row(
-            "SELECT COUNT(*) FROM team_members WHERE status IN ('active', 'invited')",
-            [],
-            |row| row.get(0),
-        ).unwrap_or(0);
-        if active_count >= info.seat_limit {
-            return Err(format!(
-                "Seat limit reached ({}/{}). Upgrade your license to add more members.",
-                active_count, info.seat_limit
-            ));
-        }
+    let current_seats: i64 = conn.query_row("SELECT COUNT(*) FROM team_members", [], |row| row.get(0))
+        .unwrap_or(0);
+    let max_seats = license_manager.max_seats().unwrap_or(usize::MAX);
+    if current_seats as usize >= max_seats {
+        return Err(format!("Seat limit reached ({max_seats}). Upgrade your license to invite more members."));
     }
 
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    let name = email.split('@').next().unwrap_or(&email).to_string();
-    let invite_token = uuid::Uuid::new_v4().to_string();
+    let token = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let now_rfc = now.to_rfc3339();
+    let now_ts = now.timestamp();
+    let expires_at = now_ts + 7 * 24 * 60 * 60; // 7 days
+    let role_str = request.role.to_string();
 
     conn.execute(
-        "INSERT INTO team_members (id, email, name, role, status, invite_token, joined_at) VALUES (?1, ?2, ?3, 'member', 'invited', ?4, ?5)",
-        rusqlite::params![id, email, name, invite_token, now],
-    ).map_err(|e| format!("Insert error: {e}"))?;
+        "INSERT OR IGNORE INTO team_members (id, email, name, role, status, invite_token, joined_at, last_active)
+         VALUES (?1, ?2, ?3, ?4, 'invited', ?5, ?6, NULL)",
+        rusqlite::params![&id, &request.email, request.name.as_deref().unwrap_or(&request.email), &role_str, &token, &now_rfc],
+    ).map_err(|e| format!("Insert member error: {e}"))?;
+
+    conn.execute(
+        "INSERT INTO seat_invites (id, email, role, token, invited_by, expires_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)",
+        rusqlite::params![&id, &request.email, &role_str, &token, expires_at, now_ts],
+    ).map_err(|e| format!("Insert invite error: {e}"))?;
 
     Ok(TeamMember {
         id,
-        email,
-        name,
-        role: "member".to_string(),
+        email: request.email.clone(),
+        name: request.name.unwrap_or_else(|| request.email.clone()),
+        role: request.role,
         status: "invited".to_string(),
-        joined_at: now,
-        last_active: None,
+        invited_by: None,
+        joined_at: Some(now_ts),
     })
 }
 
-/// Revoke a team member's access.
 #[tauri::command]
-pub fn revoke_team_member(
+pub fn revoke_seat(
     db_path: tauri::State<'_, std::path::PathBuf>,
     member_id: String,
 ) -> Result<(), String> {
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    conn.execute(
-        "UPDATE team_members SET status = 'revoked' WHERE id = ?1",
-        rusqlite::params![member_id],
-    ).map_err(|e| format!("Update error: {e}"))?;
+    if !is_team_admin(&conn)? {
+        return Err("Only team admins can manage seats and roles.".to_string());
+    }
+    conn.execute("DELETE FROM seat_invites WHERE id = ?1", rusqlite::params![&member_id])
+        .map_err(|e| format!("Delete invite error: {e}"))?;
+    conn.execute("DELETE FROM team_members WHERE id = ?1", rusqlite::params![&member_id])
+        .map_err(|e| format!("Delete member error: {e}"))?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn update_member_role(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    request: UpdateRoleRequest,
+) -> Result<TeamMember, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    if !is_team_admin(&conn)? {
+        return Err("Only team admins can manage seats and roles.".to_string());
+    }
+    let role_str = request.role.to_string();
+    conn.execute(
+        "UPDATE team_members SET role = ?1 WHERE id = ?2",
+        rusqlite::params![&role_str, &request.member_id],
+    ).map_err(|e| format!("Update role error: {e}"))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, email, name, role, status, invite_token, joined_at, last_active FROM team_members WHERE id = ?1"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    stmt.query_row(rusqlite::params![&request.member_id], |row| {
+        let role_str: String = row.get(3)?;
+        let joined_at_str: String = row.get(6)?;
+        Ok(TeamMember {
+            id: row.get(0)?,
+            email: row.get(1)?,
+            name: row.get(2)?,
+            role: role_str.parse().unwrap_or_default(),
+            status: row.get(4)?,
+            invited_by: None,
+            joined_at: joined_at_str.parse::<i64>().ok(),
+        })
+    }).map_err(|e| format!("Member not found: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -3195,6 +3302,17 @@ pub fn get_usage_by_model(
     crate::usage_tracker::UsageTracker::get_by_model(db_path.as_path())
 }
 
+/// Get billing-ready stats for the current team period.
+#[tauri::command]
+pub fn get_team_billing_stats(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    period: String,
+    seat_price_cents_per_month: Option<f64>,
+) -> Result<crate::usage_tracker::TeamBillingStats, String> {
+    let price = seat_price_cents_per_month.unwrap_or(3000.0); // default $30.00/seat
+    crate::usage_tracker::UsageTracker::team_billing_stats(db_path.as_path(), &period, price)
+}
+
 // ---------------------------------------------------------------------------
 // User Profile (Local Identity)
 // ---------------------------------------------------------------------------
@@ -3347,3 +3465,378 @@ pub fn set_proxy_settings(
 }
 
 pub use crate::coding_commands::{save_agent_session, list_saved_sessions, delete_saved_session};
+
+// ---------------------------------------------------------------------------
+// Git Bridge
+// ---------------------------------------------------------------------------
+
+use std::process::Command as StdCommand;
+
+fn run_git<I, S>(workspace_root: &str, args: I) -> Result<std::process::Output, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut cmd = StdCommand::new("git");
+    cmd.args(args).current_dir(workspace_root);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output().map_err(|e| format!("Failed to run git: {e}"))
+}
+
+fn git_success(output: std::process::Output, operation: &str) -> Result<String, String> {
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        Err(format!(
+            "{} failed: {}",
+            operation,
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn git_get_status(
+    workspace_root: String,
+) -> Result<String, String> {
+    let output = run_git(&workspace_root, ["status", "--short"])?;
+    git_success(output, "git status")
+}
+
+#[tauri::command]
+pub async fn git_create_branch(
+    request: GitBranchRequest,
+) -> Result<String, String> {
+    let base = request.base_branch.as_deref().unwrap_or("main");
+    let checkout_output = run_git(&request.workspace_root, ["checkout", base])?;
+    git_success(checkout_output, &format!("git checkout {base}"))?;
+    let pull_output = run_git(&request.workspace_root, ["pull", "origin", base])?;
+    let _ = git_success(pull_output, "git pull"); // best effort
+    let output = run_git(&request.workspace_root, ["checkout", "-b", &request.branch_name])?;
+    git_success(output, "git create branch")
+}
+
+#[tauri::command]
+pub async fn git_commit_changes(
+    request: GitCommitRequest,
+) -> Result<String, String> {
+    if let Some(files) = request.files {
+        if !files.is_empty() {
+            let mut add_args = vec!["add"];
+            add_args.extend(files.iter().map(|s| s.as_str()));
+            let output = run_git(&request.workspace_root, add_args)?;
+            git_success(output, "git add")?;
+        }
+    } else {
+        let output = run_git(&request.workspace_root, ["add", "-A"])?;
+        git_success(output, "git add")?;
+    }
+    let output = run_git(&request.workspace_root, ["commit", "-m", &request.message])?;
+    git_success(output, "git commit")
+}
+
+#[tauri::command]
+pub async fn git_push_branch(
+    request: GitPushRequest,
+) -> Result<String, String> {
+    let remote = request.remote_name.as_deref().unwrap_or("origin");
+    let output = run_git(&request.workspace_root, ["push", "-u", remote, &request.branch_name])?;
+    git_success(output, "git push")
+}
+
+#[tauri::command]
+pub async fn git_pull_branch(
+    request: GitPullRequest,
+) -> Result<String, String> {
+    let remote = request.remote_name.as_deref().unwrap_or("origin");
+    let branch = request.branch_name.as_deref().unwrap_or("main");
+    let output = run_git(&request.workspace_root, ["pull", remote, branch])?;
+    git_success(output, "git pull")
+}
+
+#[tauri::command]
+pub async fn git_create_pull_request(
+    request: CreatePrRequest,
+) -> Result<String, String> {
+    // Determine base branch
+    let base = request.base_branch.as_deref().unwrap_or("main");
+    // Try gh CLI first
+    let mut cmd = StdCommand::new("gh");
+    cmd.args([
+        "pr", "create",
+        "--title", &request.title,
+        "--body", request.body.as_deref().unwrap_or(""),
+        "--base", base,
+        "--head", &request.head_branch,
+    ])
+    .current_dir(&request.workspace_root);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(output) if output.status.success() => {
+            let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            Ok(url)
+        }
+        _ => {
+            // Fall back to constructing a browser URL from remote origin
+            let origin_output = run_git(&request.workspace_root, ["remote", "get-url", "origin"])?;
+            let origin = git_success(origin_output, "git remote get-url origin")?;
+            let url = pr_url_from_origin(&origin, &request.head_branch, base, &request.title, request.body.as_deref().unwrap_or(""));
+            Ok(url)
+        }
+    }
+}
+
+pub(super) fn pr_url_from_origin(origin: &str, head: &str, base: &str, title: &str, body: &str) -> String {
+    let cleaned = origin
+        .trim_end_matches(".git")
+        .replace("git@github.com:", "https://github.com/")
+        .replace("git@gitlab.com:", "https://gitlab.com/")
+        .replace("git@bitbucket.org:", "https://bitbucket.org/");
+    if cleaned.contains("github.com") {
+        let encoded_title = urlencoding::encode(title);
+        let encoded_body = urlencoding::encode(body);
+        format!("{}/compare/{base}...{head}?expand=1&title={encoded_title}&body={encoded_body}", cleaned)
+    } else if cleaned.contains("gitlab.com") {
+        let encoded_source = urlencoding::encode(head);
+        let encoded_target = urlencoding::encode(base);
+        let encoded_title = urlencoding::encode(title);
+        format!("{}/-/merge_requests/new?merge_request%5Bsource_branch%5D={encoded_source}&merge_request%5Btarget_branch%5D={encoded_target}&merge_request%5Btitle%5D={encoded_title}", cleaned)
+    } else if cleaned.contains("bitbucket.org") {
+        format!("{}/pull-requests/new?source={head}&dest={base}", cleaned)
+    } else {
+        format!("{}/compare/{base}...{head}", cleaned)
+    }
+}
+
+#[cfg(test)]
+mod git_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn git_bridge_pr_url_github_https() {
+        let url = pr_url_from_origin(
+            "https://github.com/acme/widget.git",
+            "feature/thing",
+            "main",
+            "Add thing",
+            "Does the thing",
+        );
+        assert!(url.starts_with("https://github.com/acme/widget/compare/main...feature/thing"));
+        assert!(url.contains("title=Add%20thing"));
+        assert!(url.contains("body=Does%20the%20thing"));
+    }
+
+    #[test]
+    fn git_bridge_pr_url_github_ssh() {
+        let url = pr_url_from_origin(
+            "git@github.com:acme/widget.git",
+            "feature/thing",
+            "main",
+            "Add thing",
+            "",
+        );
+        assert!(url.starts_with("https://github.com/acme/widget/compare/main...feature/thing"));
+    }
+
+    #[test]
+    fn git_bridge_pr_url_gitlab() {
+        let url = pr_url_from_origin(
+            "https://gitlab.com/acme/widget.git",
+            "feature/thing",
+            "main",
+            "Add thing",
+            "",
+        );
+        assert!(url.starts_with("https://gitlab.com/acme/widget/-/merge_requests/new"));
+        assert!(url.contains("merge_request%5Bsource_branch%5D=feature%2Fthing"));
+    }
+
+    #[test]
+    fn git_bridge_pr_url_bitbucket() {
+        let url = pr_url_from_origin(
+            "https://bitbucket.org/acme/widget.git",
+            "feature/thing",
+            "main",
+            "Add thing",
+            "",
+        );
+        assert_eq!(url, "https://bitbucket.org/acme/widget/pull-requests/new?source=feature/thing&dest=main");
+    }
+
+    #[test]
+    fn git_bridge_pr_url_unknown() {
+        let url = pr_url_from_origin(
+            "https://gitea.example.com/acme/widget.git",
+            "feature/thing",
+            "main",
+            "Add thing",
+            "",
+        );
+        assert_eq!(url, "https://gitea.example.com/acme/widget/compare/main...feature/thing");
+    }
+}
+
+#[cfg(test)]
+mod rbac_tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn setup_rbac_db(email: &str, role: &str, status: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE user_profile (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE team_members (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                status TEXT NOT NULL DEFAULT 'active',
+                invite_token TEXT,
+                joined_at TEXT NOT NULL,
+                last_active TEXT
+            );"
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO user_profile (name, email, created_at) VALUES ('Test', ?1, ?2)",
+            [email, "2024-01-01T00:00:00Z"],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO team_members (id, email, name, role, status, joined_at) VALUES ('m1', ?1, 'Test', ?2, ?3, ?4)",
+            [email, role, status, "2024-01-01T00:00:00Z"],
+        ).unwrap();
+        conn
+    }
+
+    #[test]
+    fn is_team_admin_true_for_active_admin() {
+        let conn = setup_rbac_db("admin@example.com", "admin", "active");
+        assert!(is_team_admin(&conn).unwrap());
+    }
+
+    #[test]
+    fn is_team_admin_false_for_non_admin() {
+        let conn = setup_rbac_db("member@example.com", "member", "active");
+        assert!(!is_team_admin(&conn).unwrap());
+    }
+
+    #[test]
+    fn is_team_admin_false_for_inactive_admin() {
+        let conn = setup_rbac_db("admin@example.com", "admin", "invited");
+        assert!(!is_team_admin(&conn).unwrap());
+    }
+
+    #[test]
+    fn is_team_admin_false_without_profile() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE user_profile (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE team_members (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                status TEXT NOT NULL DEFAULT 'active',
+                invite_token TEXT,
+                joined_at TEXT NOT NULL,
+                last_active TEXT
+            );"
+        ).unwrap();
+        assert!(!is_team_admin(&conn).unwrap());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RBAC types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamRole {
+    Admin,
+    Member,
+    Viewer,
+}
+
+impl Default for TeamRole {
+    fn default() -> Self { TeamRole::Member }
+}
+
+impl std::fmt::Display for TeamRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TeamRole::Admin => write!(f, "admin"),
+            TeamRole::Member => write!(f, "member"),
+            TeamRole::Viewer => write!(f, "viewer"),
+        }
+    }
+}
+
+impl std::str::FromStr for TeamRole {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "admin" => Ok(TeamRole::Admin),
+            "member" => Ok(TeamRole::Member),
+            "viewer" => Ok(TeamRole::Viewer),
+            _ => Err(format!("Unknown role: {s}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    pub role: TeamRole,
+    pub status: String,
+    pub invited_by: Option<String>,
+    pub joined_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeatInvite {
+    pub id: String,
+    pub email: String,
+    pub role: TeamRole,
+    pub token: String,
+    pub invited_by: Option<String>,
+    pub expires_at: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InviteMemberRequest {
+    pub email: String,
+    pub name: Option<String>,
+    pub role: TeamRole,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateRoleRequest {
+    pub member_id: String,
+    pub role: TeamRole,
+}
+

@@ -187,6 +187,24 @@ pub fn run() {
                             sql: include_str!("../migrations/021_saved_sessions.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 22,
+                            description: "create git bridge tables",
+                            sql: include_str!("../migrations/022_git_bridge.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 23,
+                            description: "create team usage rollup table",
+                            sql: include_str!("../migrations/023_team_usage_rollup.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 24,
+                            description: "add seat invites and rbac columns",
+                            sql: include_str!("../migrations/024_team_rbac.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -526,6 +544,12 @@ pub fn run() {
             coding_commands::rename_workspace_path,
             coding_commands::git_checkpoint,
             coding_commands::git_undo_checkpoint,
+            commands::git_get_status,
+            commands::git_create_branch,
+            commands::git_commit_changes,
+            commands::git_push_branch,
+            commands::git_pull_branch,
+            commands::git_create_pull_request,
             coding_commands::agent_log,
             terminal::terminal_create,
             terminal::terminal_write,
@@ -587,7 +611,8 @@ pub fn run() {
             // Team member management
             commands::list_team_members,
             commands::invite_team_member,
-            commands::revoke_team_member,
+            commands::revoke_seat,
+            commands::update_member_role,
             // Prompt library
             commands::list_prompts,
             commands::create_prompt,
@@ -621,6 +646,7 @@ pub fn run() {
             commands::get_usage_stats,
             commands::get_usage_by_member,
             commands::get_usage_by_model,
+            commands::get_team_billing_stats,
             // User profile
             commands::get_user_profile,
             commands::set_user_profile,

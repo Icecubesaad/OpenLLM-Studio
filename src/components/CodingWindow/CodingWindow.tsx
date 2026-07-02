@@ -8,6 +8,7 @@ import { TerminalPanel } from './TerminalPanel';
 import { SearchPanel } from './SearchPanel';
 import { ConfigPanel } from './ConfigPanel';
 import { McpPage } from './McpPage';
+import { GitBridgePanel } from '../GitBridgePanel';
 import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
@@ -67,7 +68,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   recalcRef.current = () => {
     const s = latestRef.current;
     const next = clampWidths(s.explorerWidth, s.agentWidth, s.workspaceRoot, s.activeActivity, s.showAgentPanel, s.mcpPageOpen);
-    const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search' || s.activeActivity === 'config');
+    const sidePanelVisible = !!s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search' || s.activeActivity === 'config' || s.activeActivity === 'git');
     const agentVisible = !!s.workspaceRoot && s.showAgentPanel;
     if (sidePanelVisible && s.explorerWidth !== next.explorerWidth) setExplorerWidth(next.explorerWidth);
     if (agentVisible && s.agentWidth !== next.agentWidth) setAgentWidth(next.agentWidth);
@@ -92,7 +93,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const clampWidths = useCallback((rawExplorer: number, rawAgent: number, ws: string | null, activity: string, showAgent: boolean, mcpOpen: boolean) => {
     const W = getContainerWidth();
     // Explorer and Search are side panels. MCP now opens a full-page view.
-    const sidePanelVisible = !!ws && !mcpOpen && (activity === 'explorer' || activity === 'search' || activity === 'config');
+    const sidePanelVisible = !!ws && !mcpOpen && (activity === 'explorer' || activity === 'search' || activity === 'config' || activity === 'git');
     const agentVisible = !!ws && showAgent;
     const activityW = ws ? ACTIVITY_BAR_WIDTH : 0;
     const handlesW = (sidePanelVisible ? RESIZE_HANDLE_WIDTH : 0) + (agentVisible ? RESIZE_HANDLE_WIDTH : 0);
@@ -440,7 +441,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         rafRef.current = requestAnimationFrame(() => {
           rafRef.current = 0;
           const activityW = s.workspaceRoot ? ACTIVITY_BAR_WIDTH : 0;
-          const explorerW = s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search') ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
+          const explorerW = s.workspaceRoot && !s.mcpPageOpen && (s.activeActivity === 'explorer' || s.activeActivity === 'search' || s.activeActivity === 'config' || s.activeActivity === 'git') ? s.explorerWidth + RESIZE_HANDLE_WIDTH : 0;
           const maxW = W - activityW - explorerW - RESIZE_HANDLE_WIDTH - MIN_EDITOR_WIDTH;
           const delta = agentDragStartRef.current.x - clientX;
           const nextWidth = clampPanelWidth(agentDragStartRef.current.width + delta, MIN_AGENT_WIDTH, maxW);
@@ -586,6 +587,22 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
               <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
             </svg>
           </button>
+          {/* Git bridge panel */}
+          <button
+            title="Git"
+            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'git' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+            onClick={() => {
+              setMcpPageOpen(false);
+              setActiveActivity(prev => prev === 'git' ? '' : 'git');
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="6" y1="3" x2="6" y2="15" />
+              <circle cx="18" cy="6" r="3" />
+              <circle cx="6" cy="18" r="3" />
+              <path d="M18 9a4 4 0 0 1-4 4H6" />
+            </svg>
+          </button>
           {/* Back to projects button */}
           <button
             title="Close project"
@@ -611,8 +628,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         </div>
       )}
 
-        {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
-        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
+        {/* Side Panel — Explorer / Search / Config / Git (mutually exclusive). MCP opens a full-page view. */}
+        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config' || activeActivity === 'git') && (
           <>
             <div ref={explorerPanelRef} style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
               {activeActivity === 'explorer' && (
@@ -632,6 +649,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
               )}
               {activeActivity === 'config' && (
                 <ConfigPanel workspaceRoot={workspaceRoot} />
+              )}
+              {activeActivity === 'git' && (
+                <GitBridgePanel workspaceRoot={workspaceRoot} />
               )}
             </div>
 

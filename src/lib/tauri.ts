@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, InferenceBackend, SavedAgentSession, AgentSession } from './types';
+import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, InferenceBackend, SavedAgentSession, AgentSession, GitBranchRequest, GitCommitRequest, GitPushRequest, GitPullRequest, CreatePrRequest, TeamBillingStats, TeamMember, InviteMemberRequest, UpdateRoleRequest } from './types';
 import type { ReleaseManifest } from './release';
 
 // Type definitions matching Rust structs
@@ -591,28 +591,22 @@ export async function getSeatInfo(): Promise<SeatInfo> {
   return invoke<SeatInfo>('get_seat_info');
 }
 
-// --- Team Member Management (legacy) ---
-
-export interface TeamMember {
-  id: string;
-  email: string;
-  name: string;
-  role: string;
-  status: string;
-  joinedAt: string;
-  lastActive: string | null;
-}
+// --- Team Member Management ---
 
 export async function listTeamMembers(): Promise<TeamMember[]> {
   return invoke<TeamMember[]>('list_team_members');
 }
 
-export async function inviteTeamMember(email: string): Promise<TeamMember> {
-  return invoke<TeamMember>('invite_team_member', { email });
+export async function inviteTeamMember(request: InviteMemberRequest): Promise<TeamMember> {
+  return await invoke<TeamMember>('invite_team_member', { request });
 }
 
-export async function revokeTeamMember(memberId: string): Promise<void> {
-  return invoke('revoke_team_member', { memberId });
+export async function revokeSeat(memberId: string): Promise<void> {
+  return await invoke<void>('revoke_seat', { memberId });
+}
+
+export async function updateMemberRole(request: UpdateRoleRequest): Promise<TeamMember> {
+  return await invoke<TeamMember>('update_member_role', { request });
 }
 
 // --- Settings Enforcement ---
@@ -1072,6 +1066,10 @@ export async function getUsageByModel(): Promise<UsageByModel[]> {
   return invoke<UsageByModel[]>('get_usage_by_model');
 }
 
+export async function getTeamBillingStats(period: string, seatPriceCentsPerMonth?: number): Promise<TeamBillingStats> {
+  return await invoke<TeamBillingStats>('get_team_billing_stats', { period, seatPriceCentsPerMonth });
+}
+
 export async function listAgentSessionsCount(): Promise<number> {
   return invoke<number>('list_agent_sessions_count');
 }
@@ -1111,4 +1109,30 @@ export async function getUserProfile(): Promise<UserProfile> {
 
 export async function setUserProfile(name: string, email: string): Promise<void> {
   return invoke('set_user_profile', { name, email });
+}
+
+// --- Git Bridge ---
+
+export async function gitGetStatus(workspaceRoot: string): Promise<string> {
+  return await invoke<string>('git_get_status', { workspaceRoot });
+}
+
+export async function gitCreateBranch(request: GitBranchRequest): Promise<string> {
+  return await invoke<string>('git_create_branch', { request });
+}
+
+export async function gitCommitChanges(request: GitCommitRequest): Promise<string> {
+  return await invoke<string>('git_commit_changes', { request });
+}
+
+export async function gitPushBranch(request: GitPushRequest): Promise<string> {
+  return await invoke<string>('git_push_branch', { request });
+}
+
+export async function gitPullBranch(request: GitPullRequest): Promise<string> {
+  return await invoke<string>('git_pull_branch', { request });
+}
+
+export async function gitCreatePullRequest(request: CreatePrRequest): Promise<string> {
+  return await invoke<string>('git_create_pull_request', { request });
 }

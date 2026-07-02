@@ -49,6 +49,43 @@ pub struct UsageByModel {
     pub total_cost_cents: f64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TeamUsageRow {
+    pub period: String,
+    pub user_id: String,
+    pub model_name: String,
+    pub provider: Option<String>,
+    pub completions: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    pub cost_cents: f64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TeamUsageReport {
+    pub period: String,
+    pub rows: Vec<TeamUsageRow>,
+    pub total_completions: i64,
+    pub total_tokens: i64,
+    pub total_cost_cents: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TeamBillingStats {
+    pub period: String,
+    pub seats: i64,
+    pub active_users: i64,
+    pub total_completions: i64,
+    pub total_tokens: i64,
+    pub estimated_cost_cents: f64,
+    pub seat_cost_cents: f64,
+    pub total_due_cents: f64,
+    pub by_member: Vec<UsageByMember>,
+    pub by_model: Vec<UsageByModel>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UsageQuery {
     pub user_id: Option<String>,
@@ -205,5 +242,234 @@ impl UsageTracker {
         .map_err(|e| format!("Row error: {e}"))?;
 
         Ok(rows)
+    }
+
+    /// Aggregate raw usage_metrics rows into team_usage_rollup for a given period (YYYY-MM).
+    pub fn rollup_period(db_path: &Path, period: &str) -> Result<(), String> {
+        let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_usage_rollup (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                period TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                provider TEXT,
+                completions INTEGER NOT NULL DEFAULT 0,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                cost_cents REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(period, user_id, model_name, provider)
+            );
+            CREATE INDEX IF NOT EXISTS idx_team_usage_rollup_period ON team_usage_rollup(period);
+            CREATE INDEX IF NOT EXISTS idx_team_usage_rollup_user ON team_usage_rollup(user_id);"
+        ).map_err(|e| format!("Migration error: {e}"))?;
+
+        // Delete existing rollup for this period so the insert is idempotent.
+        conn.execute("DELETE FROM team_usage_rollup WHERE period = ?1", [period])
+            .map_err(|e| format!("Delete error: {e}"))?;
+
+        conn.execute(
+            "INSERT INTO team_usage_rollup
+             (period, user_id, model_name, provider, completions, prompt_tokens, completion_tokens, total_tokens, cost_cents, updated_at)
+             SELECT
+                substr(created_at, 1, 7) AS period,
+                COALESCE(user_id, 'unknown') AS user_id,
+                COALESCE(model_name, 'unknown') AS model_name,
+                provider,
+                COUNT(*) AS completions,
+                SUM(prompt_tokens) AS prompt_tokens,
+                SUM(completion_tokens) AS completion_tokens,
+                SUM(total_tokens) AS total_tokens,
+                SUM(cost_cents) AS cost_cents,
+                datetime('now')
+             FROM usage_metrics
+             WHERE substr(created_at, 1, 7) = ?1
+             GROUP BY period, user_id, model_name, provider",
+            [period],
+        ).map_err(|e| format!("Rollup error: {e}"))?;
+        Ok(())
+    }
+
+    /// Query the pre-aggregated team usage rollup for a period.
+    pub fn team_usage_report(db_path: &Path, period: &str) -> Result<TeamUsageReport, String> {
+        let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+        Self::ensure_table(db_path)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_usage_rollup (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                period TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                provider TEXT,
+                completions INTEGER NOT NULL DEFAULT 0,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                cost_cents REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(period, user_id, model_name, provider)
+            );"
+        ).map_err(|e| format!("Migration error: {e}"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT period, user_id, model_name, provider, completions, prompt_tokens, completion_tokens, total_tokens, cost_cents, updated_at
+             FROM team_usage_rollup WHERE period = ?1 ORDER BY total_tokens DESC"
+        ).map_err(|e| format!("Prepare error: {e}"))?;
+        let rows = stmt.query_map([period], |row| {
+            Ok(TeamUsageRow {
+                period: row.get(0)?,
+                user_id: row.get(1)?,
+                model_name: row.get(2)?,
+                provider: row.get(3)?,
+                completions: row.get(4)?,
+                prompt_tokens: row.get(5)?,
+                completion_tokens: row.get(6)?,
+                total_tokens: row.get(7)?,
+                cost_cents: row.get(8)?,
+                updated_at: row.get(9)?,
+            })
+        }).map_err(|e| format!("Query error: {e}"))?;
+
+        let mut rows_vec = Vec::new();
+        let mut total_completions = 0i64;
+        let mut total_tokens = 0i64;
+        let mut total_cost = 0.0f64;
+        for row in rows {
+            let r = row.map_err(|e| format!("Row error: {e}"))?;
+            total_completions += r.completions;
+            total_tokens += r.total_tokens;
+            total_cost += r.cost_cents;
+            rows_vec.push(r);
+        }
+
+        Ok(TeamUsageReport {
+            period: period.to_string(),
+            rows: rows_vec,
+            total_completions,
+            total_tokens,
+            total_cost_cents: total_cost,
+        })
+    }
+
+    /// Compute billing-ready stats for a period: seats, tokens, estimated compute cost, and seat fees.
+    pub fn team_billing_stats(
+        db_path: &Path,
+        period: &str,
+        seat_price_cents_per_month: f64,
+    ) -> Result<TeamBillingStats, String> {
+        let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+        Self::ensure_table(db_path)?;
+
+        // Count active seats from team_members if the table exists.
+        let seats: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_members",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(1);
+
+        // Reuse the team usage report for token/cost totals.
+        let report = Self::team_usage_report(db_path, period)?;
+        let active_users: i64 = report.rows.iter().map(|r| r.user_id.clone()).collect::<std::collections::HashSet<_>>().len() as i64;
+
+        let seat_cost = seats.max(1) as f64 * seat_price_cents_per_month;
+        let total_due = report.total_cost_cents + seat_cost;
+
+        let by_member = Self::get_by_member(db_path)?;
+        let by_model = Self::get_by_model(db_path)?;
+
+        Ok(TeamBillingStats {
+            period: period.to_string(),
+            seats: seats.max(1),
+            active_users,
+            total_completions: report.total_completions,
+            total_tokens: report.total_tokens,
+            estimated_cost_cents: report.total_cost_cents,
+            seat_cost_cents: seat_cost,
+            total_due_cents: total_due,
+            by_member,
+            by_model,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn seed_usage(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usage_metrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,
+                session_id TEXT,
+                event_type TEXT NOT NULL,
+                model_name TEXT,
+                provider TEXT,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER,
+                cost_cents REAL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );"
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO usage_metrics (user_id, model_name, provider, prompt_tokens, completion_tokens, total_tokens, cost_cents, created_at, event_type)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'chat_completion')",
+            rusqlite::params!["alice@example.com", "llama3", "local", 100, 50, 150, 0.0, "2026-07-01T12:00:00Z"],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO usage_metrics (user_id, model_name, provider, prompt_tokens, completion_tokens, total_tokens, cost_cents, created_at, event_type)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'chat_completion')",
+            rusqlite::params!["alice@example.com", "llama3", "local", 80, 20, 100, 0.0, "2026-07-02T12:00:00Z"],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO usage_metrics (user_id, model_name, provider, prompt_tokens, completion_tokens, total_tokens, cost_cents, created_at, event_type)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'chat_completion')",
+            rusqlite::params!["bob@example.com", "qwen2.5", "openai", 200, 100, 300, 0.3, "2026-07-03T12:00:00Z"],
+        ).unwrap();
+    }
+
+    #[test]
+    fn usage_report_rollup_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("usage.db");
+        let conn = Connection::open(&db_path).unwrap();
+        seed_usage(&conn);
+        drop(conn);
+
+        UsageTracker::rollup_period(&db_path, "2026-07").unwrap();
+        let report = UsageTracker::team_usage_report(&db_path, "2026-07").unwrap();
+
+        assert_eq!(report.period, "2026-07");
+        assert_eq!(report.total_completions, 3);
+        assert_eq!(report.total_tokens, 550);
+        assert!(report.total_cost_cents > 0.0);
+        assert_eq!(report.rows.len(), 2);
+
+        let alice = report.rows.iter().find(|r| r.user_id == "alice@example.com").unwrap();
+        assert_eq!(alice.total_tokens, 250);
+        assert_eq!(alice.completions, 2);
+    }
+
+    #[test]
+    fn usage_report_billing_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("usage.db");
+        let conn = Connection::open(&db_path).unwrap();
+        seed_usage(&conn);
+        drop(conn);
+
+        // No team_members table means seats fallback to 1.
+        let stats = UsageTracker::team_billing_stats(&db_path, "2026-07", 3000.0).unwrap();
+        assert_eq!(stats.period, "2026-07");
+        assert_eq!(stats.total_tokens, 550);
+        assert!(stats.total_due_cents > stats.seat_cost_cents);
+        assert_eq!(stats.seat_cost_cents, 3000.0);
     }
 }
