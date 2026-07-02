@@ -1,18 +1,29 @@
 {
   "schemaVersion": 1,
-  "stepStartCounts": {},
+  "stepStartCounts": {
+    "phase-3:step-1": 1
+  },
   "blockRetries": {},
   "lastBlockHashes": {},
   "stepCompleteAttempts": {
     "phase-1:step-1": 1,
-    "phase-1:step-2": 1
+    "phase-1:step-2": 1,
+    "phase-2:step-1": 1,
+    "phase-2:step-2": 1,
+    "phase-2:step-3": 1
   },
   "phaseStartRefs": {
-    "phase-1": "958fd86934bf255eda09981216693fafe8cf8c8b"
+    "phase-1": "958fd86934bf255eda09981216693fafe8cf8c8b",
+    "phase-2": "6c3b70b546812b805eb20e71dc885090247ba6da",
+    "phase-3": "6c3b70b546812b805eb20e71dc885090247ba6da"
   },
   "stepStartRefs": {
     "phase-1:step-1": "958fd86934bf255eda09981216693fafe8cf8c8b",
     "phase-1:step-2": "958fd86934bf255eda09981216693fafe8cf8c8b",
-    "phase-1:step-3": "958fd86934bf255eda09981216693fafe8cf8c8b"
+    "phase-1:step-3": "958fd86934bf255eda09981216693fafe8cf8c8b",
+    "phase-2:step-1": "6c3b70b546812b805eb20e71dc885090247ba6da",
+    "phase-2:step-2": "6c3b70b546812b805eb20e71dc885090247ba6da",
+    "phase-2:step-3": "6c3b70b546812b805eb20e71dc885090247ba6da",
+    "phase-3:step-1": "6c3b70b546812b805eb20e71dc885090247ba6da"
   }
 }

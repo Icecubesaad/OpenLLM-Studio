@@ -39,7 +39,7 @@
       "description": "Finish the refactor so AgentChatPanel can be embedded in AgentTab without its own session tabs or input bar, and tidy AgentTab imports/types.",
       "budget": "60k tokens",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
@@ -98,7 +98,14 @@
           "completedAt": "2026-07-02T23:11:40.046Z"
         }
       ],
-      "startedAt": "2026-07-02T21:19:48.659Z"
+      "startedAt": "2026-07-02T21:19:48.659Z",
+      "completedAt": "2026-07-02T23:14:51.658Z",
+      "summary": "Phase 1 complete: AgentChatPanel internal chrome is hidden in minimal mode, AgentTab is wired with external mode props, CodingWindow rebalances the Editor/Agent ternary, and the TypeScript check passes.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T23:14:51.563Z"
+      }
     },
     {
       "id": "phase-2",
@@ -108,43 +115,70 @@
       "description": "Restyle UnifiedToolCard and CommandRunCard into minimal status pills, and add focus/stop polish to AgentComposer.",
       "budget": "80k tokens",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Convert UnifiedToolCard to a compact glowing alert pill with per-status shadow",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"rounded-full.*shadow-\\[\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T23:15:27.005Z",
+          "completedAt": "2026-07-02T23:19:25.710Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T23:19:25.710Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Trim CommandRunCard header to the same alert style while keeping output expandable",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"CommandRunCard\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T23:19:43.885Z",
+          "completedAt": "2026-07-02T23:28:43.405Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T23:28:43.405Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Polish AgentComposer focus ring, mode pills, and add a stop control",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"focus-within\\|Stop\" src/components/AgentTab/AgentComposer.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T23:29:01.111Z",
+          "completedAt": "2026-07-02T23:36:18.895Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T23:36:18.895Z"
+          }
         },
         {
           "id": "step-4",
@@ -159,7 +193,15 @@
           "parallel": false,
           "completedAt": "2026-07-02T23:11:59.277Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-02T23:15:05.830Z",
+      "completedAt": "2026-07-02T23:36:48.609Z",
+      "summary": "Phase 2 complete: UnifiedToolCard and CommandRunCard are compact glowing alert pills, and AgentComposer has a focus ring, polished mode pills, and a stop control. The phase ends with a clean TypeScript build.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T23:36:48.508Z"
+      }
     },
     {
       "id": "phase-3",
@@ -169,19 +211,20 @@
       "description": "Create src/lib/coding/rules.ts with resolveProjectRules, replace the inline AGENTS.md/CLAUDE.md block in AgentChatPanel, and include global rules in workspaceInfo.",
       "budget": "80k tokens",
       "parallel": false,
-      "status": "planned",
+      "status": "active",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/rules.ts implementing AGENTS.md/CLAUDE.md preference, global rules, and truncation",
-          "status": "pending",
+          "status": "running",
           "verification": {
             "command": "test -f src/lib/coding/rules.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T23:37:24.105Z"
         },
         {
           "id": "step-2",
@@ -220,7 +263,8 @@
           "parallel": false,
           "completedAt": "2026-07-02T23:12:14.292Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-02T23:37:13.175Z"
     },
     {
       "id": "phase-4",
@@ -493,7 +537,7 @@
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T21:07:23.416Z",
-  "updatedAt": "2026-07-02T23:12:43.342Z",
+  "updatedAt": "2026-07-02T23:37:24.105Z",
   "goal": "Finish the two-tab Editor/Agent workspace and implement all Phase A harness primitives (enhanced rules, skills, auto-memory, structured verification gate, git tools, tiered approvals) so the coding agent runs project-aware and self-correcting inside the Agent tab, with a clean TypeScript build.",
   "successCriteria": [
     "Editor/Agent global tab switcher renders and switches whole screens",
@@ -518,6 +562,6 @@
     "Skip dedicated runtime test suites and manual QA; acceptance is npx tsc --noEmit plus correct in-app behavior",
     "Use the existing Tauri/React/TypeScript stack"
   ],
-  "lastActiveAt": "2026-07-02T21:19:48.659Z",
-  "activePhaseId": "phase-1"
+  "lastActiveAt": "2026-07-02T23:37:13.175Z",
+  "activePhaseId": "phase-3"
 }

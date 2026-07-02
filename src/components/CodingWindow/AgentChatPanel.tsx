@@ -44,6 +44,7 @@ export interface AgentChatPanelHandle {
   acceptAllEdits: () => Promise<void>;
   rejectAllEdits: () => Promise<void>;
   sendMessage: (message: string) => void;
+  stop: () => void;
 }
 
 interface AgentChatPanelProps {
@@ -71,6 +72,8 @@ interface AgentChatPanelProps {
   externalAgentMode?: AgentMode;
   /** Called when the user changes mode from inside the panel. */
   onAgentModeChange?: (mode: AgentMode) => void;
+  /** Called when the agent starts or stops running. */
+  onRunningChange?: (running: boolean) => void;
 }
 
 import {
@@ -508,7 +511,7 @@ function UnifiedToolCard({
   return (
     <div
       className={cn(
-        'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border text-[12px] font-mono backdrop-blur-sm transition-all my-1 max-w-full overflow-hidden',
+        'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border shadow-[0_0_0px_transparent] text-[12px] font-mono backdrop-blur-sm transition-all my-1 max-w-full overflow-hidden',
         isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)]',
         isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)]',
         isInProgress && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse'
@@ -651,8 +654,8 @@ function CommandApprovalCard({ command, onAllow, onSkip, onAutoApproveSession }:
   );
 }
 
-/** Rich command execution card — shown instead of UnifiedToolCard for run_command.
- *  Displays the command, workspace path, and (after approval) terminal output. */
+/** Compact command alert — same glowing pill style as UnifiedToolCard.
+ *  The command is shown in the header pill; output expands below. */
 function CommandRunCard({
   command,
   workspaceRoot,
@@ -677,7 +680,15 @@ function CommandRunCard({
   const isFailed = status === 'failed';
   const isDone = status === 'completed';
   const isInProgress = status === 'executing';
+  const isPending = status === 'pending';
+  const [expanded, setExpanded] = useState(isInProgress || isDone || isFailed);
   const [showFullOutput, setShowFullOutput] = useState(false);
+
+  useEffect(() => {
+    if (isInProgress || isDone || isFailed) {
+      setExpanded(true);
+    }
+  }, [isInProgress, isDone, isFailed]);
 
   // Truncate output to last 100 lines by default to prevent browser freezes
   const MAX_DISPLAY_LINES = 100;
@@ -685,38 +696,87 @@ function CommandRunCard({
   const truncated = outputLines.length > MAX_DISPLAY_LINES && !showFullOutput;
   const displayOutput = truncated ? outputLines.slice(-MAX_DISPLAY_LINES).join('\n') : output;
 
-  const handleCopy = () => {
+  const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
     if (!command) return;
     navigator.clipboard.writeText(command).catch(() => {});
   };
 
+  const statusColor = isFailed
+    ? 'text-red-300'
+    : isDone
+    ? 'text-emerald-300'
+    : 'text-amber-200';
+
   return (
-    <div className="rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full">
-      {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
-        <svg className="w-3.5 h-3.5 text-[#D4A843] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/>
+    <div className="my-1 max-w-full" title={workspaceRoot}>
+      {/* Alert pill header */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setExpanded((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setExpanded((v) => !v);
+          }
+        }}
+        className={cn(
+          'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border shadow-[0_0_0px_transparent] text-[12px] font-mono backdrop-blur-sm transition-all cursor-pointer overflow-hidden',
+          isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)]',
+          isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)]',
+          (isPending || isInProgress) && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse'
+        )}
+      >
+        <svg
+          className={cn('w-3.5 h-3.5 flex-shrink-0', statusColor)}
+          fill="none"
+          stroke="currentColor"
+          viewBox="0 0 24 24"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
         </svg>
-        <span className="text-[11px] text-[#B1ADA1] font-medium">Command</span>
-        <span className="text-[10px] text-[#5B6D86] font-mono truncate flex-1 min-w-0" title={workspaceRoot}>
-          {workspaceRoot}
+        <span className={cn('flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left', statusColor)} title={command}>
+          {command}
         </span>
-        <button onClick={handleCopy} className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0" title="Copy command">
+
+        {isInProgress && <Spinner className="w-3 h-3 text-amber-400 flex-shrink-0" />}
+        {isDone && !isInProgress && (
+          <svg className="w-3 h-3 text-emerald-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+          </svg>
+        )}
+        {isFailed && !isInProgress && (
+          <svg className="w-3 h-3 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        )}
+
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0"
+          title="Copy command"
+        >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
           </svg>
         </button>
-      </div>
 
-      {/* Command text */}
-      <div className="px-3 py-2 bg-[#141413]">
-        <code className="text-[11px] text-[#e8e4dc] font-mono whitespace-pre-wrap break-words">{command}</code>
+        <svg
+          className={cn('w-3 h-3 flex-shrink-0 transition-transform', expanded && 'rotate-180')}
+          fill="none"
+          stroke="currentColor"
+          viewBox="0 0 24 24"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
       </div>
 
       {/* Pending approval buttons */}
       {isPendingApproval && (
-        <div className="flex items-center gap-2 px-3 py-2 border-t border-[rgba(250,249,245,0.07)]">
+        <div className="flex items-center gap-2 px-3 py-2 mt-1">
           <button
             onClick={onRun}
             className="click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
@@ -750,49 +810,39 @@ function CommandRunCard({
         </div>
       )}
 
-      {/* Waiting / Executing state */}
-      {status === 'pending' && !isPendingApproval && (
-        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
-          <Spinner className="w-3 h-3 text-[#5B6D86]" />
-          <span className="text-[10px] text-[#5B6D86]">Waiting...</span>
-        </div>
-      )}
-      {isInProgress && (
-        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] flex items-center gap-1.5">
-          <Spinner className="w-3 h-3 text-[#D4A843]" />
-          <span className="text-[10px] text-[#D4A843]">
-            Running{elapsedSecs !== undefined ? ` (${elapsedSecs}s)` : ''}...
-          </span>
-        </div>
-      )}
-
-      {/* Output — shown live while executing and final when done */}
-      {(isDone || isInProgress) && output && (
-        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
-          <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{displayOutput}</pre>
-          {truncated && (
-            <button
-              onClick={() => setShowFullOutput(true)}
-              className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
-            >
-              Show all {outputLines.length} lines
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Failed state */}
-      {isFailed && (
-        <div className="px-3 py-2 border-t border-[rgba(250,249,245,0.07)] bg-[#0D0D0D]">
-          <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{displayOutput || 'Command failed or was skipped'}</pre>
-          {truncated && output && (
-            <button
-              onClick={() => setShowFullOutput(true)}
-              className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
-            >
-              Show all {outputLines.length} lines
-            </button>
-          )}
+      {/* Expandable output */}
+      {expanded && (
+        <div className="mt-1 rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#0D0D0D] overflow-hidden">
+          <div className="max-h-60 overflow-y-auto px-3 py-2">
+            {isInProgress && (
+              <div className="flex items-center gap-1.5 mb-1.5">
+                <Spinner className="w-3 h-3 text-[#D4A843]" />
+                <span className="text-[10px] text-[#D4A843]">
+                  Running{elapsedSecs !== undefined ? ` (${elapsedSecs}s)` : ''}...
+                </span>
+              </div>
+            )}
+            {isPending && !isPendingApproval && (
+              <div className="flex items-center gap-1.5 mb-1.5">
+                <Spinner className="w-3 h-3 text-[#5B6D86]" />
+                <span className="text-[10px] text-[#5B6D86]">Waiting...</span>
+              </div>
+            )}
+            {(isDone || isInProgress) && output && (
+              <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{displayOutput}</pre>
+            )}
+            {isFailed && (
+              <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{displayOutput || 'Command failed or was skipped'}</pre>
+            )}
+            {truncated && (
+              <button
+                onClick={() => setShowFullOutput(true)}
+                className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
+              >
+                Show all {outputLines.length} lines
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -976,6 +1026,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   minimal,
   externalAgentMode,
   onAgentModeChange,
+  onRunningChange,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -1159,6 +1210,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
   }, [externalAgentMode, onAgentModeChange]);
 
+  useEffect(() => {
+    onRunningChange?.(isStreaming);
+  }, [isStreaming, onRunningChange]);
+
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
   const [planName, setPlanName] = useState<string | null>(null);
   const [pendingPlanContent, setPendingPlanContent] = useState<string | null>(null);
@@ -1331,6 +1386,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
   // Ref to latest handleSend so Build from Plan can auto-submit
   const handleSendRef = useRef<() => Promise<void>>();
+  const handleStopRef = useRef<() => Promise<void>>();
 
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
@@ -1438,6 +1494,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           btn?.click();
         }
       }, 0);
+    },
+    stop: () => {
+      handleStopRef.current?.();
     },
   }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel]);
 
@@ -3426,6 +3485,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   }, [planSendPending, agentMode, input, isStreaming]);
 
   const handleStop = useCallback(async () => {
+    handleStopRef.current = handleStop;
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
     abortControllerRef.current?.abort();

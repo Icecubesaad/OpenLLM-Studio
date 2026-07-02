@@ -35,6 +35,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   const terminalHeight = 220;
   const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
 
   const agentPanelRef = useRef<AgentChatPanelHandle>(null);
 
@@ -138,10 +139,11 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   }, []);
 
   const handleSend = useCallback((message: string) => {
-    // The AgentChatPanel owns the input/send loop. We'll forward by setting
-    // its input and triggering send through an imperative handle later.
-    // For now this is a placeholder; the real wiring happens after refactoring.
     agentPanelRef.current?.sendMessage?.(message);
+  }, []);
+
+  const handleStop = useCallback(() => {
+    agentPanelRef.current?.stop?.();
   }, []);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
@@ -225,12 +227,15 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               minimal
               externalAgentMode={agentMode}
               onAgentModeChange={setAgentMode}
+              onRunningChange={setIsRunning}
             />
           </AgentWorkspace>
           <AgentComposer
             agentMode={agentMode}
             onModeChange={setAgentMode}
             onSend={handleSend}
+            onStop={handleStop}
+            isRunning={isRunning}
             placeholder="What should the agent do?"
           />
           {showTerminal && (
