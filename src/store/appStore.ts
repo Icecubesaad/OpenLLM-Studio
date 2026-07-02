@@ -94,6 +94,9 @@ interface AppState {
   // Workspace / project root
   workspaceRoot: string | null;
 
+  // Main workspace tab: 'editor' for the IDE, 'agent' for the agent chat workspace.
+  activeMainTab: 'editor' | 'agent';
+
   // Coding agent: post-edit LSP/linter diagnostics toggle.
   // When false, toolExecutor skips runLinter after write_file/edit_file/
   // apply_patch/batch_patch so the model doesn't see lint output.
@@ -105,6 +108,7 @@ interface AppState {
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
+  setActiveMainTab: (tab: 'editor' | 'agent') => void;
   setLspEnabled: (enabled: boolean) => void;
   setCustomAgents: (agents: AgentDefinition[]) => void;
   loadCustomAgents: () => Promise<void>;
@@ -185,11 +189,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   workspaceRoot: null,
 
+  activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'editor',
+
   lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
 
   customAgents: [],
 
   // Actions
+  setActiveMainTab: (tab) => {
+    localStorage.setItem('openllm-active-main-tab', tab);
+    set({ activeMainTab: tab });
+  },
+
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
   
   setOllamaVersion: (version) => set({ ollamaVersion: version }),

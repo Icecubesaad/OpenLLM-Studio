@@ -11,6 +11,7 @@ import { SearchPanel } from './SearchPanel';
 import { ConfigPanel } from './ConfigPanel';
 import { McpPage } from './McpPage';
 import { useAppStore } from '../../store/appStore';
+import { AgentTab } from '../AgentTab/AgentTab';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
 import type { PendingEdit } from '../../lib/coding/types';
@@ -28,6 +29,8 @@ interface CodingWindowProps {
 export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
+  const activeMainTab = useAppStore((s) => s.activeMainTab);
+  const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string>('');
@@ -547,7 +550,35 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal]);
 
   return (
-    <div className="flex h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
+    <div className="flex flex-col h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
+
+      {/* Global Editor / Agent tab switcher */}
+      {workspaceRoot && (
+        <div className="h-10 flex-shrink-0 flex items-center justify-between px-4 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.06)] z-20">
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setActiveMainTab('editor')}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${activeMainTab === 'editor' ? 'bg-[#252320] text-[#faf9f5]' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#252320]/50'}`}
+            >
+              Editor
+            </button>
+            <button
+              onClick={() => setActiveMainTab('agent')}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${activeMainTab === 'agent' ? 'bg-[#252320] text-[#faf9f5]' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#252320]/50'}`}
+            >
+              Agent
+            </button>
+          </div>
+          <div className="text-[10px] text-[#6c6a64] font-mono truncate max-w-[50%]" title={workspaceRoot || undefined}>
+            {workspaceRoot}
+          </div>
+        </div>
+      )}
+
+      {activeMainTab === 'agent' ? (
+        <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
+      ) : (
+        <div className="flex-1 flex overflow-hidden relative">
 
       {/* Main Content Area */}
       {/* Activity Bar — compact, Zed-inspired */}
@@ -994,6 +1025,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
           </div>
           </>
           )}
+        </div>
         </div>
 
       {/* A2: Inline Edit (Ctrl+K) */}

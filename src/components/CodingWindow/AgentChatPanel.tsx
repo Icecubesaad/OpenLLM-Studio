@@ -35,6 +35,16 @@ import { DiffViewer } from './DiffViewer';
 import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
 
+export type AgentMode = 'plan' | 'build' | 'auto';
+
+export interface AgentChatPanelHandle {
+  acceptEdit: (id: string) => Promise<void>;
+  rejectEdit: (id: string) => Promise<void>;
+  acceptAllEdits: () => Promise<void>;
+  rejectAllEdits: () => Promise<void>;
+  sendMessage: (message: string) => void;
+}
+
 interface AgentChatPanelProps {
   workspaceRoot: string;
   categorizedModels: CategorizedModels;
@@ -54,6 +64,12 @@ interface AgentChatPanelProps {
   activeFilePath?: string | null;
   /** A4: currently-selected text in the editor (auto-context). */
   activeSelection?: string | null;
+  /** Minimal mode hides session tabs and chrome for embedding inside AgentTab. */
+  minimal?: boolean;
+  /** When provided, agent mode is controlled externally. */
+  externalAgentMode?: AgentMode;
+  /** Called when the user changes mode from inside the panel. */
+  onAgentModeChange?: (mode: AgentMode) => void;
 }
 
 import {
@@ -989,6 +1005,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   pendingEdits,
   activeFilePath,
   activeSelection,
+  minimal,
+  externalAgentMode,
+  onAgentModeChange,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -1163,7 +1182,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
-  const [agentMode, setAgentMode] = useState<'plan' | 'build' | 'auto'>('build');
+  const [agentModeInternal, setAgentModeInternal] = useState<AgentMode>('build');
+  const agentMode = externalAgentMode ?? agentModeInternal;
+  const setAgentMode = useCallback((mode: AgentMode) => {
+    onAgentModeChange?.(mode);
+    if (externalAgentMode === undefined) {
+      setAgentModeInternal(mode);
+    }
+  }, [externalAgentMode, onAgentModeChange]);
 
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
   const [planName, setPlanName] = useState<string | null>(null);
@@ -1429,7 +1455,23 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       for (const p of paths) onFileModified?.(p);
       onFileExplorerRefreshProp();
     },
-  }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp]);
+    sendMessage: (message: string) => {
+      if (!message.trim() || !activeSessionId || !selectedModel) return;
+      setInput(message);
+      // Defer to the next tick so React has applied the input state before
+      // handleSend reads it. handleSendRef is kept in sync at the top of each
+      // handleSend invocation, so this works after the first send.
+      setTimeout(() => {
+        if (handleSendRef.current) {
+          handleSendRef.current();
+        } else {
+          // Fallback: trigger the native submit flow via the form button.
+          const btn = document.querySelector('[data-testid="agent-send-button"]') as HTMLButtonElement | null;
+          btn?.click();
+        }
+      }, 0);
+    },
+  }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel]);
 
 
   // ─── Streaming write tracking ───
@@ -3692,24 +3734,26 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         {activeMessages.length > 0 && <ContextBar token={<ContextToken activeMessages={activeMessages} />} />}
       </div>
 
-      {/* Session tabs */}
-      <div className="shrink-0">
-        <ChatSessionTabs
-          sessions={sessions}
-          visibleTabIds={visibleTabIds}
-          activeSessionId={activeSessionId}
-          onSelectSession={handleSelectSession}
-          onCreateSession={createNewSession}
-          onCloseTab={handleCloseTab}
-          onDeleteSession={deleteSession}
-          onRenameSession={renameSession}
-          onPinSession={(id, pinned) => {
-            setSessions((prev) => prev.map((s) => s.id === id ? { ...s, pinned } : s));
-          }}
-          isStreaming={isStreaming}
-          streamingSessionIds={isStreaming && activeSessionId ? new Set([activeSessionId]) : undefined}
-        />
-      </div>
+      {/* Session tabs — hidden in minimal Agent tab mode because the AgentTab shell owns the sidebar. */}
+      {!minimal && (
+        <div className="shrink-0">
+          <ChatSessionTabs
+            sessions={sessions}
+            visibleTabIds={visibleTabIds}
+            activeSessionId={activeSessionId}
+            onSelectSession={handleSelectSession}
+            onCreateSession={createNewSession}
+            onCloseTab={handleCloseTab}
+            onDeleteSession={deleteSession}
+            onRenameSession={renameSession}
+            onPinSession={(id, pinned) => {
+              setSessions((prev) => prev.map((s) => s.id === id ? { ...s, pinned } : s));
+            }}
+            isStreaming={isStreaming}
+            streamingSessionIds={isStreaming && activeSessionId ? new Set([activeSessionId]) : undefined}
+          />
+        </div>
+      )}
 
       {/* Diff viewer overlay */}
       {activeDiffEdit && (
