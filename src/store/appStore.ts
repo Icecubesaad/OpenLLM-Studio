@@ -105,6 +105,14 @@ interface AppState {
   // Custom agents loaded from `.openllm/agents/*.md` in the current workspace.
   customAgents: AgentDefinition[];
 
+  // Licensing & upgrades
+  licenseTier: 'free' | 'pro' | 'team' | 'enterprise';
+  licenseEmail: string | null;
+  licenseLoading: boolean;
+  showUpgradeBanner: boolean;
+  upgradeBannerFeature: string | null;
+  teamConnection: { host: string; token: string } | null;
+
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
@@ -144,6 +152,10 @@ interface AppState {
   addToast: (message: string, type: ToastMessage['type']) => void;
   removeToast: (id: string) => void;
   setReleaseUpdate: (releaseUpdate: ReleaseUpdateInfo | null) => void;
+  activateLicense: (key: string) => Promise<{ tier: 'free' | 'pro' | 'team' | 'enterprise' }>;
+  checkLicense: () => Promise<void>;
+  dismissUpgradeBanner: () => void;
+  setTeamConnection: (connection: { host: string; token: string } | null) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -194,6 +206,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
 
   customAgents: [],
+
+  licenseTier: 'free',
+  licenseEmail: null,
+  licenseLoading: false,
+  showUpgradeBanner: false,
+  upgradeBannerFeature: null,
+  teamConnection: null,
 
   // Actions
   setActiveMainTab: (tab) => {
@@ -376,6 +395,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   })),
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
+
+  activateLicense: async (_key) => {
+    set({ licenseLoading: true });
+    // Stub: real license activation goes here.
+    const tier = 'pro' as const;
+    set({ licenseLoading: false, licenseTier: tier });
+    return { tier };
+  },
+
+  checkLicense: async () => {
+    // Stub: real license validation goes here.
+  },
+
+  dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
+
+  setTeamConnection: (teamConnection) => set({ teamConnection }),
 
   setEditorPreferences: (partial) => set((state) => {
     const merged = { ...state.editorPreferences, ...partial };

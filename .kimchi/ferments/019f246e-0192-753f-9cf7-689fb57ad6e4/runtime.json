@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "stepStartCounts": {
+    "phase-1:step-1": 1
+  },
+  "blockRetries": {},
+  "lastBlockHashes": {},
+  "stepCompleteAttempts": {},
+  "phaseStartRefs": {
+    "phase-1": "958fd86934bf255eda09981216693fafe8cf8c8b"
+  },
+  "stepStartRefs": {
+    "phase-1:step-1": "958fd86934bf255eda09981216693fafe8cf8c8b"
+  }
+}

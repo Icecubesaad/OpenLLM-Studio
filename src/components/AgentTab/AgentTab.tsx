@@ -1,17 +1,16 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { AgentTopBar } from './AgentTopBar';
 import { SessionSidebar, type AgentMode } from './SessionSidebar';
 import { AgentWorkspace } from './AgentWorkspace';
 import { AgentComposer } from './AgentComposer';
 import { AgentChatPanel, type AgentChatPanelHandle } from '../CodingWindow/AgentChatPanel';
 import { TerminalPanel } from '../CodingWindow/TerminalPanel';
-import { PendingEditsList } from '../CodingWindow/PendingEditsList';
 import { DiffViewer } from '../CodingWindow/DiffViewer';
 import { useAppStore } from '../../store/appStore';
 import { openFolderDialog } from '../../lib/coding/tauri';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { PendingEdit, ChatSession } from '../../lib/coding/types';
-import { listAgentSessions, createAgentSession, renameAgentSession, deleteAgentSession } from '../../lib/coding/tauri';
+import { listAgentSessions, createAgentSession } from '../../lib/coding/tauri';
 
 interface AgentTabProps {
   workspaceRoot: string | null;
@@ -33,10 +32,9 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [showTerminal, setShowTerminal] = useState(false);
-  const [terminalHeight, setTerminalHeight] = useState(220);
+  const terminalHeight = 220;
   const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
-  const [showMcp, setShowMcp] = useState(false);
 
   const agentPanelRef = useRef<AgentChatPanelHandle>(null);
 
@@ -139,27 +137,6 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     setActiveSessionId(id);
   }, []);
 
-  const handleRenameSession = useCallback(async (id: string, title: string) => {
-    setSessions((prev) => prev.map((s) => s.id === id ? { ...s, title } : s));
-    try {
-      await renameAgentSession(id, title);
-    } catch { /* ignore */ }
-  }, []);
-
-  const handleDeleteSession = useCallback(async (id: string) => {
-    try {
-      await deleteAgentSession(id);
-    } catch { /* ignore */ }
-    setSessions((prev) => {
-      const filtered = prev.filter((s) => s.id !== id);
-      if (activeSessionId === id) {
-        const next = filtered[0]?.id || '';
-        setActiveSessionId(next);
-      }
-      return filtered;
-    });
-  }, [activeSessionId]);
-
   const handleSend = useCallback((message: string) => {
     // The AgentChatPanel owns the input/send loop. We'll forward by setting
     // its input and triggering send through an imperative handle later.
@@ -177,10 +154,6 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     await agentPanelRef.current?.rejectEdit(id);
     if (selectedEditId === id) setSelectedEditId(null);
   }, [selectedEditId]);
-
-  const handleSelectEdit = useCallback((edit: PendingEdit) => {
-    setSelectedEditId(edit.id);
-  }, []);
 
   const handleEditsUpdate = useCallback((edits: PendingEdit[]) => {
     setPendingEdits(edits);
@@ -213,7 +186,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
         workspaceRoot={workspaceRoot}
         threadTitle={activeSession?.title}
         onToggleTerminal={() => setShowTerminal((p) => !p)}
-        onToggleMcp={() => setShowMcp((p) => !p)}
+        onToggleMcp={() => {}}
       />
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <SessionSidebar
@@ -224,8 +197,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
           selectedModel={selectedModel}
           onSelectSession={handleSelectSession}
           onNewSession={handleNewSession}
-          onRenameSession={handleRenameSession}
-          onDeleteSession={handleDeleteSession}
+
           onModeChange={setAgentMode}
           onModelChange={setSelectedModel}
           onOpenProject={handleOpenProject}
@@ -251,6 +223,8 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               activeFilePath={null}
               activeSelection={null}
               minimal
+              externalAgentMode={agentMode}
+              onAgentModeChange={setAgentMode}
             />
           </AgentWorkspace>
           <AgentComposer

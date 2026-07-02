@@ -77,6 +77,7 @@ export interface ChatSession {
   messages: AgentMessage[];
   modelName: string;
   createdAt: string;
+  updatedAt?: string;
   lastActiveAt: string;
   /** Pinned sessions are kept open and shown first in the tab strip. */
   pinned?: boolean;

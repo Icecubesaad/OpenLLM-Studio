@@ -1,4 +1,4 @@
-import React from 'react';
+import { memo } from 'react';
 import type { ChatSession } from '../../lib/coding/types';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
@@ -11,8 +11,6 @@ interface SessionSidebarProps {
   selectedModel: string;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
-  onRenameSession?: (id: string, title: string) => void;
-  onDeleteSession?: (id: string) => void;
   onModeChange: (mode: AgentMode) => void;
   onModelChange?: (model: string) => void;
   onOpenProject?: () => void;
@@ -30,7 +28,7 @@ function formatSessionTime(date?: Date | string): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-export function SessionSidebar({
+export const SessionSidebar = memo(function SessionSidebar({
   workspaceRoot,
   sessions,
   activeSessionId,
@@ -38,8 +36,6 @@ export function SessionSidebar({
   selectedModel,
   onSelectSession,
   onNewSession,
-  onRenameSession,
-  onDeleteSession,
   onModeChange,
   onModelChange,
   onOpenProject,
@@ -165,4 +161,4 @@ export function SessionSidebar({
       </div>
     </div>
   );
-}
+});

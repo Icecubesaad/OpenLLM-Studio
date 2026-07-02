@@ -31,6 +31,7 @@ import { packAgentContext } from '../../lib/coding/contextPacker';
 import { inferModelTier } from '../../lib/coding/modelTiers';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
+import { cn } from '../../lib/utils';
 import { DiffViewer } from './DiffViewer';
 import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
@@ -400,7 +401,6 @@ function UnifiedToolCard({
   resultContent?: string;
   onOpenFile?: (path: string, args: Record<string, unknown>) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
     write_file: { active: 'Creating', past: 'Created' },
@@ -458,8 +458,6 @@ function UnifiedToolCard({
   const isDone = status === 'completed' && !effectiveFailed;
   const isFailed = effectiveFailed;
   const isInProgress = status === 'pending' || status === 'executing';
-  const hasContent = !!resultContent && !isInProgress;
-
   const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
 
   // Prefer exact diff stats captured by the executor once the edit is computed.
@@ -508,94 +506,64 @@ function UnifiedToolCard({
   const handleOpen = cleanedPath && onOpenFile ? (e: React.MouseEvent) => { e.stopPropagation(); onOpenFile(cleanedPath, args); } : undefined;
 
   return (
-    <div className={`flex flex-col rounded-lg border bg-transparent border-[#1A2536] transition-all my-1.5 max-w-full overflow-hidden ${hasContent ? 'hover:border-[#2A3546]' : ''}`}>
-      <div 
-        className={`flex items-center gap-2.5 px-3 py-2 ${hasContent ? 'cursor-pointer hover:bg-white/5' : ''} transition-colors`}
-        onClick={() => { if (hasContent) setExpanded(!expanded); }}
-      >
-        <span className="flex-shrink-0">
-          {toolName === 'run_command' ? (
-            <svg className="w-3.5 h-3.5 text-[#D4A843]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-          ) : toolName === 'search_code' ? (
-            <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
-            <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-          ) : toolName === 'read_file' ? (
-            <svg className="w-3.5 h-3.5 text-[#A3B3C9]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-          ) : (
-            <FileIcon name={fileName} size={14} />
-          )}
-        </span>
-        {handleOpen ? (
-          <button
-            onClick={handleOpen}
-            className={`click-scale text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline ${statusColor}`}
-            title={cleanedPath}
-          >
-            {label}
-          </button>
-        ) : (
-          <span className={`text-[12px] flex-1 min-w-0 font-mono whitespace-nowrap overflow-hidden text-ellipsis ${statusColor}`}>
-            {label}
-          </span>
-        )}
-        {lineBadge && (
-          <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap flex items-center gap-1 flex-shrink-0">
-            {lineBadge.split(' ').map((part, i) => (
-              <span
-                key={i}
-                className={
-                  part.startsWith('+')
-                    ? 'text-[#7AC090]'
-                    : part.startsWith('-')
-                    ? 'text-[#E07070]'
-                    : 'text-[#5B6D86]'
-                }
-              >
-                {part}
-              </span>
-            ))}
-          </span>
-        )}
-        {toolName === 'read_file' && readEnd !== null && (
-          <span className="text-[10px] bg-[#1A2536] px-1.5 py-0.5 rounded font-mono whitespace-nowrap text-[#8FA1B8]">
-            L{readStart}-L{readEnd}
-          </span>
-        )}
-        {isInProgress && <Spinner className="w-3 h-3 text-[#5B6D86] ml-2" />}
-        {isDone && !hasContent && <svg className="w-3 h-3 text-[#7AC090] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
-        {isFailed && !hasContent && <svg className="w-3 h-3 text-[#E07070] ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
-        {hasContent && (
-          <svg className={`w-3.5 h-3.5 text-[#5B6D86] ml-1 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
-        )}
-      </div>
-      {expanded && hasContent && (
-        <div className="p-3 bg-[#0d1117] border-t border-[#1A2536] text-[11px] font-mono text-[#8FA1B8] whitespace-pre-wrap break-all max-h-[300px] overflow-y-auto scrollbar-thin scrollbar-thumb-[#2A303A]">
-          <div className="flex flex-col">
-            {(() => {
-              const lines = resultContent.split('\n');
-              let state: 'normal' | 'search' | 'replace' = 'normal';
-              return lines.map((line, i) => {
-                if (line.startsWith('@@') || line.startsWith('===')) {
-                  if (line.includes('===search===')) state = 'search';
-                  else if (line.includes('===replace===')) state = 'replace';
-                  else state = 'normal';
-                  return <span key={i} className="text-[#4F86E5] mt-2 mb-1">{line}</span>;
-                }
-                if (line.startsWith('+') && !line.startsWith('+++')) return <span key={i} className="text-[#7AC090] bg-[#7AC090]/10 px-1 -mx-1">{line}</span>;
-                if (line.startsWith('-') && !line.startsWith('---')) return <span key={i} className="text-[#E07070] bg-[#E07070]/10 px-1 -mx-1">{line}</span>;
-                
-                if (state === 'search' && line.trim()) return <span key={i} className="text-[#E07070] bg-[#E07070]/10 px-1 -mx-1">-{line}</span>;
-                if (state === 'replace' && line.trim()) return <span key={i} className="text-[#7AC090] bg-[#7AC090]/10 px-1 -mx-1">+{line}</span>;
-                
-                return <span key={i} className="px-1 -mx-1">{line}</span>;
-              });
-            })()}
-          </div>
-        </div>
+    <div
+      className={cn(
+        'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border text-[12px] font-mono backdrop-blur-sm transition-all my-1 max-w-full overflow-hidden',
+        isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)]',
+        isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)]',
+        isInProgress && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse'
       )}
+    >
+      <span className="flex-shrink-0">
+        {toolName === 'run_command' ? (
+          <svg className="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+        ) : toolName === 'search_code' ? (
+          <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
+          <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        ) : toolName === 'read_file' ? (
+          <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+        ) : (
+          <FileIcon name={fileName} size={14} />
+        )}
+      </span>
+      {handleOpen ? (
+        <button
+          onClick={handleOpen}
+          className={cn('click-scale flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline', statusColor)}
+          title={cleanedPath}
+        >
+          {label}
+        </button>
+      ) : (
+        <span className={cn('flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis', statusColor)}>
+          {label}
+        </span>
+      )}
+      {lineBadge && (
+        <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">
+          {lineBadge.split(' ').map((part, i) => (
+            <span
+              key={i}
+              className={cn(
+                part.startsWith('+') && 'text-emerald-400',
+                part.startsWith('-') && 'text-red-400',
+                !part.startsWith('+') && !part.startsWith('-') && 'text-slate-500'
+              )}
+            >
+              {part}
+            </span>
+          ))}
+        </span>
+      )}
+      {toolName === 'read_file' && readEnd !== null && (
+        <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded-full whitespace-nowrap text-slate-400 flex-shrink-0">
+          L{readStart}-L{readEnd}
+        </span>
+      )}
+      {isInProgress && <Spinner className="w-3 h-3 text-amber-400 ml-1" />}
+      {isDone && !isInProgress && <svg className="w-3 h-3 text-emerald-400 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
+      {isFailed && !isInProgress && <svg className="w-3 h-3 text-red-400 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
     </div>
   );
 }
@@ -4128,8 +4096,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         </div>
       )}
 
-      {/* Input */}
-      <div className="px-3 py-3 border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0">
+      {/* Input — hidden in minimal mode so AgentComposer owns input. */}
+      <div className={`px-3 py-3 border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
         <div className="flex items-center justify-between mb-2">
           {/* N6 token counter + A4 auto-context chips */}
           <ContextStatusBar

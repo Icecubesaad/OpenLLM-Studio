@@ -136,7 +136,7 @@ registerOpenLlmThemes(monaco);
 // strictness because the editor does not have access to the full node_modules
 // type graph. This avoids spurious red squiggles while still catching syntax
 // errors and obvious type mistakes.
-const SHARED_TS_OPTIONS: monaco.languages.typescript.ICompilerOptions = {
+const SHARED_TS_OPTIONS: monaco.languages.typescript.CompilerOptions = {
   target: monaco.languages.typescript.ScriptTarget.ES2020,
   module: monaco.languages.typescript.ModuleKind.ESNext,
   moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
@@ -265,10 +265,17 @@ monaco.languages.html.htmlDefaults.setOptions({
     wrapLineLength: 120,
     unformatted: 'default,wbr',
     contentUnformatted: 'pre,code,textarea',
+    indentInnerHtml: false,
+    preserveNewLines: true,
+    maxPreserveNewLines: 32768,
+    indentHandlebars: false,
+    endWithNewline: false,
+    extraLiners: 'head, body, /html',
+    wrapAttributes: 'auto',
   },
   suggest: { html5: true, angular1: false, ionic: false },
   validate: true,
-});
+} as any);
 
 // ─── CSS ───
 // Enable vendor-prefix hints and modern CSS validation. Data URIs and
@@ -296,7 +303,7 @@ monaco.languages.css.cssDefaults.setOptions({
     float: 'ignore',
     idSelector: 'ignore',
   },
-});
+} as any);
 
 monaco.languages.css.scssDefaults.setOptions({
   validate: true,
@@ -321,7 +328,7 @@ monaco.languages.css.scssDefaults.setOptions({
     float: 'ignore',
     idSelector: 'ignore',
   },
-});
+} as any);
 
 monaco.languages.css.lessDefaults.setOptions({
   validate: true,
