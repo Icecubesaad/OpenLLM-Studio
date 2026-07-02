@@ -164,3 +164,28 @@ export interface ChatOptions {
   num_batch?: number;
   num_thread?: number;
 }
+
+// Semantic search types
+export interface SemanticSearchResult {
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  content: string;
+  score: number;
+}
+
+export interface IndexingStats {
+  files_indexed: number;
+  chunks_indexed: number;
+  chunks_deleted: number;
+  errors: string[];
+}
+
+export interface TeamEnforcementConfig {
+  force_local_only: boolean;
+  enforce_shared_model_host: boolean;
+  shared_model_host_url?: string;
+  allowed_models?: string[];
+  blocked_cloud_providers?: string[];
+  updated_at: number;
+}

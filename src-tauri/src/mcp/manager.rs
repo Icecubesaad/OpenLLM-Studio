@@ -1,8 +1,10 @@
+use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
 use crate::mcp::config::{load_config, McpServerConfig};
 use crate::mcp::protocol::{JsonRpcNotification, McpToolDefinition, McpToolCallResult, McpToolsResult};
 use crate::mcp::transport::McpTransport;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,12 +47,14 @@ struct McpServerInstance {
 
 pub struct McpManager {
     servers: RwLock<HashMap<String, McpServerInstance>>,
+    db_path: PathBuf,
 }
 
 impl McpManager {
-    pub fn new() -> Self {
+    pub fn new(db_path: PathBuf) -> Self {
         Self {
             servers: RwLock::new(HashMap::new()),
+            db_path,
         }
     }
 
@@ -82,7 +86,23 @@ impl McpManager {
             match Self::start_single_inner(&server_cfg).await {
                 Ok(instance) => {
                     let name = server_cfg.name.clone();
+                    let tool_count = instance.tools.len();
                     instances.insert(name.clone(), instance);
+                    let details = serde_json::json!({
+                        "server": name,
+                        "transport": server_cfg.transport,
+                        "tool_count": tool_count,
+                    })
+                    .to_string();
+                    log_audit_event_at_path(
+                        &self.db_path,
+                        "mcp_start",
+                        AuditSeverity::Info,
+                        None,
+                        None,
+                        None,
+                        &details,
+                    );
                     started.push(name);
                 }
                 Err(e) => {
@@ -112,7 +132,23 @@ impl McpManager {
             return Ok(());
         }
         let instance = Self::start_single_inner(&server_cfg).await?;
+        let tool_count = instance.tools.len();
         instances.insert(name.to_string(), instance);
+        let details = serde_json::json!({
+            "server": name,
+            "transport": server_cfg.transport,
+            "tool_count": tool_count,
+        })
+        .to_string();
+        log_audit_event_at_path(
+            &self.db_path,
+            "mcp_start",
+            AuditSeverity::Info,
+            None,
+            None,
+            None,
+            &details,
+        );
         Ok(())
     }
 

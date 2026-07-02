@@ -201,6 +201,32 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'semantic_search',
+    description:
+      'Search the workspace codebase using natural language and return relevant code chunks.',
+    systemMessageDescription: {
+      prefix: 'To find code by meaning or intent rather than exact text, use semantic_search with a natural language query.',
+      exampleArgs: [['query', 'where is authentication handled'], ['limit', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Natural language query describing the code or concept to find',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of relevant chunks to return (default 10)',
+      },
+      workspace_path: {
+        type: 'string',
+        required: false,
+        description: 'Path to the workspace to search. Defaults to the active workspace.',
+      },
+    },
+  },
+  {
     name: 'run_command',
     description:
       'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. Commands time out after 30 seconds.',

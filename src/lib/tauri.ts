@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions } from './types';
+import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig } from './types';
 import type { ReleaseManifest } from './release';
 
 // Type definitions matching Rust structs
@@ -454,6 +454,38 @@ export async function validateLicensePeriodic(): Promise<LicenseTier> {
   return invoke<LicenseTier>('validate_license_periodic');
 }
 
+export async function semanticSearch(
+  dbPath: string,
+  workspacePath: string,
+  query: string,
+  limit: number,
+  modelPath: string
+): Promise<SemanticSearchResult[]> {
+  return invoke<SemanticSearchResult[]>('semantic_search_command', {
+    dbPath,
+    workspacePath,
+    query,
+    limit,
+    modelPath,
+  });
+}
+
+export async function indexWorkspace(
+  dbPath: string,
+  workspacePath: string,
+  modelPath: string
+): Promise<IndexingStats> {
+  return invoke<IndexingStats>('index_workspace_command', {
+    dbPath,
+    workspacePath,
+    modelPath,
+  });
+}
+
+export async function getEmbeddingModels(): Promise<string[]> {
+  return invoke<string[]>('get_embedding_models');
+}
+
 // --- Team Host ---
 
 export interface TeamHostStatus {
@@ -577,12 +609,6 @@ export interface TeamEnforcement {
   forceLocalOnly: boolean;
 }
 
-export interface TeamEnforcementConfig {
-  forceLocalOnly: boolean;
-  enforceModelHost: boolean;
-  disableTelemetry: boolean;
-}
-
 export async function syncTeamEnforcement(): Promise<TeamEnforcement> {
   return invoke<TeamEnforcement>('sync_team_enforcement');
 }
@@ -603,22 +629,37 @@ export async function getTeamEnforcement(): Promise<TeamEnforcementConfig> {
   return invoke<TeamEnforcementConfig>('get_team_enforcement');
 }
 
+export async function getTeamEnforcementConfig(): Promise<TeamEnforcementConfig | null> {
+  return await invoke<TeamEnforcementConfig | null>('get_team_enforcement_config');
+}
+
 // --- Compliance / Audit ---
 
+export type AuditSeverity = 'info' | 'warning' | 'critical';
+
 export interface AuditFilter {
-  eventType?: string | null;
-  userId?: string | null;
-  fromTimestamp?: number | null;
-  toTimestamp?: number | null;
+  event_type?: string | null;
+  severity?: AuditSeverity | null;
+  user_id?: string | null;
+  session_id?: string | null;
+  conversation_id?: string | null;
+  from_timestamp?: string | null;
+  to_timestamp?: string | null;
   limit?: number | null;
   offset?: number | null;
 }
 
 export interface AuditEvent {
-  eventType: string;
-  userId: string | null;
+  id: number;
+  event_type: string;
+  severity: AuditSeverity;
+  user_id?: string | null;
+  session_id?: string | null;
+  conversation_id?: string | null;
   details: string;
-  timestamp: number;
+  ip_address?: string | null;
+  timestamp: string;
+  integrity_hash?: string | null;
 }
 
 export interface ReportTemplate {

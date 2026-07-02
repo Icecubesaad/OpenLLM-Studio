@@ -1,0 +1,17 @@
+{
+  "id": "019f2084-b19a-745c-b8c1-c1849e52f48e",
+  "name": "vLLM SGLang Team Inference",
+  "description": "Add first-class vLLM/SGLang shared-inference support to OpenLLM Studio so Team/Enterprise seats can route inference to an internal GPU server, and build full agent checkpoint/session recovery on top of existing git checkpoints.",
+  "status": "draft",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "ver/B2B-Layer",
+    "commit": "6d6eb30397679e5e5dbb0e11945d7a5b847b3980"
+  },
+  "scoping": {},
+  "phases": [],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-07-02T01:49:54.970Z",
+  "updatedAt": "2026-07-02T01:49:54.970Z"
+}

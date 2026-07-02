@@ -1,9 +1,12 @@
+use crate::audit_logger::{log_audit_event, AuditSeverity};
 use crate::db;
 use crate::models::{Conversation, DownloadProgress, LoadedModel, Message, Model, OllamaVersion};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
+
+pub use crate::semantic_search::semantic_search_command;
 
 /// Extract a leading "[Attached: filename]" marker from user message content.
 /// Returns Some(filename) and the (unmodified) content stays in the message body.
@@ -769,6 +772,38 @@ pub async fn send_chat_message(
         attachment_name.as_deref(),
     )
     .map_err(|e| e.to_string())?;
+
+    // Audit log for Team/Enterprise tiers.
+    let user_id = conn
+        .query_row("SELECT email FROM user_profile ORDER BY id DESC LIMIT 1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok();
+    let provider_label = match provider.as_deref() {
+        Some("openrouter") => "openrouter",
+        Some("openai") => "openai",
+        Some("claude") => "claude",
+        None if model_name.contains('/') => "openrouter",
+        None if model_name.starts_with("gpt-") || model_name.starts_with("o1-") || model_name.starts_with("o3-") => "openai",
+        None if model_name.starts_with("claude") || model_name.starts_with("anthropic/") => "claude",
+        _ => "local",
+    };
+    let details = serde_json::json!({
+        "model": model_name,
+        "provider": provider_label,
+        "has_attachment": attachment_name.is_some(),
+        "message_length": user_message.content.len(),
+    })
+    .to_string();
+    log_audit_event(
+        &conn,
+        "agent_message",
+        AuditSeverity::Info,
+        user_id.as_deref(),
+        None,
+        Some(&conversation_id),
+        &details,
+    );
 
     // Detect cloud provider from provider hint or model name.
     let provider_str = provider.as_deref().unwrap_or("");
@@ -2140,7 +2175,7 @@ pub async fn validate_license_periodic(
 #[tauri::command]
 pub async fn connect_team_host(
     runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
-    team_client: tauri::State<'_, crate::team_client::TeamClient>,
+    team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
     host: String,
     token: String,
 ) -> Result<(), String> {
@@ -2152,7 +2187,14 @@ pub async fn connect_team_host(
         team_client.disconnect();
         return Err("Invalid team host token".to_string());
     }
+
+    // Fetch enforced team settings immediately and start polling for updates.
+    team_client.apply_team_config().await;
+    team_client.start_config_poll();
+
     runtime.set_remote_host(Some(host), Some(token)).await;
+
+    let _ = runtime.apply_team_enforcement_from_client().await;
     Ok(())
 }
 
@@ -2160,11 +2202,23 @@ pub async fn connect_team_host(
 #[tauri::command]
 pub async fn disconnect_team_host(
     runtime: tauri::State<'_, crate::local_runtime::RuntimeManager>,
-    team_client: tauri::State<'_, crate::team_client::TeamClient>,
+    team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
 ) -> Result<(), String> {
     team_client.disconnect();
     runtime.set_remote_host(None, None).await;
     Ok(())
+}
+
+/// Return the locally cached team enforcement config, if any.
+#[tauri::command]
+pub async fn get_team_enforcement_config(
+    team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
+    license: tauri::State<'_, crate::license_manager::LicenseManager>,
+) -> Result<Option<crate::team_host::TeamEnforcementConfig>, String> {
+    if !license.has_feature(crate::license_manager::Feature::SettingsEnforcement) {
+        return Err("Settings enforcement requires Team or Enterprise license".to_string());
+    }
+    Ok(team_client.enforcement_config())
 }
 
 /// Check whether the runtime is currently using a remote team host.
@@ -2181,36 +2235,35 @@ pub async fn is_using_remote_host(
 
 
 
-/// Audit event stub type (audit_logger module not yet implemented).
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct AuditEvent {
-    pub id: String,
-    pub event_type: String,
-    pub user_id: Option<String>,
-    pub timestamp: String,
-    pub details: String,
-}
-
-/// Audit filter stub type.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct AuditFilter {
-    pub event_type: Option<String>,
-    pub user_id: Option<String>,
-    pub from_timestamp: Option<String>,
-    pub to_timestamp: Option<String>,
-    pub limit: Option<u32>,
-    pub offset: Option<u32>,
-}
-
 /// Query audit events with optional filters.
-/// TODO: Implement full audit logging.
 #[tauri::command]
 pub async fn query_audit_events(
-    _db_path: tauri::State<'_, std::path::PathBuf>,
-    _filter: Option<AuditFilter>,
-) -> Result<Vec<AuditEvent>, String> {
-    // Audit logger not yet implemented -- return empty results.
-    Ok(Vec::new())
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    filter: Option<crate::audit_logger::AuditFilter>,
+) -> Result<Vec<crate::audit_logger::AuditEvent>, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    crate::audit_logger::query_audit_events(&conn, filter)
+        .map_err(|e| format!("Audit query failed: {e}"))
+}
+
+/// Export audit events as an immutable JSON or CSV payload for compliance.
+///
+/// The returned string contains per-event integrity hashes and a top-level
+/// `export_integrity` SHA-256 hash over the canonical export body. The front
+/// end can write this string directly to a downloaded file.
+#[tauri::command]
+pub async fn export_audit_events(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    filter: crate::audit_logger::AuditFilter,
+    format: crate::audit_logger::AuditExportFormat,
+) -> Result<String, String> {
+    crate::audit_logger::export_audit_events(
+        db_path.to_string_lossy().as_ref(),
+        filter,
+        format,
+    )
+    .map_err(|e| format!("Audit export failed: {e}"))
 }
 
 
@@ -3018,26 +3071,45 @@ fn get_shared_session_context_inner(
 // Team Settings Enforcement
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct TeamEnforcementConfig {
-    pub force_local_only: bool,
-    pub enforce_model_host: bool,
-    pub disable_telemetry: bool,
-}
+pub use crate::team_host::TeamEnforcementConfig;
 
-/// Push enforced settings to all team members (stored locally for now).
+/// Push enforced settings to all connected team clients and persist them.
 #[tauri::command]
 pub fn push_team_enforcement(
+    team_host: tauri::State<'_, std::sync::RwLock<Option<crate::team_host::TeamHost>>>,
     db_path: tauri::State<'_, std::path::PathBuf>,
     config: TeamEnforcementConfig,
-) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let json = serde_json::to_string(&config).map_err(|e| format!("Serialize error: {e}"))?;
-    conn.execute(
-        "INSERT OR REPLACE INTO enterprise_config (key, value, applied_at) VALUES ('team_enforcement', ?1, ?2)",
-        rusqlite::params![json, chrono::Utc::now().timestamp()],
-    ).map_err(|e| format!("DB error: {e}"))?;
-    Ok(())
+) -> Result<TeamEnforcementConfig, String> {
+    let host_ref = team_host
+        .read()
+        .map_err(|e| format!("Lock error: {e}"))?;
+    let host = host_ref.as_ref();
+    crate::team_host::update_team_enforcement_config(
+        db_path.as_path(),
+        config,
+        host,
+        Some("admin"),
+    )
+}
+
+/// Persist and push a new team enforcement policy from an admin actor.
+#[tauri::command]
+pub fn update_team_enforcement_config(
+    team_host: tauri::State<'_, std::sync::RwLock<Option<crate::team_host::TeamHost>>>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    config: TeamEnforcementConfig,
+    actor: Option<String>,
+) -> Result<TeamEnforcementConfig, String> {
+    let host_ref = team_host
+        .read()
+        .map_err(|e| format!("Lock error: {e}"))?;
+    let host = host_ref.as_ref();
+    crate::team_host::update_team_enforcement_config(
+        db_path.as_path(),
+        config,
+        host,
+        actor.as_deref().or(Some("admin")),
+    )
 }
 
 /// Get the current team enforcement config.
@@ -3046,13 +3118,7 @@ pub fn get_team_enforcement(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<TeamEnforcementConfig, String> {
     let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    let json: String = conn.query_row(
-        "SELECT value FROM enterprise_config WHERE key = 'team_enforcement' ORDER BY applied_at DESC LIMIT 1",
-        [],
-        |row| row.get(0),
-    ).unwrap_or_else(|_| "{}".to_string());
-
-    serde_json::from_str(&json).map_err(|e| format!("Deserialize error: {e}"))
+    crate::team_host::get_team_enforcement_config(&conn)
 }
 
 // ---------------------------------------------------------------------------

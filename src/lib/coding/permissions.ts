@@ -9,6 +9,7 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermission> = {
   edit_file: 'allow',
   write_file: 'allow',
   search_code: 'allow',
+  semantic_search: 'allow',
   run_command: 'ask',
   create_directory: 'allow',
   delete_path: 'ask',

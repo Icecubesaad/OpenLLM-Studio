@@ -27,6 +27,7 @@ impl LicenseTier {
                 Feature::McpServers,
                 Feature::CloudProviders,
                 Feature::ComplianceExport,
+                Feature::SemanticSearch,
             ],
             LicenseTier::Team => vec![
                 Feature::AgentSessions,
@@ -38,6 +39,7 @@ impl LicenseTier {
                 Feature::SharedSessions,
                 Feature::SettingsEnforcement,
                 Feature::UsageReportingApi,
+                Feature::SemanticSearch,
             ],
             LicenseTier::Enterprise => vec![
                 Feature::AgentSessions,
@@ -49,6 +51,7 @@ impl LicenseTier {
                 Feature::SharedSessions,
                 Feature::SettingsEnforcement,
                 Feature::UsageReportingApi,
+                Feature::SemanticSearch,
                 Feature::Sso,
                 Feature::AirGap,
                 Feature::ProxySupport,
@@ -85,6 +88,7 @@ pub enum Feature {
     SharedSessions,
     SettingsEnforcement,
     UsageReportingApi,
+    SemanticSearch,
     Sso,
     AirGap,
     ProxySupport,
@@ -487,6 +491,7 @@ impl LicenseManager {
             Feature::SharedSessions,
             Feature::SettingsEnforcement,
             Feature::UsageReportingApi,
+            Feature::SemanticSearch,
             Feature::Sso,
             Feature::AirGap,
             Feature::ProxySupport,
@@ -604,4 +609,22 @@ fn get_month_start() -> i64 {
         .and_hms_opt(0, 0, 0)
         .unwrap_or_else(|| now.naive_utc());
     naive.and_utc().timestamp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_search_is_included_in_pro_team_enterprise() {
+        assert!(LicenseTier::Pro.features().contains(&Feature::SemanticSearch));
+        assert!(LicenseTier::Team.features().contains(&Feature::SemanticSearch));
+        assert!(LicenseTier::Enterprise.features().contains(&Feature::SemanticSearch));
+    }
+
+    #[test]
+    fn semantic_search_is_not_included_in_free_hobby_tier() {
+        // The Free tier is the only hobby/free tier in this codebase.
+        assert!(!LicenseTier::Free.features().contains(&Feature::SemanticSearch));
+    }
 }

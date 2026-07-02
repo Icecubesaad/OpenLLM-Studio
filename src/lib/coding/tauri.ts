@@ -93,6 +93,28 @@ export async function searchCode(
   });
 }
 
+export interface SemanticSearchResult {
+  path: string;
+  chunk_text: string;
+  score: number;
+}
+
+export interface SemanticSearchResponse {
+  results: SemanticSearchResult[];
+}
+
+export async function toolSemanticSearch(
+  query: string,
+  workspaceRoot: string,
+  limit?: number,
+): Promise<SemanticSearchResponse> {
+  return await invoke<SemanticSearchResponse>('tool_semantic_search', {
+    query,
+    workspacePath: workspaceRoot,
+    limit: limit ?? null,
+  });
+}
+
 export interface LintIssue {
   path: string;
   line: number | null;

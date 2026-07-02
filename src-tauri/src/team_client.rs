@@ -1,7 +1,11 @@
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
+
+use tokio::task::JoinHandle;
+use tokio::time::{interval, Duration};
 
 use crate::team_host::{
-    SharedModel, SharedSession, TeamConfigResponse, UsageReport,
+    HostMessage, SharedModel, SharedSession, TeamConfigResponse, TeamEnforcementConfig,
+    UsageReport,
 };
 
 // ---------------------------------------------------------------------------
@@ -11,6 +15,9 @@ use crate::team_host::{
 pub struct TeamClient {
     host: RwLock<Option<String>>,
     token: RwLock<Option<String>>,
+    enforcement_config: RwLock<Option<TeamEnforcementConfig>>,
+    poll_handle: RwLock<Option<JoinHandle<()>>>,
+    poll_interval_seconds: RwLock<u64>,
 }
 
 impl TeamClient {
@@ -18,6 +25,67 @@ impl TeamClient {
         Self {
             host: RwLock::new(None),
             token: RwLock::new(None),
+            enforcement_config: RwLock::new(None),
+            poll_handle: RwLock::new(None),
+            poll_interval_seconds: RwLock::new(60),
+        }
+    }
+
+    /// Store an enforcement config received from the team host.
+    pub fn set_enforcement_config(&self, config: TeamEnforcementConfig) {
+        *self.enforcement_config.write().unwrap() = Some(config);
+    }
+
+    /// Set the interval at which the team config poll task runs.
+    pub fn set_poll_interval(&self, seconds: u64) {
+        *self.poll_interval_seconds.write().unwrap() = seconds;
+    }
+
+    /// Fetch and apply the current team enforcement config from the host.
+    pub async fn apply_team_config(&self) {
+        if let Ok(response) = self.fetch_team_config().await {
+            let config = TeamEnforcementConfig {
+                force_local_only: response.force_local_only,
+                enforce_shared_model_host: response.model_host.is_some(),
+                shared_model_host_url: response.model_host,
+                allowed_models: None,
+                blocked_cloud_providers: if response.disabled_features.is_empty() {
+                    None
+                } else {
+                    Some(response.disabled_features)
+                },
+                updated_at: chrono::Utc::now().timestamp_millis(),
+            };
+            self.set_enforcement_config(config);
+        }
+    }
+
+    /// Spawn a background task that polls the team config at a fixed interval.
+    pub fn start_config_poll(self: Arc<Self>) {
+        let seconds = *self.poll_interval_seconds.read().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut interval = interval(Duration::from_secs(seconds));
+            loop {
+                interval.tick().await;
+                self.apply_team_config().await;
+            }
+        });
+        if let Ok(mut guard) = self.poll_handle.write() {
+            *guard = Some(handle);
+        }
+    }
+
+    /// Return the last enforcement config received from the host, if any.
+    pub fn enforcement_config(&self) -> Option<TeamEnforcementConfig> {
+        self.enforcement_config.read().unwrap().clone()
+    }
+
+    /// Handle a push message from the team host, updating local state.
+    pub fn handle_host_message(&self, message: HostMessage) {
+        match message {
+            HostMessage::EnforcementConfigUpdate(config) => {
+                self.set_enforcement_config(config);
+            }
         }
     }
 
@@ -29,6 +97,11 @@ impl TeamClient {
 
     /// Disconnect from the team host.
     pub fn disconnect(&self) {
+        if let Ok(mut handle) = self.poll_handle.write() {
+            if let Some(h) = handle.take() {
+                h.abort();
+            }
+        }
         *self.host.write().unwrap() = None;
         *self.token.write().unwrap() = None;
     }
@@ -141,5 +214,25 @@ impl TeamClient {
         resp.json()
             .await
             .map_err(|e| format!("Failed to parse usage: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_team_config_stores_enforcement_config() {
+        let client = TeamClient::new();
+        let config = TeamEnforcementConfig {
+            force_local_only: true,
+            enforce_shared_model_host: false,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: Some(vec!["openai".to_string()]),
+            updated_at: 1234567890,
+        };
+        client.set_enforcement_config(config.clone());
+        assert_eq!(client.enforcement_config(), Some(config));
     }
 }

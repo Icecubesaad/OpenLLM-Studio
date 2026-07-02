@@ -1,9 +1,194 @@
+use crate::audit_logger::{log_audit_event, log_audit_event_at_path, AuditSeverity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use tauri::Emitter;
 use rusqlite::Connection;
+
+// ─── Agent semantic search tool ───
+use crate::semantic_search::{semantic_search_command, SemanticSearchResult};
+
+/// OpenAI-compatible function schema for the `semantic_search` agent tool.
+pub const SEMANTIC_SEARCH_TOOL_SCHEMA: &str = r#"{
+  "type": "function",
+  "function": {
+    "name": "semantic_search",
+    "description": "Search the codebase with a natural language query. Returns the most semantically similar code chunks across indexed files. Use this when the user asks about concepts, behavior, or intent rather than an exact string match.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Natural language search query describing the code or concept you are looking for."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum number of chunks to return (default 10, max 50).",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "workspace_path": {
+          "type": "string",
+          "description": "Absolute path to the workspace to search. Defaults to the active workspace if omitted."
+        },
+        "model_path": {
+          "type": "string",
+          "description": "Optional absolute path to a local GGUF embedding model. If omitted, the configured embedding model is used."
+        }
+      },
+      "required": ["query"]
+    }
+  }
+}"#;
+
+/// Registry of agent-callable tools exposed by this module.
+pub fn agent_tool_schemas() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::from_str(SEMANTIC_SEARCH_TOOL_SCHEMA).unwrap_or_else(|_| serde_json::json!({})),
+    ]
+}
+
+/// Returns true if the workspace has been indexed for semantic search.
+fn is_workspace_indexed(db_path: &std::path::Path, workspace_path: &str) -> Result<bool, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    crate::semantic_search::ensure_search_tables(&conn)
+        .map_err(|e| format!("Schema error: {e}"))?;
+    let indexed: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM semantic_search_config WHERE workspace_path = ?1 AND last_indexed_at IS NOT NULL LIMIT 1",
+            rusqlite::params![workspace_path],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(indexed.is_some())
+}
+
+/// Resolve the embedding model path used by the semantic search tool.
+/// Falls back to searching known directories for a local embedding GGUF.
+fn resolve_embedding_model_path(
+    db_path: &std::path::Path,
+    model_path_override: Option<String>,
+) -> Result<String, String> {
+    if let Some(path) = model_path_override {
+        if std::path::Path::new(&path).exists() {
+            return Ok(path);
+        }
+        return Err(format!("Provided embedding model path does not exist: {path}"));
+    }
+
+    // Try the configured model download path first.
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(conn) = Connection::open(db_path) {
+        if let Ok(settings) = crate::db::get_optimization_settings(&conn) {
+            if let Some(download_path) = settings.model_download_path {
+                search_dirs.push(PathBuf::from(download_path));
+            }
+        }
+    }
+
+    // Fall back to the default app models directory.
+    if let Some(app_data) = dirs::data_dir() {
+        search_dirs.push(app_data.join("com.openllm.app").join("models"));
+        search_dirs.push(app_data.join("openllm").join("models"));
+    }
+
+    // Known embedding model filename patterns (local GGUF).
+    let known_patterns: &[&str] = &[
+        "nomic-embed-text",
+        "bge-small-en",
+        "bge-base-en",
+        "gte-small",
+        "e5-small",
+        "all-MiniLM",
+    ];
+
+    for dir in &search_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| format!("Failed to read model directory {}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".gguf") && known_patterns.iter().any(|p| name.contains(p)) {
+                return Ok(entry.path().to_string_lossy().to_string());
+            }
+        }
+    }
+
+    Err("No local embedding model found. Configure a model path or index the workspace first.".to_string())
+}
+
+/// Agent tool handler for semantic search.
+#[tauri::command]
+pub async fn tool_semantic_search(
+    app_handle: tauri::AppHandle,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    query: String,
+    limit: Option<usize>,
+    workspace_path: Option<String>,
+    model_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    // Gate by license: Pro/Team/Enterprise only.
+    license_manager.require_feature(crate::license_manager::Feature::SemanticSearch)?;
+
+    let resolved_workspace = workspace_path
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| app_handle.path().current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+
+    if resolved_workspace.is_empty() {
+        return Err("No workspace path provided and unable to determine current directory.".to_string());
+    }
+
+    // Gate by index status.
+    if !is_workspace_indexed(db_path.as_path(), &resolved_workspace)? {
+        return Err(format!(
+            "Workspace {} has not been indexed for semantic search. Run index_workspace first.",
+            resolved_workspace
+        ));
+    }
+
+    let resolved_limit = limit.unwrap_or(10).clamp(1, 50);
+    let resolved_model = resolve_embedding_model_path(db_path.as_path(), model_path)?;
+
+    let results: Vec<SemanticSearchResult> = semantic_search_command(
+        license_manager,
+        db_path.as_path().to_string_lossy().to_string(),
+        resolved_workspace.clone(),
+        query.clone(),
+        resolved_limit,
+        resolved_model,
+    )
+    .await?;
+
+    let result_count = results.len();
+    let payload = serde_json::json!({
+        "results": results,
+    });
+
+    // Audit log emission for Team/Enterprise tiers.
+    let audit_details = serde_json::json!({
+        "tool": "semantic_search",
+        "query": query,
+        "result_count": result_count,
+        "workspace_path": resolved_workspace,
+    })
+    .to_string();
+    log_audit_event_at_path(
+        db_path.as_path(),
+        "agent_tool_call",
+        AuditSeverity::Info,
+        None,
+        None,
+        None,
+        &audit_details,
+    );
+
+    Ok(payload)
+}
+
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -126,6 +311,7 @@ pub async fn open_folder_dialog(
 /// Read a file's contents as text
 #[tauri::command]
 pub async fn read_workspace_file(
+    app_handle: tauri::AppHandle,
     path: String,
     workspace_root: String,
 ) -> Result<String, String> {
@@ -135,14 +321,19 @@ pub async fn read_workspace_file(
         return Err(format!("Path is not a file: {}", validated.display()));
     }
 
-    tokio::fs::read_to_string(&validated)
+    let result = tokio::fs::read_to_string(&validated)
         .await
-        .map_err(|e| format!("Failed to read file: {}", e))
+        .map_err(|e| format!("Failed to read file: {}", e))?;
+
+    log_file_access(&app_handle, &path, "read", None);
+
+    Ok(result)
 }
 
 /// Write content to a file (file may or may not exist yet)
 #[tauri::command]
 pub async fn write_workspace_file(
+    app_handle: tauri::AppHandle,
     path: String,
     content: String,
     workspace_root: String,
@@ -156,9 +347,13 @@ pub async fn write_workspace_file(
             .map_err(|e| format!("Failed to create directory: {}", e))?;
     }
 
-    tokio::fs::write(&validated, content)
+    tokio::fs::write(&validated, &content)
         .await
-        .map_err(|e| format!("Failed to write file: {}", e))
+        .map_err(|e| format!("Failed to write file: {}", e))?;
+
+    log_file_access(&app_handle, &path, "write", Some(content.len()));
+
+    Ok(())
 }
 
 /// List files and directories at a given path
@@ -232,6 +427,7 @@ pub async fn list_workspace_files(
 /// Apply a search/replace diff to a file with fuzzy matching
 #[tauri::command]
 pub async fn apply_diff(
+    app_handle: tauri::AppHandle,
     path: String,
     search: String,
     replace: String,
@@ -253,6 +449,8 @@ pub async fn apply_diff(
         .await
         .map_err(|e| format!("Failed to write file: {}", e))?;
 
+    log_file_access(&app_handle, &path, "apply_diff", Some(replace.len()));
+
     Ok(new_content)
 }
 
@@ -272,6 +470,7 @@ pub async fn create_workspace_directory(
 /// Delete a file or directory within the workspace
 #[tauri::command]
 pub async fn delete_workspace_path(
+    app_handle: tauri::AppHandle,
     path: String,
     workspace_root: String,
 ) -> Result<(), String> {
@@ -288,19 +487,24 @@ pub async fn delete_workspace_path(
     if validated.is_dir() {
         tokio::fs::remove_dir_all(&validated)
             .await
-            .map_err(|e| format!("Failed to delete directory: {}", e))
+            .map_err(|e| format!("Failed to delete directory: {}", e))?;
     } else if validated.is_file() {
         tokio::fs::remove_file(&validated)
             .await
-            .map_err(|e| format!("Failed to delete file: {}", e))
+            .map_err(|e| format!("Failed to delete file: {}", e))?;
     } else {
-        Err(format!("Path does not exist: {}", validated.display()))
+        return Err(format!("Path does not exist: {}", validated.display()));
     }
+
+    log_file_access(&app_handle, &path, "delete", None);
+
+    Ok(())
 }
 
 /// Rename or move a file/directory within the workspace
 #[tauri::command]
 pub async fn rename_workspace_path(
+    app_handle: tauri::AppHandle,
     old_path: String,
     new_path: String,
     workspace_root: String,
@@ -317,7 +521,11 @@ pub async fn rename_workspace_path(
 
     tokio::fs::rename(&validated_old, &validated_new)
         .await
-        .map_err(|e| format!("Failed to rename: {}", e))
+        .map_err(|e| format!("Failed to rename: {}", e))?;
+
+    log_file_access(&app_handle, &old_path, "rename", Some(new_path.len()));
+
+    Ok(())
 }
 
 /// Chat with the coding agent (no DB required, larger context window)
@@ -477,6 +685,30 @@ pub async fn coding_agent_chat(
             .await
             .map_err(|e| format!("Chat failed: {}", e))?
     };
+
+    // Audit log for Team/Enterprise tiers.
+    let tool_names: Vec<String> = result
+        .tool_calls
+        .iter()
+        .map(|tc| tc.function.name.clone())
+        .collect();
+    let details = serde_json::json!({
+        "model": model_name,
+        "provider": if is_openrouter { "openrouter" } else if is_openai { "openai" } else if is_claude { "claude" } else { "local" },
+        "tool_count": result.tool_calls.len(),
+        "tool_names": tool_names,
+        "tokens": result.metrics.as_ref().map(|m| m.eval_tokens + m.prompt_tokens),
+    })
+    .to_string();
+    log_audit_event_at_path(
+        db_path.as_path(),
+        "tool_call",
+        AuditSeverity::Info,
+        None,
+        None,
+        None,
+        &details,
+    );
 
     // Record usage metrics for per-member tracking
     if let Some(metrics) = &result.metrics {
@@ -1160,6 +1392,50 @@ mod tests {
         });
         assert_eq!(nodes[0].node_type, "directory");
     }
+
+    #[test]
+    fn agent_tool_schemas_includes_semantic_search() {
+        let schemas = agent_tool_schemas();
+        let names: Vec<String> = schemas
+            .iter()
+            .filter_map(|s| s.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).map(String::from))
+            .collect();
+        assert!(names.contains(&"semantic_search".to_string()), "agent_tool_schemas() should include semantic_search");
+    }
+}
+
+// ─── Audit helpers ───
+
+/// Log a workspace file access event for Team/Enterprise tiers.
+///
+/// The helper resolves the canonical app database path from the app handle,
+/// so file-operation commands do not need to accept an extra `db_path`
+/// argument from the frontend.
+fn log_file_access(
+    app_handle: &tauri::AppHandle,
+    path: &str,
+    action: &str,
+    size: Option<usize>,
+) {
+    let db_path = match app_handle.path().app_data_dir() {
+        Ok(dir) => dir.join("openllm_studio.db"),
+        Err(_) => return,
+    };
+    let details = serde_json::json!({
+        "path": path,
+        "action": action,
+        "size": size,
+    })
+    .to_string();
+    log_audit_event_at_path(
+        &db_path,
+        "file_access",
+        AuditSeverity::Info,
+        None,
+        None,
+        None,
+        &details,
+    );
 }
 
 // ─── Permissions ───

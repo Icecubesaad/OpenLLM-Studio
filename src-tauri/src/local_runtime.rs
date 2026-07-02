@@ -1,8 +1,11 @@
+use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
 use crate::error::AppError;
 use crate::model_store;
 use crate::models::{
     ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
 };
+use crate::team_client::TeamClient;
+use crate::team_host::TeamEnforcementConfig;
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
@@ -59,10 +62,17 @@ pub struct RuntimeManager {
     remote_host: Arc<Mutex<Option<String>>>,
     /// Auth token for the remote team host.
     remote_token: Arc<Mutex<Option<String>>>,
+    /// Optional team client for enforcement config and shared model host routing.
+    team_client: Option<std::sync::Arc<TeamClient>>,
 }
 
 impl RuntimeManager {
-    pub fn new(model_root: PathBuf, runtime_root: PathBuf, db_path: PathBuf) -> Self {
+    pub fn new(
+        model_root: PathBuf,
+        runtime_root: PathBuf,
+        db_path: PathBuf,
+        team_client: Option<std::sync::Arc<TeamClient>>,
+    ) -> Self {
         Self {
             model_root,
             runtime_root,
@@ -75,7 +85,38 @@ impl RuntimeManager {
             cached_spawn_params: Mutex::new(None),
             remote_host: Arc::new(Mutex::new(None)),
             remote_token: Arc::new(Mutex::new(None)),
+            team_client,
         }
+    }
+
+    /// Apply a team enforcement config to routing decisions.
+    pub async fn apply_team_enforcement(&self, config: TeamEnforcementConfig) -> Result<(), crate::error::AppError> {
+        let mut host = self.remote_host.lock().await;
+        let mut token = self.remote_token.lock().await;
+        if config.force_local_only {
+            *host = None;
+            *token = None;
+        } else if config.enforce_shared_model_host {
+            if let Some(url) = config.shared_model_host_url {
+                *host = Some(url);
+                *token = None;
+            } else {
+                return Err(crate::error::AppError::RuntimeError(
+                    "Team policy enforces a shared model host but no host URL was provided".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the current team enforcement config and apply it.
+    pub async fn apply_team_enforcement_from_client(&self) -> Result<(), crate::error::AppError> {
+        if let Some(client) = self.team_client.as_ref() {
+            if let Some(config) = client.enforcement_config() {
+                return self.apply_team_enforcement(config).await;
+            }
+        }
+        Ok(())
     }
 
     /// Set the remote team host for shared inference.
@@ -161,6 +202,37 @@ impl RuntimeManager {
         &self,
         model_name: &str,
     ) -> Result<String, AppError> {
+        if let Some(client) = self.team_client.as_ref() {
+            if let Some(config) = client.enforcement_config() {
+                if config.enforce_shared_model_host {
+                    return Ok(model_name.to_string());
+                }
+            }
+        }
+
+        // Audit log for Team/Enterprise tiers.
+        let spawn = self.cached_spawn_params.lock().await;
+        let spawn_params = spawn.clone();
+        drop(spawn);
+        let details = serde_json::json!({
+            "model": model_name,
+            "num_ctx": spawn_params.as_ref().map(|s| s.num_ctx).unwrap_or(200000),
+            "num_gpu": spawn_params.as_ref().map(|s| s.num_gpu).unwrap_or(0),
+            "num_batch": spawn_params.as_ref().map(|s| s.num_batch).unwrap_or(512),
+            "num_thread": spawn_params.as_ref().map(|s| s.num_thread).unwrap_or_else(default_thread_count),
+            "flash_attention": spawn_params.as_ref().map(|s| s.use_flash_attention).unwrap_or(false),
+        })
+        .to_string();
+        log_audit_event_at_path(
+            &self.db_path,
+            "model_load",
+            AuditSeverity::Info,
+            None,
+            None,
+            None,
+            &details,
+        );
+
         // Serialize model load/unload to prevent two concurrent callers from
         // both killing and respawning the runtime simultaneously.
         let _lock = self.runtime_lock.lock().await;
@@ -605,14 +677,28 @@ ws ::= [ \t\n]*"#
         // If a remote team host is configured, route inference there instead
         // of spawning a local llama-server. This is the shared-compute path.
         let (base_url, remote_token) = {
-            let remote = self.remote_host.lock().await;
-            let token = self.remote_token.lock().await;
-            if let Some(ref host) = *remote {
-                (host.clone(), token.clone())
+            let enforced = self.team_client.as_ref().and_then(|c| c.enforcement_config());
+            if let Some(config) = enforced {
+                if config.force_local_only {
+                    (None, None)
+                } else if config.enforce_shared_model_host {
+                    (config.shared_model_host_url.clone(), None)
+                } else {
+                    let host = self.remote_host.lock().await.clone();
+                    let token = self.remote_token.lock().await.clone();
+                    (host, token)
+                }
             } else {
-                // Local mode — ensure llama-server is running
-                (self.ensure_model_loaded(model_name).await?, None)
+                let host = self.remote_host.lock().await.clone();
+                let token = self.remote_token.lock().await.clone();
+                (host, token)
             }
+        };
+
+        let base_url = if let Some(base_url) = base_url {
+            base_url
+        } else {
+            self.ensure_model_loaded(model_name).await?
         };
 
         // Prepend a system prompt if one isn't already present
@@ -1443,5 +1529,54 @@ impl RuntimeManager {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn enforce_model_host_routes_to_shared_host() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        assert!(!manager.has_remote_host().await);
+        manager.apply_team_enforcement(TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://shared-host:9876".to_string()),
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            updated_at: 0,
+        }).await.unwrap();
+        assert!(manager.has_remote_host().await);
+    }
+
+    #[tokio::test]
+    async fn enforce_model_host_local_only_clears_host() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        manager.set_remote_host(Some("http://old-host:1234".to_string()), None).await;
+        assert!(manager.has_remote_host().await);
+        manager.apply_team_enforcement(TeamEnforcementConfig {
+            force_local_only: true,
+            enforce_shared_model_host: false,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            updated_at: 0,
+        }).await.unwrap();
+        assert!(!manager.has_remote_host().await);
     }
 }

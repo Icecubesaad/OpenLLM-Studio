@@ -278,6 +278,13 @@ export class ToolExecutor {
           args.file_pattern as string | undefined
         );
 
+      case 'semantic_search':
+        return this.semanticSearchTool(
+          args.query as string,
+          typeof args.limit === 'number' ? (args.limit as number) : undefined,
+          (args.workspace_path as string) || undefined,
+        );
+
       case 'run_command':
         return this.runCommand(args.command as string);
 
@@ -937,6 +944,35 @@ export class ToolExecutor {
       return { result: formatted.join('\n') };
     } catch (err) {
       return { result: `Error searching code: ${err}` };
+    }
+  }
+
+  private async semanticSearchTool(
+    query: string,
+    limit?: number,
+    workspacePath?: string,
+  ): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: semantic_search requires a non-empty query.' };
+    }
+    try {
+      const response = await codingTauri.toolSemanticSearch(
+        query,
+        workspacePath || this.workspaceRoot,
+        limit,
+      );
+      const results = response.results || [];
+      if (results.length === 0) {
+        return { result: `[semantic_search: "${query}"] No results found.` };
+      }
+      const formatted = results.map(
+        (r, i) => `  ${i + 1}. ${r.path} (score: ${r.score.toFixed(3)})\n${r.chunk_text.split('\n').map(l => '     ' + l).join('\n')}`
+      );
+      return {
+        result: `[semantic_search: "${query}" — ${results.length} result(s)]\n${formatted.join('\n\n')}`.trimEnd(),
+      };
+    } catch (err) {
+      return { result: `Error in semantic_search: ${err}` };
     }
   }
 

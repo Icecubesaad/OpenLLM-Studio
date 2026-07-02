@@ -2,6 +2,7 @@
 
 // Module declarations
 pub mod app_logging;
+pub mod audit_logger;
 pub mod coding_commands;
 pub mod commands;
 pub mod document_parser;
@@ -23,6 +24,7 @@ pub mod model_store;
 pub mod optimization;
 pub mod permissions;
 pub mod search_commands;
+pub mod semantic_search;
 pub mod team_client;
 pub mod team_host;
 pub mod usage_tracker;
@@ -155,6 +157,24 @@ pub fn run() {
                             sql: include_str!("../migrations/012_external_model_paths.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 13,
+                            description: "create audit_events table",
+                            sql: include_str!("../migrations/013_audit_events.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 18,
+                            description: "create semantic search tables",
+                            sql: include_str!("../migrations/018_semantic_search.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 19,
+                            description: "create team enforcement config table",
+                            sql: include_str!("../migrations/019_team_enforcement.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -209,8 +229,18 @@ pub fn run() {
             // Clean up orphaned temp files from both default and custom model roots
             let _ = cleanup_temp_files(&model_root);
             let _ = cleanup_temp_files(&actual_model_root);
+
+            // Create and register TeamClient as Arc<TeamClient> so RuntimeManager and
+            // commands share one instance.
+            let team_client = std::sync::Arc::new(crate::team_client::TeamClient::new());
+            app.manage(team_client.clone());
             
-            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root, db_path.clone()));
+            app.manage(local_runtime::RuntimeManager::new(
+                actual_model_root,
+                runtime_root,
+                db_path.clone(),
+                Some(team_client.clone()),
+            ));
             
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
@@ -297,10 +327,9 @@ pub fn run() {
             let _ = license_manager.load_from_db();
             app.manage(license_manager);
 
-            // Create team host (stopped by default) and client
+            // Create team host (stopped by default)
             let team_host = std::sync::RwLock::new(None::<crate::team_host::TeamHost>);
             app.manage(team_host);
-            app.manage(crate::team_client::TeamClient::new());
 
             // Ensure team host tables exist
             let _ = crate::team_host::ensure_tables(&db_path_for_team);
@@ -350,7 +379,7 @@ pub fn run() {
             app.manage(file_watcher::FileWatcherManager::new());
 
             // Create MCP manager for external tool integration
-            let mcp_manager = mcp::McpManager::new();
+            let mcp_manager = mcp::McpManager::new(db_path_for_team.clone());
             app.manage(mcp_manager);
             
             // Start MCP servers in background — don't block the window from opening.
@@ -496,6 +525,10 @@ pub fn run() {
             search_commands::glob_search,
             search_commands::grep_search,
             search_commands::run_tests,
+            semantic_search::get_embedding_models,
+            semantic_search::index_workspace_command,
+            semantic_search::semantic_search_command,
+            coding_commands::tool_semantic_search,
             coding_commands::load_permissions,
             coding_commands::save_permission,
             web_commands::web_fetch,
@@ -532,6 +565,7 @@ pub fn run() {
             commands::is_using_remote_host,
             // Admin / compliance commands
             commands::query_audit_events,
+            commands::export_audit_events,
 
             commands::list_agent_sessions_count,
             // Team member management
@@ -560,7 +594,9 @@ pub fn run() {
             commands::delete_shared_session,
             // Settings enforcement
             commands::push_team_enforcement,
+            commands::update_team_enforcement_config,
             commands::get_team_enforcement,
+            commands::get_team_enforcement_config,
             // Usage tracking
             commands::get_usage_stats,
             commands::get_usage_by_member,

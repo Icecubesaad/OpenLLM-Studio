@@ -9,8 +9,10 @@ use axum::{
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use tokio::sync::mpsc;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
@@ -28,12 +30,27 @@ pub struct AppState {
 // TeamHost — manages the axum server lifecycle inside the Tauri process
 // ---------------------------------------------------------------------------
 
+/// A single connected team client tracked by the host for push broadcasts.
+#[derive(Clone)]
+pub struct ClientConnection {
+    pub id: String,
+    pub tx: mpsc::UnboundedSender<HostMessage>,
+}
+
+/// Messages the host can push to connected team clients.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", content = "payload")]
+pub enum HostMessage {
+    EnforcementConfigUpdate(TeamEnforcementConfig),
+}
+
 pub struct TeamHost {
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     pub addr: Option<String>,
     pub token: String,
     port: u16,
     db_path: PathBuf,
+    clients: Arc<RwLock<HashMap<String, ClientConnection>>>,
 }
 
 impl TeamHost {
@@ -44,7 +61,38 @@ impl TeamHost {
             token: String::new(),
             port: 9876,
             db_path,
+            clients: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Register a connected client so it can receive push messages from the host.
+    pub fn register_client(&self, id: String, tx: mpsc::UnboundedSender<HostMessage>) {
+        if let Ok(mut clients) = self.clients.write() {
+            clients.insert(id.clone(), ClientConnection { id, tx });
+        }
+    }
+
+    /// Remove a previously registered client.
+    pub fn unregister_client(&self, id: &str) {
+        if let Ok(mut clients) = self.clients.write() {
+            clients.remove(id);
+        }
+    }
+
+    /// Broadcast a message to every currently connected client.
+    pub fn broadcast_message(&self, message: HostMessage) -> usize {
+        let clients = match self.clients.read() {
+            Ok(guard) => guard.clone(),
+            Err(_) => return 0,
+        };
+
+        let mut delivered = 0;
+        for client in clients.values() {
+            if client.tx.send(message.clone()).is_ok() {
+                delivered += 1;
+            }
+        }
+        delivered
     }
 
     /// Start the axum server on the given port.
@@ -172,6 +220,17 @@ async fn auth_middleware(
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/// Host-side enforcement policy pushed to all connected team clients.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct TeamEnforcementConfig {
+    pub force_local_only: bool,
+    pub enforce_shared_model_host: bool,
+    pub shared_model_host_url: Option<String>,
+    pub allowed_models: Option<Vec<String>>,
+    pub blocked_cloud_providers: Option<Vec<String>>,
+    pub updated_at: i64,
+}
 
 #[derive(Debug, Serialize)]
 pub struct TeamHostStatus {
@@ -546,6 +605,103 @@ async fn get_usage_report(State(state): State<AppState>) -> Json<UsageReport> {
 }
 
 // ---------------------------------------------------------------------------
+// Enforcement config persistence
+// ---------------------------------------------------------------------------
+
+pub fn get_team_enforcement_config(conn: &Connection) -> Result<TeamEnforcementConfig, String> {
+    let sql = "SELECT config FROM team_enforcement_config WHERE team_id = 'default'";
+    let json: String = conn
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap_or_else(|_| "{}".to_string());
+    serde_json::from_str(&json).map_err(|e| format!("Deserialize error: {e}"))
+}
+
+pub fn set_team_enforcement_config(
+    conn: &Connection,
+    config: &TeamEnforcementConfig,
+) -> Result<(), String> {
+    let json = serde_json::to_string(config).map_err(|e| format!("Serialize error: {e}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO team_enforcement_config (team_id, config, updated_at) VALUES ('default', ?1, ?2)",
+        rusqlite::params![json, config.updated_at],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
+
+/// Persist the team enforcement config, log the change, and push it to every
+/// connected team client. This is the host-side implementation used by the
+/// Tauri command and by tests.
+pub fn update_team_enforcement_config(
+    db_path: &std::path::Path,
+    config: TeamEnforcementConfig,
+    host: Option<&TeamHost>,
+    actor: Option<&str>,
+) -> Result<TeamEnforcementConfig, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+
+    // Ensure table exists for call sites that bypass the migration path.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS team_enforcement_config (
+            team_id TEXT PRIMARY KEY,
+            config TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )
+    .map_err(|e| format!("Migration error: {e}"))?;
+
+    let previous = get_team_enforcement_config(&conn).unwrap_or_default();
+    set_team_enforcement_config(&conn, &config)?;
+
+    let changes = compute_config_changes(&previous, &config);
+    let audit_details = serde_json::json!({
+        "actor": actor.unwrap_or("unknown"),
+        "changed_fields": changes,
+        "updated_at": config.updated_at,
+    })
+    .to_string();
+
+    crate::audit_logger::log_audit_event(
+        &conn,
+        "team_policy_change",
+        crate::audit_logger::AuditSeverity::Info,
+        actor,
+        None,
+        None,
+        &audit_details,
+    );
+
+    if let Some(h) = host {
+        h.broadcast_message(HostMessage::EnforcementConfigUpdate(config.clone()));
+    }
+
+    Ok(config)
+}
+
+fn compute_config_changes(
+    previous: &TeamEnforcementConfig,
+    current: &TeamEnforcementConfig,
+) -> Vec<String> {
+    let mut changes = Vec::new();
+    if previous.force_local_only != current.force_local_only {
+        changes.push("force_local_only".to_string());
+    }
+    if previous.enforce_shared_model_host != current.enforce_shared_model_host {
+        changes.push("enforce_shared_model_host".to_string());
+    }
+    if previous.shared_model_host_url != current.shared_model_host_url {
+        changes.push("shared_model_host_url".to_string());
+    }
+    if previous.allowed_models != current.allowed_models {
+        changes.push("allowed_models".to_string());
+    }
+    if previous.blocked_cloud_providers != current.blocked_cloud_providers {
+        changes.push("blocked_cloud_providers".to_string());
+    }
+    changes
+}
+
+// ---------------------------------------------------------------------------
 // Migration helper
 // ---------------------------------------------------------------------------
 
@@ -585,8 +741,75 @@ pub fn ensure_tables(db_path: &PathBuf) -> Result<(), String> {
             key TEXT NOT NULL UNIQUE,
             value TEXT NOT NULL,
             applied_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS team_enforcement_config (
+            team_id TEXT PRIMARY KEY,
+            config TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
         );",
     )
     .map_err(|e| format!("Migration error: {e}"))?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn in_memory_db_path() -> std::path::PathBuf {
+        // In-memory connections cannot be reopened by path, so tests use the
+        // lower-level Connection-based helpers directly and exercise the push
+        // path by registering clients against an in-memory host instance.
+        std::path::PathBuf::from(":memory:")
+    }
+
+    fn make_config(updated_at: i64) -> TeamEnforcementConfig {
+        TeamEnforcementConfig {
+            force_local_only: true,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://host.local:9876".to_string()),
+            allowed_models: Some(vec!["llama3.1".to_string(), "qwen2.5".to_string()]),
+            blocked_cloud_providers: Some(vec!["openai".to_string()]),
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn push_team_enforcement() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        ensure_tables(&std::path::PathBuf::from(":memory:")).ok();
+        // Create the table directly since ensure_tables uses a separate connection.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_enforcement_config (
+                team_id TEXT PRIMARY KEY,
+                config TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+
+        let host = TeamHost::new(std::path::PathBuf::from(":memory:"));
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        host.register_client("client-1".to_string(), tx1);
+        host.register_client("client-2".to_string(), tx2);
+
+        let config = make_config(1_700_000_000_000);
+        set_team_enforcement_config(&conn, &config).unwrap();
+        let delivered = host.broadcast_message(HostMessage::EnforcementConfigUpdate(config.clone()));
+
+        let persisted = get_team_enforcement_config(&conn).unwrap();
+        assert_eq!(persisted, config);
+        assert_eq!(delivered, 2);
+
+        let msg1 = rx1.try_recv().expect("client-1 should receive push");
+        let msg2 = rx2.try_recv().expect("client-2 should receive push");
+        assert_eq!(msg1, HostMessage::EnforcementConfigUpdate(config.clone()));
+        assert_eq!(msg2, HostMessage::EnforcementConfigUpdate(config));
+    }
 }
