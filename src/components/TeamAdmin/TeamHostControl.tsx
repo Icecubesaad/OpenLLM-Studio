@@ -1,6 +1,11 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { connectTeamHost, disconnectTeamHost, isUsingRemoteHost } from '../../lib/tauri';
+import {
+  connectTeamHost, disconnectTeamHost, isUsingRemoteHost,
+  listSharedInferenceEndpoints, saveSharedInferenceEndpoint, deleteSharedInferenceEndpoint,
+  pushTeamEnforcement,
+} from '../../lib/tauri';
+import type { SharedInferenceEndpoint, InferenceBackend } from '../../lib/types';
 
 export function TeamHostControl({
   teamHostStatus, onStatusChange,
@@ -15,11 +20,104 @@ export function TeamHostControl({
   const [token, setToken] = useState<string | null>(null);
   const [autoStart, setAutoStart] = useState(false);
 
+  // Enforcement policy
+  const [enforceSharedModelHost, setEnforceSharedModelHost] = useState(false);
+  const [forceLocalOnly, setForceLocalOnly] = useState(false);
+  const [activeEndpointId, setActiveEndpointId] = useState<string>('');
+  const [pushingPolicy, setPushingPolicy] = useState(false);
+
   // Remote host connection (for team members connecting to a host)
   const [remoteHostUrl, setRemoteHostUrl] = useState('');
   const [remoteHostToken, setRemoteHostToken] = useState('');
   const [connectingRemote, setConnectingRemote] = useState(false);
   const [usingRemote, setUsingRemote] = useState(false);
+
+  // Shared inference endpoints
+  const [endpoints, setEndpoints] = useState<SharedInferenceEndpoint[]>([]);
+  const [loadingEndpoints, setLoadingEndpoints] = useState(false);
+  const [showEndpointForm, setShowEndpointForm] = useState(false);
+  const [savingEndpoint, setSavingEndpoint] = useState(false);
+  const [formEndpoint, setFormEndpoint] = useState<SharedInferenceEndpoint>({
+    id: '',
+    backend: 'vllm',
+    name: '',
+    base_url: '',
+    model: '',
+    api_key: '',
+    health_url: '',
+    created_at: 0,
+    updated_at: 0,
+  });
+
+  const loadEndpoints = async () => {
+    setLoadingEndpoints(true);
+    try {
+      const list = await listSharedInferenceEndpoints();
+      setEndpoints(list);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingEndpoints(false);
+    }
+  };
+
+  const resetEndpointForm = () => {
+    setFormEndpoint({
+      id: '',
+      backend: 'vllm',
+      name: '',
+      base_url: '',
+      model: '',
+      api_key: '',
+      health_url: '',
+      created_at: 0,
+      updated_at: 0,
+    });
+    setShowEndpointForm(false);
+  };
+
+  const handleEditEndpoint = (ep: SharedInferenceEndpoint) => {
+    setFormEndpoint({ ...ep, api_key: ep.api_key ?? '', health_url: ep.health_url ?? '' });
+    setShowEndpointForm(true);
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  };
+
+  const handleSaveEndpoint = async () => {
+    if (!formEndpoint.name.trim() || !formEndpoint.base_url.trim() || !formEndpoint.model.trim()) {
+      setError('Name, base URL, and model are required');
+      return;
+    }
+    setSavingEndpoint(true); setError(null);
+    try {
+      const now = Date.now();
+      const payload: SharedInferenceEndpoint = {
+        ...formEndpoint,
+        id: formEndpoint.id || crypto.randomUUID(),
+        created_at: formEndpoint.created_at || now,
+        updated_at: now,
+        api_key: formEndpoint.api_key?.trim() || undefined,
+        health_url: formEndpoint.health_url?.trim() || undefined,
+      };
+      await saveSharedInferenceEndpoint(payload);
+      await loadEndpoints();
+      resetEndpointForm();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingEndpoint(false);
+    }
+  };
+
+  const handleDeleteEndpoint = async (id: string) => {
+    if (!confirm('Delete this shared inference endpoint?')) return;
+    setError(null);
+    try {
+      await deleteSharedInferenceEndpoint(id);
+      await loadEndpoints();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   // Load persisted config for auto-start toggle
   useEffect(() => {
@@ -34,6 +132,18 @@ export function TeamHostControl({
       // Check if currently using a remote host
       isUsingRemoteHost().then(setUsingRemote).catch(() => setUsingRemote(false));
     })();
+  }, []);
+
+  useEffect(() => {
+    if (endpoints.length > 0 && activeEndpointId) {
+      const exists = endpoints.some(ep => ep.id === activeEndpointId);
+      if (!exists) setActiveEndpointId('');
+    }
+  }, [endpoints, activeEndpointId]);
+
+  // Load shared inference endpoints
+  useEffect(() => {
+    loadEndpoints();
   }, []);
 
   const handleStart = async () => {
@@ -79,6 +189,30 @@ export function TeamHostControl({
       await disconnectTeamHost();
       setUsingRemote(false);
     } catch (e) { setError(String(e)); } finally { setConnectingRemote(false); }
+  };
+
+  const handlePushPolicy = async () => {
+    if (!teamHostStatus.running) return;
+    setPushingPolicy(true); setError(null);
+    try {
+      const endpoint = activeEndpointId
+        ? endpoints.find(ep => ep.id === activeEndpointId)
+        : undefined;
+      await pushTeamEnforcement({
+        force_local_only: forceLocalOnly,
+        enforce_shared_model_host: enforceSharedModelHost,
+        shared_model_host_url: endpoint ? endpoint.base_url : undefined,
+        allowed_models: undefined,
+        blocked_cloud_providers: undefined,
+        endpoint_id: activeEndpointId || undefined,
+        endpoint: endpoint,
+        updated_at: Date.now(),
+      });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPushingPolicy(false);
+    }
   };
 
   return (
@@ -191,31 +325,161 @@ export function TeamHostControl({
         )}
       </div>
 
-      {/* Settings Enforcement */}
+      {/* Shared Inference Endpoints */}
+      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="text-base font-medium text-[#faf9f5]">Shared Inference Endpoints</h3>
+            <p className="text-xs text-[#6c6a64] mt-1">vLLM, SGLang, and llama.cpp servers available to every team seat.</p>
+          </div>
+          <button onClick={() => setShowEndpointForm(s => !s)}
+            className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
+            {showEndpointForm ? 'Cancel' : 'Add Endpoint'}
+          </button>
+        </div>
+
+        <p className="text-[11px] text-[#a09d96]">
+          When a shared model host is enforced, clients will route inference to the selected endpoint.
+        </p>
+
+        {showEndpointForm && (
+          <div className="bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4 space-y-3">
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Name</label>
+              <input type="text" value={formEndpoint.name} placeholder="GPU-1 vLLM"
+                onChange={e => setFormEndpoint(f => ({ ...f, name: e.target.value }))}
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Backend</label>
+              <select value={formEndpoint.backend}
+                onChange={e => setFormEndpoint(f => ({ ...f, backend: e.target.value as InferenceBackend }))}
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors">
+                <option value="llama_cpp">llama.cpp</option>
+                <option value="vllm">vLLM</option>
+                <option value="sglang">SGLang</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Base URL</label>
+              <input type="text" value={formEndpoint.base_url} placeholder="http://gpu-1:8000/v1"
+                onChange={e => setFormEndpoint(f => ({ ...f, base_url: e.target.value }))}
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Model</label>
+              <input type="text" value={formEndpoint.model} placeholder="Qwen/Qwen2.5-7B-Instruct"
+                onChange={e => setFormEndpoint(f => ({ ...f, model: e.target.value }))}
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">API Key <span className="text-[#6c6a64] font-normal">(optional)</span></label>
+              <input type="password" value={formEndpoint.api_key}
+                placeholder="Leave blank for no authentication"
+                onChange={e => setFormEndpoint(f => ({ ...f, api_key: e.target.value }))}
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-[#a09d96] block mb-2">Health URL <span className="text-[#6c6a64] font-normal">(optional)</span></label>
+              <input type="text" value={formEndpoint.health_url} placeholder="<base_url>/models"
+                onChange={e => setFormEndpoint(f => ({ ...f, health_url: e.target.value }))}
+                className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors font-mono" />
+            </div>
+            <div className="flex items-center gap-3 pt-1">
+              <button onClick={handleSaveEndpoint} disabled={savingEndpoint}
+                className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                {savingEndpoint ? 'Saving...' : (formEndpoint.id ? 'Update Endpoint' : 'Save Endpoint')}
+              </button>
+              <button onClick={resetEndpointForm}
+                className="px-4 py-2.5 bg-[#1a1a18] hover:bg-[#252320] text-[#a09d96] border border-[rgba(250,249,245,0.07)] rounded-lg text-xs font-medium transition-colors">
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loadingEndpoints ? (
+          <p className="text-xs text-[#6c6a64]">Loading endpoints...</p>
+        ) : endpoints.length === 0 ? (
+          <p className="text-xs text-[#6c6a64]">No shared inference endpoints configured yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {endpoints.map(ep => (
+              <div key={ep.id} className="flex items-center justify-between gap-4 bg-[#252320] rounded-xl border border-[rgba(250,249,245,0.07)] p-4">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm font-medium text-[#e8e4dc] truncate">{ep.name}</p>
+                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wide ${
+                      ep.backend === 'vllm' ? 'bg-purple-900/30 text-purple-300 border border-purple-800/30' :
+                      ep.backend === 'sglang' ? 'bg-blue-900/30 text-blue-300 border border-blue-800/30' :
+                      'bg-emerald-900/30 text-emerald-300 border border-emerald-800/30'
+                    }`}>
+                      {ep.backend === 'llama_cpp' ? 'llama.cpp' : ep.backend}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#a09d96] font-mono truncate">{ep.base_url}</p>
+                  <p className="text-[11px] text-[#6c6a64] truncate">Model: {ep.model}</p>
+                  {ep.health_url && <p className="text-[10px] text-[#6c6a64] font-mono truncate">Health: {ep.health_url}</p>}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button onClick={() => handleEditEndpoint(ep)}
+                    className="px-3 py-2 bg-[#1a1a18] hover:bg-[#2a2926] text-[#a09d96] border border-[rgba(250,249,245,0.07)] rounded-lg text-xs font-medium transition-colors">
+                    Edit
+                  </button>
+                  <button onClick={() => handleDeleteEndpoint(ep.id)}
+                    className="px-3 py-2 bg-red-900/20 hover:bg-red-900/30 text-red-400 border border-red-800/30 rounded-lg text-xs font-medium transition-colors">
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Enforcement Policy */}
       <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
         <div>
-          <h3 className="text-base font-medium text-[#faf9f5]">Settings Enforcement</h3>
+          <h3 className="text-base font-medium text-[#faf9f5]">Enforcement Policy</h3>
           <p className="text-xs text-[#6c6a64] mt-1">Push configuration overrides to all team members.</p>
         </div>
         <div className="space-y-3">
-          {[
-            { id: 'force_local', label: 'Force Local-Only Mode', hint: 'Disable cloud provider API keys for all members' },
-            { id: 'enforce_host', label: 'Enforce Model Host', hint: 'Force all members to use the shared model registry' },
-            { id: 'disable_telemetry', label: 'Disable Telemetry', hint: 'Block all outbound telemetry and update checks' },
-          ].map(item => (
-            <label key={item.id} className="flex items-center gap-3 cursor-pointer">
-              <input type="checkbox" disabled={!teamHostStatus.running}
-                className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C] disabled:opacity-50" />
-              <div>
-                <span className="text-xs text-[#e8e4dc]">{item.label}</span>
-                <p className="text-[10px] text-[#6c6a64]">{item.hint}</p>
-              </div>
-            </label>
-          ))}
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input type="checkbox" disabled={!teamHostStatus.running}
+              checked={enforceSharedModelHost}
+              onChange={e => setEnforceSharedModelHost(e.target.checked)}
+              className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C] disabled:opacity-50" />
+            <div>
+              <span className="text-xs text-[#e8e4dc]">Enforce shared model host</span>
+              <p className="text-[10px] text-[#6c6a64]">Force all members to use the selected shared inference endpoint.</p>
+            </div>
+          </label>
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input type="checkbox" disabled={!teamHostStatus.running}
+              checked={forceLocalOnly}
+              onChange={e => setForceLocalOnly(e.target.checked)}
+              className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C] disabled:opacity-50" />
+            <div>
+              <span className="text-xs text-[#e8e4dc]">Force local-only mode</span>
+              <p className="text-[10px] text-[#6c6a64]">Disable cloud provider API keys for all members.</p>
+            </div>
+          </label>
         </div>
-        <button disabled={!teamHostStatus.running}
+        <div>
+          <label className="text-xs font-medium text-[#a09d96] block mb-2">Active shared endpoint</label>
+          <select value={activeEndpointId}
+            onChange={e => setActiveEndpointId(e.target.value)}
+            disabled={!teamHostStatus.running || endpoints.length === 0}
+            className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50">
+            <option value="">{endpoints.length === 0 ? 'No endpoints configured' : 'Select an endpoint'}</option>
+            {endpoints.map(ep => (
+              <option key={ep.id} value={ep.id}>{ep.name} ({ep.backend === 'llama_cpp' ? 'llama.cpp' : ep.backend})</option>
+            ))}
+          </select>
+        </div>
+        <button onClick={handlePushPolicy} disabled={!teamHostStatus.running || pushingPolicy}
           className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-          Push Configuration
+          {pushingPolicy ? 'Pushing...' : 'Push Policy'}
         </button>
         {!teamHostStatus.running && <p className="text-[11px] text-amber-400/80">Start the Team Host to enable enforcement.</p>}
       </div>

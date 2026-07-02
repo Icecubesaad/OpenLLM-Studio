@@ -54,6 +54,8 @@ impl TeamClient {
                 } else {
                     Some(response.disabled_features)
                 },
+                endpoint_id: response.endpoint_id.clone(),
+                endpoint: response.endpoint.clone(),
                 updated_at: chrono::Utc::now().timestamp_millis(),
             };
             self.set_enforcement_config(config);
@@ -230,6 +232,8 @@ mod tests {
             shared_model_host_url: None,
             allowed_models: None,
             blocked_cloud_providers: Some(vec!["openai".to_string()]),
+            endpoint_id: None,
+            endpoint: None,
             updated_at: 1234567890,
         };
         client.set_enforcement_config(config.clone());

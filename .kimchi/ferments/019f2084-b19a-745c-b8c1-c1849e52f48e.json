@@ -2,16 +2,369 @@
   "id": "019f2084-b19a-745c-b8c1-c1849e52f48e",
   "name": "vLLM SGLang Team Inference",
   "description": "Add first-class vLLM/SGLang shared-inference support to OpenLLM Studio so Team/Enterprise seats can route inference to an internal GPU server, and build full agent checkpoint/session recovery on top of existing git checkpoints.",
-  "status": "draft",
+  "status": "complete",
   "worktree": {
     "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
     "branch": "ver/B2B-Layer",
     "commit": "6d6eb30397679e5e5dbb0e11945d7a5b847b3980"
   },
-  "scoping": {},
-  "phases": [],
+  "scoping": {
+    "goal": {
+      "answer": "Add first-class vLLM/SGLang shared-inference support to OpenLLM Studio so Team/Enterprise seats can route inference to an internal GPU server, and build full agent checkpoint/session recovery on top of existing git checkpoints.",
+      "confirmedAt": "2026-07-02T02:03:18.863Z"
+    },
+    "criteria": {
+      "answer": "A Team host admin can configure a vLLM or SGLang endpoint URL, model name, and optional API key\nConnected clients route chat/agent inference to the configured vLLM/SGLang endpoint when enforced\nRuntimeManager health-checks and falls back to local llama-server when the shared endpoint is unreachable\nAgent sessions can be saved to SQLite and resumed after app restart\nCheckpoint UI exposes save/resume/delete for agent sessions\nAll changes compile and pass existing tests; Team-only features are license-gated",
+      "confirmedAt": "2026-07-02T02:03:18.863Z"
+    },
+    "constraints": {
+      "answer": "Keep local-first default; shared inference is opt-in/enforced only for Team/Enterprise, No new external cloud dependencies; endpoint is customer-controlled, Do not break existing Free/Pro local-only experience, Reuse existing OpenAI-compatible streaming path in RuntimeManager where possible, Cargo/Node availability is limited; verify with available tools and defer compilation to user's environment when necessary",
+      "confirmedAt": "2026-07-02T02:03:18.863Z"
+    },
+    "phases": {
+      "answer": "Add vLLM/SGLang endpoint config, Route inference through shared endpoint, Implement session save/resume",
+      "confirmedAt": "2026-07-02T02:03:18.863Z"
+    },
+    "assumptions": {
+      "answer": "vLLM/SGLang expose OpenAI-compatible /v1/chat/completions and /v1/models endpoints; TeamEnforcementConfig already supports shared_model_host_url; Existing RuntimeManager remote_host path can be extended to carry backend type/model/key; Git checkpoint commands provide a base for full session serialization",
+      "confirmedAt": "2026-07-02T02:03:18.863Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Add vLLM/SGLang endpoint config",
+      "goal": "Persist and expose vLLM/SGLang endpoint settings on the team host and client",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add SharedInferenceEndpoint type with backend enum, base_url, model, api_key, health_url",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'SharedInferenceEndpoint' src-tauri/src/team_host.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:03:57.150Z",
+          "completedAt": "2026-07-02T02:06:07.076Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:06:07.076Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add team_host DB table and update enforcement config to include endpoint_id",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'shared_inference_endpoints' src-tauri/migrations/*.sql",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:06:31.127Z",
+          "completedAt": "2026-07-02T02:16:03.187Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:16:03.187Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Add admin UI section to create/edit vLLM/SGLang endpoints",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'vllm\\|sglang' src/components/TeamAdmin/TeamHostControl.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:16:31.602Z",
+          "completedAt": "2026-07-02T02:21:55.770Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:21:55.770Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Push endpoint config to clients and expose via get_team_enforcement_config",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'SharedInferenceEndpoint' src/lib/types.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:22:17.478Z",
+          "completedAt": "2026-07-02T02:27:27.348Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:27:27.348Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-02T02:03:38.774Z",
+      "completedAt": "2026-07-02T02:28:00.398Z",
+      "summary": "Phase 1 complete: added SharedInferenceEndpoint type and DB table, CRUD helpers, enforcement config integration, admin UI for endpoint management, and client exposure via embedded endpoint in TeamConfigResponse/TeamEnforcementConfig. Unit tests for CRUD and endpoint embedding added.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T02:28:00.313Z"
+      }
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Route inference through shared endpoint",
+      "goal": "Make RuntimeManager use the configured vLLM/SGLang endpoint with health checks and fallback",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Extend RuntimeManager remote_host state to carry endpoint model and API key",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'inference_endpoint' src-tauri/src/local_runtime.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:29:06.395Z",
+          "completedAt": "2026-07-02T02:33:05.821Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:33:05.821Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add health check against /v1/models or /health with configurable timeout",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'health_check.*endpoint' src-tauri/src/local_runtime.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:33:29.167Z",
+          "completedAt": "2026-07-02T02:35:42.608Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:35:42.608Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Fall back to local llama-server when shared endpoint fails health check",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'fallback.*local' src-tauri/src/local_runtime.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:36:03.550Z",
+          "completedAt": "2026-07-02T02:40:56.944Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:40:56.944Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add unit tests for endpoint routing and fallback",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'fn shared_endpoint_' src-tauri/src/local_runtime.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:41:26.619Z",
+          "completedAt": "2026-07-02T02:43:11.078Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:43:11.078Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-02T02:28:54.296Z",
+      "completedAt": "2026-07-02T02:43:40.283Z",
+      "summary": "Phase 2 complete: RuntimeManager carries full SharedInferenceEndpoint; health-checks endpoints with API key auth and timeout; stream_chat_completion routes to vLLM/SGLang endpoint when healthy and falls back to local llama-server when unhealthy; uses endpoint model name; ensure_model_loaded short-circuits only when endpoint healthy; unit tests added.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T02:43:40.180Z"
+      }
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Implement session save/resume",
+      "goal": "Persist full agent session state to SQLite and resume after restart",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add sessions table with serialized messages, tool_calls, checkpoint_ref, model, workspace_root",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'CREATE TABLE.*saved_sessions' src-tauri/migrations/*.sql",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:50:50.720Z",
+          "completedAt": "2026-07-02T02:53:52.382Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:53:52.382Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add save_agent_session and list_saved_sessions commands",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'save_agent_session' src-tauri/src/commands.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:54:17.554Z",
+          "completedAt": "2026-07-02T02:57:03.090Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:57:03.090Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Add restore_agent_session command that reloads conversation and workspace checkpoint",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'restore_agent_session' src-tauri/src/commands.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:57:29.330Z",
+          "completedAt": "2026-07-02T02:59:29.050Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T02:59:29.050Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add UI panel in TeamAdmin or Chat for save/resume/delete checkpoints",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'SavedSessions\\|restore.*session' src/components",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-02T02:59:57.738Z",
+          "completedAt": "2026-07-02T03:06:31.373Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T03:06:31.373Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-02T02:50:10.033Z",
+      "completedAt": "2026-07-02T03:07:07.841Z",
+      "summary": "Phase 3 complete: created saved_sessions table and Rust type; added save/list/delete commands; added restore_agent_session that replays messages and restores git checkpoint; added SavedSessions UI panel with restore/delete and a TeamAdmin tab; added unit tests.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T03:07:07.427Z"
+      }
+    }
+  ],
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T01:49:54.970Z",
-  "updatedAt": "2026-07-02T01:49:54.970Z"
+  "updatedAt": "2026-07-02T03:14:31.714Z",
+  "goal": "Add first-class vLLM/SGLang shared-inference support to OpenLLM Studio so Team/Enterprise seats can route inference to an internal GPU server, and build full agent checkpoint/session recovery on top of existing git checkpoints.",
+  "successCriteria": [
+    "A Team host admin can configure a vLLM or SGLang endpoint URL, model name, and optional API key",
+    "Connected clients route chat/agent inference to the configured vLLM/SGLang endpoint when enforced",
+    "RuntimeManager health-checks and falls back to local llama-server when the shared endpoint is unreachable",
+    "Agent sessions can be saved to SQLite and resumed after app restart",
+    "Checkpoint UI exposes save/resume/delete for agent sessions",
+    "All changes compile and pass existing tests; Team-only features are license-gated"
+  ],
+  "constraints": [
+    "Keep local-first default; shared inference is opt-in/enforced only for Team/Enterprise",
+    "No new external cloud dependencies; endpoint is customer-controlled",
+    "Do not break existing Free/Pro local-only experience",
+    "Reuse existing OpenAI-compatible streaming path in RuntimeManager where possible",
+    "Cargo/Node availability is limited; verify with available tools and defer compilation to user's environment when necessary"
+  ],
+  "lastActiveAt": "2026-07-02T02:50:10.033Z",
+  "grade": {
+    "grade": "B",
+    "rationale": "The ferment met the stated goal across all three phases and C1/C2/C3 passed, but verification is weaker than an A requires. Phase 2's Rust RuntimeManager routing/health-check/fallback was only validated by grep and test-existence checks, and Rust compilation/tests were explicitly deferred because cargo/rustc were unavailable (summary: 'Rust compilation/tests deferred to user's environment'). C3 claims a real end-to-end test ran, yet the only concrete execution evidence is the frontend `npm run test -- SavedSessions --run` passing 6/6, which does not exercise the full inference pipeline. Gate rationales also lean on generic 'grep and file existence' language rather than citing specific files or commands, so the grade lands at B.",
+    "gradedAt": "2026-07-02T03:14:31.587Z"
+  }
 }

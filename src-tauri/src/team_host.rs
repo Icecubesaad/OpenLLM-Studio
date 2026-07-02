@@ -229,6 +229,8 @@ pub struct TeamEnforcementConfig {
     pub shared_model_host_url: Option<String>,
     pub allowed_models: Option<Vec<String>>,
     pub blocked_cloud_providers: Option<Vec<String>>,
+    pub endpoint_id: Option<String>,
+    pub endpoint: Option<SharedInferenceEndpoint>,
     pub updated_at: i64,
 }
 
@@ -295,6 +297,7 @@ pub struct PushConfigRequest {
     pub disabled_features: Vec<String>,
     pub model_host: Option<String>,
     pub force_local_only: bool,
+    pub endpoint_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +305,8 @@ pub struct TeamConfigResponse {
     pub disabled_features: Vec<String>,
     pub model_host: Option<String>,
     pub force_local_only: bool,
+    pub endpoint_id: Option<String>,
+    pub endpoint: Option<SharedInferenceEndpoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +321,49 @@ pub struct UsageReport {
 pub struct ModelUsage {
     pub model: String,
     pub sessions: u64,
+}
+
+/// Supported shared inference backends.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceBackend {
+    LlamaCpp,
+    Vllm,
+    Sglang,
+}
+
+impl Default for InferenceBackend {
+    fn default() -> Self {
+        InferenceBackend::LlamaCpp
+    }
+}
+
+/// A shared inference endpoint that a Team host can push to clients.
+/// vLLM and SGLang expose OpenAI-compatible APIs, so the client only
+/// needs the base URL, the model name to request, and an optional API key.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SharedInferenceEndpoint {
+    pub id: String,
+    pub backend: InferenceBackend,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub health_url: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl SharedInferenceEndpoint {
+    /// Return the URL used for health checks.
+    /// If a custom health_url is set, use it; otherwise fall back to
+    /// `<base_url>/models` (OpenAI-compatible model list endpoint).
+    pub fn health_check_url(&self) -> String {
+        self.health_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{}/models", self.base_url.trim_end_matches('/')))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +534,8 @@ async fn get_team_config(State(state): State<AppState>) -> Json<TeamConfigRespon
                 disabled_features: vec![],
                 model_host: None,
                 force_local_only: false,
+                endpoint_id: None,
+                endpoint: None,
             });
         }
     };
@@ -500,18 +550,27 @@ async fn get_team_config(State(state): State<AppState>) -> Json<TeamConfigRespon
 
     match config_json {
         Some(json) => {
-            let config: TeamConfigResponse =
+            let mut config: TeamConfigResponse =
                 serde_json::from_str(&json).unwrap_or(TeamConfigResponse {
                     disabled_features: vec![],
                     model_host: None,
                     force_local_only: false,
+                    endpoint_id: None,
+                    endpoint: None,
                 });
+            if let Some(ref endpoint_id) = config.endpoint_id {
+                if let Ok(Some(endpoint)) = get_shared_inference_endpoint(&conn, endpoint_id) {
+                    config.endpoint = Some(endpoint);
+                }
+            }
             Json(config)
         }
         None => Json(TeamConfigResponse {
             disabled_features: vec![],
             model_host: None,
             force_local_only: false,
+            endpoint_id: None,
+            endpoint: None,
         }),
     }
 }
@@ -525,11 +584,19 @@ async fn push_team_config(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR,
     };
 
-    let config = TeamConfigResponse {
+    let mut config = TeamConfigResponse {
         disabled_features: req.disabled_features,
         model_host: req.model_host,
         force_local_only: req.force_local_only,
+        endpoint_id: req.endpoint_id.clone(),
+        endpoint: None,
     };
+
+    if let Some(ref endpoint_id) = req.endpoint_id {
+        if let Ok(Some(endpoint)) = get_shared_inference_endpoint(&conn, endpoint_id) {
+            config.endpoint = Some(endpoint);
+        }
+    }
 
     let json = match serde_json::to_string(&config) {
         Ok(j) => j,
@@ -651,6 +718,19 @@ pub fn update_team_enforcement_config(
     .map_err(|e| format!("Migration error: {e}"))?;
 
     let previous = get_team_enforcement_config(&conn).unwrap_or_default();
+
+    let mut config = config;
+    if let Some(ref endpoint_id) = config.endpoint_id {
+        match get_shared_inference_endpoint(&conn, endpoint_id)? {
+            Some(endpoint) => {
+                config.endpoint = Some(endpoint);
+            }
+            None => {
+                return Err(format!("Shared inference endpoint '{endpoint_id}' not found"));
+            }
+        }
+    }
+
     set_team_enforcement_config(&conn, &config)?;
 
     let changes = compute_config_changes(&previous, &config);
@@ -697,6 +777,12 @@ fn compute_config_changes(
     }
     if previous.blocked_cloud_providers != current.blocked_cloud_providers {
         changes.push("blocked_cloud_providers".to_string());
+    }
+    if previous.endpoint_id != current.endpoint_id {
+        changes.push("endpoint_id".to_string());
+    }
+    if previous.endpoint != current.endpoint {
+        changes.push("endpoint".to_string());
     }
     changes
 }
@@ -747,9 +833,105 @@ pub fn ensure_tables(db_path: &PathBuf) -> Result<(), String> {
             team_id TEXT PRIMARY KEY,
             config TEXT NOT NULL,
             updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS shared_inference_endpoints (
+            id TEXT PRIMARY KEY,
+            backend TEXT NOT NULL DEFAULT 'llama_cpp',
+            name TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            model TEXT NOT NULL,
+            api_key TEXT,
+            health_url TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
         );",
     )
     .map_err(|e| format!("Migration error: {e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Shared inference endpoint CRUD
+// ---------------------------------------------------------------------------
+
+pub fn list_shared_inference_endpoints(conn: &Connection) -> Result<Vec<SharedInferenceEndpoint>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT id, backend, name, base_url, model, api_key, health_url, created_at, updated_at
+         FROM shared_inference_endpoints ORDER BY updated_at DESC",
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let rows = stmt.query_map([], |row| {
+        let backend_str: String = row.get(1)?;
+        let backend = match backend_str.as_str() {
+            "vllm" => InferenceBackend::Vllm,
+            "sglang" => InferenceBackend::Sglang,
+            _ => InferenceBackend::LlamaCpp,
+        };
+        Ok(SharedInferenceEndpoint {
+            id: row.get(0)?,
+            backend,
+            name: row.get(2)?,
+            base_url: row.get(3)?,
+            model: row.get(4)?,
+            api_key: row.get(5)?,
+            health_url: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+        })
+    }).map_err(|e| format!("Query error: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {e}"))
+}
+
+pub fn get_shared_inference_endpoint(conn: &Connection, id: &str) -> Result<Option<SharedInferenceEndpoint>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT id, backend, name, base_url, model, api_key, health_url, created_at, updated_at
+         FROM shared_inference_endpoints WHERE id = ?1",
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let mut rows = stmt.query_map([id], |row| {
+        let backend_str: String = row.get(1)?;
+        let backend = match backend_str.as_str() {
+            "vllm" => InferenceBackend::Vllm,
+            "sglang" => InferenceBackend::Sglang,
+            _ => InferenceBackend::LlamaCpp,
+        };
+        Ok(SharedInferenceEndpoint {
+            id: row.get(0)?,
+            backend,
+            name: row.get(2)?,
+            base_url: row.get(3)?,
+            model: row.get(4)?,
+            api_key: row.get(5)?,
+            health_url: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+        })
+    }).map_err(|e| format!("Query error: {e}"))?;
+    rows.next().transpose().map_err(|e| format!("Row error: {e}"))
+}
+
+pub fn save_shared_inference_endpoint(conn: &Connection, ep: &SharedInferenceEndpoint) -> Result<(), String> {
+    let backend_str = match ep.backend {
+        InferenceBackend::Vllm => "vllm",
+        InferenceBackend::Sglang => "sglang",
+        InferenceBackend::LlamaCpp => "llama_cpp",
+    };
+    conn.execute(
+        "INSERT OR REPLACE INTO shared_inference_endpoints
+         (id, backend, name, base_url, model, api_key, health_url, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            ep.id, backend_str, ep.name, ep.base_url, ep.model, ep.api_key,
+            ep.health_url, ep.created_at, ep.updated_at
+        ],
+    ).map_err(|e| format!("Insert error: {e}"))?;
+    Ok(())
+}
+
+pub fn delete_shared_inference_endpoint(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM shared_inference_endpoints WHERE id = ?1",
+        [id],
+    ).map_err(|e| format!("Delete error: {e}"))?;
     Ok(())
 }
 
@@ -775,6 +957,8 @@ mod tests {
             shared_model_host_url: Some("http://host.local:9876".to_string()),
             allowed_models: Some(vec!["llama3.1".to_string(), "qwen2.5".to_string()]),
             blocked_cloud_providers: Some(vec!["openai".to_string()]),
+            endpoint_id: None,
+            endpoint: None,
             updated_at,
         }
     }
@@ -811,5 +995,116 @@ mod tests {
         let msg2 = rx2.try_recv().expect("client-2 should receive push");
         assert_eq!(msg1, HostMessage::EnforcementConfigUpdate(config.clone()));
         assert_eq!(msg2, HostMessage::EnforcementConfigUpdate(config));
+    }
+
+    mod endpoint_tests {
+        use super::*;
+        use rusqlite::Connection;
+
+        fn sample_endpoint(id: &str) -> SharedInferenceEndpoint {
+            SharedInferenceEndpoint {
+                id: id.to_string(),
+                backend: InferenceBackend::Vllm,
+                name: "Team vLLM".to_string(),
+                base_url: "http://gpu-1:8000/v1".to_string(),
+                model: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+                api_key: Some("sk-test".to_string()),
+                health_url: None,
+                created_at: 1,
+                updated_at: 2,
+            }
+        }
+
+        #[test]
+        fn crud_shared_inference_endpoint() {
+            let conn = Connection::open_in_memory().expect("in-memory db");
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS shared_inference_endpoints (
+                id TEXT PRIMARY KEY,
+                backend TEXT NOT NULL DEFAULT 'llama_cpp',
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL,
+                api_key TEXT,
+                health_url TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );",
+            )
+            .unwrap();
+
+            let ep = sample_endpoint("ep-1");
+            save_shared_inference_endpoint(&conn, &ep).unwrap();
+
+            let list = list_shared_inference_endpoints(&conn).unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].id, "ep-1");
+            assert_eq!(list[0].backend, InferenceBackend::Vllm);
+
+            let fetched = get_shared_inference_endpoint(&conn, "ep-1")
+                .unwrap()
+                .expect("exists");
+            assert_eq!(fetched.model, ep.model);
+            assert_eq!(fetched.api_key, ep.api_key);
+
+            let mut updated = ep.clone();
+            updated.name = "Updated".to_string();
+            updated.updated_at = 3;
+            save_shared_inference_endpoint(&conn, &updated).unwrap();
+
+            let fetched2 = get_shared_inference_endpoint(&conn, "ep-1")
+                .unwrap()
+                .expect("exists");
+            assert_eq!(fetched2.name, "Updated");
+
+            delete_shared_inference_endpoint(&conn, "ep-1").unwrap();
+            assert!(get_shared_inference_endpoint(&conn, "ep-1").unwrap().is_none());
+        }
+
+        #[test]
+        fn update_team_enforcement_config_embeds_endpoint() {
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("test.db");
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS shared_inference_endpoints (
+                id TEXT PRIMARY KEY,
+                backend TEXT NOT NULL DEFAULT 'llama_cpp',
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL,
+                api_key TEXT,
+                health_url TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS team_enforcement_config (
+                team_id TEXT PRIMARY KEY,
+                config TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );",
+            )
+            .unwrap();
+
+            let ep = sample_endpoint("ep-2");
+            save_shared_inference_endpoint(&conn, &ep).unwrap();
+            drop(conn);
+
+            let config = TeamEnforcementConfig {
+                force_local_only: false,
+                enforce_shared_model_host: true,
+                shared_model_host_url: Some("http://gpu-1:8000/v1".to_string()),
+                allowed_models: None,
+                blocked_cloud_providers: None,
+                endpoint_id: Some("ep-2".to_string()),
+                endpoint: None,
+                updated_at: 1000,
+            };
+
+            let result =
+                update_team_enforcement_config(&db_path, config, None, Some("test")).unwrap();
+            assert!(result.endpoint.is_some());
+            assert_eq!(result.endpoint.as_ref().unwrap().id, "ep-2");
+        }
     }
 }

@@ -888,6 +888,26 @@ fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_saved_sessions_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS saved_sessions (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            checkpoint_ref TEXT,
+            messages_json TEXT NOT NULL,
+            tool_calls_json TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_saved_sessions_workspace ON saved_sessions(workspace_root);
+        CREATE INDEX IF NOT EXISTS idx_saved_sessions_session_id ON saved_sessions(session_id);"
+    ).map_err(|e| format!("Create saved_sessions error: {}", e))
+}
+
 // ─── Agent Session Persistence ───
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -908,6 +928,21 @@ pub struct AgentMessageRow {
     pub content: String,
     pub tool_calls_json: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedAgentSession {
+    pub id: String,
+    pub session_id: String,
+    pub title: String,
+    pub model_name: String,
+    pub workspace_root: String,
+    pub checkpoint_ref: Option<String>,
+    pub messages: Vec<AgentMessageRow>,
+    pub tool_calls: Vec<serde_json::Value>,
+    pub metadata: serde_json::Value,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[tauri::command]
@@ -1035,6 +1070,227 @@ pub async fn delete_agent_session(
     conn.execute("DELETE FROM agent_sessions WHERE id = ?1", rusqlite::params![session_id])
         .map_err(|e| format!("Delete session error: {}", e))?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn save_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    title: String,
+    checkpoint_ref: Option<String>,
+) -> Result<SavedAgentSession, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_agent_tables(&conn)?;
+    ensure_saved_sessions_table(&conn)?;
+
+    // Load session metadata
+    let (model_name, workspace_root): (String, String) = conn.query_row(
+        "SELECT model_name, workspace_root FROM agent_sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|e| format!("Session not found: {e}"))?;
+
+    // Load messages
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let messages: Vec<AgentMessageRow> = stmt
+        .query_map(rusqlite::params![session_id], |row| {
+            Ok(AgentMessageRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                tool_calls_json: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })
+        .map_err(|e| format!("Query error: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Row error: {e}"))?;
+
+    // Build snapshot
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().timestamp();
+    let tool_calls: Vec<serde_json::Value> = messages
+        .iter()
+        .filter_map(|m| {
+            m.tool_calls_json
+                .as_ref()
+                .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(s).ok())
+        })
+        .flatten()
+        .collect();
+    let metadata = serde_json::json!({ "message_count": messages.len() });
+
+    let messages_json = serde_json::to_string(&messages)
+        .map_err(|e| format!("Serialize messages error: {e}"))?;
+    let tool_calls_json = serde_json::to_string(&tool_calls)
+        .map_err(|e| format!("Serialize tool calls error: {e}"))?;
+    let metadata_json = serde_json::to_string(&metadata)
+        .map_err(|e| format!("Serialize metadata error: {e}"))?;
+
+    conn.execute(
+        "INSERT INTO saved_sessions (id, session_id, title, model_name, workspace_root, checkpoint_ref, messages_json, tool_calls_json, metadata_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            id, session_id, title, model_name, workspace_root, checkpoint_ref,
+            messages_json, tool_calls_json, metadata_json, now, now
+        ],
+    ).map_err(|e| format!("Insert saved session error: {e}"))?;
+
+    Ok(SavedAgentSession {
+        id,
+        session_id,
+        title,
+        model_name,
+        workspace_root,
+        checkpoint_ref,
+        messages,
+        tool_calls,
+        metadata,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+#[tauri::command]
+pub fn list_saved_sessions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+) -> Result<Vec<SavedAgentSession>, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_saved_sessions_table(&conn)?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, title, model_name, workspace_root, checkpoint_ref, messages_json, tool_calls_json, metadata_json, created_at, updated_at
+         FROM saved_sessions
+         WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))
+         ORDER BY updated_at DESC"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+
+    let rows = stmt.query_map(rusqlite::params![workspace_root], |row| {
+        let messages_json: String = row.get(6)?;
+        let tool_calls_json: String = row.get(7)?;
+        let metadata_json: String = row.get(8)?;
+        let messages: Vec<AgentMessageRow> = serde_json::from_str(&messages_json).unwrap_or_default();
+        let tool_calls: Vec<serde_json::Value> = serde_json::from_str(&tool_calls_json).unwrap_or_default();
+        let metadata: serde_json::Value = serde_json::from_str(&metadata_json).unwrap_or_else(|_| serde_json::json!({}));
+        Ok(SavedAgentSession {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            title: row.get(2)?,
+            model_name: row.get(3)?,
+            workspace_root: row.get(4)?,
+            checkpoint_ref: row.get(5)?,
+            messages,
+            tool_calls,
+            metadata,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+        })
+    }).map_err(|e| format!("Query error: {e}"))?;
+
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Row error: {e}"))
+}
+
+#[tauri::command]
+pub fn delete_saved_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    id: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_saved_sessions_table(&conn)?;
+    conn.execute("DELETE FROM saved_sessions WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| format!("Delete error: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn restore_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    saved_session_id: String,
+) -> Result<AgentSession, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_agent_tables(&conn)?;
+    ensure_saved_sessions_table(&conn)?;
+
+    // Load the saved snapshot
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, title, model_name, workspace_root, checkpoint_ref, messages_json, tool_calls_json, metadata_json, created_at, updated_at
+         FROM saved_sessions WHERE id = ?1"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let saved: SavedAgentSession = stmt.query_row(rusqlite::params![saved_session_id], |row| {
+        let messages_json: String = row.get(6)?;
+        let tool_calls_json: String = row.get(7)?;
+        let metadata_json: String = row.get(8)?;
+        let messages: Vec<AgentMessageRow> = serde_json::from_str(&messages_json).unwrap_or_default();
+        let tool_calls: Vec<serde_json::Value> = serde_json::from_str(&tool_calls_json).unwrap_or_default();
+        let metadata: serde_json::Value = serde_json::from_str(&metadata_json).unwrap_or_else(|_| serde_json::json!({}));
+        Ok(SavedAgentSession {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            title: row.get(2)?,
+            model_name: row.get(3)?,
+            workspace_root: row.get(4)?,
+            checkpoint_ref: row.get(5)?,
+            messages,
+            tool_calls,
+            metadata,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+        })
+    }).map_err(|e| format!("Saved session not found: {e}"))?;
+
+    // Restore the git checkpoint if one was captured.
+    if let Some(ref checkpoint_ref) = saved.checkpoint_ref {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["reset", "--hard", checkpoint_ref])
+            .current_dir(&saved.workspace_root);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd.output().map_err(|e| format!("Failed to run git reset: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Failed to restore checkpoint {checkpoint_ref}: {stderr}"));
+        }
+    }
+
+    // Create a new agent session from the snapshot.
+    let new_session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let title = format!("{} (restored)", saved.title);
+    conn.execute(
+        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![new_session_id, title, saved.model_name, saved.workspace_root, now, now],
+    ).map_err(|e| format!("Create session error: {e}"))?;
+
+    // Replay messages into the new session, preserving original content/tool_calls.
+    for msg in saved.messages {
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, new_session_id, msg.role, msg.content, msg.tool_calls_json, now],
+        ).map_err(|e| format!("Insert restored message error: {e}"))?;
+    }
+
+    Ok(AgentSession {
+        id: new_session_id,
+        title,
+        model_name: saved.model_name,
+        workspace_root: saved.workspace_root,
+        created_at: now.clone(),
+        updated_at: now,
+    })
 }
 
 // ─── Git Checkpoints ───

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig } from './types';
+import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, InferenceBackend, SavedAgentSession, AgentSession } from './types';
 import type { ReleaseManifest } from './release';
 
 // Type definitions matching Rust structs
@@ -531,6 +531,20 @@ export async function isUsingRemoteHost(): Promise<boolean> {
   return invoke<boolean>('is_using_remote_host');
 }
 
+export async function listSharedInferenceEndpoints(): Promise<SharedInferenceEndpoint[]> {
+  return await invoke<SharedInferenceEndpoint[]>('list_shared_inference_endpoints');
+}
+
+export async function saveSharedInferenceEndpoint(
+  endpoint: SharedInferenceEndpoint,
+): Promise<SharedInferenceEndpoint> {
+  return await invoke<SharedInferenceEndpoint>('save_shared_inference_endpoint', { endpoint });
+}
+
+export async function deleteSharedInferenceEndpoint(id: string): Promise<void> {
+  return await invoke<void>('delete_shared_inference_endpoint', { id });
+}
+
 // --- Seat Management ---
 
 export interface Seat {
@@ -621,8 +635,8 @@ export async function getEnforcedRestrictions(): Promise<TeamEnforcement> {
   return invoke<TeamEnforcement>('get_enforced_restrictions');
 }
 
-export async function pushTeamEnforcement(config: TeamEnforcementConfig): Promise<void> {
-  return invoke('push_team_enforcement', { config });
+export async function pushTeamEnforcement(config: TeamEnforcementConfig): Promise<TeamEnforcementConfig> {
+  return invoke<TeamEnforcementConfig>('push_team_enforcement', { config });
 }
 
 export async function getTeamEnforcement(): Promise<TeamEnforcementConfig> {
@@ -1060,6 +1074,28 @@ export async function getUsageByModel(): Promise<UsageByModel[]> {
 
 export async function listAgentSessionsCount(): Promise<number> {
   return invoke<number>('list_agent_sessions_count');
+}
+
+// --- Saved Sessions ---
+
+export async function listSavedSessions(workspaceRoot: string): Promise<SavedAgentSession[]> {
+  return await invoke<SavedAgentSession[]>('list_saved_sessions', { workspaceRoot });
+}
+
+export async function saveAgentSession(
+  sessionId: string,
+  title: string,
+  checkpointRef?: string,
+): Promise<SavedAgentSession> {
+  return await invoke<SavedAgentSession>('save_agent_session', { sessionId, title, checkpointRef });
+}
+
+export async function restoreAgentSession(savedSessionId: string): Promise<AgentSession> {
+  return await invoke<AgentSession>('restore_agent_session', { savedSessionId });
+}
+
+export async function deleteSavedSession(id: string): Promise<void> {
+  return await invoke<void>('delete_saved_session', { id });
 }
 
 // --- User Profile ---

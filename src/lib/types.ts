@@ -181,11 +181,60 @@ export interface IndexingStats {
   errors: string[];
 }
 
+export type InferenceBackend = 'llama_cpp' | 'vllm' | 'sglang';
+
+export interface SharedInferenceEndpoint {
+  id: string;
+  backend: InferenceBackend;
+  name: string;
+  base_url: string;
+  model: string;
+  api_key?: string;
+  health_url?: string;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface TeamEnforcementConfig {
   force_local_only: boolean;
   enforce_shared_model_host: boolean;
   shared_model_host_url?: string;
   allowed_models?: string[];
   blocked_cloud_providers?: string[];
+  endpoint_id?: string;
+  endpoint?: SharedInferenceEndpoint;
+  updated_at: number;
+}
+
+// Agent session save/resume types
+export interface AgentSession {
+  id: string;
+  title: string;
+  model_name: string;
+  workspace_root: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentMessageRow {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  tool_calls_json?: string;
+  created_at: string;
+}
+
+export interface SavedAgentSession {
+  id: string;
+  session_id: string;
+  title: string;
+  model_name: string;
+  workspace_root: string;
+  checkpoint_ref?: string;
+  messages: AgentMessageRow[];
+  tool_calls: unknown[];
+  metadata: Record<string, unknown>;
+  created_at: number;
   updated_at: number;
 }

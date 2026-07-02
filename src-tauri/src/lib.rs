@@ -175,6 +175,18 @@ pub fn run() {
                             sql: include_str!("../migrations/019_team_enforcement.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 20,
+                            description: "create shared inference endpoints table",
+                            sql: include_str!("../migrations/020_shared_inference_endpoints.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 21,
+                            description: "create saved sessions table",
+                            sql: include_str!("../migrations/021_saved_sessions.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -505,6 +517,10 @@ pub fn run() {
             coding_commands::save_agent_message,
             coding_commands::rename_agent_session,
             coding_commands::delete_agent_session,
+            coding_commands::save_agent_session,
+            coding_commands::list_saved_sessions,
+            coding_commands::delete_saved_session,
+            coding_commands::restore_agent_session,
             coding_commands::create_workspace_directory,
             coding_commands::delete_workspace_path,
             coding_commands::rename_workspace_path,
@@ -597,6 +613,10 @@ pub fn run() {
             commands::update_team_enforcement_config,
             commands::get_team_enforcement,
             commands::get_team_enforcement_config,
+            // Shared inference endpoints
+            commands::list_shared_inference_endpoints,
+            commands::save_shared_inference_endpoint,
+            commands::delete_shared_inference_endpoint,
             // Usage tracking
             commands::get_usage_stats,
             commands::get_usage_by_member,

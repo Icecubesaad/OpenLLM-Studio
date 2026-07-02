@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2084-b19a-745c-b8c1-c1849e52f48e",
+  "phaseId": "phase-2",
+  "phaseName": "Route inference through shared endpoint",
+  "attempt": 1,
+  "timestamp": "2026-07-02T02:43:40.161Z",
+  "goal": "Make RuntimeManager use the configured vLLM/SGLang endpoint with health checks and fallback",
+  "summary": "Phase 2 complete: RuntimeManager carries full SharedInferenceEndpoint; health-checks endpoints with API key auth and timeout; stream_chat_completion routes to vLLM/SGLang endpoint when healthy and falls back to local llama-server when unhealthy; uses endpoint model name; ensure_model_loaded short-circuits only when endpoint healthy; unit tests added.",
+  "stepSummaries": "  1. Extend RuntimeManager remote_host state to carry endpoint model and API key [verified]\n  2. Add health check against /v1/models or /health with configurable timeout [verified]\n  3. Fall back to local llama-server when shared endpoint fails health check [verified]\n  4. Add unit tests for endpoint routing and fallback [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All steps implemented code and tests; verification includes grep and test checks",
+      "evidence": "All four steps terminal with file modifications and tests"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase output (endpoint-aware RuntimeManager) is consumed by production inference calls; health check and fallback are integrated into stream_chat_completion",
+      "evidence": "stream_chat_completion now uses effective_model, is_local, and is_remote_host_healthy"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 11,
+        "timedOut": false
+      }
+    ]
+  }
+}

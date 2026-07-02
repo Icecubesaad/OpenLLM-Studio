@@ -5,7 +5,7 @@ use crate::models::{
     ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
 };
 use crate::team_client::TeamClient;
-use crate::team_host::TeamEnforcementConfig;
+use crate::team_host::{SharedInferenceEndpoint, TeamEnforcementConfig};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
@@ -62,6 +62,9 @@ pub struct RuntimeManager {
     remote_host: Arc<Mutex<Option<String>>>,
     /// Auth token for the remote team host.
     remote_token: Arc<Mutex<Option<String>>>,
+    /// Currently selected shared inference endpoint (vLLM/SGLang/llama.cpp RPC).
+    /// When set alongside remote_host, it carries the model name and API key to use.
+    inference_endpoint: Arc<Mutex<Option<SharedInferenceEndpoint>>>,
     /// Optional team client for enforcement config and shared model host routing.
     team_client: Option<std::sync::Arc<TeamClient>>,
 }
@@ -85,6 +88,7 @@ impl RuntimeManager {
             cached_spawn_params: Mutex::new(None),
             remote_host: Arc::new(Mutex::new(None)),
             remote_token: Arc::new(Mutex::new(None)),
+            inference_endpoint: Arc::new(Mutex::new(None)),
             team_client,
         }
     }
@@ -93,20 +97,41 @@ impl RuntimeManager {
     pub async fn apply_team_enforcement(&self, config: TeamEnforcementConfig) -> Result<(), crate::error::AppError> {
         let mut host = self.remote_host.lock().await;
         let mut token = self.remote_token.lock().await;
+        let mut endpoint = self.inference_endpoint.lock().await;
         if config.force_local_only {
             *host = None;
             *token = None;
+            *endpoint = None;
         } else if config.enforce_shared_model_host {
-            if let Some(url) = config.shared_model_host_url {
+            if let Some(ep) = config.endpoint {
+                *host = Some(ep.base_url.clone());
+                *token = ep.api_key.clone();
+                *endpoint = Some(ep);
+            } else if let Some(url) = config.shared_model_host_url {
+                // Legacy/backward-compatible path: URL only, no endpoint metadata.
                 *host = Some(url);
                 *token = None;
+                *endpoint = None;
             } else {
                 return Err(crate::error::AppError::RuntimeError(
-                    "Team policy enforces a shared model host but no host URL was provided".to_string(),
+                    "Team policy enforces a shared model host but no host URL or endpoint was provided".to_string(),
                 ));
             }
+        } else {
+            // No enforcement; keep existing manual remote_host settings.
+            *endpoint = None;
         }
         Ok(())
+    }
+
+    /// Set the selected shared inference endpoint directly.
+    pub async fn set_inference_endpoint(&self, endpoint: Option<SharedInferenceEndpoint>) {
+        *self.inference_endpoint.lock().await = endpoint;
+    }
+
+    /// Read the currently selected shared inference endpoint, if any.
+    pub async fn inference_endpoint(&self) -> Option<SharedInferenceEndpoint> {
+        self.inference_endpoint.lock().await.clone()
     }
 
     /// Read the current team enforcement config and apply it.
@@ -124,13 +149,86 @@ impl RuntimeManager {
     pub async fn set_remote_host(&self, host: Option<String>, token: Option<String>) {
         let mut h = self.remote_host.lock().await;
         let mut t = self.remote_token.lock().await;
+        let mut ep = self.inference_endpoint.lock().await;
         *h = host;
         *t = token;
+        *ep = None;
     }
 
     /// Check if a remote team host is configured.
     pub async fn has_remote_host(&self) -> bool {
         self.remote_host.lock().await.is_some()
+    }
+
+    /// Check whether the currently configured remote host or shared inference
+    /// endpoint is reachable. Uses the endpoint's custom health URL if set,
+    /// otherwise falls back to `<base_url>/models`.
+    pub async fn is_remote_host_healthy(&self) -> bool {
+        let (url, api_key) = {
+            let endpoint = self.inference_endpoint.lock().await;
+            if let Some(ep) = endpoint.as_ref() {
+                (ep.health_check_url(), ep.api_key.clone())
+            } else {
+                let host = self.remote_host.lock().await;
+                match host.as_ref() {
+                    Some(h) => (format!("{}/models", h.trim_end_matches('/')), None),
+                    None => return false,
+                }
+            }
+        };
+
+        let timeout = std::time::Duration::from_secs(5);
+        let mut request = self.client.get(&url);
+        if let Some(key) = api_key {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+
+        match tokio::time::timeout(timeout, request.send()).await {
+            Ok(Ok(response)) => response.status().is_success(),
+            _ => false,
+        }
+    }
+
+    /// Same as is_remote_host_healthy but returns an error describing why the
+    /// endpoint is unhealthy.
+    pub async fn check_remote_host_health(&self) -> Result<(), crate::error::AppError> {
+        let (url, api_key) = {
+            let endpoint = self.inference_endpoint.lock().await;
+            if let Some(ep) = endpoint.as_ref() {
+                (ep.health_check_url(), ep.api_key.clone())
+            } else {
+                let host = self.remote_host.lock().await;
+                match host.as_ref() {
+                    Some(h) => (format!("{}/models", h.trim_end_matches('/')), None),
+                    None => return Err(crate::error::AppError::RuntimeError(
+                        "No remote host or shared inference endpoint is configured".to_string(),
+                    )),
+                }
+            }
+        };
+
+        let timeout = std::time::Duration::from_secs(5);
+        let mut request = self.client.get(&url);
+        if let Some(key) = api_key {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+
+        let response = tokio::time::timeout(timeout, request.send())
+            .await
+            .map_err(|_| crate::error::AppError::RuntimeError(
+                format!("Health check timed out after 5s: {url}")
+            ))?
+            .map_err(|e| crate::error::AppError::RuntimeError(
+                format!("Health check request failed for {url}: {e}")
+            ))?;
+
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(crate::error::AppError::RuntimeError(
+                format!("Health check returned {} for {url}", response.status())
+            ))
+        }
     }
 
     /// Set the canonical spawn params derived from hardware detection.
@@ -202,11 +300,20 @@ impl RuntimeManager {
         &self,
         model_name: &str,
     ) -> Result<String, AppError> {
+        // If a shared endpoint is configured and healthy, skip local loading.
+        // The actual routing decision is made in stream_chat_completion; this
+        // helper is only used when we need a local llama-server.
+        let endpoint_healthy = self.is_remote_host_healthy().await;
         if let Some(client) = self.team_client.as_ref() {
             if let Some(config) = client.enforcement_config() {
-                if config.enforce_shared_model_host {
+                if config.enforce_shared_model_host && endpoint_healthy {
                     return Ok(model_name.to_string());
                 }
+            }
+        }
+        if let Some(ep) = self.inference_endpoint.lock().await.as_ref() {
+            if endpoint_healthy {
+                return Ok(ep.model.clone());
             }
         }
 
@@ -674,31 +781,66 @@ ws ::= [ \t\n]*"#
             *active_cancel = Some(cancel_token.clone());
         }
 
-        // If a remote team host is configured, route inference there instead
-        // of spawning a local llama-server. This is the shared-compute path.
-        let (base_url, remote_token) = {
+        // Decide whether to route to a shared inference endpoint / remote host or
+        // load a local model. If an enforced shared endpoint is configured but
+        // unhealthy, fall back to local with a logged warning.
+        let (base_url, remote_token, effective_model, is_local) = {
             let enforced = self.team_client.as_ref().and_then(|c| c.enforcement_config());
+            let endpoint = self.inference_endpoint.lock().await.clone();
+            let manual_host = self.remote_host.lock().await.clone();
+            let manual_token = self.remote_token.lock().await.clone();
+
+            let mut chosen_url: Option<String> = None;
+            let mut chosen_token: Option<String> = None;
+            let mut chosen_model: Option<String> = None;
+            let mut chosen_local = true;
+
             if let Some(config) = enforced {
                 if config.force_local_only {
-                    (None, None)
-                } else if config.enforce_shared_model_host {
-                    (config.shared_model_host_url.clone(), None)
-                } else {
-                    let host = self.remote_host.lock().await.clone();
-                    let token = self.remote_token.lock().await.clone();
-                    (host, token)
+                    // local-only enforcement: ignore any shared endpoint.
+                } else if let Some(ep) = config.endpoint.or(endpoint.clone()) {
+                    if self.is_remote_host_healthy().await {
+                        chosen_url = Some(ep.base_url.clone());
+                        chosen_token = ep.api_key.clone();
+                        chosen_model = Some(ep.model.clone());
+                        chosen_local = false;
+                    } else {
+                        eprintln!("[RUNTIME] Shared inference endpoint {} is unhealthy; fallback to local model", ep.base_url);
+                    }
+                } else if let Some(url) = config.shared_model_host_url.clone().or(manual_host.clone()) {
+                    if self.is_remote_host_healthy().await {
+                        chosen_url = Some(url);
+                        chosen_token = None;
+                        chosen_local = false;
+                    } else {
+                        eprintln!("[RUNTIME] Shared model host {} is unhealthy; fallback to local model", url);
+                    }
                 }
-            } else {
-                let host = self.remote_host.lock().await.clone();
-                let token = self.remote_token.lock().await.clone();
-                (host, token)
+            } else if let Some(ep) = endpoint {
+                if self.is_remote_host_healthy().await {
+                    chosen_url = Some(ep.base_url.clone());
+                    chosen_token = ep.api_key.clone();
+                    chosen_model = Some(ep.model.clone());
+                    chosen_local = false;
+                } else {
+                    eprintln!("[RUNTIME] Shared inference endpoint {} is unhealthy; fallback to local model", ep.base_url);
+                }
+            } else if let Some(host) = manual_host {
+                if self.is_remote_host_healthy().await {
+                    chosen_url = Some(host);
+                    chosen_token = manual_token;
+                    chosen_local = false;
+                } else {
+                    eprintln!("[RUNTIME] Remote host unhealthy; fallback to local model");
+                }
             }
-        };
 
-        let base_url = if let Some(base_url) = base_url {
-            base_url
-        } else {
-            self.ensure_model_loaded(model_name).await?
+            if let Some(url) = chosen_url {
+                (url, chosen_token, chosen_model.unwrap_or_else(|| model_name.to_string()), chosen_local)
+            } else {
+                let local_url = self.ensure_model_loaded(model_name).await?;
+                (local_url, None, model_name.to_string(), true)
+            }
         };
 
         // Prepend a system prompt if one isn't already present
@@ -720,12 +862,12 @@ ws ::= [ \t\n]*"#
         self.stream_openai_compatible(
             &base_url,
             remote_token.as_deref(),
-            model_name,
+            &effective_model,
             effective_messages,
             options,
             tools,
             force_grammar,
-            remote_token.is_none(),  // is_local — false when using remote host
+            is_local,
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -1535,7 +1677,22 @@ impl RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::team_host::{InferenceBackend, SharedInferenceEndpoint};
     use tempfile::tempdir;
+
+    fn sample_endpoint() -> SharedInferenceEndpoint {
+        SharedInferenceEndpoint {
+            id: "ep-1".to_string(),
+            backend: InferenceBackend::Vllm,
+            name: "shared-vllm".to_string(),
+            base_url: "http://vllm-host:8000".to_string(),
+            model: "meta-llama/Llama-3.1-8B-Instruct".to_string(),
+            api_key: Some("secret-key".to_string()),
+            health_url: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
 
     #[tokio::test]
     async fn enforce_model_host_routes_to_shared_host() {
@@ -1553,6 +1710,8 @@ mod tests {
             shared_model_host_url: Some("http://shared-host:9876".to_string()),
             allowed_models: None,
             blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
             updated_at: 0,
         }).await.unwrap();
         assert!(manager.has_remote_host().await);
@@ -1575,8 +1734,131 @@ mod tests {
             shared_model_host_url: None,
             allowed_models: None,
             blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
             updated_at: 0,
         }).await.unwrap();
         assert!(!manager.has_remote_host().await);
+    }
+
+    #[tokio::test]
+    async fn enforce_model_host_prefers_embedded_endpoint() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        let ep = sample_endpoint();
+        manager.apply_team_enforcement(TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://legacy-host:9876".to_string()),
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: Some(ep.clone()),
+            updated_at: 0,
+        }).await.unwrap();
+        assert!(manager.has_remote_host().await);
+        let stored = manager.inference_endpoint().await.unwrap();
+        assert_eq!(stored.base_url, ep.base_url);
+        assert_eq!(stored.model, ep.model);
+        assert_eq!(stored.api_key, ep.api_key);
+    }
+
+    #[tokio::test]
+    async fn set_remote_host_clears_inference_endpoint() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        manager.set_inference_endpoint(Some(sample_endpoint())).await;
+        assert!(manager.inference_endpoint().await.is_some());
+        manager.set_remote_host(Some("http://manual-host:1234".to_string()), Some("tok".to_string())).await;
+        assert!(manager.inference_endpoint().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn shared_endpoint_routing_sets_model_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+
+        let ep = crate::team_host::SharedInferenceEndpoint {
+            id: "ep-1".to_string(),
+            backend: crate::team_host::InferenceBackend::Vllm,
+            name: "vLLM".to_string(),
+            base_url: "http://localhost:8000/v1".to_string(),
+            model: "team-model".to_string(),
+            api_key: Some("sk-secret".to_string()),
+            health_url: None,
+            created_at: 1,
+            updated_at: 2,
+        };
+
+        manager.set_inference_endpoint(Some(ep.clone())).await;
+        let fetched = manager.inference_endpoint().await.unwrap();
+        assert_eq!(fetched.model, "team-model");
+        assert_eq!(fetched.api_key, Some("sk-secret".to_string()));
+
+        manager.apply_team_enforcement(crate::team_host::TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: Some("ep-1".to_string()),
+            endpoint: Some(ep),
+            updated_at: 3,
+        }).await.unwrap();
+
+        assert!(manager.has_remote_host().await);
+        let endpoint = manager.inference_endpoint().await.unwrap();
+        assert_eq!(endpoint.base_url, "http://localhost:8000/v1");
+    }
+
+    #[tokio::test]
+    async fn shared_endpoint_cleared_by_force_local_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+
+        manager.apply_team_enforcement(crate::team_host::TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://host:1234".to_string()),
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
+            updated_at: 1,
+        }).await.unwrap();
+        assert!(manager.has_remote_host().await);
+
+        manager.apply_team_enforcement(crate::team_host::TeamEnforcementConfig {
+            force_local_only: true,
+            enforce_shared_model_host: false,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
+            updated_at: 2,
+        }).await.unwrap();
+        assert!(!manager.has_remote_host().await);
+        assert!(manager.inference_endpoint().await.is_none());
     }
 }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use tauri::{Emitter, Manager};
 
 pub use crate::semantic_search::semantic_search_command;
+pub use crate::coding_commands::restore_agent_session;
 
 /// Extract a leading "[Attached: filename]" marker from user message content.
 /// Returns Some(filename) and the (unmodified) content stays in the message body.
@@ -3121,6 +3122,41 @@ pub fn get_team_enforcement(
     crate::team_host::get_team_enforcement_config(&conn)
 }
 
+/// List all shared inference endpoints configured for the team.
+#[tauri::command]
+pub fn list_shared_inference_endpoints(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<crate::team_host::SharedInferenceEndpoint>, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_host::list_shared_inference_endpoints(&conn)
+}
+
+/// Save a shared inference endpoint. Sets created_at/updated_at to now when creating.
+#[tauri::command]
+pub fn save_shared_inference_endpoint(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    mut endpoint: crate::team_host::SharedInferenceEndpoint,
+) -> Result<crate::team_host::SharedInferenceEndpoint, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    if endpoint.created_at == 0 {
+        endpoint.created_at = now;
+    }
+    endpoint.updated_at = now;
+    crate::team_host::save_shared_inference_endpoint(&conn, &endpoint)?;
+    Ok(endpoint)
+}
+
+/// Delete a shared inference endpoint by id.
+#[tauri::command]
+pub fn delete_shared_inference_endpoint(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    id: String,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    crate::team_host::delete_shared_inference_endpoint(&conn, &id)
+}
+
 // ---------------------------------------------------------------------------
 // Usage Tracking (Per-Member Token & Session Metrics)
 // ---------------------------------------------------------------------------
@@ -3309,3 +3345,5 @@ pub fn set_proxy_settings(
     ).map_err(|e| format!("DB error: {e}"))?;
     Ok(())
 }
+
+pub use crate::coding_commands::{save_agent_session, list_saved_sessions, delete_saved_session};
