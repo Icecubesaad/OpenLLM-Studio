@@ -315,43 +315,70 @@
       "description": "",
       "budget": "standard",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Web research: search current (July 2026) codebase indexing and test-runner integration patterns for coding agents; record a decision note in .kimchi/ferments/019f25d6-d16b-7077-b192-a6773411ce64/docs/phase-3-research.md.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "test -f .kimchi/ferments/019f25d6-d16b-7077-b192-a6773411ce64/docs/phase-3-research.md",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T04:12:10.537Z",
+          "completedAt": "2026-07-03T04:15:19.509Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T04:15:19.509Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Create codebaseIndex.ts with file scanning, chunking, BYOK embedding, and keyword fallback; expose search_codebase tool.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n 'search_codebase\\|CodebaseIndex' src/lib/coding/codebaseIndex.ts src/lib/coding/tools.ts src/lib/coding/toolExecutor.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T04:15:22.855Z",
+          "completedAt": "2026-07-03T04:24:38.327Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T04:24:38.327Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Create testRunner.ts that detects test framework from package.json and runs tests via shell; expose run_tests tool.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n 'run_tests\\|TestRunner\\|detectTestFramework' src/lib/coding/testRunner.ts src/lib/coding/tools.ts src/lib/coding/toolExecutor.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T04:24:45.178Z",
+          "completedAt": "2026-07-03T04:34:02.734Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T04:34:02.734Z"
+          }
         },
         {
           "id": "step-4",
@@ -367,7 +394,14 @@
           "completedAt": "2026-07-03T03:09:54.802Z"
         }
       ],
-      "startedAt": "2026-07-03T04:11:41.275Z"
+      "startedAt": "2026-07-03T04:11:41.275Z",
+      "completedAt": "2026-07-03T04:35:14.913Z",
+      "summary": "Phase 3 complete: codebase index and test runner delivered. Created codebaseIndex.ts with semantic/keyword search and search_codebase tool, created testRunner.ts with framework detection and run_tests tool, and added unit tests. Final TypeScript build passes; cargo check unavailable in this environment.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T04:35:14.809Z"
+      }
     },
     {
       "id": "phase-4",
@@ -377,43 +411,62 @@
       "description": "",
       "budget": "standard",
       "parallel": false,
-      "status": "planned",
+      "status": "active",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Web research: search current (July 2026) autonomous planning patterns for coding agents (ReAct, Plan-and-Execute, Reflection); record a decision note in .kimchi/ferments/019f25d6-d16b-7077-b192-a6773411ce64/docs/phase-4-research.md.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "test -f .kimchi/ferments/019f25d6-d16b-7077-b192-a6773411ce64/docs/phase-4-research.md",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T04:35:51.574Z",
+          "completedAt": "2026-07-03T04:40:47.516Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T04:40:47.516Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Create planner.ts with plan generation, step execution, retry, and replan-on-failure logic.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n 'generatePlan\\|executePlan\\|retryStep\\|replan' src/lib/coding/planner.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T04:41:01.096Z",
+          "completedAt": "2026-07-03T04:53:15.058Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T04:53:15.058Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Wire planner into AgentChatPanel so plan mode returns a structured plan and build/auto modes execute it.",
-          "status": "pending",
+          "status": "running",
           "verification": {
             "command": "grep -n 'planner\\|agentMode.*plan' src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T04:53:24.899Z"
         },
         {
           "id": "step-4",
@@ -428,7 +481,8 @@
           "parallel": false,
           "completedAt": "2026-07-03T03:10:05.028Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-03T04:35:26.144Z"
     },
     {
       "id": "phase-5",
@@ -506,7 +560,7 @@
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-03T02:37:43.147Z",
-  "updatedAt": "2026-07-03T04:11:41.275Z",
+  "updatedAt": "2026-07-03T04:53:24.899Z",
   "goal": "Close the gap between the current OpenLLM Studio agent and Claude Code/Codex by shipping BYOK multi-provider web search, optimizing the MCP runtime, and implementing the six remaining agentic capability gaps (codebase index, autonomous planning, test runner, checkpointing, browser/CI MCP, and hunk-level diff UX). Before each implementation phase, search the web as of July 2026 to adopt the most optimized current patterns.",
   "successCriteria": [
     "BYOK web search supports Brave, Tavily, TinyFish, and Firecrawl with per-provider API keys and a provider selector in Settings; verified by UI inspection and a smoke test invoking `websearch` with each configured provider.",
@@ -528,6 +582,6 @@
     "Rust changes must keep `cargo check` green.",
     "Each phase must begin with a current (July 2026) web research pass to inform implementation choices."
   ],
-  "lastActiveAt": "2026-07-03T04:11:41.275Z",
-  "activePhaseId": "phase-3"
+  "lastActiveAt": "2026-07-03T04:35:26.144Z",
+  "activePhaseId": "phase-4"
 }

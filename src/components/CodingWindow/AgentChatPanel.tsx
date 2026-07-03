@@ -30,6 +30,7 @@ import { globSearch, lspDocumentSymbols } from '../../lib/coding/tauri';
 import { getOrBuildCodebaseIndex, formatCodebaseMap, clearCodebaseIndexCache } from '../../lib/coding/codebaseIndex';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import { packAgentContext } from '../../lib/coding/contextPacker';
+import { generatePlan, executePlan, type AgentPlan } from '../../lib/coding/planner';
 import { inferModelTier } from '../../lib/coding/modelTiers';
 import { loadMemory, updateMemory, formatMemoryBlock, type AgentMemory } from '../../lib/coding/memory';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
@@ -92,6 +93,15 @@ import {
 import { getSystemPromptForModel } from '../../lib/coding/prompts';
 import { computeStuckScore, STUCK_RECOVERY_COOLDOWN_STEPS } from '../../lib/coding/stuckDetection';
 import { PlanTodoCard } from './PlanTodoCard';
+
+/** Convert a planner plan into a checklist the PlanTodoCard can render. */
+function formatPlanForDisplay(plan: AgentPlan): string {
+  const title = `# Plan: ${plan.goal}\n`;
+  const items = plan.steps
+    .map((s) => `${s.number}. [${s.status === 'done' ? 'x' : ' '}] ${s.description}`)
+    .join('\n');
+  return `${title}${items}`;
+}
 
 /** Strip fenced code blocks from a summary — keeps inline code. */
 function stripFencedCodeBlocks(content: string): string {

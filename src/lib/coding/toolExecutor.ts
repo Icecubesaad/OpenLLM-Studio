@@ -13,6 +13,8 @@ import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
 import { runVerificationOrchestrator } from './verificationOrchestrator';
+import { searchCodebase, clearSearchCodebase } from './codebaseIndex';
+import { runTests } from './testRunner';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
@@ -305,7 +307,7 @@ export class ToolExecutor {
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
     // Plan mode guard: only plan.md writes are allowed
     if (this.planModeActive) {
-      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'read_process_output']);
+      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'read_process_output']);
       if (!planOnlyTools.has(toolName)) {
         if (toolName === 'write_file') {
           const targetPath = (args.path as string) || '';
@@ -402,6 +404,12 @@ export class ToolExecutor {
           args.file_pattern as string | undefined
         );
 
+      case 'search_codebase':
+        return this.searchCodebaseTool(
+          args.query as string,
+          typeof args.limit === 'number' ? (args.limit as number) : undefined,
+        );
+
       case 'run_command':
         return this.runCommand(args.command as string);
 
@@ -432,7 +440,8 @@ export class ToolExecutor {
 
       case 'run_tests':
         return this.runTestsTool(
-          typeof args.timeout_secs === 'number' ? (args.timeout_secs as number) : undefined,
+          typeof args.filter === 'string' ? (args.filter as string) : undefined,
+          typeof args.timeoutSecs === 'number' ? (args.timeoutSecs as number) : undefined,
         );
 
       case 'lsp':
@@ -817,19 +826,16 @@ export class ToolExecutor {
     }
   }
 
-  private async runTestsTool(timeoutSecs?: number): Promise<{ result: string }> {
+  private async runTestsTool(filter?: string, timeoutSecs?: number): Promise<{ result: string }> {
     try {
-      const r = await codingTauri.runTests(this.workspaceRoot, timeoutSecs);
-      const status = r.timed_out
-        ? 'TIMEOUT'
-        : r.exit_code === 0
-          ? 'PASSED'
-          : `FAILED (exit ${r.exit_code})`;
+      const r = await runTests(this.workspaceRoot, { filter, timeoutSecs });
+      const status = r.exitCode === 0 ? 'PASSED' : `FAILED (exit ${r.exitCode})`;
       const stdout = r.stdout.trim();
       const stderr = r.stderr.trim();
       const lines = [
-        `[run_tests: ${r.detected_framework}] ${status}`,
+        `[run_tests: ${r.framework}] ${status}`,
         `Command: ${r.command}`,
+        `Summary: passed ${r.passed}, failed ${r.failed}, skipped ${r.skipped}`,
       ];
       if (stdout) lines.push(`--- stdout ---\n${stdout}`);
       if (stderr) lines.push(`--- stderr ---\n${stderr}`);
@@ -1141,6 +1147,35 @@ export class ToolExecutor {
       return { result: formatted.join('\n') };
     } catch (err) {
       return { result: `Error searching code: ${err}` };
+    }
+  }
+
+  private async searchCodebaseTool(
+    query: string,
+    limit?: number,
+  ): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: search_codebase requires a non-empty query.' };
+    }
+    try {
+      // Clear any stale index when the workspace changes so the singleton stays fresh.
+      clearSearchCodebase();
+      const results = await searchCodebase(query, this.workspaceRoot, limit, {
+        apiKey: this.apiKey ?? undefined,
+      });
+      if (results.length === 0) {
+        return { result: `[search_codebase: "${query}"] No relevant code found.` };
+      }
+      const formatted = [`[search_codebase: "${query}" — ${results.length} result(s)]`];
+      for (const r of results) {
+        const relPath = this.relativizePath(r.path);
+        const header = `${relPath}:${r.startLine}${r.endLine !== r.startLine ? `-${r.endLine}` : ''}`;
+        const text = r.text.length > 600 ? r.text.slice(0, 600) + '\n...' : r.text;
+        formatted.push(`\n${header} (score: ${r.score.toFixed(3)})\n${text.split('\n').map((l) => `  ${l}`).join('\n')}`);
+      }
+      return { result: formatted.join('\n') };
+    } catch (err) {
+      return { result: `Error searching codebase: ${err}` };
     }
   }
 

@@ -209,6 +209,27 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'search_codebase',
+    description:
+      'Search the codebase for relevant files, functions, or definitions using semantic or keyword search. Returns ranked chunks with file paths and line ranges.',
+    systemMessageDescription: {
+      prefix: 'To find relevant code by describing what you are looking for, use search_codebase with a natural language query.',
+      exampleArgs: [['query', 'how are tool permissions checked'], ['limit', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Natural language query describing the code, function, or concept to find',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of results to return (default 10)',
+      },
+    },
+  },
+  {
     name: 'run_command',
     description:
       'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. ' +
@@ -335,16 +356,21 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'run_tests',
     description:
-      'Run the project test suite or type-checker (auto-detects npm test / cargo test / pytest / go test / tsc). Hard 60s timeout. Returns exit code, stdout, stderr. Call this after edits to verify nothing broke.',
+      'Detect the project\'s test framework and run the test suite, returning a pass/fail summary. Auto-detects vitest, jest, mocha, playwright, cargo, and pytest.',
     systemMessageDescription: {
-      prefix: 'To verify your changes, call run_tests after editing. It auto-detects the framework.',
-      exampleArgs: [],
+      prefix: 'To verify your changes, call run_tests after editing. It auto-detects the framework and returns a pass/fail summary.',
+      exampleArgs: [['filter', 'src/lib/coding'], ['timeoutSecs', '120']],
     },
     parameters: {
-      timeout_secs: {
+      filter: {
+        type: 'string',
+        required: false,
+        description: 'Optional test filter passed to the detected test runner (e.g. a file path or test name pattern).',
+      },
+      timeoutSecs: {
         type: 'number',
         required: false,
-        description: 'Timeout in seconds (default 60, max 300).',
+        description: 'Timeout in seconds (default 60).',
       },
     },
   },
@@ -672,10 +698,10 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
 
 /** Tools exposed when the agent is in plan mode (read/search/list only). */
-const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp']);
+const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp']);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {
