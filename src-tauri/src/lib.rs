@@ -155,6 +155,12 @@ pub fn run() {
                             sql: include_str!("../migrations/012_external_model_paths.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 13,
+                            description: "add web search provider and per-provider api key columns to optimization_settings",
+                            sql: include_str!("../migrations/013_web_search_providers.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -349,34 +355,10 @@ pub fn run() {
             // Create file watcher manager for instant workspace sync
             app.manage(file_watcher::FileWatcherManager::new());
 
-            // Create MCP manager for external tool integration
+            // Create MCP manager for external tool integration.
+            // Servers are started lazily on the first tool call or tools/list request.
             let mcp_manager = mcp::McpManager::new();
             app.manage(mcp_manager);
-            
-            // Start MCP servers in background — don't block the window from opening.
-            // A hung or slow server used to stall the entire Tauri setup via block_on.
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                // Brief delay so the webview can render before MCP startup work
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                
-                let manager = app_handle.state::<mcp::McpManager>();
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    manager.start_all(),
-                ).await {
-                    Ok(result) => {
-                        println!("[MCP] Auto-start complete: {} started, {} failed",
-                            result.started.len(), result.failed.len());
-                        for f in &result.failed {
-                            println!("[MCP] Failed to start '{}': {}", f.name, f.error);
-                        }
-                    }
-                    Err(_) => {
-                        println!("[MCP] Auto-start timed out after 30s — servers will start on demand");
-                    }
-                }
-            });
 
             // Create LSP manager for code intelligence
             app.manage(lsp::LspManager::new());

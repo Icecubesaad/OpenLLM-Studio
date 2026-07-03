@@ -1,5 +1,9 @@
 import { filterToolsByModel } from './modelTiers';
 
+/** When the number of available MCP tools exceeds this threshold, the agent is
+ *  shown only the `search_mcp_tools` meta-tool instead of the full enumerated list. */
+export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 30;
+
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
   prefix: string;
@@ -420,7 +424,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'websearch',
     description:
-      'Search the web using Brave Search. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a Brave Search API key in Settings.',
+      'Search the web. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a web search API key in Settings.',
     systemMessageDescription: {
       prefix: 'To search the web for information, use websearch with a search query.',
       exampleArgs: [['query', 'Next.js 14 app router middleware']],
@@ -435,6 +439,32 @@ export const CODING_TOOLS: ToolDefinition[] = [
         type: 'number',
         required: false,
         description: 'Number of results to return (default 5, max 10)',
+      },
+      provider: {
+        type: 'string',
+        required: false,
+        description: "Search provider to use (defaults to the configured provider). One of: 'brave', 'tavily', 'tinyfish', 'firecrawl'.",
+      },
+    },
+  },
+  {
+    name: 'search_mcp_tools',
+    description:
+      'Search available MCP tools by keyword. Returns a ranked list of tool names and descriptions. Use this when you need to find an external tool but the full catalog is large.',
+    systemMessageDescription: {
+      prefix: 'To find an MCP tool when the catalog is large, use search_mcp_tools with a keyword query.',
+      exampleArgs: [['query', 'git commit'], ['limit', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'keywords to search for',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'max results (default 10)',
       },
     },
   },
@@ -771,6 +801,15 @@ export async function buildMcpToolsSystemMessage(): Promise<string> {
     const { mcpListTools } = await import('./tauri');
     const mcpTools = await mcpListTools();
     if (mcpTools.length === 0) return '';
+    if (mcpTools.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD) {
+      return [
+        '',
+        '# MCP Tools',
+        '',
+        `There are ${mcpTools.length} MCP tools available across configured servers. The full catalog is too large to list here. Use the \`search_mcp_tools\` tool with a keyword query to discover relevant external tools.`,
+        '',
+      ].join('\n');
+    }
     const lines: string[] = [
       '',
       '# MCP Tools',

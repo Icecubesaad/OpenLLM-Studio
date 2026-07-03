@@ -145,6 +145,11 @@ export interface OptimizationSettings {
   selected_gpu_name?: string | null;
   gpu_mode: string; // "balanced" or "gpu_intensive"
   model_download_path?: string | null;
+  web_search_provider: string;
+  brave_api_key?: string | null;
+  tavily_api_key?: string | null;
+  tinyfish_api_key?: string | null;
+  firecrawl_api_key?: string | null;
 }
 
 export interface InferenceMetrics {

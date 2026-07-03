@@ -245,8 +245,8 @@ export async function webFetch(url: string, maxChars?: number): Promise<string> 
   return await invoke<string>('web_fetch', { url, maxChars: maxChars ?? null });
 }
 
-export async function webSearch(query: string, count?: number): Promise<WebSearchResult[]> {
-  return await invoke<WebSearchResult[]>('web_search', { query, count: count ?? null });
+export async function webSearch(query: string, count?: number, provider?: string): Promise<WebSearchResult[]> {
+  return await invoke<WebSearchResult[]>('web_search', { query, count: count ?? null, provider: provider ?? null });
 }
 
 // ─── LSP Commands ───

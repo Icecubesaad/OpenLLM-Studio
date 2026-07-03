@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -11,53 +12,76 @@ fn next_id() -> u64 {
     NEXT_REQ_ID.fetch_add(1, Ordering::SeqCst)
 }
 
-pub enum McpTransport {
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct McpTransport {
+    inner: McpTransportInner,
+    request_timeout: Duration,
+}
+
+enum McpTransportInner {
     Stdio(StdioTransport),
     Sse(SseTransport),
 }
 
 impl McpTransport {
     pub fn connect(config: &McpServerConfig) -> Result<Self, String> {
-        match config.transport.as_str() {
+        let request_timeout = DEFAULT_REQUEST_TIMEOUT;
+
+        let inner = match config.transport.as_str() {
             "stdio" => {
                 let transport = StdioTransport::spawn(config)?;
-                Ok(McpTransport::Stdio(transport))
+                McpTransportInner::Stdio(transport)
             }
             "sse" => {
                 let transport = SseTransport::new(config)?;
-                Ok(McpTransport::Sse(transport))
+                McpTransportInner::Sse(transport)
             }
             other => Err(format!("Unknown MCP transport: {}. Supported: stdio, sse", other)),
-        }
+        }?;
+
+        Ok(Self {
+            inner,
+            request_timeout,
+        })
     }
 
     pub async fn send_request(&mut self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse, String> {
         let id = next_id();
         let request = JsonRpcRequest::new(id, method, params);
-        match self {
-            McpTransport::Stdio(t) => {
-                let json = serde_json::to_string(&request)
-                    .map_err(|e| format!("Failed to serialize request: {}", e))?;
-                // Use block_in_place for blocking I/O on non-Send types
-                tokio::task::block_in_place(|| t.send_blocking(&json))
+        let timeout = self.request_timeout;
+
+        let result = tokio::time::timeout(timeout, async {
+            match &mut self.inner {
+                McpTransportInner::Stdio(t) => {
+                    let json = serde_json::to_string(&request)
+                        .map_err(|e| format!("Failed to serialize request: {}", e))?;
+                    // Use block_in_place for blocking I/O on non-Send types
+                    tokio::task::block_in_place(|| t.send_blocking(&json))
+                }
+                McpTransportInner::Sse(t) => t.send(request).await,
             }
-            McpTransport::Sse(t) => t.send(request).await,
+        }).await;
+
+        match result {
+            Ok(response) => response,
+            Err(_) => Err(format!("MCP request timed out after {:?}", timeout)),
         }
     }
 
     pub async fn send_raw(&mut self, json: String) {
-        match self {
-            McpTransport::Stdio(t) => {
+        match &mut self.inner {
+            McpTransportInner::Stdio(t) => {
                 tokio::task::block_in_place(|| t.send_raw_blocking(&json));
             }
-            McpTransport::Sse(t) => t.send_raw(json).await,
+            McpTransportInner::Sse(t) => t.send_raw(json).await,
         }
     }
 
     pub async fn shutdown(&mut self) {
-        match self {
-            McpTransport::Stdio(t) => t.shutdown(),
-            McpTransport::Sse(t) => t.shutdown().await,
+        match &mut self.inner {
+            McpTransportInner::Stdio(t) => t.shutdown(),
+            McpTransportInner::Sse(t) => t.shutdown().await,
         }
     }
 }

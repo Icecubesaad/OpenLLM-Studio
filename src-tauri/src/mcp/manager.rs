@@ -3,6 +3,8 @@ use crate::mcp::protocol::{JsonRpcNotification, McpToolDefinition, McpToolCallRe
 use crate::mcp::transport::McpTransport;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,15 +45,84 @@ struct McpServerInstance {
     error: Option<String>,
 }
 
+/// Time-to-live for the cached tools/list result.
+const TOOLS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Number of consecutive failures before opening the circuit breaker.
+const CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
+/// Duration the circuit breaker stays open before allowing a retry.
+const CIRCUIT_OPEN_DURATION: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+struct CircuitState {
+    failures: u32,
+    last_failure: Option<Instant>,
+    open: bool,
+}
+
 pub struct McpManager {
     servers: RwLock<HashMap<String, McpServerInstance>>,
+    tools_cache: Arc<RwLock<Option<(Vec<McpDiscoveredTool>, Instant)>>>,
+    lazy_start: bool,
+    circuit_breaker: Arc<RwLock<HashMap<String, CircuitState>>>,
 }
 
 impl McpManager {
     pub fn new() -> Self {
         Self {
             servers: RwLock::new(HashMap::new()),
+            tools_cache: Arc::new(RwLock::new(None)),
+            lazy_start: true,
+            circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    async fn check_circuit_breaker(&self, server_name: &str) -> Result<(), String> {
+        let breaker = self.circuit_breaker.read().await;
+        if let Some(state) = breaker.get(server_name) {
+            if state.open {
+                let should_block = state
+                    .last_failure
+                    .map(|last| last.elapsed() < CIRCUIT_OPEN_DURATION)
+                    .unwrap_or(false);
+                if should_block {
+                    return Err(format!("Circuit breaker open for server '{}'", server_name));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn record_circuit_failure(&self, server_name: &str) {
+        let mut breaker = self.circuit_breaker.write().await;
+        let state = breaker.entry(server_name.to_string()).or_insert(CircuitState {
+            failures: 0,
+            last_failure: None,
+            open: false,
+        });
+        state.failures += 1;
+        state.last_failure = Some(Instant::now());
+        if state.failures >= CIRCUIT_FAILURE_THRESHOLD {
+            state.open = true;
+        }
+    }
+
+    async fn reset_circuit_breaker(&self, server_name: &str) {
+        let mut breaker = self.circuit_breaker.write().await;
+        breaker.insert(
+            server_name.to_string(),
+            CircuitState {
+                failures: 0,
+                last_failure: None,
+                open: false,
+            },
+        );
+    }
+
+    /// Clear the cached tool list so the next `list_all_tools` call fetches fresh data.
+    async fn invalidate_tools_cache(&self) {
+        let mut cache = self.tools_cache.write().await;
+        *cache = None;
     }
 
     /// Start all configured servers that aren't already running.
@@ -94,11 +165,20 @@ impl McpManager {
             }
         }
 
-        McpStartResult { started, failed }
+        let result = McpStartResult { started, failed };
+        if !started.is_empty() {
+            self.invalidate_tools_cache().await;
+        }
+        result
     }
 
     /// Start a single server by name.
     pub async fn start_one(&self, name: &str) -> Result<(), String> {
+        self.ensure_server_started(name).await
+    }
+
+    /// Ensure a single configured server is started, lazily connecting if needed.
+    pub async fn ensure_server_started(&self, name: &str) -> Result<(), String> {
         let config = load_config()?;
         let server_cfg = config
             .servers
@@ -107,12 +187,19 @@ impl McpManager {
             .ok_or_else(|| format!("MCP server '{}' is not configured", name))?
             .clone();
 
-        let mut instances = self.servers.write().await;
-        if instances.contains_key(name) {
-            return Ok(());
+        {
+            let instances = self.servers.read().await;
+            if instances.contains_key(name) {
+                return Ok(());
+            }
         }
+
         let instance = Self::start_single_inner(&server_cfg).await?;
-        instances.insert(name.to_string(), instance);
+        {
+            let mut instances = self.servers.write().await;
+            instances.insert(name.to_string(), instance);
+        }
+        self.invalidate_tools_cache().await;
         Ok(())
     }
 
@@ -166,14 +253,21 @@ impl McpManager {
         if let Some(mut instance) = instances.remove(name) {
             instance.transport.shutdown().await;
         }
+        drop(instances);
+        self.invalidate_tools_cache().await;
         Ok(())
     }
 
     /// Stop all servers.
     pub async fn stop_all(&self) {
         let mut instances = self.servers.write().await;
+        let had_servers = !instances.is_empty();
         for (_, mut instance) in instances.drain() {
             instance.transport.shutdown().await;
+        }
+        drop(instances);
+        if had_servers {
+            self.invalidate_tools_cache().await;
         }
     }
 
@@ -207,43 +301,98 @@ impl McpManager {
     }
 
     /// List all discovered tools from all running servers.
+    /// Results are cached for `TOOLS_CACHE_TTL` to avoid repeated tools/list round-trips.
     pub async fn list_all_tools(&self) -> Vec<McpDiscoveredTool> {
-        let instances = self.servers.read().await;
-        let mut tools = Vec::new();
-        for (server_name, instance) in instances.iter() {
-            for tool in &instance.tools {
-                tools.push(McpDiscoveredTool {
-                    server_name: server_name.clone(),
-                    tool_name: tool.name.clone(),
-                    namespaced_name: format!("mcp_{}__{}", server_name, tool.name),
-                    description: tool.description.clone(),
-                    input_schema: tool.inputSchema.clone(),
-                });
+        // Return cached tools if they haven't expired.
+        {
+            let cache = self.tools_cache.read().await;
+            if let Some((tools, cached_at)) = cache.as_ref() {
+                if cached_at.elapsed() < TOOLS_CACHE_TTL {
+                    return tools.clone();
+                }
             }
         }
+
+        // Lazily start all configured servers before fetching tools.
+        if self.lazy_start {
+            if let Ok(config) = load_config() {
+                for server_cfg in &config.servers {
+                    let _ = self.ensure_server_started(&server_cfg.name).await;
+                }
+            }
+        }
+
+        // Collect tools from running servers.
+        let tools = {
+            let instances = self.servers.read().await;
+            let mut tools = Vec::new();
+            for (server_name, instance) in instances.iter() {
+                for tool in &instance.tools {
+                    tools.push(McpDiscoveredTool {
+                        server_name: server_name.clone(),
+                        tool_name: tool.name.clone(),
+                        namespaced_name: format!("mcp_{}__{}", server_name, tool.name),
+                        description: tool.description.clone(),
+                        input_schema: tool.inputSchema.clone(),
+                    });
+                }
+            }
+            tools
+        };
+
+        // Update the cache.
+        {
+            let mut cache = self.tools_cache.write().await;
+            *cache = Some((tools.clone(), Instant::now()));
+        }
+
         tools
     }
 
     /// Call a tool on a server.
     pub async fn call_tool(&self, server_name: &str, tool_name: &str, arguments: serde_json::Value) -> Result<String, String> {
-        let mut instances = self.servers.write().await;
-        let instance = instances.get_mut(server_name)
-            .ok_or_else(|| format!("MCP server '{}' is not running. Start it first.", server_name))?;
+        // Lazily start the target server before invoking the tool.
+        if self.lazy_start {
+            self.ensure_server_started(server_name).await?;
+        }
+
+        // Fail fast if the circuit breaker is open for this server.
+        self.check_circuit_breaker(server_name).await?;
 
         let params = serde_json::json!({
             "name": tool_name,
             "arguments": arguments,
         });
 
-        let resp = instance.transport.send_request("tools/call", Some(params)).await?;
+        let resp_result = {
+            let mut instances = self.servers.write().await;
+            let instance = instances.get_mut(server_name)
+                .ok_or_else(|| format!("MCP server '{}' is not running. Start it first.", server_name))?;
+            instance.transport.send_request("tools/call", Some(params)).await
+        };
+
+        let resp = match resp_result {
+            Ok(resp) => resp,
+            Err(e) => {
+                self.record_circuit_failure(server_name).await;
+                return Err(e);
+            }
+        };
 
         if let Some(err) = resp.error {
+            self.record_circuit_failure(server_name).await;
             return Err(format!("MCP tool call error ({}): {}", err.code, err.message));
         }
 
-        let result: McpToolCallResult = serde_json::from_value(
+        let result: McpToolCallResult = match serde_json::from_value(
             resp.result.unwrap_or(serde_json::Value::Null)
-        ).map_err(|e| format!("Failed to parse tool call result: {}", e))?;
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                self.record_circuit_failure(server_name).await;
+                return Err(format!("Failed to parse tool call result: {}", e));
+            }
+        };
 
         let output: Vec<String> = result.content
             .iter()
@@ -256,10 +405,12 @@ impl McpManager {
             .collect();
 
         if result.isError {
+            self.record_circuit_failure(server_name).await;
             let msg = output.join("\n");
             return Err(format!("MCP tool returned error: {}", msg));
         }
 
+        self.reset_circuit_breaker(server_name).await;
         Ok(output.join("\n"))
     }
 }

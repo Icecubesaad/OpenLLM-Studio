@@ -248,6 +248,14 @@ pub struct OptimizationSettings {
     pub gpu_mode: String, // "balanced" or "gpu_intensive"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_download_path: Option<String>,
+    #[serde(default)]
+    pub web_search_provider: String,
+    #[serde(default)]
+    pub tavily_api_key: Option<String>,
+    #[serde(default)]
+    pub tinyfish_api_key: Option<String>,
+    #[serde(default)]
+    pub firecrawl_api_key: Option<String>,
 }
 
 /// Canonical runtime spawn parameters derived from hardware detection.

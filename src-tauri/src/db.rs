@@ -640,7 +640,7 @@ mod tests {
 /// * `Result<OptimizationSettings, AppError>` - Settings or database error
 pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::OptimizationSettings, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1), model_download_path
+        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1), model_download_path, COALESCE(web_search_provider, 'brave'), COALESCE(tavily_api_key, ''), COALESCE(tinyfish_api_key, ''), COALESCE(firecrawl_api_key, '')
          FROM optimization_settings 
          WHERE id = 1"
     )?;
@@ -658,6 +658,10 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             speculative_decoding: row.get(7)?,
             prompt_caching: row.get(8)?,
             model_download_path: row.get(9)?,
+            web_search_provider: row.get(10)?,
+            tavily_api_key: row.get(11).map(|s: String| if s.is_empty() { None } else { Some(s) })?,
+            tinyfish_api_key: row.get(12).map(|s: String| if s.is_empty() { None } else { Some(s) })?,
+            firecrawl_api_key: row.get(13).map(|s: String| if s.is_empty() { None } else { Some(s) })?,
         })
     });
 
@@ -677,6 +681,10 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
                 selected_gpu_name: None,
                 gpu_mode: "balanced".to_string(),
                 model_download_path: None,
+                web_search_provider: "brave".to_string(),
+                tavily_api_key: None,
+                tinyfish_api_key: None,
+                firecrawl_api_key: None,
             })
         }
     }
@@ -701,10 +709,10 @@ pub fn save_optimization_settings(
 
     conn.execute(
         "INSERT OR REPLACE INTO optimization_settings 
-         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, model_download_path, created_at, updated_at) 
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?11), 
-                 ?12)",
+         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, model_download_path, web_search_provider, tavily_api_key, tinyfish_api_key, firecrawl_api_key, created_at, updated_at) 
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?15), 
+                 ?16)",
         rusqlite::params![
             settings.num_ctx,
             settings.num_gpu,
@@ -716,6 +724,10 @@ pub fn save_optimization_settings(
             settings.selected_gpu_name,
             settings.gpu_mode,
             settings.model_download_path,
+            settings.web_search_provider,
+            settings.tavily_api_key.as_deref().unwrap_or(""),
+            settings.tinyfish_api_key.as_deref().unwrap_or(""),
+            settings.firecrawl_api_key.as_deref().unwrap_or(""),
             &now,
             &now
         ],

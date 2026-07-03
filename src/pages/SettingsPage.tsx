@@ -4,6 +4,7 @@ import { HardwareInfoSection } from '../components/HardwareInfoSection';
 import { OptimizationSettingsSection } from '../components/OptimizationSettingsSection';
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
+import { WebSearchSettingsSection } from '../components/WebSearchSettingsSection';
 import { RuntimeSection } from '../components/RuntimeSection';
 import { ModelStorageSection } from '../components/ModelStorageSection';
 import { ExternalModelsSection } from '../components/ExternalModelsSection';
@@ -561,6 +562,12 @@ export function SettingsPage() {
                     )}
                   </div>
                 </SectionCard>
+                {currentSettings && (
+                  <WebSearchSettingsSection
+                    settings={currentSettings}
+                    onChange={handleSettingsChange}
+                  />
+                )}
                 <EnvironmentVariablesSection />
               </>
             )}

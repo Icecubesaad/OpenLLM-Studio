@@ -5,7 +5,7 @@ import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
 import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
-import { checkPermission, getPermissionsForTrustLevel } from './permissions';
+import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
 import { runSubagent } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
@@ -14,6 +14,37 @@ import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
 import { runVerificationOrchestrator } from './verificationOrchestrator';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/** Mutating MCP tool name patterns. Case-insensitive substring match. */
+const MCP_MUTATING_PATTERNS = [
+  'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
+  'insert', 'drop', 'commit', 'push', 'deploy',
+];
+
+/** Returns true when the MCP tool name looks mutating based on simple verbs. */
+function isMutatingMcpTool(toolName: string): boolean {
+  const lower = toolName.toLowerCase();
+  return MCP_MUTATING_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+/** Load the effective MCP tool permission from durable storage.
+ *  Falls back through namespaced key, server key, then tool name key. */
+async function checkPermission(
+  serverName: string,
+  toolName: string,
+  workspaceRoot: string,
+): Promise<'allowed' | 'denied' | 'prompt'> {
+  const permissions = await codingTauri.loadPermissions(workspaceRoot);
+  const namespacedTool = `mcp_${serverName}__${toolName}`;
+  const value =
+    permissions[namespacedTool] ??
+    permissions[`mcp_${serverName}`] ??
+    permissions[toolName];
+  if (value === 'allow') return 'allowed';
+  if (value === 'deny') return 'denied';
+  // 'ask' or any unknown value requires a prompt
+  return 'prompt';
+}
 
 export class ToolExecutor {
   private workspaceRoot: string;
@@ -166,7 +197,7 @@ export class ToolExecutor {
 
   /** Returns the effective permission for a tool. */
   private getToolPermission(toolName: string): ToolPermissionValue {
-    return checkPermission(toolName, this.permissions);
+    return checkToolPermission(toolName, this.permissions);
   }
 
   setModelName(name: string): void {
@@ -411,7 +442,7 @@ export class ToolExecutor {
         return this.webFetchTool(args.url as string, args.max_chars as number | undefined);
 
       case 'websearch':
-        return this.webSearchTool(args.query as string, args.count as number | undefined);
+        return this.webSearchTool(args.query as string, args.count as number | undefined, args.provider as string | undefined);
 
       case 'apply_patch':
         return this.applyPatch(
@@ -1313,12 +1344,12 @@ export class ToolExecutor {
     }
   }
 
-  private async webSearchTool(query: string, count?: number): Promise<{ result: string }> {
+  private async webSearchTool(query: string, count?: number, provider?: string): Promise<{ result: string }> {
     if (!query || query.trim().length === 0) {
       return { result: 'Error: websearch requires a non-empty query' };
     }
     try {
-      const results = await codingTauri.webSearch(query, count);
+      const results = await codingTauri.webSearch(query, count, provider);
       if (results.length === 0) {
         return { result: `[websearch: "${query}"] No results found.` };
       }
@@ -1342,6 +1373,17 @@ export class ToolExecutor {
     }
     const serverName = rest.slice(0, sepIdx);
     const toolName = rest.slice(sepIdx + 2);
+
+    // search_mcp_tools is a read-only meta-tool and never requires permission.
+    if (toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
+      const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
+      if (perm === 'denied') {
+        return { result: `User denied permission for MCP tool '${serverName}/${toolName}'.` };
+      }
+      if (perm === 'prompt') {
+        return { result: `MCP tool '${serverName}/${toolName}' requires user approval. Prompt the user and retry.` };
+      }
+    }
 
     try {
       const result = await codingTauri.mcpCallTool(serverName, toolName, args);

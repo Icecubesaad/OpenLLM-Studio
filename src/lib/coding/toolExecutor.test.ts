@@ -13,6 +13,9 @@ const runLinter = vi.fn().mockResolvedValue([]);
 const gitCheckpoint = vi.fn().mockResolvedValue(undefined);
 const applyDiff = vi.fn().mockImplementation((_search: string, replace: string) => Promise.resolve(replace));
 const runGitCommand = vi.fn().mockResolvedValue('');
+const loadPermissions = vi.fn().mockResolvedValue({});
+const mcpCallTool = vi.fn().mockResolvedValue('');
+const mcpListTools = vi.fn().mockResolvedValue([]);
 
 vi.mock('./tauri', () => ({
   writeWorkspaceFile: (...args: unknown[]) => writeWorkspaceFile(...args),
@@ -25,6 +28,9 @@ vi.mock('./tauri', () => ({
   gitCheckpoint: (...args: unknown[]) => gitCheckpoint(...args),
   applyDiff: (...args: unknown[]) => applyDiff(...args),
   runGitCommand: (...args: unknown[]) => runGitCommand(...args),
+  loadPermissions: (...args: unknown[]) => loadPermissions(...args),
+  mcpCallTool: (...args: unknown[]) => mcpCallTool(...args),
+  mcpListTools: (...args: unknown[]) => mcpListTools(...args),
 }));
 
 describe('ToolExecutor file registry integration', () => {
@@ -295,5 +301,67 @@ describe('ToolExecutor skill execution', () => {
     executor.setAvailableSkills([]);
     const out = await executor.executeTool('skill', { skill_id: 'refactor/move-helper' });
     expect(out.result).toMatch(/Error: Unknown skill/);
+  });
+});
+
+describe('ToolExecutor MCP permission gate', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    loadPermissions.mockResolvedValue({});
+    mcpCallTool.mockResolvedValue('done');
+    executor = new ToolExecutor(workspaceRoot);
+  });
+
+  it('allows non-mutating MCP tools without checking permissions', async () => {
+    const out = await executor.executeTool('mcp_server__read_file', { path: 'foo.txt' });
+    expect(loadPermissions).not.toHaveBeenCalled();
+    expect(mcpCallTool).toHaveBeenCalledWith('server', 'read_file', { path: 'foo.txt' });
+    expect(out.result).toBe('done');
+  });
+
+  it('treats search_mcp_tools as non-mutating and skips permission checks', async () => {
+    const out = await executor.executeTool('mcp_server__search_mcp_tools', { query: 'git' });
+    expect(loadPermissions).not.toHaveBeenCalled();
+    expect(mcpCallTool).toHaveBeenCalledWith('server', 'search_mcp_tools', { query: 'git' });
+    expect(out.result).toBe('done');
+  });
+
+  it('denies mutating MCP tools when permission is deny', async () => {
+    loadPermissions.mockResolvedValue({ 'mcp_server__write_file': 'deny' });
+    const out = await executor.executeTool('mcp_server__write_file', { path: 'foo.txt', content: 'hello' });
+    expect(loadPermissions).toHaveBeenCalledWith(workspaceRoot);
+    expect(mcpCallTool).not.toHaveBeenCalled();
+    expect(out.result).toMatch(/User denied permission for MCP tool 'server\/write_file'/);
+  });
+
+  it('prompts for mutating MCP tools when permission is ask', async () => {
+    loadPermissions.mockResolvedValue({ 'mcp_server__delete_file': 'ask' });
+    const out = await executor.executeTool('mcp_server__delete_file', { path: 'foo.txt' });
+    expect(mcpCallTool).not.toHaveBeenCalled();
+    expect(out.result).toMatch(/MCP tool 'server\/delete_file' requires user approval/);
+  });
+
+  it('allows mutating MCP tools when permission is allow', async () => {
+    loadPermissions.mockResolvedValue({ 'mcp_server__create_issue': 'allow' });
+    const out = await executor.executeTool('mcp_server__create_issue', { title: 'bug' });
+    expect(mcpCallTool).toHaveBeenCalledWith('server', 'create_issue', { title: 'bug' });
+    expect(out.result).toBe('done');
+  });
+
+  it('falls back to server-level and tool-level permission keys', async () => {
+    loadPermissions.mockResolvedValue({ mcp_server: 'deny' });
+    const out = await executor.executeTool('mcp_server__update_record', { id: 1 });
+    expect(mcpCallTool).not.toHaveBeenCalled();
+    expect(out.result).toMatch(/User denied permission/);
+  });
+
+  it('detects mutating verbs case-insensitively', async () => {
+    loadPermissions.mockResolvedValue({ 'mcp_server__DEPLOY': 'deny' });
+    const out = await executor.executeTool('mcp_server__DEPLOY', {});
+    expect(mcpCallTool).not.toHaveBeenCalled();
+    expect(out.result).toMatch(/User denied permission/);
   });
 });

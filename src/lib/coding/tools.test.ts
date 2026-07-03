@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { getToolsForModel, CODING_TOOLS, getToolDefinitionsForPrompt, buildToolsSystemMessage } from './tools';
+import {
+  getToolsForModel,
+  CODING_TOOLS,
+  getToolDefinitionsForPrompt,
+  buildToolsSystemMessage,
+  buildMcpToolsSystemMessage,
+  MCP_PROGRESSIVE_DISCOVERY_THRESHOLD,
+} from './tools';
+import { mcpListTools } from './tauri';
 
 vi.mock('./tauri', () => ({
   mcpListTools: vi.fn().mockResolvedValue([]),
@@ -103,5 +111,56 @@ describe('tool descriptions promote apply_patch for multi-hunk edits', () => {
   it('compact tools system message contains edit tool guidance', () => {
     const message = buildToolsSystemMessage('/workspace/test');
     expect(message.toLowerCase()).toContain('apply_patch');
+  });
+});
+
+describe('MCP progressive discovery', () => {
+  it('exposes a search_mcp_tools meta-tool', () => {
+    const tool = CODING_TOOLS.find((t) => t.name === 'search_mcp_tools');
+    expect(tool).toBeDefined();
+    expect(tool!.parameters.query).toEqual({
+      type: 'string',
+      required: true,
+      description: 'keywords to search for',
+    });
+    expect(tool!.parameters.limit).toEqual({
+      type: 'number',
+      required: false,
+      description: 'max results (default 10)',
+    });
+  });
+
+  it('progressive discovery threshold is 30', () => {
+    expect(MCP_PROGRESSIVE_DISCOVERY_THRESHOLD).toBe(30);
+  });
+
+  it('enumerates all MCP tools when count is at or below threshold', async () => {
+    const tools = Array.from({ length: MCP_PROGRESSIVE_DISCOVERY_THRESHOLD }, (_, i) => ({
+      server_name: 'server',
+      tool_name: `tool_${i}`,
+      namespaced_name: `mcp_server__tool_${i}`,
+      description: `tool ${i}`,
+      input_schema: {},
+    }));
+    vi.mocked(mcpListTools).mockResolvedValue(tools as never);
+    const message = await buildMcpToolsSystemMessage();
+    expect(message).toContain('# MCP Tools');
+    expect(message).toContain('mcp_server__tool_0');
+    expect(message).not.toContain('search_mcp_tools');
+  });
+
+  it('hides full MCP catalog and prompts for search_mcp_tools when above threshold', async () => {
+    const tools = Array.from({ length: MCP_PROGRESSIVE_DISCOVERY_THRESHOLD + 1 }, (_, i) => ({
+      server_name: 'server',
+      tool_name: `tool_${i}`,
+      namespaced_name: `mcp_server__tool_${i}`,
+      description: `tool ${i}`,
+      input_schema: {},
+    }));
+    vi.mocked(mcpListTools).mockResolvedValue(tools as never);
+    const message = await buildMcpToolsSystemMessage();
+    expect(message).toContain(`${MCP_PROGRESSIVE_DISCOVERY_THRESHOLD + 1} MCP tools available`);
+    expect(message).toContain('search_mcp_tools');
+    expect(message).not.toContain('mcp_server__tool_0');
   });
 });
