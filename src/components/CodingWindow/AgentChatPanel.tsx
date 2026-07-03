@@ -38,6 +38,7 @@ import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
 import { DiffViewer } from './DiffViewer';
 import { PendingEditsPanel } from './PendingEditsPanel';
+import { ApprovalDialog, type ApprovalRequest } from './ApprovalDialog';
 import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
 
@@ -585,88 +586,6 @@ function UnifiedToolCard({
   );
 }
 
-
-/** Command/file-op approval card with Allow / Skip buttons */
-function CommandApprovalCard({ command, onAllow, onSkip, onAutoApproveSession }: { command: string; onAllow: () => void; onSkip: () => void; onAutoApproveSession?: () => void }) {
-  // Detect file operations vs shell commands for better labels
-  const isDelete = command.startsWith('__DELETE__');
-  const isRename = command.startsWith('__RENAME__');
-  const displayCommand = isDelete
-    ? command.slice('__DELETE__'.length)
-    : isRename
-    ? (() => {
-        const rest = command.slice('__RENAME__'.length);
-        const sep = rest.indexOf('::');
-        if (sep === -1) return rest;
-        return `${rest.slice(0, sep)} → ${rest.slice(sep + 2)}`;
-      })()
-    : command;
-
-  const label = isDelete ? 'Delete' : isRename ? 'Rename' : 'Run';
-  const shellLabel = isDelete ? 'file/folder' : isRename ? 'paths' : 'shell';
-  const warningColor = isDelete ? 'text-[#E07070]' : 'text-[#D4A843]';
-
-  return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden">
-      {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
-        <svg className={`w-3.5 h-3.5 ${warningColor}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          {isDelete ? (
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-          ) : isRename ? (
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-          ) : (
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-          )}
-        </svg>
-        <span className="text-[11px] text-[#B1ADA1] font-medium">{label}</span>
-        <span className={`text-[11px] ${warningColor} font-mono bg-[#2A2510] px-1.5 py-0.5 rounded`}>{shellLabel}</span>
-        <span className="text-[11px] text-[#B1ADA1]">{isDelete ? '?' : isRename ? '?' : 'command?'}</span>
-      </div>
-      {/* Command text */}
-      <div className="px-3 py-2 bg-[#141413]">
-        <code className="text-[11px] text-[#e8e4dc] font-mono">{displayCommand}</code>
-      </div>
-      {/* Actions */}
-      <div className="flex items-center gap-2 px-3 py-2">
-        <button
-          onClick={onAllow}
-          className={`click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg transition-all ${
-            isDelete
-              ? 'bg-[#E07070]/20 hover:bg-[#E07070]/30 text-[#E07070]'
-              : 'bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090]'
-          }`}
-        >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-          {isDelete ? 'Delete' : 'Allow'}
-        </button>
-        <button
-          onClick={onSkip}
-          className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
-        >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-          Skip
-        </button>
-        {onAutoApproveSession && (
-          <button
-            onClick={onAutoApproveSession}
-            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all ml-auto"
-            title="Automatically approve all commands for the rest of this session"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            Auto-approve for session
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
 
 /** Compact command alert — same glowing pill style as UnifiedToolCard.
  *  The command is shown in the header pill; output expands below. */
@@ -1403,8 +1322,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed'; output?: string; elapsedSecs?: number }>>([]);
 
   // ─── Command approval queue ───
-  const [pendingApproval, setPendingApproval] = useState<{ command: string; toolCallId: string } | null>(null);
-  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; command: string; toolCallId: string }>>([]);
+  const [pendingApproval, setPendingApproval] = useState<{ request: ApprovalRequest; toolCallId: string } | null>(null);
+  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; request: ApprovalRequest; toolCallId: string }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Ref to latest handleSend so Build from Plan can auto-submit
@@ -2522,11 +2441,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           // ─── Command/file-op approval pause ───
           if (needsApproval && cmd) {
             setExecutingTools((prev) => prev.map((t) => matchesCard(t) ? { ...t, status: 'pending' as const } : t));
+            const isDelete = cmd.startsWith('__DELETE__');
+            const isRename = cmd.startsWith('__RENAME__');
+            const tier: ApprovalRequest['tier'] = isDelete ? 'dangerous' : isRename ? 'workspace-write' : 'workspace-write';
+            const request: ApprovalRequest = {
+              id: call.id,
+              tier,
+              title: isDelete ? 'Delete file or folder' : isRename ? 'Rename file or folder' : 'Run shell command',
+              description: 'The agent is requesting permission to execute this action.',
+              command: cmd,
+            };
             const approved = (agentMode === 'auto' || autoAcceptEdits || sessionAutoApproveCommands) ? true : await new Promise<boolean>((resolve) => {
-              approvalQueueRef.current.push({ resolve, command: cmd, toolCallId: call.id });
+              approvalQueueRef.current.push({ resolve, request, toolCallId: call.id });
               // Show the pending approval if it's the front of the queue
               if (approvalQueueRef.current.length === 1) {
-                setPendingApproval({ command: cmd, toolCallId: call.id });
+                setPendingApproval({ request, toolCallId: call.id });
               }
             });
             setPendingApproval(null);
@@ -2534,7 +2463,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             approvalQueueRef.current.shift();
             if (approvalQueueRef.current.length > 0) {
               const next = approvalQueueRef.current[0];
-              setPendingApproval({ command: next.command, toolCallId: next.toolCallId });
+              setPendingApproval({ request: next.request, toolCallId: next.toolCallId });
             }
 
             let resultContent: string;
@@ -4056,7 +3985,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                         status={tool.status}
                         output={tool.output}
                         elapsedSecs={tool.elapsedSecs}
-                        isPendingApproval={!!pendingApproval && !pendingApproval.command.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.command}
+                        isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
                         onRun={() => approvalQueueRef.current[0]?.resolve(true)}
                         onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
                         onAutoApproveSession={() => {
@@ -4076,14 +4005,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           </div>
         )}
 
-        {/* Pending file-op approval card (commands use inline CommandRunCard) */}
-        {pendingApproval && (pendingApproval.command.startsWith('__DELETE__') || pendingApproval.command.startsWith('__RENAME__')) && (
+        {/* Pending approval card */}
+        {pendingApproval && (
           <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
-            <CommandApprovalCard
-              command={pendingApproval.command}
+            <ApprovalDialog
+              request={pendingApproval.request}
               onAllow={() => approvalQueueRef.current[0]?.resolve(true)}
-              onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
-              onAutoApproveSession={() => {
+              onDeny={() => approvalQueueRef.current[0]?.resolve(false)}
+              onAutoApproveSession={sessionAutoApproveCommands ? undefined : () => {
                 setSessionAutoApproveCommands(true);
                 approvalQueueRef.current[0]?.resolve(true);
               }}

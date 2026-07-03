@@ -1,0 +1,569 @@
+{
+  "id": "019f27ff-ac11-76e9-8275-eb947ca579bb",
+  "name": "Production-Grade Agent Parity",
+  "description": "Implement the 10 production-grade capability gaps defined in .kimchi/docs/plans/2026-07-03-production-grade-agent-parity.md to bring OpenLLM Studio to parity with frontier agents (Claude Code, Codex CLI, Cursor, Aider).",
+  "status": "running",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "opencode-parity",
+    "commit": "e9bb753e678140dc85929b96aa57477d6ff91f40"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Implement production-grade scaffolding and verifiable parity on the 10 capability gaps defined in .kimchi/docs/plans/2026-07-03-production-grade-agent-parity.md, bringing OpenLLM Studio materially closer to frontier agents (Claude Code, Codex CLI, Cursor, Aider). Full frontier-agent readiness will still require continuous real-world eval, model improvements, and user feedback beyond this ferment.",
+      "confirmedAt": "2026-07-03T12:49:42.822Z"
+    },
+    "criteria": {
+      "answer": "TypeScript build passes: node ./node_modules/typescript/bin/tsc --noEmit exits 0.\nCode-graph tools return correct symbol relationships for the repo (gap 1).\nHybrid codebase index outperforms BM25-only on a labeled query set (gap 2).\nMCP marketplace entries pass Inspector CLI smoke tests (gap 3).\nEval harness runs at least 5 sample tasks end-to-end (gap 4).\nHierarchical planner emits dependency graphs and verification functions; verify-fix loop fixes a deliberate bug (gaps 5, 10).\nSandbox blocks synthetic prompt-injection and secret-exfiltration attempts (gap 6).\nAtomic edit transaction rolls back cleanly on failure (gap 7).\nMemory tools recall preferences across sessions (gap 8).\nModel router falls back on provider failure and tracks cost (gap 9).\nNo new pre-existing test failures are introduced.",
+      "confirmedAt": "2026-07-03T12:49:42.822Z"
+    },
+    "constraints": {
+      "answer": "Cargo/Rust toolchain is not installed; Rust code validated by inspection and TypeScript integration checks., Use node ./node_modules/typescript/bin/tsc --noEmit for type-checking., Avoid heavy new dependencies unless justified; prefer feature flags., Pre-existing test suite has 59 failures; isolate new tests and fix harness where needed.",
+      "confirmedAt": "2026-07-03T12:49:42.822Z"
+    },
+    "phases": {
+      "answer": "Phase 1: Code graph + hybrid index + atomic edits, Phase 2: Safety + approval + sandbox, Phase 3: Hierarchical planning + verify-fix loop, Phase 4: MCP ecosystem depth + testing, Phase 5: Memory + model routing, Phase 6: Eval harness + quality flywheel",
+      "confirmedAt": "2026-07-03T12:49:42.822Z"
+    },
+    "assumptions": {
+      "answer": "The user wants all 10 gaps implemented phase by phase.; Each phase begins with July 2026 research where needed.; Workers will verify TypeScript after each meaningful change.; This ferment delivers production-grade scaffolding and verifiable parity on the 10 gaps; claiming full 'frontier-agent readiness' also requires continuous real-world eval, model improvements, and user feedback beyond this scope.",
+      "confirmedAt": "2026-07-03T12:49:42.822Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Phase 1: Code graph + hybrid index + atomic edits",
+      "goal": "Close gaps 1, 2, and 7: deep code understanding, production-grade codebase index, and atomic multi-file editing.",
+      "description": "Add Tree-sitter/SCIP-based code graph, expose symbol navigation tools, replace the lightweight index with a hybrid vector+BM25+graph index with reranking, and implement atomic multi-file edit transactions with rollback.",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Research July 2026 code-graph, hybrid-index, and atomic-edit patterns and record a note.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'tree-sitter\\|SCIP\\|rerank\\|transaction' .kimchi/ferments/019f27ff-ac11-76e9-8275-eb947ca579bb/docs/phase-1-research.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T12:51:13.835Z",
+          "completedAt": "2026-07-03T12:58:22.125Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T12:58:22.125Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Implement CodeGraph service and symbol tools (find_symbol, get_callers, get_callees, get_implementations, blast_radius).",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'CodeGraph\\|find_symbol\\|get_callers\\|blast_radius' src/lib/coding/codeGraph.ts src/lib/coding/tools.ts src/lib/coding/toolExecutor.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T12:59:03.653Z",
+          "completedAt": "2026-07-03T13:40:38.785Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T13:40:38.785Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Build HybridIndex with BM25 + BYOK embeddings + cross-encoder reranker and git trajectory signals.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'HybridIndex\\|rerank\\|trajectory' src/lib/coding/hybridIndex.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T13:41:40.991Z",
+          "completedAt": "2026-07-03T14:07:50.624Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T14:07:50.624Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Implement atomic ChangeTransaction with prepare/commit/rollback and conflict detection.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'ChangeTransaction\\|prepare\\|commit\\|rollback' src/lib/coding/changeTransaction.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T14:08:22.827Z",
+          "completedAt": "2026-07-03T14:09:30.641Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T14:09:30.641Z"
+          }
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Wire new tools into toolExecutor and AgentChatPanel; run TypeScript.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T14:10:13.833Z",
+          "completedAt": "2026-07-03T14:11:42.021Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T14:11:42.021Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-03T12:50:39.705Z",
+      "completedAt": "2026-07-03T14:12:40.435Z",
+      "summary": "Phase 1 complete: delivered deep code understanding, production-grade hybrid index, and atomic multi-file editing. Created CodeGraph (TypeScript compiler API) with 5 symbol tools, HybridIndex (BM25 + embeddings + RRF + graph/git signals + BYOK reranker), and ChangeTransaction (prepare/validate/commit/rollback). TypeScript compiles; 5 codeGraph tests pass.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T14:12:40.387Z"
+      }
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Phase 2: Safety + approval + sandbox",
+      "goal": "Close gap 6: production-grade safety, approval, and sandbox layers.",
+      "description": "Implement sandboxed shell execution, tiered approval UI, secret redaction, AGENTS.md trust boundaries, and an auto-review agent for high-risk escalations.",
+      "parallel": false,
+      "status": "active",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Research July 2026 agent security and sandboxing patterns and record a note.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'sandbox\\|auto-review\\|prompt-injection' .kimchi/ferments/019f27ff-ac11-76e9-8275-eb947ca579bb/docs/phase-2-research.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T14:13:43.842Z",
+          "completedAt": "2026-07-03T14:18:09.689Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T14:18:09.689Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add sandbox layer for shell commands (workspace-only by default).",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'Sandbox\\|workspace-only\\|dangerous' src/lib/coding/sandbox.ts src/lib/coding/toolExecutor.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T14:19:08.326Z",
+          "completedAt": "2026-07-03T14:31:52.513Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T14:31:52.513Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Implement tiered approval UI for mutating, network, and dangerous actions.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -n 'Approval\\|approve' src/components/CodingWindow/ApprovalDialog.tsx src/lib/coding/toolExecutor.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T14:51:09.793Z",
+          "completedAt": "2026-07-03T14:53:45.632Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T14:53:45.632Z"
+          },
+          "summary": "Step 3 complete: created ApprovalDialog.tsx with tiered approval UI (read-only, workspace-write, network, dangerous tiers), wired it into AgentChatPanel approval queue, and ToolExecutor surfaces needsApproval for mutating/network/dangerous actions. TypeScript passes."
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add secret redaction and AGENTS.md trust-boundary parser.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'redact\\|AGENTS.md\\|trust' src/lib/coding/safety.ts src/lib/coding/rules.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Add auto-review agent hook for high-risk escalations; run TypeScript.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ],
+      "startedAt": "2026-07-03T14:13:10.857Z"
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Phase 3: Hierarchical planning + verify-fix loop",
+      "goal": "Close gaps 5 and 10: hierarchical planning and test-driven autonomous loops.",
+      "description": "Extend planner.ts to emit hierarchical plans with verification functions, add a Verifier service, and implement a verify-fix loop that runs tsc/lint/tests after edits.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Research July 2026 verification-first planning and autonomous loop patterns and record a note.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'verification\\|hierarchical\\|verify-fix' .kimchi/ferments/019f27ff-ac11-76e9-8275-eb947ca579bb/docs/phase-3-research.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Extend planner.ts with hierarchical plans, dependencies, and verification functions.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'verificationFunctions\\|dependencies\\|hierarchical' src/lib/coding/planner.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Implement Verifier service for tests, lint, and typecheck.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'Verifier\\|verify' src/lib/coding/verifier.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Wire verify-fix loop into AgentChatPanel build/auto modes.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'verifyFixLoop\\|Verifier' src/components/CodingWindow/AgentChatPanel.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Run TypeScript and planner tests.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit && npm run test -- src/lib/coding/planner.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-4",
+      "index": 4,
+      "name": "Phase 4: MCP ecosystem depth + testing",
+      "goal": "Close gap 3: MCP servers installed, smoke-tested, and covered by integration tests.",
+      "description": "Add MCP manager integration tests, Inspector CLI smoke tests for marketplace entries, and exercise browser/docs/CI servers.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Research July 2026 MCP testing patterns and record a note.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'MCP Inspector\\|smoke test\\|schema snapshot' .kimchi/ferments/019f27ff-ac11-76e9-8275-eb947ca579bb/docs/phase-4-research.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add integration tests for the MCP manager using in-memory transport.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'mcp.*test\\|InMemoryTransport' src/lib/coding/mcpManager.test.ts src-tauri/src/mcp/manager.rs",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Add Inspector CLI smoke tests for playwright-mcp, fetch-mcp, github-mcp.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'playwright-mcp\\|fetch-mcp\\|github-mcp' scripts/mcp-smoke.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add schema snapshot CI checks for MCP tools.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'snapshot' scripts/mcp-schema-snapshot.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Run TypeScript and MCP smoke tests.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-5",
+      "index": 5,
+      "name": "Phase 5: Memory + model routing",
+      "goal": "Close gaps 8 and 9: long-term memory/personalization and multi-provider model routing.",
+      "description": "Implement a per-repo knowledge graph + global user profile, memory tools, and a multi-provider model router with cost telemetry and fallback chains.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Research July 2026 agent memory and model routing patterns and record a note.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'knowledge graph\\|memory\\|router' .kimchi/ferments/019f27ff-ac11-76e9-8275-eb947ca579bb/docs/phase-5-research.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Implement MemoryStore with per-repo graph and global profile.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'MemoryStore\\|knowledgeGraph\\|profile' src/lib/coding/memoryStore.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Expose memory tools (memory_recall, memory_store, memory_forget).",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'memory_recall\\|memory_store\\|memory_forget' src/lib/coding/tools.ts src/lib/coding/toolExecutor.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Implement ModelRouter with provider registry, routing strategies, and fallback.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'ModelRouter\\|fallback\\|providerRegistry' src/lib/coding/modelRouter.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Add cost telemetry and run TypeScript.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-6",
+      "index": 6,
+      "name": "Phase 6: Eval harness + quality flywheel",
+      "goal": "Close gap 4: evaluation harness and continuous quality flywheel.",
+      "description": "Add SWE-bench/custom eval harness, regression suite, failure telemetry, and golden-file tests for tool schemas and prompts.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Research July 2026 eval harness patterns and record a note.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'SWE-bench\\|eval harness\\|regression' .kimchi/ferments/019f27ff-ac11-76e9-8275-eb947ca579bb/docs/phase-6-research.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Create evals/ harness for running sample tasks end-to-end.",
+          "status": "pending",
+          "verification": {
+            "command": "ls evals/harness.ts evals/tasks/",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Add regression suite for known failures.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'regression' evals/regression.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add golden-file/snapshot tests for tool schemas and prompts.",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'snapshot' src/lib/coding/tools.test.ts src/lib/coding/prompts.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Run final TypeScript, eval harness, and tests.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    }
+  ],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-07-03T12:41:34.992Z",
+  "updatedAt": "2026-07-03T14:53:45.632Z",
+  "goal": "Implement production-grade scaffolding and verifiable parity on the 10 capability gaps defined in .kimchi/docs/plans/2026-07-03-production-grade-agent-parity.md, bringing OpenLLM Studio materially closer to frontier agents (Claude Code, Codex CLI, Cursor, Aider). Full frontier-agent readiness will still require continuous real-world eval, model improvements, and user feedback beyond this ferment.",
+  "successCriteria": [
+    "TypeScript build passes: node ./node_modules/typescript/bin/tsc --noEmit exits 0.",
+    "Code-graph tools return correct symbol relationships for the repo (gap 1).",
+    "Hybrid codebase index outperforms BM25-only on a labeled query set (gap 2).",
+    "MCP marketplace entries pass Inspector CLI smoke tests (gap 3).",
+    "Eval harness runs at least 5 sample tasks end-to-end (gap 4).",
+    "Hierarchical planner emits dependency graphs and verification functions; verify-fix loop fixes a deliberate bug (gaps 5, 10).",
+    "Sandbox blocks synthetic prompt-injection and secret-exfiltration attempts (gap 6).",
+    "Atomic edit transaction rolls back cleanly on failure (gap 7).",
+    "Memory tools recall preferences across sessions (gap 8).",
+    "Model router falls back on provider failure and tracks cost (gap 9).",
+    "No new pre-existing test failures are introduced."
+  ],
+  "constraints": [
+    "Cargo/Rust toolchain is not installed; Rust code validated by inspection and TypeScript integration checks.",
+    "Use node ./node_modules/typescript/bin/tsc --noEmit for type-checking.",
+    "Avoid heavy new dependencies unless justified; prefer feature flags.",
+    "Pre-existing test suite has 59 failures; isolate new tests and fix harness where needed."
+  ],
+  "lastActiveAt": "2026-07-03T14:13:10.857Z",
+  "activePhaseId": "phase-2"
+}

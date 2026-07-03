@@ -230,6 +230,116 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'find_symbol',
+    description:
+      'Find symbols (functions, classes, interfaces, types, variables) in the codebase by name or substring. Returns symbol IDs, kinds, file paths, and line numbers.',
+    systemMessageDescription: {
+      prefix: 'To locate a named symbol, use find_symbol with a query string.',
+      exampleArgs: [['query', 'useAuth'], ['top_k', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Symbol name or substring to search for',
+      },
+      top_k: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of symbols to return (default 5)',
+      },
+    },
+  },
+  {
+    name: 'get_callers',
+    description:
+      'Return the symbols that call the given symbol. Useful for impact analysis and finding usages.',
+    systemMessageDescription: {
+      prefix: 'To find who calls a function, use get_callers with the symbol ID or name returned by find_symbol.',
+      exampleArgs: [['symbol_id', 'src/utils.ts#add@3:16'], ['name', 'add']],
+    },
+    parameters: {
+      symbol_id: {
+        type: 'string',
+        required: false,
+        description: 'Stable symbol ID from find_symbol (preferred)',
+      },
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Symbol name (falls back to first match)',
+      },
+    },
+  },
+  {
+    name: 'get_callees',
+    description:
+      'Return the symbols called by the given symbol. Useful for understanding dependencies.',
+    systemMessageDescription: {
+      prefix: 'To see what a function calls, use get_callees with the symbol ID or name.',
+      exampleArgs: [['symbol_id', 'src/main.ts#compute@4:8'], ['name', 'compute']],
+    },
+    parameters: {
+      symbol_id: {
+        type: 'string',
+        required: false,
+        description: 'Stable symbol ID from find_symbol (preferred)',
+      },
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Symbol name (falls back to first match)',
+      },
+    },
+  },
+  {
+    name: 'get_implementations',
+    description:
+      'Return classes or interfaces that implement or extend the given symbol.',
+    systemMessageDescription: {
+      prefix: 'To find implementors of an interface or subclasses of a class, use get_implementations.',
+      exampleArgs: [['symbol_id', 'src/base.ts#Animal@2:13'], ['name', 'Animal']],
+    },
+    parameters: {
+      symbol_id: {
+        type: 'string',
+        required: false,
+        description: 'Stable symbol ID from find_symbol (preferred)',
+      },
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Symbol name (falls back to first match)',
+      },
+    },
+  },
+  {
+    name: 'blast_radius',
+    description:
+      'Compute the blast radius around one or more symbols: all symbols reachable via calls, imports, inheritance, and containment up to a depth limit.',
+    systemMessageDescription: {
+      prefix: 'To assess the impact of changing a symbol, use blast_radius with symbol IDs or names.',
+      exampleArgs: [['symbol_ids', 'src/utils.ts#add@3:16'], ['depth', '2']],
+    },
+    parameters: {
+      symbol_ids: {
+        type: 'string',
+        required: false,
+        description: 'Comma-separated stable symbol IDs from find_symbol (preferred)',
+      },
+      names: {
+        type: 'string',
+        required: false,
+        description: 'Comma-separated symbol names (falls back to first match per name)',
+      },
+      depth: {
+        type: 'number',
+        required: false,
+        description: 'Maximum traversal depth (default 2)',
+      },
+    },
+  },
+  {
     name: 'run_command',
     description:
       'Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. ' +
@@ -724,10 +834,10 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
 
 /** Tools exposed when the agent is in plan mode (read/search/list only). */
-const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp']);
+const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp']);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {

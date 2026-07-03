@@ -626,6 +626,47 @@ export class CodebaseIndex {
     }));
   }
 
+  /** BM25-style keyword search only. */
+  async keywordSearch(query: string, limit = 10): Promise<CodebaseSearchResult[]> {
+    if (!this.indexed || this.chunks.length === 0) return [];
+    const scored = this.chunks.map((chunk) => ({
+      chunk,
+      score: this.keywordScore(query, chunk),
+    }));
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map(({ chunk, score }) => ({
+      path: chunk.path,
+      startLine: chunk.startLine,
+      endLine: chunk.endLine,
+      text: chunk.text,
+      score,
+    }));
+  }
+
+  /** Dense embedding search only. Returns empty if no embeddings are loaded. */
+  async semanticSearch(query: string, limit = 10): Promise<CodebaseSearchResult[]> {
+    if (!this.indexed || this.chunks.length === 0) return [];
+    const hasEmbeddings = this.chunks.some((c) => c.embedding && c.embedding.length > 0);
+    if (!hasEmbeddings) return [];
+
+    const queryEmbedding = await fetchEmbeddings([query], this.options);
+    if (!queryEmbedding || !queryEmbedding[0]) return [];
+    const qv = queryEmbedding[0];
+
+    const scored = this.chunks.map((chunk) => ({
+      chunk,
+      score: chunk.embedding ? cosineSimilarity(qv, chunk.embedding) : 0,
+    }));
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map(({ chunk, score }) => ({
+      path: chunk.path,
+      startLine: chunk.startLine,
+      endLine: chunk.endLine,
+      text: chunk.text,
+      score,
+    }));
+  }
+
   clear(): void {
     this.chunks = [];
     this.documentFrequency.clear();

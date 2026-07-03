@@ -13,9 +13,12 @@ import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
 import { runVerificationOrchestrator } from './verificationOrchestrator';
-import { searchCodebase, clearSearchCodebase } from './codebaseIndex';
+import { clearSearchCodebase } from './codebaseIndex';
+import { getHybridIndex, clearHybridIndex } from './hybridIndex';
 import { runTests } from './testRunner';
 import { createCheckpoint, undoCheckpoint } from './checkpoint';
+import { CodeGraph } from './codeGraph';
+import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
@@ -92,6 +95,12 @@ export class ToolExecutor {
   /** Registry that tracks every file mutation performed by the agent. */
   public fileRegistry: SessionFileRegistry = new SessionFileRegistry();
 
+  /** Lazily-built code graph for deep code understanding. */
+  private codeGraph: CodeGraph | null = null;
+
+  /** Sandbox for command risk classification. */
+  private sandbox: Sandbox;
+
   /** Step number of the current agent turn; used when recording file events. */
   private currentStepNumber: number = 0;
 
@@ -143,6 +152,7 @@ export class ToolExecutor {
   constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
+    this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
   }
 
   /** Set the current agent step number so file events can be tagged. */
@@ -153,6 +163,15 @@ export class ToolExecutor {
   /** Return the current agent step number used for file-event tagging. */
   getStepNumber(): number {
     return this.currentStepNumber;
+  }
+
+  /** Lazily build or return the code graph for the current workspace. */
+  private async getCodeGraph(): Promise<CodeGraph> {
+    if (!this.codeGraph) {
+      this.codeGraph = new CodeGraph(this.workspaceRoot);
+      await this.codeGraph.build();
+    }
+    return this.codeGraph;
   }
 
   setPermissions(perms: PermissionsMap): void {
@@ -409,6 +428,28 @@ export class ToolExecutor {
         return this.searchCodebaseTool(
           args.query as string,
           typeof args.limit === 'number' ? (args.limit as number) : undefined,
+        );
+
+      case 'find_symbol':
+        return this.findSymbolTool(
+          args.query as string,
+          typeof args.top_k === 'number' ? (args.top_k as number) : undefined,
+        );
+
+      case 'get_callers':
+        return this.getCallersTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'get_callees':
+        return this.getCalleesTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'get_implementations':
+        return this.getImplementationsTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'blast_radius':
+        return this.blastRadiusTool(
+          args.symbol_ids as string | undefined,
+          args.names as string | undefined,
+          typeof args.depth === 'number' ? (args.depth as number) : undefined,
         );
 
       case 'run_command':
@@ -1197,9 +1238,14 @@ export class ToolExecutor {
     try {
       // Clear any stale index when the workspace changes so the singleton stays fresh.
       clearSearchCodebase();
-      const results = await searchCodebase(query, this.workspaceRoot, limit, {
+      clearHybridIndex();
+      const hybrid = getHybridIndex();
+      await hybrid.indexWorkspace(this.workspaceRoot, {
         apiKey: this.apiKey ?? undefined,
+        useGraphSignals: true,
+        useGitSignals: true,
       });
+      const results = await hybrid.search(query, limit ?? 10);
       if (results.length === 0) {
         return { result: `[search_codebase: "${query}"] No relevant code found.` };
       }
@@ -1213,6 +1259,117 @@ export class ToolExecutor {
       return { result: formatted.join('\n') };
     } catch (err) {
       return { result: `Error searching codebase: ${err}` };
+    }
+  }
+
+  private async findSymbolTool(query: string, topK?: number): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: find_symbol requires a non-empty query.' };
+    }
+    try {
+      const graph = await this.getCodeGraph();
+      const symbols = graph.findSymbol(query, topK ?? 5);
+      if (symbols.length === 0) {
+        return { result: `[find_symbol: "${query}"] No symbols found.` };
+      }
+      const lines = [`[find_symbol: "${query}" — ${symbols.length} symbol(s)]`];
+      for (const s of symbols) {
+        lines.push(`- ${s.id} (${s.kind}) at ${this.relativizePath(s.filePath)}:${s.line}:${s.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error finding symbol: ${err}` };
+    }
+  }
+
+  private async getCallersTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_callers requires a valid symbol_id or name.' };
+      const callerIds = graph.getCallers(symbol.id);
+      const callers = callerIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (callers.length === 0) {
+        return { result: `[get_callers: ${symbol.name}] No callers found.` };
+      }
+      const lines = [`[get_callers: ${symbol.name} — ${callers.length} caller(s)]`];
+      for (const c of callers) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting callers: ${err}` };
+    }
+  }
+
+  private async getCalleesTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_callees requires a valid symbol_id or name.' };
+      const calleeIds = graph.getCallees(symbol.id);
+      const callees = calleeIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (callees.length === 0) {
+        return { result: `[get_callees: ${symbol.name}] No callees found.` };
+      }
+      const lines = [`[get_callees: ${symbol.name} — ${callees.length} callee(s)]`];
+      for (const c of callees) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting callees: ${err}` };
+    }
+  }
+
+  private async getImplementationsTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_implementations requires a valid symbol_id or name.' };
+      const implIds = graph.getImplementations(symbol.id);
+      const impls = implIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (impls.length === 0) {
+        return { result: `[get_implementations: ${symbol.name}] No implementations found.` };
+      }
+      const lines = [`[get_implementations: ${symbol.name} — ${impls.length} result(s)]`];
+      for (const c of impls) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting implementations: ${err}` };
+    }
+  }
+
+  private async blastRadiusTool(
+    symbolIds?: string,
+    names?: string,
+    depth?: number,
+  ): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const ids: string[] = [];
+      if (symbolIds) {
+        ids.push(...symbolIds.split(',').map((s) => s.trim()).filter(Boolean));
+      }
+      if (names) {
+        for (const n of names.split(',').map((s) => s.trim()).filter(Boolean)) {
+          const sym = graph.resolveSymbol(n);
+          if (sym) ids.push(sym.id);
+        }
+      }
+      if (ids.length === 0) {
+        return { result: 'Error: blast_radius requires symbol_ids or names.' };
+      }
+      const radius = graph.blastRadius(ids, depth ?? 2);
+      const lines = [`[blast_radius — ${radius.symbols.length} symbol(s), ${radius.edges.length} edge(s)]`];
+      for (const s of radius.symbols) {
+        lines.push(`- ${s.id} (${s.kind}) at ${this.relativizePath(s.filePath)}:${s.line}:${s.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error computing blast radius: ${err}` };
     }
   }
 
@@ -1595,30 +1752,20 @@ export class ToolExecutor {
     }).join('\n');
   }
 
-  private static readonly BLOCKED_COMMANDS = [
-    /rm\s+-rf\s+\//,
-    /\bdel\s+\/s\s+\/q\s+[A-Z]:\\/i,
-    /format\s+[A-Z]:/i,
-    /\bmkfs\b/,
-    /\bdd\s+if=/,
-    /:\(\)\s*\{\s*:\|:&\s*\}\s*;\s*:/, // fork bomb
-    /\bshutdown\b/i,
-    /\breboot\b/i,
-  ];
-
   private async runCommand(command: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     if (!command || command.trim().length === 0) {
       return { result: 'Error: run_command called with empty command' };
     }
 
-    // Check blocked commands
-    for (const pattern of ToolExecutor.BLOCKED_COMMANDS) {
-      if (pattern.test(command)) {
-        return { result: `Error: Destructive commands are not allowed. Blocked: ${command}` };
+    const decision = this.sandbox.evaluate(command);
+    if (!decision.allowed) {
+      if (decision.needsApproval) {
+        return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
       }
+      return { result: `Error: ${decision.reason || 'Command blocked by sandbox'}` };
     }
 
-    // ALL shell commands require explicit user approval before execution
+    // Allowed commands still require user approval unless explicitly trusted.
     return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
   }
 
