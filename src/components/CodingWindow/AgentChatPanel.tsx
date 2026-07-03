@@ -33,6 +33,7 @@ import { packAgentContext } from '../../lib/coding/contextPacker';
 import { generatePlan, executePlan, type AgentPlan } from '../../lib/coding/planner';
 import { inferModelTier } from '../../lib/coding/modelTiers';
 import { loadMemory, updateMemory, formatMemoryBlock, type AgentMemory } from '../../lib/coding/memory';
+import { runVerifyFixLoop } from '../../lib/coding/verifyFixLoop';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
@@ -51,6 +52,8 @@ export interface AgentChatPanelHandle {
   rejectAllEdits: () => Promise<void>;
   sendMessage: (message: string) => void;
   stop: () => void;
+  /** Run the verify-fix loop after a batch of edits. */
+  runVerifyFixLoop: () => Promise<{ success: boolean; finalSummary: string }>;
 }
 
 interface AgentChatPanelProps {
@@ -1434,6 +1437,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
       for (const p of paths) onFileModified?.(p);
       onFileExplorerRefreshProp();
+    },
+    runVerifyFixLoop: async () => {
+      if (!workspaceRoot) return { success: false, finalSummary: 'No workspace open.' };
+      const result = await runVerifyFixLoop(
+        { workspaceRoot, maxIterations: 3 },
+        async () => false,
+      );
+      return { success: result.success, finalSummary: result.finalSummary };
     },
     sendMessage: (message: string) => {
       if (!message.trim() || !activeSessionId || !selectedModel) return;

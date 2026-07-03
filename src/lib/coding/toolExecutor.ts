@@ -19,6 +19,9 @@ import { runTests } from './testRunner';
 import { createCheckpoint, undoCheckpoint } from './checkpoint';
 import { CodeGraph } from './codeGraph';
 import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
+import { redactSecrets } from './safety';
+import { autoReviewEscalation } from './autoReview';
+import { MemoryStore, getMemoryStore } from './memoryStore';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
@@ -101,6 +104,9 @@ export class ToolExecutor {
   /** Sandbox for command risk classification. */
   private sandbox: Sandbox;
 
+  /** Long-term memory store for this workspace. */
+  private memoryStore: MemoryStore | null = null;
+
   /** Step number of the current agent turn; used when recording file events. */
   private currentStepNumber: number = 0;
 
@@ -153,6 +159,7 @@ export class ToolExecutor {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
     this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
+    this.memoryStore = getMemoryStore(workspaceRoot);
   }
 
   /** Set the current agent step number so file events can be tagged. */
@@ -163,6 +170,14 @@ export class ToolExecutor {
   /** Return the current agent step number used for file-event tagging. */
   getStepNumber(): number {
     return this.currentStepNumber;
+  }
+
+  /** Lazily build or return the memory store for the current workspace. */
+  private memoryStoreTool(): MemoryStore {
+    if (!this.memoryStore) {
+      this.memoryStore = getMemoryStore(this.workspaceRoot);
+    }
+    return this.memoryStore;
   }
 
   /** Lazily build or return the code graph for the current workspace. */
@@ -327,7 +342,7 @@ export class ToolExecutor {
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
     // Plan mode guard: only plan.md writes are allowed
     if (this.planModeActive) {
-      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'read_process_output']);
+      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'memory_recall']);
       if (!planOnlyTools.has(toolName)) {
         if (toolName === 'write_file') {
           const targetPath = (args.path as string) || '';
@@ -736,6 +751,47 @@ export class ToolExecutor {
       case 'undo_checkpoint':
         return this.undoCheckpointTool(args);
 
+      case 'memory_store': {
+        const entity = (args.entity as string) || '';
+        const relation = (args.relation as string) || '';
+        const observation = (args.observation as string) || '';
+        const tagsRaw = (args.tags as string) || '';
+        if (!entity || !relation || !observation) {
+          return { result: 'Error: memory_store requires entity, relation, and observation.' };
+        }
+        const tags = tagsRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const fact = await this.memoryStoreTool().addObservation(entity, relation, observation, tags);
+        return { result: `Stored memory [${fact.id}]: ${fact.entity} ${fact.relation} ${fact.observation}` };
+      }
+
+      case 'memory_recall': {
+        const query = (args.query as string) || '';
+        const limit = typeof args.limit === 'number' ? (args.limit as number) : 10;
+        if (!query) {
+          return { result: 'Error: memory_recall requires a query.' };
+        }
+        const facts = await this.memoryStoreTool().recall(query, limit);
+        return { result: this.memoryStoreTool().formatRecallBlock(facts) || 'No matching memories found.' };
+      }
+
+      case 'memory_forget': {
+        const tagsRaw = (args.tags as string) || '';
+        const tags = tagsRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const removed = await this.memoryStoreTool().forget({
+          entity: (args.entity as string) || undefined,
+          relation: (args.relation as string) || undefined,
+          observation: (args.observation as string) || undefined,
+          tags: tags.length > 0 ? tags : undefined,
+        });
+        return { result: `Forgot ${removed} memory fact(s).` };
+      }
+
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
@@ -750,20 +806,41 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    // Redact any secrets that may have leaked into tool results before they enter context/logs.
+    const redact = (r: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }) => ({
+      ...r,
+      result: redactSecrets(r.result),
+    });
+
     // Check permission first
     const perm = this.getToolPermission(toolName);
     if (perm === 'deny') {
-      return { result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` };
+      return redact({ result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` });
     }
 
     // For 'allow' permissions, bypass approval for tools that normally require it
     if (perm === 'allow') {
       const bypassResult = await this.tryBypassApproval(toolName, args);
-      if (bypassResult) return bypassResult;
+      if (bypassResult) return redact(bypassResult);
     }
 
     // Normal flow (perm === 'ask' or tool doesn't have special approval handling)
     const out = await this.executeTool(toolName, args);
+
+    // Auto-review high-risk escalations before prompting the user.
+    if (out.needsApproval) {
+      const risk = out.command?.startsWith('__DELETE__') ? 'dangerous' : 'workspace-write';
+      const review = autoReviewEscalation({
+        toolName,
+        command: out.command,
+        path: args.path as string | undefined,
+        risk,
+      });
+      if (review.verdict === 'deny') {
+        return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
+      }
+    }
+
     if (out.pendingEdit) {
       this.currentStepEditIds.add(out.pendingEdit.id);
     }
@@ -771,11 +848,11 @@ export class ToolExecutor {
       // Don't truncate edit_file errors — the model needs the full file content
       // to retry with the correct search string.
       if (toolName === 'edit_file' && out.result.startsWith('Error:')) {
-        return out;
+        return redact(out);
       }
       out.result = applyOutputLimit(out.result);
     }
-    return out;
+    return redact(out);
   }
 
   /** When a tool is 'allow', bypass the approval prompt for tools that normally

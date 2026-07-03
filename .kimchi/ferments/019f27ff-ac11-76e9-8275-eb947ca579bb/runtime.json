@@ -1,6 +1,8 @@
 {
   "schemaVersion": 1,
-  "stepStartCounts": {},
+  "stepStartCounts": {
+    "phase-6:step-2": 1
+  },
   "blockRetries": {},
   "lastBlockHashes": {},
   "stepCompleteAttempts": {
@@ -11,11 +13,33 @@
     "phase-1:step-5": 1,
     "phase-2:step-1": 1,
     "phase-2:step-2": 1,
-    "phase-2:step-3": 1
+    "phase-2:step-3": 1,
+    "phase-2:step-4": 1,
+    "phase-2:step-5": 1,
+    "phase-3:step-1": 1,
+    "phase-3:step-2": 1,
+    "phase-3:step-3": 1,
+    "phase-3:step-4": 1,
+    "phase-3:step-5": 1,
+    "phase-4:step-1": 1,
+    "phase-4:step-2": 1,
+    "phase-4:step-3": 1,
+    "phase-4:step-4": 1,
+    "phase-4:step-5": 1,
+    "phase-5:step-1": 1,
+    "phase-5:step-2": 1,
+    "phase-5:step-3": 1,
+    "phase-5:step-4": 1,
+    "phase-5:step-5": 1,
+    "phase-6:step-1": 1
   },
   "phaseStartRefs": {
     "phase-1": "e9bb753e678140dc85929b96aa57477d6ff91f40",
-    "phase-2": "e9bb753e678140dc85929b96aa57477d6ff91f40"
+    "phase-2": "e9bb753e678140dc85929b96aa57477d6ff91f40",
+    "phase-3": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-4": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-5": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-6": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43"
   },
   "stepStartRefs": {
     "phase-1:step-1": "e9bb753e678140dc85929b96aa57477d6ff91f40",
@@ -25,6 +49,25 @@
     "phase-1:step-5": "e9bb753e678140dc85929b96aa57477d6ff91f40",
     "phase-2:step-1": "e9bb753e678140dc85929b96aa57477d6ff91f40",
     "phase-2:step-2": "e9bb753e678140dc85929b96aa57477d6ff91f40",
-    "phase-2:step-3": "e9bb753e678140dc85929b96aa57477d6ff91f40"
+    "phase-2:step-3": "e9bb753e678140dc85929b96aa57477d6ff91f40",
+    "phase-2:step-4": "e9bb753e678140dc85929b96aa57477d6ff91f40",
+    "phase-2:step-5": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-3:step-1": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-3:step-2": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-3:step-3": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-3:step-4": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-3:step-5": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-4:step-1": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-4:step-2": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-4:step-3": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-4:step-4": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-4:step-5": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-5:step-1": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-5:step-2": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-5:step-3": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-5:step-4": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-5:step-5": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-6:step-1": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43",
+    "phase-6:step-2": "be63e6fb2f411b70e185c2d85c70dd5caa8f5c43"
   }
 }

@@ -89,6 +89,77 @@ export const PROCESS_TOOLS: ToolDefinition[] = [
   },
 ];
 
+export const MEMORY_TOOLS: ToolDefinition[] = [
+  {
+    name: 'memory_store',
+    description: 'Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.',
+    parameters: {
+      entity: {
+        type: 'string',
+        required: true,
+        description: 'The subject of the fact, e.g. "user" or "project"',
+      },
+      relation: {
+        type: 'string',
+        required: true,
+        description: 'The relationship, e.g. "prefers" or "uses"',
+      },
+      observation: {
+        type: 'string',
+        required: true,
+        description: 'The fact to remember',
+      },
+      tags: {
+        type: 'string',
+        required: false,
+        description: 'Optional comma-separated tags for filtering',
+      },
+    },
+  },
+  {
+    name: 'memory_recall',
+    description: 'Recall facts from long-term memory that match a query. Returns relevant entity/relation/observation triples.',
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Keywords to search for in entities, relations, observations, and tags',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of facts to return (default 10)',
+      },
+    },
+  },
+  {
+    name: 'memory_forget',
+    description: 'Remove matching facts from long-term memory. Any fact matching all provided filters is deleted.',
+    parameters: {
+      entity: {
+        type: 'string',
+        required: false,
+        description: 'Exact entity to match',
+      },
+      relation: {
+        type: 'string',
+        required: false,
+        description: 'Exact relation to match',
+      },
+      observation: {
+        type: 'string',
+        required: false,
+        description: 'Exact observation to match',
+      },
+      tags: {
+        type: 'string',
+        required: false,
+        description: 'Comma-separated tags; a fact is deleted if it has any of these tags',
+      },
+    },
+  },
+];
+
 export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'read_file',
@@ -794,6 +865,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   ...PROCESS_TOOLS,
+  ...MEMORY_TOOLS,
 ];
 
 export function getToolDefinitionsForPrompt(): string {
@@ -834,10 +906,10 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes', 'memory_recall']);
 
 /** Tools exposed when the agent is in plan mode (read/search/list only). */
-const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp']);
+const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'memory_recall']);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {

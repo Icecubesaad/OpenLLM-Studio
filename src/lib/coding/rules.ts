@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { basename, configDir, dirname, join } from '@tauri-apps/api/path';
+import { parseAgentsMd, type AgentSafetyPolicy, defaultSafetyPolicy } from './safety';
 
 const DEFAULT_TOKEN_BUDGET = 4000;
 
@@ -15,6 +16,8 @@ export interface ProjectRules {
   globalRules: string;
   truncated: boolean;
   tokenBudget: number;
+  /** Parsed AGENTS.md safety policy (trust boundaries, untrusted sources, required approvals). */
+  safetyPolicy: AgentSafetyPolicy;
 }
 
 interface ReadFileOptions {
@@ -101,10 +104,12 @@ export async function resolveProjectRules(
   const tokenBudget = options?.tokenBudget ?? DEFAULT_TOKEN_BUDGET;
 
   let workspaceRules = '';
+  let safetyPolicy = defaultSafetyPolicy();
   for (const candidate of WORKSPACE_CANDIDATES) {
     const content = await readTextFile(candidate, { workspaceRoot });
     if (content !== null) {
       workspaceRules = content;
+      safetyPolicy = parseAgentsMd(content);
       break;
     }
   }
@@ -130,6 +135,7 @@ export async function resolveProjectRules(
     globalRules,
     truncated,
     tokenBudget,
+    safetyPolicy,
   };
 }
 
