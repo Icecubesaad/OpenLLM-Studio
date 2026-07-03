@@ -17,6 +17,7 @@ import {
 } from '../../lib/coding/tauri';
 import { loadPermissions } from '../../lib/coding/permissions';
 import { resolveProjectRules } from '../../lib/coding/rules';
+import { discoverSkills, formatSkillDefinitions } from '../../lib/coding/skills';
 import { useAppStore } from '../../store/appStore';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
@@ -3356,6 +3357,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       rulesBlock += '\n\nNote: project rules were truncated to fit the token budget.';
     }
 
+    // Discover workspace skills and register them with the current executor.
+    let skillCatalog = '';
+    try {
+      const skills = await discoverSkills({ workspaceRoot });
+      getToolExecutor(activeSessionId).setAvailableSkills(skills);
+      skillCatalog = formatSkillDefinitions(skills);
+    } catch { /* skills directory may not exist */ }
+
     // Build a lightweight codebase index and inject a compact map into the prompt.
     let codebaseMapStr = '';
     try {
@@ -3373,7 +3382,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       envBlock = '\n\n' + buildEnvBlock(env);
     } catch { /* ignore */ }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}`;
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}${skillCatalog ? '\n\n' + skillCatalog : ''}`;
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.

@@ -10,6 +10,7 @@ import { runSubagent } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
+import type { Skill } from './skills';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 export class ToolExecutor {
@@ -48,6 +49,9 @@ export class ToolExecutor {
   /** Custom agents loaded from `.openllm/agents/*.md`. Used to resolve agent
    *  names in the `task` tool beyond the built-in definitions. */
   private customAgents: AgentDefinition[] = [];
+
+  /** Skills discovered from SKILL.md files, keyed by skill id. */
+  private availableSkills: Map<string, Skill> = new Map();
 
   /** Registry that tracks every file mutation performed by the agent. */
   public fileRegistry: SessionFileRegistry = new SessionFileRegistry();
@@ -125,6 +129,11 @@ export class ToolExecutor {
 
   setCustomAgents(agents: AgentDefinition[]): void {
     this.customAgents = agents;
+  }
+
+  /** Store skills discovered from SKILL.md files for lookup by the `skill` tool. */
+  setAvailableSkills(skills: Skill[]): void {
+    this.availableSkills = new Map(skills.map((skill) => [skill.id, skill]));
   }
 
   /** Returns the effective permission for a tool. */
@@ -544,6 +553,39 @@ export class ToolExecutor {
         return {
           result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}`,
         };
+      }
+
+      case 'skill': {
+        const skillId = (args.skill_id as string) || '';
+        if (!skillId) {
+          return { result: 'Error: skill requires a "skill_id" argument.' };
+        }
+
+        let parameters: Record<string, unknown> = {};
+        const rawParameters = args.parameters;
+        if (rawParameters !== undefined && rawParameters !== null) {
+          if (typeof rawParameters === 'string') {
+            try {
+              const parsed = JSON.parse(rawParameters);
+              parameters = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
+            } catch {
+              return { result: `Error: skill "${skillId}" received invalid JSON parameters: ${rawParameters}` };
+            }
+          } else if (typeof rawParameters === 'object') {
+            parameters = rawParameters as Record<string, unknown>;
+          }
+        }
+
+        const skill = this.availableSkills.get(skillId);
+        if (!skill) {
+          const availableIds = Array.from(this.availableSkills.keys()).join(', ') || '(none loaded)';
+          return { result: `Error: Unknown skill "${skillId}". Available skills: ${availableIds}` };
+        }
+
+        const paramsNote = Object.keys(parameters).length > 0
+          ? `\n\nParameters:\n${JSON.stringify(parameters, null, 2)}`
+          : '';
+        return { result: `[skill: ${skill.id}]\nName: ${skill.name}\nDescription: ${skill.description}\n\n${skill.content}${paramsNote}` };
       }
 
       default:

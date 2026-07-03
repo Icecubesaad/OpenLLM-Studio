@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "stepStartCounts": {
-    "phase-4:step-1": 1
+    "phase-5:step-1": 1
   },
   "blockRetries": {},
   "lastBlockHashes": {},
@@ -13,13 +13,18 @@
     "phase-2:step-3": 1,
     "phase-3:step-1": 1,
     "phase-3:step-2": 1,
-    "phase-3:step-3": 1
+    "phase-3:step-3": 1,
+    "phase-4:step-1": 1,
+    "phase-4:step-2": 1,
+    "phase-4:step-3": 1,
+    "phase-4:step-4": 1
   },
   "phaseStartRefs": {
     "phase-1": "958fd86934bf255eda09981216693fafe8cf8c8b",
     "phase-2": "6c3b70b546812b805eb20e71dc885090247ba6da",
     "phase-3": "6c3b70b546812b805eb20e71dc885090247ba6da",
-    "phase-4": "4646df270e742a5860c15053d29fb96d01efe608"
+    "phase-4": "4646df270e742a5860c15053d29fb96d01efe608",
+    "phase-5": "e7a5e962d7af90a9f494d6c16768434aa38fbe85"
   },
   "stepStartRefs": {
     "phase-1:step-1": "958fd86934bf255eda09981216693fafe8cf8c8b",
@@ -31,6 +36,10 @@
     "phase-3:step-1": "6c3b70b546812b805eb20e71dc885090247ba6da",
     "phase-3:step-2": "4646df270e742a5860c15053d29fb96d01efe608",
     "phase-3:step-3": "4646df270e742a5860c15053d29fb96d01efe608",
-    "phase-4:step-1": "4646df270e742a5860c15053d29fb96d01efe608"
+    "phase-4:step-1": "4646df270e742a5860c15053d29fb96d01efe608",
+    "phase-4:step-2": "e7a5e962d7af90a9f494d6c16768434aa38fbe85",
+    "phase-4:step-3": "e7a5e962d7af90a9f494d6c16768434aa38fbe85",
+    "phase-4:step-4": "e7a5e962d7af90a9f494d6c16768434aa38fbe85",
+    "phase-5:step-1": "e7a5e962d7af90a9f494d6c16768434aa38fbe85"
   }
 }

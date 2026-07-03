@@ -307,56 +307,91 @@
       "description": "Add skill discovery, a skill tool definition, executor support, and inject the skill catalog into the system prompt.",
       "budget": "100k tokens",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/skills.ts with discoverSkills, loadSkill, and formatSkillDefinitions",
-          "status": "running",
+          "status": "verified",
           "verification": {
             "command": "test -f src/lib/coding/skills.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
           "parallel": false,
-          "startedAt": "2026-07-03T00:00:46.454Z"
+          "startedAt": "2026-07-03T00:00:46.454Z",
+          "completedAt": "2026-07-03T00:06:05.397Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:06:05.397Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Register the skill tool in src/lib/coding/tools.ts",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"'skill'\" src/lib/coding/tools.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:06:29.550Z",
+          "completedAt": "2026-07-03T00:09:26.214Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:09:26.214Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Add skill execution to ToolExecutor with setAvailableSkills",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"setAvailableSkills\\|case 'skill'\" src/lib/coding/toolExecutor.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:09:45.897Z",
+          "completedAt": "2026-07-03T00:19:34.414Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:19:34.414Z"
+          }
         },
         {
           "id": "step-4",
           "index": 4,
           "description": "Load skills in AgentChatPanel and include formatted catalog in workspaceInfo",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"discoverSkills\\|formatSkillDefinitions\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:19:56.635Z",
+          "completedAt": "2026-07-03T00:41:18.270Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:41:18.270Z"
+          }
         },
         {
           "id": "step-5",
@@ -372,7 +407,14 @@
           "completedAt": "2026-07-02T23:12:22.699Z"
         }
       ],
-      "startedAt": "2026-07-03T00:00:06.425Z"
+      "startedAt": "2026-07-03T00:00:06.425Z",
+      "completedAt": "2026-07-03T00:42:13.123Z",
+      "summary": "Phase 4 complete: skills.ts discovers and loads SKILL.md files, a 'skill' tool is registered in tools.ts, ToolExecutor executes skill lookups, and AgentChatPanel injects a formatted skill catalog into workspaceInfo. The phase ends with a clean TypeScript build.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T00:42:13.025Z"
+      }
     },
     {
       "id": "phase-5",
@@ -382,19 +424,20 @@
       "description": "Implement memory helpers, inject memory into the system prompt, and append corrections after rejections or corrective user messages.",
       "budget": "80k tokens",
       "parallel": false,
-      "status": "planned",
+      "status": "active",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/memory.ts with loadMemory and updateMemory",
-          "status": "pending",
+          "status": "running",
           "verification": {
             "command": "test -f src/lib/coding/memory.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:42:55.447Z"
         },
         {
           "id": "step-2",
@@ -433,7 +476,8 @@
           "parallel": false,
           "completedAt": "2026-07-02T23:12:34.103Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-03T00:42:40.154Z"
     },
     {
       "id": "phase-6",
@@ -572,7 +616,7 @@
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T21:07:23.416Z",
-  "updatedAt": "2026-07-03T00:00:46.454Z",
+  "updatedAt": "2026-07-03T00:42:55.447Z",
   "goal": "Finish the two-tab Editor/Agent workspace and implement all Phase A harness primitives (enhanced rules, skills, auto-memory, structured verification gate, git tools, tiered approvals) so the coding agent runs project-aware and self-correcting inside the Agent tab, with a clean TypeScript build.",
   "successCriteria": [
     "Editor/Agent global tab switcher renders and switches whole screens",
@@ -597,6 +641,6 @@
     "Skip dedicated runtime test suites and manual QA; acceptance is npx tsc --noEmit plus correct in-app behavior",
     "Use the existing Tauri/React/TypeScript stack"
   ],
-  "lastActiveAt": "2026-07-03T00:00:06.425Z",
-  "activePhaseId": "phase-4"
+  "lastActiveAt": "2026-07-03T00:42:40.154Z",
+  "activePhaseId": "phase-5"
 }

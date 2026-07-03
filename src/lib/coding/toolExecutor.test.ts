@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ToolExecutor } from './toolExecutor';
 import { SessionFileRegistry } from './sessionFileRegistry';
+import type { Skill } from './skills';
 
 const writeWorkspaceFile = vi.fn().mockResolvedValue(undefined);
 const readWorkspaceFile = vi.fn().mockResolvedValue('');
@@ -146,5 +147,82 @@ describe('ToolExecutor file registry integration', () => {
     expect(executor.fileRegistry.getFileHistory('/workspace/from.txt')).toEqual([
       { step: 10, action: 'rename', newPath: '/workspace/to.txt' },
     ]);
+  });
+});
+
+describe('ToolExecutor skill execution', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executor = new ToolExecutor(workspaceRoot);
+  });
+
+  const sampleSkill: Skill = {
+    id: 'refactor/move-helper',
+    name: 'Move helper function',
+    description: 'Moves a helper between files and updates imports.',
+    content: '1. Read the source file.\n2. Move the helper.\n3. Update imports.',
+  };
+
+  it('returns an error when skill_id is missing', async () => {
+    const out = await executor.executeTool('skill', {});
+    expect(out.result).toMatch(/Error: skill requires a "skill_id" argument/);
+  });
+
+  it('returns an error when the skill is unknown', async () => {
+    executor.setAvailableSkills([sampleSkill]);
+    const out = await executor.executeTool('skill', { skill_id: 'unknown/skill' });
+    expect(out.result).toMatch(/Error: Unknown skill "unknown\/skill"/);
+    expect(out.result).toContain('refactor/move-helper');
+  });
+
+  it('returns skill content when skill is found', async () => {
+    executor.setAvailableSkills([sampleSkill]);
+    const out = await executor.executeTool('skill', { skill_id: 'refactor/move-helper' });
+    expect(out.result).toContain('[skill: refactor/move-helper]');
+    expect(out.result).toContain(sampleSkill.name);
+    expect(out.result).toContain(sampleSkill.description);
+    expect(out.result).toContain(sampleSkill.content);
+  });
+
+  it('parses JSON string parameters and includes them in the result', async () => {
+    executor.setAvailableSkills([sampleSkill]);
+    const parameters = { old_path: 'src/helpers.ts', new_path: 'src/utils.ts' };
+    const out = await executor.executeTool('skill', {
+      skill_id: 'refactor/move-helper',
+      parameters: JSON.stringify(parameters),
+    });
+    expect(out.result).toContain('Parameters:');
+    expect(out.result).toContain('old_path');
+    expect(out.result).toContain('src/helpers.ts');
+  });
+
+  it('accepts parameters as an object', async () => {
+    executor.setAvailableSkills([sampleSkill]);
+    const parameters = { old_path: 'src/helpers.ts', new_path: 'src/utils.ts' };
+    const out = await executor.executeTool('skill', {
+      skill_id: 'refactor/move-helper',
+      parameters,
+    });
+    expect(out.result).toContain('Parameters:');
+    expect(out.result).toContain('src/helpers.ts');
+  });
+
+  it('returns an error for invalid JSON parameters', async () => {
+    executor.setAvailableSkills([sampleSkill]);
+    const out = await executor.executeTool('skill', {
+      skill_id: 'refactor/move-helper',
+      parameters: '{not valid json}',
+    });
+    expect(out.result).toMatch(/Error: skill "refactor\/move-helper" received invalid JSON parameters/);
+  });
+
+  it('replaces previously available skills on each call', async () => {
+    executor.setAvailableSkills([sampleSkill]);
+    executor.setAvailableSkills([]);
+    const out = await executor.executeTool('skill', { skill_id: 'refactor/move-helper' });
+    expect(out.result).toMatch(/Error: Unknown skill/);
   });
 });

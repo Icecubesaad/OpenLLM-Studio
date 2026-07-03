@@ -497,6 +497,27 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'skill',
+    description:
+      'Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.',
+    systemMessageDescription: {
+      prefix: 'To invoke a loaded skill, use skill with the skill_id and optional parameters as a JSON object.',
+      exampleArgs: [['skill_id', 'refactor/move-helper'], ['parameters', '{"old_path":"src/helpers.ts","new_path":"src/utils.ts"}']],
+    },
+    parameters: {
+      skill_id: {
+        type: 'string',
+        required: true,
+        description: 'The unique identifier of the skill to invoke.',
+      },
+      parameters: {
+        type: 'string',
+        required: false,
+        description: 'Optional JSON object containing parameters to pass to the skill.',
+      },
+    },
+  },
+  {
     name: 'task',
     description:
       'Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent\'s work is committed directly — review it after.',

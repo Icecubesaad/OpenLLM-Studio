@@ -27,6 +27,7 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermission> = {
   read_process_output: 'allow',
   kill_process: 'allow',
   list_processes: 'allow',
+  skill: 'allow',
 };
 
 // Verify every CODING_TOOLS entry has a DEFAULT_PERMISSIONS entry
