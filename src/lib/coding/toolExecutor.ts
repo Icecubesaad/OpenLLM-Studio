@@ -15,6 +15,7 @@ import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage }
 import { runVerificationOrchestrator } from './verificationOrchestrator';
 import { searchCodebase, clearSearchCodebase } from './codebaseIndex';
 import { runTests } from './testRunner';
+import { createCheckpoint, undoCheckpoint } from './checkpoint';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
@@ -688,6 +689,12 @@ export class ToolExecutor {
         return { result: branchOutput };
       }
 
+      case 'create_checkpoint':
+        return this.createCheckpointTool();
+
+      case 'undo_checkpoint':
+        return this.undoCheckpointTool(args);
+
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
@@ -842,6 +849,36 @@ export class ToolExecutor {
       return { result: lines.join('\n') };
     } catch (err) {
       return { result: `Error running tests: ${err}` };
+    }
+  }
+
+  private async createCheckpointTool(): Promise<{ result: string }> {
+    try {
+      const result = await createCheckpoint(this.workspaceRoot);
+      if (result.success && result.checkpoint) {
+        return {
+          result: `Checkpoint created: ${result.checkpoint.stashRef}\nMessage: ${result.checkpoint.message}\nTimestamp: ${result.checkpoint.timestamp}`,
+        };
+      }
+      return { result: `Failed to create checkpoint: ${result.error || 'unknown error'}` };
+    } catch (err) {
+      return { result: `Error creating checkpoint: ${err}` };
+    }
+  }
+
+  private async undoCheckpointTool(args: Record<string, unknown>): Promise<{ result: string }> {
+    const stashRef = args.stashRef as string;
+    if (!stashRef) {
+      return { result: 'Error: undo_checkpoint requires stashRef' };
+    }
+    try {
+      const result = await undoCheckpoint(this.workspaceRoot, stashRef);
+      if (result.success) {
+        return { result: `Checkpoint restored: ${stashRef}` };
+      }
+      return { result: `Failed to restore checkpoint: ${result.error || 'unknown error'}` };
+    } catch (err) {
+      return { result: `Error restoring checkpoint: ${err}` };
     }
   }
 

@@ -1,94 +1,157 @@
-import { useRef, useCallback } from 'react';
-import { DiffEditor } from '@monaco-editor/react';
-import type { editor } from 'monaco-editor';
-import { getLanguageFromPath } from '../../lib/coding/types';
-import type { PendingEdit } from '../../lib/coding/types';
 import { normalizeLineEndings } from '../../lib/coding/diffStats';
-import { OPENLLM_DIFF_DARK_THEME } from '../../lib/monaco-setup';
 
-interface DiffViewerProps {
-  edit: PendingEdit;
-  onAccept: (id: string) => void;
-  onReject: (id: string) => void;
+type DiffLine = {
+  type: 'unchanged' | 'added' | 'removed';
+  oldLine?: string;
+  newLine?: string;
+};
+
+export interface DiffViewerProps {
+  oldText: string;
+  newText: string;
 }
 
-export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
-  const editorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
+/**
+ * Compute a minimal line-based diff using a simple longest-common-subsequence
+ * alignment. This keeps the component dependency-free (the `diff` package is
+ * not installed). The result is a list of rows suitable for side-by-side
+ * rendering. Adjacent changed rows can be grouped into hunks by consumers.
+ */
+function computeLineDiff(oldText: string, newText: string): DiffLine[] {
+  const oldLines = normalizeLineEndings(oldText).split('\n');
+  const newLines = normalizeLineEndings(newText).split('\n');
 
-  const handleMount = useCallback((diffEditorInstance: editor.IStandaloneDiffEditor, monacoInstance: any) => {
-    editorRef.current = diffEditorInstance;
+  // Handle empty-string cases gracefully.
+  if (oldLines.length === 1 && oldLines[0] === '' && newLines.length === 1 && newLines[0] === '') {
+    return [];
+  }
+  if (oldLines.length === 1 && oldLines[0] === '') {
+    return newLines.map((line) => ({ type: 'added', newLine: line }));
+  }
+  if (newLines.length === 1 && newLines[0] === '') {
+    return oldLines.map((line) => ({ type: 'removed', oldLine: line }));
+  }
 
-    // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
-    monacoInstance.editor.setTheme(OPENLLM_DIFF_DARK_THEME);
+  const m = oldLines.length;
+  const n = newLines.length;
+  // Use a rolling 2-row DP array to keep memory reasonable.
+  const dp: number[][] = [Array(n + 1).fill(0), Array(n + 1).fill(0)];
 
-    diffEditorInstance.updateOptions({
-      readOnly: true,
-      fontSize: 13,
-      fontFamily: "'Cascadia Code', 'Fira Code', monospace",
-      scrollBeyondLastLine: false,
-      renderSideBySide: true,
-      automaticLayout: true,
-    });
-  }, []);
+  for (let i = 1; i <= m; i++) {
+    const curr = dp[i % 2];
+    const prev = dp[(i - 1) % 2];
+    curr[0] = 0;
+    for (let j = 1; j <= n; j++) {
+      if (oldLines[i - 1] === newLines[j - 1]) {
+        curr[j] = prev[j - 1] + 1;
+      } else {
+        curr[j] = Math.max(prev[j], curr[j - 1]);
+      }
+    }
+  }
 
-  const language = getLanguageFromPath(edit.path);
-  const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
-  const original = normalizeLineEndings(edit.original);
-  const proposed = normalizeLineEndings(edit.proposed);
+  // Backtrack to build the aligned rows.
+  const result: DiffLine[] = [];
+  let i = m;
+  let j = n;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
+      result.unshift({ type: 'unchanged', oldLine: oldLines[i - 1], newLine: newLines[j - 1] });
+      i--;
+      j--;
+    } else if (j > 0 && (i === 0 || dp[(i - 1) % 2][j] <= dp[i % 2][j - 1])) {
+      result.unshift({ type: 'added', newLine: newLines[j - 1] });
+      j--;
+    } else if (i > 0) {
+      result.unshift({ type: 'removed', oldLine: oldLines[i - 1] });
+      i--;
+    }
+  }
+
+  return result;
+}
+
+/** Group a flat list of diff rows into hunks of contiguous changes. */
+export function groupDiffIntoHunks(rows: DiffLine[]): DiffLine[][] {
+  const hunks: DiffLine[][] = [];
+  let current: DiffLine[] = [];
+  for (const row of rows) {
+    if (row.type === 'unchanged') {
+      if (current.length > 0) {
+        hunks.push(current);
+        current = [];
+      }
+    } else {
+      current.push(row);
+    }
+  }
+  if (current.length > 0) {
+    hunks.push(current);
+  }
+  return hunks;
+}
+
+export function DiffViewer({ oldText, newText }: DiffViewerProps) {
+  const rows = computeLineDiff(oldText, newText);
+  const oldLineNumberWidth = Math.max(3, rows.filter((r) => r.oldLine !== undefined).length.toString().length);
+  const newLineNumberWidth = Math.max(3, rows.filter((r) => r.newLine !== undefined).length.toString().length);
+
+  let oldNum = 0;
+  let newNum = 0;
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2 bg-[#111111] border-b border-[#2A2A2A]">
-        <div className="flex items-center gap-2">
-          <span className="text-[#C15F3C] text-xs font-medium">PENDING EDIT</span>
-          <span className="text-white text-sm truncate" title={edit.path}>
-            {fileName}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => onReject(edit.id)}
-            className="click-scale px-3 py-1.5 text-xs font-medium bg-[#2A1F1F] hover:bg-[#3A2A2A] text-[#B1ADA1] hover:text-[#E07070] border border-[#E07070]/20 rounded-lg transition-all flex items-center gap-1"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-            Reject
-          </button>
-          <button
-            onClick={() => onAccept(edit.id)}
-            className="click-scale px-3 py-1.5 text-xs font-medium bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex items-center gap-1 shadow-[0_4px_12px_-4px_rgba(193,95,60,0.4)]"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-            Accept
-          </button>
-        </div>
+    <div className="flex flex-col h-full text-[12px] font-mono bg-[#0A0A0A]" data-testid="diff-viewer">
+      <div className="flex border-b border-[#2A2A2A]">
+        <div className="w-1/2 px-3 py-1.5 text-[#B1ADA1] border-r border-[#2A2A2A]">Before</div>
+        <div className="w-1/2 px-3 py-1.5 text-[#B1ADA1]">After</div>
       </div>
+      <div className="flex-1 overflow-auto">
+        {rows.length === 0 ? (
+          <div className="px-3 py-2 text-[#6c6a64]">No changes</div>
+        ) : (
+          rows.map((row, idx) => {
+            if (row.type === 'unchanged') {
+              oldNum++;
+              newNum++;
+            } else if (row.type === 'removed') {
+              oldNum++;
+            } else {
+              newNum++;
+            }
 
-      {/* Description */}
-      {edit.description && (
-        <div className="px-4 py-2 bg-[#0F0F0F] border-b border-[#2A2A2A]">
-          <p className="text-[#B1ADA1] text-xs">{edit.description}</p>
-        </div>
-      )}
+            const leftBg = row.type === 'removed' ? 'bg-[#3A1F1F]/60' : 'bg-transparent';
+            const rightBg = row.type === 'added' ? 'bg-[#1F3A1F]/60' : 'bg-transparent';
+            const leftText = row.type === 'removed' ? 'text-[#E07070]' : 'text-[#B1ADA1]';
+            const rightText = row.type === 'added' ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
 
-      {/* Diff Editor */}
-      <div className="flex-1">
-        <DiffEditor
-          height="100%"
-          language={language}
-          original={original}
-          modified={proposed}
-          onMount={handleMount}
-          loading={
-            <div className="flex items-center justify-center h-full bg-[#0A0A0A]">
-              <p className="text-[#B1ADA1] text-sm">Loading diff...</p>
-            </div>
-          }
-        />
+            return (
+              <div key={idx} className="flex border-b border-[#1A1A1A]" data-diff-row={row.type}>
+                <div className={`w-1/2 flex border-r border-[#2A2A2A] ${leftBg}`}>
+                  <span
+                    className="flex-shrink-0 px-2 py-0.5 text-[#6c6a64] select-none border-r border-[#2A2A2A]"
+                    style={{ minWidth: `${oldLineNumberWidth + 1}ch` }}
+                  >
+                    {row.oldLine !== undefined ? oldNum : ''}
+                  </span>
+                  <span className={`flex-1 px-2 py-0.5 whitespace-pre ${leftText}`}>
+                    {row.oldLine ?? ''}
+                  </span>
+                </div>
+                <div className={`w-1/2 flex ${rightBg}`}>
+                  <span
+                    className="flex-shrink-0 px-2 py-0.5 text-[#6c6a64] select-none border-r border-[#2A2A2A]"
+                    style={{ minWidth: `${newLineNumberWidth + 1}ch` }}
+                  >
+                    {row.newLine !== undefined ? newNum : ''}
+                  </span>
+                  <span className={`flex-1 px-2 py-0.5 whitespace-pre ${rightText}`}>
+                    {row.newLine ?? ''}
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        )}
       </div>
     </div>
   );

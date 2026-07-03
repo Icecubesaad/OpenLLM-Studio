@@ -1,9 +1,8 @@
 import { useState, useCallback, useEffect, useRef, useLayoutEffect } from 'react';
 import { FileExplorer, FileExplorerHandle } from './FileExplorer';
 import { FileIcon } from '../../lib/coding/fileIcons';
-import { PendingEditsList } from './PendingEditsList';
+import { PendingEditsPanel } from './PendingEditsPanel';
 import { CodeEditor } from './CodeEditor';
-import { DiffViewer } from './DiffViewer';
 import { AgentChatPanel, type AgentChatPanelHandle } from './AgentChatPanel';
 import { InlineEditModal } from './InlineEditModal';
 import { TerminalPanel } from './TerminalPanel';
@@ -306,24 +305,6 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     await agentPanelRef.current?.rejectEdit(id);
     if (selectedEditId === id) setSelectedEditId(null);
   }, [selectedEditId]);
-
-  const handleSelectEdit = useCallback((edit: PendingEdit) => {
-    setSelectedEditId(edit.id);
-    setActiveFile(edit.path);
-    if (!openFiles.includes(edit.path)) {
-      setOpenFiles((prev) => [...prev, edit.path]);
-    }
-  }, [openFiles]);
-
-  const handleAcceptAllEdits = useCallback(async () => {
-    await agentPanelRef.current?.acceptAllEdits();
-    setSelectedEditId(null);
-  }, []);
-
-  const handleRejectAllEdits = useCallback(async () => {
-    await agentPanelRef.current?.rejectAllEdits();
-    setSelectedEditId(null);
-  }, []);
 
   const handleEditsUpdate = useCallback((edits: PendingEdit[]) => {
     setPendingEdits(edits);
@@ -934,26 +915,13 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                   </div>
                 ) : activePendingEdit ? (
                   <div className="flex flex-1 min-h-0">
-                    {pendingEditsList.length > 1 && (
-                      <div className="w-[280px] flex-shrink-0">
-                        <PendingEditsList
-                          edits={pendingEditsList}
-                          activeEditId={activePendingEdit.id}
-                          onSelect={handleSelectEdit}
-                          onAccept={handleAcceptEdit}
-                          onReject={handleRejectEdit}
-                          onAcceptAll={handleAcceptAllEdits}
-                          onRejectAll={handleRejectAllEdits}
-                        />
-                      </div>
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <DiffViewer
-                        edit={activePendingEdit}
-                        onAccept={handleAcceptEdit}
-                        onReject={handleRejectEdit}
-                      />
-                    </div>
+                    <PendingEditsPanel
+                      edits={pendingEditsList}
+                      onAccept={handleAcceptEdit}
+                      onReject={handleRejectEdit}
+                      onAcceptHunk={handleAcceptEdit}
+                      onRejectHunk={handleRejectEdit}
+                    />
                   </div>
                 ) : (
                   <CodeEditor

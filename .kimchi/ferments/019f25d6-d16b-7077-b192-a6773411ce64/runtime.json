@@ -1,49 +1,9 @@
 {
   "schemaVersion": 1,
-  "stepStartCounts": {
-    "phase-4:step-3": 1
-  },
+  "stepStartCounts": {},
   "blockRetries": {},
   "lastBlockHashes": {},
-  "stepCompleteAttempts": {
-    "phase-1:step-1": 1,
-    "phase-1:step-2": 1,
-    "phase-1:step-3": 1,
-    "phase-1:step-4": 1,
-    "phase-1:step-5": 1,
-    "phase-2:step-1": 1,
-    "phase-2:step-2": 1,
-    "phase-2:step-3": 1,
-    "phase-2:step-4": 1,
-    "phase-2:step-5": 1,
-    "phase-3:step-1": 1,
-    "phase-3:step-2": 1,
-    "phase-3:step-3": 1,
-    "phase-4:step-1": 1,
-    "phase-4:step-2": 1
-  },
-  "phaseStartRefs": {
-    "phase-1": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-2": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-3": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-4": "2414cfebb982320d4b00b3daa0278d43b197908c"
-  },
-  "stepStartRefs": {
-    "phase-1:step-1": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-1:step-2": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-1:step-3": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-1:step-4": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-1:step-5": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-2:step-1": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-2:step-2": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-2:step-3": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-2:step-4": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-2:step-5": "794e420721c54f60a92abca9a35587bdc4ec447f",
-    "phase-3:step-1": "2414cfebb982320d4b00b3daa0278d43b197908c",
-    "phase-3:step-2": "2414cfebb982320d4b00b3daa0278d43b197908c",
-    "phase-3:step-3": "2414cfebb982320d4b00b3daa0278d43b197908c",
-    "phase-4:step-1": "2414cfebb982320d4b00b3daa0278d43b197908c",
-    "phase-4:step-2": "2414cfebb982320d4b00b3daa0278d43b197908c",
-    "phase-4:step-3": "2414cfebb982320d4b00b3daa0278d43b197908c"
-  }
+  "stepCompleteAttempts": {},
+  "phaseStartRefs": {},
+  "stepStartRefs": {}
 }

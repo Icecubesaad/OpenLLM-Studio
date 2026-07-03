@@ -595,6 +595,32 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'create_checkpoint',
+    description:
+      'Create a git stash snapshot of the current working tree without modifying it. Returns a stash ref that can be used with undo_checkpoint to revert changes. Fails if the workspace is not a git repository.',
+    systemMessageDescription: {
+      prefix: 'Before making risky edits, call create_checkpoint with no arguments to snapshot the working tree.',
+      exampleArgs: [],
+    },
+    parameters: {},
+  },
+  {
+    name: 'undo_checkpoint',
+    description:
+      'Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint.',
+    systemMessageDescription: {
+      prefix: 'To revert the working tree to a checkpoint, use undo_checkpoint with the stashRef from create_checkpoint.',
+      exampleArgs: [['stashRef', 'abc1234']],
+    },
+    parameters: {
+      stashRef: {
+        type: 'string',
+        required: true,
+        description: 'The stash ref returned by create_checkpoint',
+      },
+    },
+  },
+  {
     name: 'todowrite',
     description:
       'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',

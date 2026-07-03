@@ -258,12 +258,23 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               </svg>
             </button>
           </div>
-          <div className="flex-1 overflow-auto p-4">
-            <DiffViewer
-              edit={activePendingEdit}
-              onAccept={handleAcceptEdit}
-              onReject={handleRejectEdit}
-            />
+          <div className="flex-1 overflow-auto p-4 space-y-3">
+            <div className="text-[12px] text-[#a5a29a] font-mono">{activePendingEdit.path}</div>
+            <DiffViewer oldText={activePendingEdit.original} newText={activePendingEdit.proposed} />
+            <div className="flex gap-2">
+              <button
+                onClick={() => handleAcceptEdit(activePendingEdit.id)}
+                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-[#7AC090]/20 text-[#7AC090] hover:bg-[#7AC090]/30"
+              >
+                Accept
+              </button>
+              <button
+                onClick={() => handleRejectEdit(activePendingEdit.id)}
+                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-[#C15F3C]/20 text-[#C15F3C] hover:bg-[#C15F3C]/30"
+              >
+                Reject
+              </button>
+            </div>
           </div>
         </div>
       )}

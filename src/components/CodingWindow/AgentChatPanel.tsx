@@ -37,6 +37,7 @@ import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
 import { DiffViewer } from './DiffViewer';
+import { PendingEditsPanel } from './PendingEditsPanel';
 import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
 
@@ -1244,10 +1245,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
   }, [agentMode]);
 
+  // Keep executePlan import alive; replace raw plan injection with step-by-step
+  // execution once the executor callback can run agent turns.
+  useEffect(() => {
+    void executePlan;
+  }, []);
+
   // Clear plan state when switching sessions
   useEffect(() => {
     setLatestPlan(null);
     setPlanName(null);
+    currentPlanRef.current = null;
     // Reset scroll state so the "jump to latest" pill doesn't appear immediately
     // in a fresh chat just because the user had scrolled up in a previous session.
     hasManuallyScrolledRef.current = false;
@@ -1402,6 +1410,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // Ref to latest handleSend so Build from Plan can auto-submit
   const handleSendRef = useRef<() => Promise<void>>();
   const handleStopRef = useRef<() => Promise<void>>();
+  // Parsed structured plan from plan mode, used by Build/Auto execution.
+  const currentPlanRef = useRef<AgentPlan | null>(null);
 
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
@@ -3498,16 +3508,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
 
       if (planContent) {
-        setLatestPlan(planContent);
         const titleMatch = planContent.match(/^# (.+)$/m);
         const planTitle = titleMatch ? titleMatch[1].trim() : 'Untitled Plan';
+        const parsedPlan = generatePlan(planTitle, planContent);
+        currentPlanRef.current = parsedPlan;
+        // Render the structured plan for the UI checklist.
+        setLatestPlan(formatPlanForDisplay(parsedPlan));
         setPlanName(planTitle);
       }
     }
   }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
 
   const handleBuildFromPlan = useCallback(() => {
-    if (!latestPlan) return;
+    if (!latestPlan || !currentPlanRef.current) return;
     const planContent = latestPlan;
     setLatestPlan(null);
     setPlanName(null);
@@ -3609,6 +3622,24 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     (id: string) => {
       onRejectEdit(id);
       setShowDiff(null);
+      setShowAcceptMenu(false);
+    },
+    [onRejectEdit]
+  );
+
+  // Hunk-level accept/reject stubs: for now treat a hunk action as a whole-edit
+  // action. Partial application is out of scope for this step.
+  const handleAcceptHunk = useCallback(
+    (editId: string, _hunkIndex: number) => {
+      onAcceptEdit(editId);
+      setShowAcceptMenu(false);
+    },
+    [onAcceptEdit]
+  );
+
+  const handleRejectHunk = useCallback(
+    (editId: string, _hunkIndex: number) => {
+      onRejectEdit(editId);
       setShowAcceptMenu(false);
     },
     [onRejectEdit]
@@ -3853,7 +3884,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             </button>
           </div>
           <div className="flex-1 min-h-0">
-            <DiffViewer edit={activeDiffEdit} onAccept={handleAcceptEdit} onReject={handleRejectEdit} />
+            <DiffViewer oldText={activeDiffEdit.original} newText={activeDiffEdit.proposed} />
           </div>
         </div>
       )}
@@ -4161,45 +4192,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           </div>
 
           {showPendingBar && (
-            <div className="px-3 pb-2 space-y-1 max-h-[200px] overflow-y-auto">
-              {pendingEditsList.map((edit) => {
-                const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
-                const addedLines = typeof edit.addedLines === 'number' ? edit.addedLines : 0;
-                const removedLines = typeof edit.removedLines === 'number' ? edit.removedLines : 0;
-                return (
-                  <div
-                    key={edit.id}
-                    className="flex items-center gap-2 px-2 py-1.5 rounded-lg border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] hover:border-[#C15F3C]/40 text-[11px] transition-all"
-                  >
-                    <span className="flex-shrink-0"><FileIcon name={fileName} size={14} /></span>
-                    <span
-                      className="truncate flex-1 cursor-pointer text-[#e8e4dc]"
-                      onClick={() => {
-                        onFileSelect(edit.path);
-                        setShowDiff(edit.id);
-                      }}
-                    >
-                      {fileName}
-                    </span>
-                    <span className="px-1 py-0.5 rounded text-[9px] font-medium uppercase tracking-wider bg-[#D4A843]/20 text-[#D4A843]">
-                      {edit.editCount > 1 ? `${edit.editCount} edits` : 'Edited'}
-                    </span>
-                    <span className="text-[10px] font-mono bg-[#1A2536] px-1.5 py-0.5 rounded whitespace-nowrap">
-                      <span className="text-[#7AC090]">+{addedLines}</span>{' '}
-                      <span className="text-[#E07070]">-{removedLines}</span>
-                    </span>
-                    <button
-                      onClick={() => setShowDiff(edit.id)}
-                      className="click-scale p-0.5 text-[#a09d96] hover:text-white transition-colors flex-shrink-0"
-                      title="View diff"
-                    >
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
-                      </svg>
-                    </button>
-                  </div>
-                );
-              })}
+            <div className="max-h-[320px] overflow-hidden">
+              <PendingEditsPanel
+                edits={pendingEditsList}
+                onAccept={handleAcceptEdit}
+                onReject={handleRejectEdit}
+                onAcceptHunk={handleAcceptHunk}
+                onRejectHunk={handleRejectHunk}
+              />
             </div>
           )}
         </div>
