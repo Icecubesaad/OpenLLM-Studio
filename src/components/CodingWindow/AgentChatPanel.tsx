@@ -15,7 +15,7 @@ import {
   deleteAgentSession,
   type ChatCompletionResult,
 } from '../../lib/coding/tauri';
-import { loadPermissions } from '../../lib/coding/permissions';
+import { loadPermissions, type TrustLevel } from '../../lib/coding/permissions';
 import { resolveProjectRules } from '../../lib/coding/rules';
 import { discoverSkills, formatSkillDefinitions } from '../../lib/coding/skills';
 import { useAppStore } from '../../store/appStore';
@@ -1225,10 +1225,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [autoAcceptEdits, setAutoAcceptEdits] = useState(false);
   const [sessionAutoApproveCommands, setSessionAutoApproveCommands] = useState(false);
 
-  // Sync plan mode to all tool executors
+  // Sync plan mode and trust tier to all tool executors
   useEffect(() => {
+    const _trustLevel: TrustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
     for (const exec of Object.values(toolExecutorsRef.current)) {
       exec.setPlanMode(agentMode === 'plan');
+      exec.setTrustLevel(_trustLevel);
     }
   }, [agentMode]);
 
@@ -1399,8 +1401,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
       executor.setSessionId(sessionId);
       executor.setCustomAgents(customAgents);
+      // Map the current agent mode to a trust tier: plan → low, build → medium, auto → high
+      const _trustLevel: TrustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+      executor.setTrustLevel(_trustLevel);
       // Load persisted permission overrides from .openllm/permissions.json
-      loadPermissions(workspaceRoot).then((perms) => {
+      loadPermissions(workspaceRoot, _trustLevel).then((perms) => {
         if (perms && Object.keys(perms).length > 0) {
           executor.setPermissions(perms);
         }
@@ -1411,6 +1416,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       toolExecutorsRef.current[sessionId].setCustomAgents(customAgents);
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
+      // Keep trust tier in sync when the agent mode changes
+      const _trustLevel: TrustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+      toolExecutorsRef.current[sessionId].setTrustLevel(_trustLevel);
     }
     // Forward API key so subagent `task` tool works with cloud models
     const detectProvider = (modelId: string): string => {
@@ -1429,7 +1437,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Keep LSP diagnostics toggle in sync with the store
     toolExecutorsRef.current[sessionId].setLspEnabled(lspEnabled);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, agentMode]);
 
   // Reset executors and file tree cache when workspace changes
   useEffect(() => {

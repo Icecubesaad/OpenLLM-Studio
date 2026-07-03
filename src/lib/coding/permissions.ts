@@ -1,9 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import { CODING_TOOLS } from './tools';
 
-export type ToolPermission = 'allow' | 'ask' | 'deny';
+export type TrustLevel = 'low' | 'medium' | 'high';
+export const TRUST_LEVELS: TrustLevel[] = ['low', 'medium', 'high'];
 
-export const DEFAULT_PERMISSIONS: Record<string, ToolPermission> = {
+export interface ToolPermission {
+  tool: string;
+  allow: boolean;
+  confirm: boolean;
+}
+
+export type ToolPermissionValue = 'allow' | 'ask' | 'deny';
+
+export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   read_file: 'allow',
   list_directory: 'allow',
   edit_file: 'allow',
@@ -41,13 +50,140 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermission> = {
   }
 }
 
-export type PermissionsMap = Record<string, ToolPermission>;
+export type PermissionsMap = Record<string, ToolPermissionValue>;
 
-export async function loadPermissions(workspaceRoot: string): Promise<PermissionsMap> {
+function trustMapToPermissionsMap(
+  trustMap: Record<string, ToolPermission>,
+): PermissionsMap {
+  const map: PermissionsMap = {};
+  for (const [tool, perm] of Object.entries(trustMap)) {
+    if (!perm.allow) {
+      map[tool] = 'deny';
+    } else if (perm.confirm) {
+      map[tool] = 'ask';
+    } else {
+      map[tool] = 'allow';
+    }
+  }
+  return map;
+}
+
+export function getPermissionsForTrustLevel(
+  level: TrustLevel,
+): Record<string, ToolPermission> {
+  const tools = new Set([
+    ...CODING_TOOLS.map((t) => t.name),
+    ...Object.keys(DEFAULT_PERMISSIONS),
+  ]);
+
+  const allowAll = (confirm = false): ToolPermission => ({
+    tool: '',
+    allow: true,
+    confirm,
+  });
+  const deny: ToolPermission = { tool: '', allow: false, confirm: false };
+  const ask: ToolPermission = { tool: '', allow: true, confirm: true };
+
+  const map: Record<string, ToolPermission> = {};
+
+  for (const tool of tools) {
+    switch (level) {
+      case 'high':
+        map[tool] = allowAll(false);
+        break;
+      case 'medium': {
+        if (
+          tool.startsWith('read_') ||
+          tool === 'list_directory' ||
+          tool === 'search_code' ||
+          tool === 'glob' ||
+          tool === 'grep' ||
+          tool === 'attempt_completion' ||
+          tool === 'skill'
+        ) {
+          map[tool] = allowAll(false);
+        } else if (
+          tool === 'write_file' ||
+          tool === 'edit_file' ||
+          tool === 'apply_patch' ||
+          tool === 'create_directory' ||
+          tool === 'rename_path'
+        ) {
+          map[tool] = allowAll(false);
+        } else if (
+          tool === 'run_command' ||
+          tool === 'run_tests' ||
+          tool === 'delete_path' ||
+          tool === 'git_commit' ||
+          tool === 'git_branch' ||
+          tool === 'webfetch' ||
+          tool === 'websearch' ||
+          tool === 'task' ||
+          tool === 'lsp'
+        ) {
+          map[tool] = ask;
+        } else {
+          map[tool] = ask;
+        }
+        break;
+      }
+      case 'low':
+      default: {
+        if (
+          tool.startsWith('read_') ||
+          tool === 'list_directory' ||
+          tool === 'search_code' ||
+          tool === 'glob' ||
+          tool === 'grep' ||
+          tool === 'attempt_completion' ||
+          tool === 'skill'
+        ) {
+          map[tool] = allowAll(false);
+        } else if (
+          tool === 'write_file' ||
+          tool === 'edit_file' ||
+          tool === 'apply_patch' ||
+          tool === 'create_directory' ||
+          tool === 'rename_path' ||
+          tool === 'git_branch'
+        ) {
+          map[tool] = ask;
+        } else if (
+          tool === 'run_command' ||
+          tool === 'git_commit' ||
+          tool === 'run_tests' ||
+          tool === 'delete_path' ||
+          tool === 'webfetch' ||
+          tool === 'websearch' ||
+          tool === 'task' ||
+          tool === 'lsp'
+        ) {
+          map[tool] = deny;
+        } else {
+          map[tool] = deny;
+        }
+        break;
+      }
+    }
+  }
+
+  return map;
+}
+
+export async function loadPermissions(
+  workspaceRoot: string,
+  defaultTrustLevel: TrustLevel = 'low',
+): Promise<PermissionsMap> {
   try {
     const stored = await invoke<Record<string, string>>('load_permissions', {
       workspaceRoot,
     });
+    const storedKeys = Object.keys(stored);
+    if (storedKeys.length === 0) {
+      return trustMapToPermissionsMap(
+        getPermissionsForTrustLevel(defaultTrustLevel),
+      );
+    }
     const merged: PermissionsMap = { ...DEFAULT_PERMISSIONS };
     for (const [tool, value] of Object.entries(stored)) {
       if (value === 'allow' || value === 'ask' || value === 'deny') {
@@ -56,14 +192,16 @@ export async function loadPermissions(workspaceRoot: string): Promise<Permission
     }
     return merged;
   } catch {
-    return { ...DEFAULT_PERMISSIONS };
+    return trustMapToPermissionsMap(
+      getPermissionsForTrustLevel(defaultTrustLevel),
+    );
   }
 }
 
 export async function savePermission(
   workspaceRoot: string,
   toolName: string,
-  permission: ToolPermission,
+  permission: ToolPermissionValue,
 ): Promise<void> {
   await invoke('save_permission', {
     workspaceRoot,
@@ -75,6 +213,6 @@ export async function savePermission(
 export function checkPermission(
   toolName: string,
   permissions: PermissionsMap,
-): ToolPermission {
+): ToolPermissionValue {
   return permissions[toolName] ?? DEFAULT_PERMISSIONS[toolName] ?? 'ask';
 }

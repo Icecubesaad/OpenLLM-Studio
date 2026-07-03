@@ -4,14 +4,15 @@ import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExit
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
-import type { PermissionsMap, ToolPermission } from './permissions';
-import { checkPermission } from './permissions';
+import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
+import { checkPermission, getPermissionsForTrustLevel } from './permissions';
 import { runSubagent } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
+import { runVerificationOrchestrator } from './verificationOrchestrator';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 export class ToolExecutor {
@@ -124,6 +125,17 @@ export class ToolExecutor {
     this.permissions = perms;
   }
 
+  /** Set the trust tier for this executor, which expands or restricts the
+   *  default permission map applied to every tool call. */
+  setTrustLevel(level: TrustLevel): void {
+    const trustMap = getPermissionsForTrustLevel(level);
+    const perms: PermissionsMap = {};
+    for (const [tool, perm] of Object.entries(trustMap)) {
+      perms[tool] = perm.allow ? (perm.confirm ? 'ask' : 'allow') : 'deny';
+    }
+    this.setPermissions(perms);
+  }
+
   setApiKey(key: string | null): void {
     this.apiKey = key;
   }
@@ -137,8 +149,23 @@ export class ToolExecutor {
     this.availableSkills = new Map(skills.map((skill) => [skill.id, skill]));
   }
 
+  /** Run the structured verification gate on edited files and return a report
+   *  that can be appended to tool results. Errors are swallowed so the gate
+   *  never blocks a successful tool execution. */
+  private async runVerificationReport(paths: string[]): Promise<string> {
+    try {
+      const report = await runVerificationOrchestrator({
+        workspaceRoot: this.workspaceRoot,
+        editedFiles: paths,
+      });
+      return '\n\n' + report;
+    } catch (err) {
+      return `\n\n[verification gate error: ${err}]`;
+    }
+  }
+
   /** Returns the effective permission for a tool. */
-  private getToolPermission(toolName: string): ToolPermission {
+  private getToolPermission(toolName: string): ToolPermissionValue {
     return checkPermission(toolName, this.permissions);
   }
 
@@ -497,8 +524,9 @@ export class ToolExecutor {
           results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
         }
 
+        const verificationReport = await this.runVerificationReport(snapshots.map((s) => s.path));
         return {
-          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
+          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}${verificationReport}`,
           pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
         };
       }
@@ -943,9 +971,10 @@ export class ToolExecutor {
 
       const relPath = this.relativizePath(path);
       const lintDiag = await this.getLintDiagnostics(relPath);
+      const verificationReport = await this.runVerificationReport([path]);
 
       return {
-        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}\n\n===search===\n${search}\n===replace===\n${replace}`,
+        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${verificationReport}\n\n===search===\n${search}\n===replace===\n${replace}`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -1036,16 +1065,18 @@ export class ToolExecutor {
           removedLines: removed,
           status: 'pending',
         });
+        const verificationReport = await this.runVerificationReport([path]);
         return {
-          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${verificationReport}`,
           pendingEdit: edit,
         };
       }
 
+      const verificationReport = await this.runVerificationReport([path]);
       const lineCount = normalizedContent.split('\n').length;
 
       return {
-        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}`,
+        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}${verificationReport}`,
       };
     } catch (err) {
       return {
@@ -1398,9 +1429,10 @@ export class ToolExecutor {
 
     const relPath = this.relativizePath(rawPath);
     const lintDiag = await this.getLintDiagnostics(relPath);
+    const verificationReport = await this.runVerificationReport([rawPath]);
 
     return {
-      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}\n\n${diff}`,
+      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}${verificationReport}\n\n${diff}`,
       pendingEdit: edit,
     };
   }
