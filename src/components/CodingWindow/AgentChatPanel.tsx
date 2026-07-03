@@ -16,6 +16,7 @@ import {
   type ChatCompletionResult,
 } from '../../lib/coding/tauri';
 import { loadPermissions } from '../../lib/coding/permissions';
+import { resolveProjectRules } from '../../lib/coding/rules';
 import { useAppStore } from '../../store/appStore';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
@@ -3337,17 +3338,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       } catch { /* file doesn't exist — that's fine */ }
     }
 
-    // Load AGENTS.md / CLAUDE.md instruction file (§4.2)
-    // Read project-level instructions that define architecture, conventions,
-    // and preferences. This is the same mechanism used by Claude Code
-    // (CLAUDE.md), OpenCode, and Codex (AGENTS.md).
-    let instructionFile = '';
-    try {
-      instructionFile = await readWorkspaceFile('AGENTS.md', workspaceRoot);
-    } catch {
-      try {
-        instructionFile = await readWorkspaceFile('CLAUDE.md', workspaceRoot);
-      } catch { /* no instruction file — that's fine */ }
+    // Load project rules from AGENTS.md / CLAUDE.md + global rules (§4.2)
+    const projectRules = await resolveProjectRules(workspaceRoot);
+    const rulesSections: string[] = [];
+    if (projectRules.workspaceRules.trim()) {
+      rulesSections.push(`## Project Instructions\n${projectRules.workspaceRules.trim()}`);
+    }
+    if (projectRules.globalRules.trim()) {
+      rulesSections.push(`## Global User Instructions\n${projectRules.globalRules.trim()}`);
+    }
+    let rulesBlock = '<project_rules>';
+    if (rulesSections.length > 0) {
+      rulesBlock += '\n\n' + rulesSections.join('\n\n');
+    }
+    rulesBlock += '\n</project_rules>';
+    if (projectRules.truncated) {
+      rulesBlock += '\n\nNote: project rules were truncated to fit the token budget.';
     }
 
     // Build a lightweight codebase index and inject a compact map into the prompt.
@@ -3367,7 +3373,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       envBlock = '\n\n' + buildEnvBlock(env);
     } catch { /* ignore */ }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${instructionFile ? '\n\n## Project Instructions\n' + instructionFile : ''}`;
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}`;
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.

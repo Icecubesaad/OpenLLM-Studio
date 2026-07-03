@@ -211,44 +211,70 @@
       "description": "Create src/lib/coding/rules.ts with resolveProjectRules, replace the inline AGENTS.md/CLAUDE.md block in AgentChatPanel, and include global rules in workspaceInfo.",
       "budget": "80k tokens",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/rules.ts implementing AGENTS.md/CLAUDE.md preference, global rules, and truncation",
-          "status": "running",
+          "status": "verified",
           "verification": {
             "command": "test -f src/lib/coding/rules.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
           "parallel": false,
-          "startedAt": "2026-07-02T23:37:24.105Z"
+          "startedAt": "2026-07-02T23:37:24.105Z",
+          "completedAt": "2026-07-02T23:46:31.082Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T23:46:31.082Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Replace inline rules loading in AgentChatPanel with resolveProjectRules",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"resolveProjectRules\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T23:46:54.188Z",
+          "completedAt": "2026-07-02T23:49:43.577Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T23:49:43.577Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Inject rules.workspaceRules, rules.globalRules, and truncated notice into workspaceInfo",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"Project Instructions\\|Global User Instructions\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-02T23:50:09.260Z",
+          "completedAt": "2026-07-02T23:59:00.547Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-02T23:59:00.547Z"
+          }
         },
         {
           "id": "step-4",
@@ -264,7 +290,14 @@
           "completedAt": "2026-07-02T23:12:14.292Z"
         }
       ],
-      "startedAt": "2026-07-02T23:37:13.175Z"
+      "startedAt": "2026-07-02T23:37:13.175Z",
+      "completedAt": "2026-07-02T23:59:32.172Z",
+      "summary": "Phase 3 complete: src/lib/coding/rules.ts provides workspace/global rule loading with token-budget truncation, AgentChatPanel uses resolveProjectRules instead of inline file reads, and the system prompt includes explicit Project Instructions, Global User Instructions, and a truncated notice.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-02T23:59:31.889Z"
+      }
     },
     {
       "id": "phase-4",
@@ -274,19 +307,20 @@
       "description": "Add skill discovery, a skill tool definition, executor support, and inject the skill catalog into the system prompt.",
       "budget": "100k tokens",
       "parallel": false,
-      "status": "planned",
+      "status": "active",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/skills.ts with discoverSkills, loadSkill, and formatSkillDefinitions",
-          "status": "pending",
+          "status": "running",
           "verification": {
             "command": "test -f src/lib/coding/skills.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:00:46.454Z"
         },
         {
           "id": "step-2",
@@ -337,7 +371,8 @@
           "parallel": false,
           "completedAt": "2026-07-02T23:12:22.699Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-03T00:00:06.425Z"
     },
     {
       "id": "phase-5",
@@ -537,7 +572,7 @@
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T21:07:23.416Z",
-  "updatedAt": "2026-07-02T23:37:24.105Z",
+  "updatedAt": "2026-07-03T00:00:46.454Z",
   "goal": "Finish the two-tab Editor/Agent workspace and implement all Phase A harness primitives (enhanced rules, skills, auto-memory, structured verification gate, git tools, tiered approvals) so the coding agent runs project-aware and self-correcting inside the Agent tab, with a clean TypeScript build.",
   "successCriteria": [
     "Editor/Agent global tab switcher renders and switches whole screens",
@@ -562,6 +597,6 @@
     "Skip dedicated runtime test suites and manual QA; acceptance is npx tsc --noEmit plus correct in-app behavior",
     "Use the existing Tauri/React/TypeScript stack"
   ],
-  "lastActiveAt": "2026-07-02T23:37:13.175Z",
-  "activePhaseId": "phase-3"
+  "lastActiveAt": "2026-07-03T00:00:06.425Z",
+  "activePhaseId": "phase-4"
 }
