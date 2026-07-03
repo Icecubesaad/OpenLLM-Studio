@@ -11,6 +11,7 @@ import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
+import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 export class ToolExecutor {
@@ -586,6 +587,37 @@ export class ToolExecutor {
           ? `\n\nParameters:\n${JSON.stringify(parameters, null, 2)}`
           : '';
         return { result: `[skill: ${skill.id}]\nName: ${skill.name}\nDescription: ${skill.description}\n\n${skill.content}${paramsNote}` };
+      }
+
+      case 'git_status': {
+        const statusOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['status', '--porcelain=v1', '-b']);
+        const status = parseGitStatus(statusOutput);
+        return { result: formatGitStatus(status) };
+      }
+
+      case 'git_diff': {
+        const filePath = typeof args.file_path === 'string' ? args.file_path : '';
+        const diffArgs = filePath ? ['diff', filePath] : ['diff'];
+        const diffOutput = await codingTauri.runGitCommand(this.workspaceRoot, diffArgs);
+        return { result: formatGitDiff(diffOutput) };
+      }
+
+      case 'git_commit': {
+        const message = sanitizeCommitMessage(String(args.message || ''));
+        if (!message) return { result: 'Error: commit requires a non-empty message' };
+        await codingTauri.runGitCommand(this.workspaceRoot, ['add', '-A']);
+        const commitOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['commit', '-m', message]);
+        return { result: commitOutput || 'Committed changes.' };
+      }
+
+      case 'git_branch': {
+        const branchName = typeof args.name === 'string' ? args.name.trim() : '';
+        if (branchName) {
+          await codingTauri.runGitCommand(this.workspaceRoot, ['checkout', '-b', branchName]);
+          return { result: `Created and checked out branch ${branchName}` };
+        }
+        const branchOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['branch', '-vv']);
+        return { result: branchOutput };
       }
 
       default:

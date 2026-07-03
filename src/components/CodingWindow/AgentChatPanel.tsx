@@ -31,6 +31,7 @@ import { getOrBuildCodebaseIndex, formatCodebaseMap, clearCodebaseIndexCache } f
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import { packAgentContext } from '../../lib/coding/contextPacker';
 import { inferModelTier } from '../../lib/coding/modelTiers';
+import { loadMemory, updateMemory, formatMemoryBlock, type AgentMemory } from '../../lib/coding/memory';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
@@ -1464,6 +1465,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const success = await toolExecutor.rejectEdit(id);
       if (success) {
         onRejectEdit(id);
+        updateMemory(workspaceRoot, { content: `User rejected edit for ${edit.path}: ${edit.description || edit.proposed}`, tags: ['rejected-edit'] }).catch(() => {});
         onFileExplorerRefreshProp();
       }
     },
@@ -1475,9 +1477,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       onFileExplorerRefreshProp();
     },
     rejectAllEdits: async () => {
-      const paths = toolExecutor.getPendingEdits().map((e) => e.path);
+      const rejectedEdits = toolExecutor.getPendingEdits();
+      const paths = rejectedEdits.map((e) => e.path);
       await toolExecutor.rejectAllPending();
       onEditsUpdate(toolExecutor.getPendingEdits());
+      if (rejectedEdits.length > 0) {
+        const summary = rejectedEdits.map((e) => `- ${e.path}: ${e.description || e.proposed}`).join('\n');
+        updateMemory(workspaceRoot, { content: `User rejected all pending edits:\n${summary}`, tags: ['rejected-edit'] }).catch(() => {});
+      }
       for (const p of paths) onFileModified?.(p);
       onFileExplorerRefreshProp();
     },
@@ -3241,6 +3248,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       content: input,
       createdAt: new Date().toISOString(),
     };
+    // Remember correction-like user messages for future context.
+    const lowerInput = input.trim().toLowerCase();
+    const correctionPrefixes = ['no', 'wrong', 'incorrect', 'fix', 'actually', "don't", 'do not'];
+    if (correctionPrefixes.some((prefix) => lowerInput.startsWith(prefix))) {
+      updateMemory(workspaceRoot, { content: `User correction: ${input}`, tags: ['user-correction'] }).catch(() => {});
+    }
     // A3: resolve @-mentions to attached file blocks before sending.
     let currentInput = await resolveMentions(input);
     if (pendingPlanContent) {
@@ -3329,15 +3342,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       ? fileTreeCacheRef.current.tree
       : '';
 
-    // Load OPENLLM.md project memory if it exists (§4.2)
-    let projectMemory = '';
+    // Load .openllm/memory.md project memory (§4.2)
+    let projectMemory: AgentMemory = { entries: [] };
+    let projectMemoryStr = '';
     try {
-      projectMemory = await readWorkspaceFile('OPENLLM.md', workspaceRoot);
-    } catch {
-      try {
-        projectMemory = await readWorkspaceFile('.openllm.md', workspaceRoot);
-      } catch { /* file doesn't exist — that's fine */ }
-    }
+      projectMemory = await loadMemory(workspaceRoot);
+      projectMemoryStr = formatMemoryBlock(projectMemory);
+    } catch { /* memory file may not exist yet */ }
 
     // Load project rules from AGENTS.md / CLAUDE.md + global rules (§4.2)
     const projectRules = await resolveProjectRules(workspaceRoot);
@@ -3382,7 +3393,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       envBlock = '\n\n' + buildEnvBlock(env);
     } catch { /* ignore */ }
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemory ? '\n\nProject memory (OPENLLM.md):\n' + projectMemory : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}${skillCatalog ? '\n\n' + skillCatalog : ''}`;
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemoryStr ? '\n\n' + projectMemoryStr : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}${skillCatalog ? '\n\n' + skillCatalog : ''}`;
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.
@@ -3606,9 +3617,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   }, [pendingEditsList, toolExecutor, onEditsUpdate, onFileModified, onFileExplorerRefresh]);
 
   const handleRejectAllEdits = useCallback(async () => {
-    const rejectedPaths = pendingEditsList.map((edit) => edit.path);
+    const rejectedEdits = pendingEditsList;
+    const rejectedPaths = rejectedEdits.map((edit) => edit.path);
     await toolExecutor.rejectAllPending();
     onEditsUpdate(toolExecutor.getPendingEdits());
+    if (rejectedEdits.length > 0) {
+      const summary = rejectedEdits.map((edit) => `- ${edit.path}: ${edit.description || edit.proposed}`).join('\n');
+      updateMemory(workspaceRoot, { content: `User rejected all pending edits:\n${summary}`, tags: ['rejected-edit'] }).catch(() => {});
+    }
     for (const path of rejectedPaths) {
       onFileModified?.(path);
     }

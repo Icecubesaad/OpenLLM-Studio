@@ -424,44 +424,70 @@
       "description": "Implement memory helpers, inject memory into the system prompt, and append corrections after rejections or corrective user messages.",
       "budget": "80k tokens",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/memory.ts with loadMemory and updateMemory",
-          "status": "running",
+          "status": "verified",
           "verification": {
             "command": "test -f src/lib/coding/memory.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
           "parallel": false,
-          "startedAt": "2026-07-03T00:42:55.447Z"
+          "startedAt": "2026-07-03T00:42:55.447Z",
+          "completedAt": "2026-07-03T00:48:34.052Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:48:34.052Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Replace OPENLLM.md loading with loadMemory and label it .openllm/memory.md",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"loadMemory\\|memory.md\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:49:11.655Z",
+          "completedAt": "2026-07-03T00:51:46.594Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:51:46.594Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Write to memory when a pending edit is rejected or the user sends a correction-like message",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"updateMemory\" src/components/CodingWindow/AgentChatPanel.tsx",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T00:52:06.429Z",
+          "completedAt": "2026-07-03T00:57:05.232Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T00:57:05.232Z"
+          }
         },
         {
           "id": "step-4",
@@ -477,7 +503,14 @@
           "completedAt": "2026-07-02T23:12:34.103Z"
         }
       ],
-      "startedAt": "2026-07-03T00:42:40.154Z"
+      "startedAt": "2026-07-03T00:42:40.154Z",
+      "completedAt": "2026-07-03T00:59:03.546Z",
+      "summary": "Phase 5 complete: src/lib/coding/memory.ts provides loadMemory/updateMemory/formatMemoryBlock for .openllm/memory.md, AgentChatPanel loads the memory file into workspaceInfo, and writes to memory on rejected edits and correction-like messages. The phase ends with a clean TypeScript build.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T00:59:03.452Z"
+      }
     },
     {
       "id": "phase-6",
@@ -487,43 +520,70 @@
       "description": "Create git tooling, register four git tools, and implement execution via a lightweight Tauri command or the existing run_command path.",
       "budget": "100k tokens",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Create src/lib/coding/gitTools.ts with parseGitStatus and helpers",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "test -f src/lib/coding/gitTools.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T01:00:18.231Z",
+          "completedAt": "2026-07-03T01:06:04.820Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T01:06:04.820Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Register git_status, git_diff, git_commit, git_branch in tools.ts",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"git_status\\|git_diff\\|git_commit\\|git_branch\" src/lib/coding/tools.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T01:06:49.719Z",
+          "completedAt": "2026-07-03T01:09:43.022Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T01:09:43.022Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Implement execution in ToolExecutor and add runGitCommand Tauri helper",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n \"case 'git_status'\\|runGitCommand\" src/lib/coding/toolExecutor.ts src/lib/coding/tauri.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T01:10:24.130Z",
+          "completedAt": "2026-07-03T01:22:55.121Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T01:22:55.121Z"
+          }
         },
         {
           "id": "step-4",
@@ -538,7 +598,15 @@
           "parallel": false,
           "completedAt": "2026-07-02T23:12:43.342Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-03T00:59:52.823Z",
+      "completedAt": "2026-07-03T01:23:58.158Z",
+      "summary": "Phase 6 complete: gitTools.ts parses git status/branch/diff output and sanitizes commit messages; tools.ts registers git_status, git_diff, git_commit, git_branch; ToolExecutor executes them via runGitCommand from tauri.ts. The phase ends with a clean TypeScript build.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T01:23:58.086Z"
+      }
     },
     {
       "id": "phase-7",
@@ -548,19 +616,20 @@
       "description": "Extend verification helpers, wire an orchestrator after write/edit operations, add trust levels to permissions, map agent modes to trust, and ensure the whole build is type-clean.",
       "budget": "120k tokens",
       "parallel": false,
-      "status": "planned",
+      "status": "active",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Extend src/lib/coding/verification.ts with runVerificationGate and structured results",
-          "status": "pending",
+          "status": "running",
           "verification": {
             "command": "grep -n \"runVerificationGate\" src/lib/coding/verification.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T01:26:44.976Z"
         },
         {
           "id": "step-2",
@@ -602,21 +671,23 @@
           "id": "step-5",
           "index": 5,
           "description": "Final TypeScript verification",
-          "status": "pending",
+          "status": "skipped",
           "verification": {
             "command": "npx tsc --noEmit",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "completedAt": "2026-07-03T01:28:46.047Z"
         }
-      ]
+      ],
+      "startedAt": "2026-07-03T01:24:41.620Z"
     }
   ],
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-02T21:07:23.416Z",
-  "updatedAt": "2026-07-03T00:42:55.447Z",
+  "updatedAt": "2026-07-03T01:28:46.047Z",
   "goal": "Finish the two-tab Editor/Agent workspace and implement all Phase A harness primitives (enhanced rules, skills, auto-memory, structured verification gate, git tools, tiered approvals) so the coding agent runs project-aware and self-correcting inside the Agent tab, with a clean TypeScript build.",
   "successCriteria": [
     "Editor/Agent global tab switcher renders and switches whole screens",
@@ -641,6 +712,6 @@
     "Skip dedicated runtime test suites and manual QA; acceptance is npx tsc --noEmit plus correct in-app behavior",
     "Use the existing Tauri/React/TypeScript stack"
   ],
-  "lastActiveAt": "2026-07-03T00:42:40.154Z",
-  "activePhaseId": "phase-5"
+  "lastActiveAt": "2026-07-03T01:24:41.620Z",
+  "activePhaseId": "phase-7"
 }

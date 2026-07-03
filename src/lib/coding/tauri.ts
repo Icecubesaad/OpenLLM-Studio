@@ -170,6 +170,10 @@ export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
   return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
 }
 
+export async function runGitCommand(workspaceRoot: string, args: string[]): Promise<string> {
+  return invoke<string>('run_git_command', { workspaceRoot, args });
+}
+
 export async function agentLog(message: string): Promise<void> {
   return await invoke<void>('agent_log', { message });
 }

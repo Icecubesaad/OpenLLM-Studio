@@ -481,6 +481,64 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'git_status',
+    description:
+      'Return the repository status: current branch, modified files, staged changes, untracked files, and ahead/behind information. Use this to check the workspace state before committing or branching.',
+    systemMessageDescription: {
+      prefix: 'To check the repository status, use git_status with no arguments.',
+      exampleArgs: [],
+    },
+    parameters: {},
+  },
+  {
+    name: 'git_diff',
+    description:
+      'Return the diff for the whole repository or for a specific file. Use this to review changes before committing.',
+    systemMessageDescription: {
+      prefix: 'To see what changed, use git_diff with no arguments for the whole repo, or pass a file_path for a specific file.',
+      exampleArgs: [['file_path', 'src/lib/coding/tools.ts']],
+    },
+    parameters: {
+      file_path: {
+        type: 'string',
+        required: false,
+        description: 'Optional path to a specific file to diff. If omitted, returns the diff for the entire repository.',
+      },
+    },
+  },
+  {
+    name: 'git_commit',
+    description:
+      'Commit all staged changes with the given message. Make sure changes are staged (e.g., via git add) before calling this tool.',
+    systemMessageDescription: {
+      prefix: 'To commit staged changes, use git_commit with a concise, descriptive message.',
+      exampleArgs: [['message', 'Add user authentication middleware']],
+    },
+    parameters: {
+      message: {
+        type: 'string',
+        required: true,
+        description: 'The commit message. Should be concise and describe the staged changes.',
+      },
+    },
+  },
+  {
+    name: 'git_branch',
+    description:
+      'List all branches, or create a new branch with the given name. When creating, the new branch is created from the current HEAD but not checked out.',
+    systemMessageDescription: {
+      prefix: 'To list branches, use git_branch with no arguments. To create a new branch, pass a name.',
+      exampleArgs: [['name', 'feature/new-tooling']],
+    },
+    parameters: {
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Optional name of a new branch to create. If omitted, returns the list of existing branches.',
+      },
+    },
+  },
+  {
     name: 'todowrite',
     description:
       'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',

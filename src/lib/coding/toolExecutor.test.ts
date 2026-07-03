@@ -12,6 +12,7 @@ const listWorkspaceFiles = vi.fn().mockRejectedValue(new Error('not a dir'));
 const runLinter = vi.fn().mockResolvedValue([]);
 const gitCheckpoint = vi.fn().mockResolvedValue(undefined);
 const applyDiff = vi.fn().mockImplementation((_search: string, replace: string) => Promise.resolve(replace));
+const runGitCommand = vi.fn().mockResolvedValue('');
 
 vi.mock('./tauri', () => ({
   writeWorkspaceFile: (...args: unknown[]) => writeWorkspaceFile(...args),
@@ -23,6 +24,7 @@ vi.mock('./tauri', () => ({
   runLinter: (...args: unknown[]) => runLinter(...args),
   gitCheckpoint: (...args: unknown[]) => gitCheckpoint(...args),
   applyDiff: (...args: unknown[]) => applyDiff(...args),
+  runGitCommand: (...args: unknown[]) => runGitCommand(...args),
 }));
 
 describe('ToolExecutor file registry integration', () => {
@@ -147,6 +149,75 @@ describe('ToolExecutor file registry integration', () => {
     expect(executor.fileRegistry.getFileHistory('/workspace/from.txt')).toEqual([
       { step: 10, action: 'rename', newPath: '/workspace/to.txt' },
     ]);
+  });
+});
+
+describe('ToolExecutor git tools', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    runGitCommand.mockResolvedValue('');
+    executor = new ToolExecutor(workspaceRoot);
+  });
+
+  it('git_status runs status and formats the result', async () => {
+    runGitCommand.mockResolvedValue('## main\n M src/foo.ts\n?? src/bar.ts');
+    const out = await executor.executeTool('git_status', {});
+    expect(runGitCommand).toHaveBeenCalledWith(workspaceRoot, ['status', '--porcelain=v1', '-b']);
+    expect(out.result).toContain('main');
+    expect(out.result).toContain('src/foo.ts');
+    expect(out.result).toContain('src/bar.ts');
+  });
+
+  it('git_diff runs diff for a specific file', async () => {
+    runGitCommand.mockResolvedValue('diff --git a/foo.ts b/foo.ts\n+change');
+    const out = await executor.executeTool('git_diff', { file_path: 'src/foo.ts' });
+    expect(runGitCommand).toHaveBeenCalledWith(workspaceRoot, ['diff', 'src/foo.ts']);
+    expect(out.result).toContain('foo.ts');
+    expect(out.result).toContain('change');
+  });
+
+  it('git_diff runs full diff when no file_path is provided', async () => {
+    runGitCommand.mockResolvedValue('diff output');
+    const out = await executor.executeTool('git_diff', {});
+    expect(runGitCommand).toHaveBeenCalledWith(workspaceRoot, ['diff']);
+    expect(out.result).toContain('diff output');
+  });
+
+  it('git_commit requires a message', async () => {
+    const out = await executor.executeTool('git_commit', { message: '' });
+    expect(out.result).toMatch(/Error: commit requires a non-empty message/);
+    expect(runGitCommand).not.toHaveBeenCalled();
+  });
+
+  it('git_commit stages and commits with the provided message', async () => {
+    runGitCommand.mockResolvedValueOnce('').mockResolvedValueOnce('[main abc123] commit msg');
+    const out = await executor.executeTool('git_commit', { message: 'commit msg' });
+    expect(runGitCommand).toHaveBeenNthCalledWith(1, workspaceRoot, ['add', '-A']);
+    expect(runGitCommand).toHaveBeenNthCalledWith(2, workspaceRoot, ['commit', '-m', 'commit msg']);
+    expect(out.result).toContain('[main abc123]');
+  });
+
+  it('git_commit sanitizes multiline messages', async () => {
+    runGitCommand.mockResolvedValueOnce('').mockResolvedValueOnce('committed');
+    await executor.executeTool('git_commit', { message: 'line1\nline2' });
+    expect(runGitCommand).toHaveBeenNthCalledWith(2, workspaceRoot, ['commit', '-m', 'line1 line2']);
+  });
+
+  it('git_branch lists branches when no name is provided', async () => {
+    runGitCommand.mockResolvedValue('* main                abc123 [origin/main] message');
+    const out = await executor.executeTool('git_branch', {});
+    expect(runGitCommand).toHaveBeenCalledWith(workspaceRoot, ['branch', '-vv']);
+    expect(out.result).toContain('* main');
+  });
+
+  it('git_branch creates and checks out a new branch', async () => {
+    runGitCommand.mockResolvedValue('');
+    const out = await executor.executeTool('git_branch', { name: 'feature-x' });
+    expect(runGitCommand).toHaveBeenCalledWith(workspaceRoot, ['checkout', '-b', 'feature-x']);
+    expect(out.result).toContain('Created and checked out branch feature-x');
   });
 });
 
