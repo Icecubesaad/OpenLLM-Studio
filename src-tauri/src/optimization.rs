@@ -28,6 +28,7 @@ impl OptimizationCalculator {
                 use_flash_attention: true,
                 use_speculative_decoding: true,
                 use_prompt_caching: true,
+                available_gpus: hardware.available_gpus.clone(),
             }
         } else {
             // Integrated/shared-memory GPU or CPU-only → force CPU inference.
@@ -41,6 +42,7 @@ impl OptimizationCalculator {
                 use_flash_attention: false,
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
+                available_gpus: hardware.available_gpus.clone(),
             }
         }
     }
@@ -460,7 +462,7 @@ mod tests {
         assert_eq!(params.num_gpu, 0); // force CPU
         assert!(!params.use_flash_attention);
         assert!(!params.use_speculative_decoding);
-        assert!(!params.use_prompt_caching);
+        assert!(params.use_prompt_caching); // CPU path enabled, disk-based caching
         assert!(params.num_ctx >= 4096);
         assert_eq!(params.num_batch, 256);
     }

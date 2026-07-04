@@ -3,6 +3,7 @@ use chrono::Utc;
 use rusqlite::{Connection, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::str::FromStr;
 
 /// Output format for an audit export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

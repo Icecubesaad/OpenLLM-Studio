@@ -65,11 +65,12 @@ impl TeamClient {
     /// Spawn a background task that polls the team config at a fixed interval.
     pub fn start_config_poll(self: Arc<Self>) {
         let seconds = *self.poll_interval_seconds.read().unwrap();
+        let this = self.clone();
         let handle = tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(seconds));
             loop {
                 interval.tick().await;
-                self.apply_team_config().await;
+                this.apply_team_config().await;
             }
         });
         if let Ok(mut guard) = self.poll_handle.write() {

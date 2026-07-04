@@ -1,9 +1,9 @@
-use crate::audit_logger::{log_audit_event, log_audit_event_at_path, AuditSeverity};
+use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use rusqlite::Connection;
 
 // ─── Agent semantic search tool ───
@@ -123,7 +123,7 @@ fn resolve_embedding_model_path(
 /// Agent tool handler for semantic search.
 #[tauri::command]
 pub async fn tool_semantic_search(
-    app_handle: tauri::AppHandle,
+    _app_handle: tauri::AppHandle,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     db_path: tauri::State<'_, std::path::PathBuf>,
     query: String,
@@ -136,7 +136,7 @@ pub async fn tool_semantic_search(
 
     let resolved_workspace = workspace_path
         .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| app_handle.path().current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+        .unwrap_or_else(|| std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
 
     if resolved_workspace.is_empty() {
         return Err("No workspace path provided and unable to determine current directory.".to_string());
@@ -1293,6 +1293,90 @@ pub async fn restore_agent_session(
     })
 }
 
+// ─── Project Persistence ───
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub workspace_root: String,
+    pub name: String,
+    pub last_opened_at: String,
+}
+
+fn ensure_project_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS projects (
+            workspace_root TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            last_opened_at TEXT NOT NULL
+        )",
+        [],
+    )
+    .map_err(|e| format!("Create projects error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_projects_last_opened_at ON projects(last_opened_at DESC)",
+        [],
+    )
+    .map_err(|e| format!("Create projects index error: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn upsert_project(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+    name: String,
+) -> Result<Project, String> {
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    ensure_project_tables(&conn)?;
+    let last_opened_at = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT OR REPLACE INTO projects (workspace_root, name, last_opened_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params![workspace_root, name, &last_opened_at],
+    )
+    .map_err(|e| format!("Upsert project error: {e}"))?;
+    Ok(Project {
+        workspace_root,
+        name,
+        last_opened_at,
+    })
+}
+
+#[tauri::command]
+pub async fn list_projects(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<Project>, String> {
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    ensure_project_tables(&conn)?;
+    let mut stmt = conn
+        .prepare("SELECT workspace_root, name, last_opened_at FROM projects ORDER BY last_opened_at DESC")
+        .map_err(|e| format!("Query error: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(Project {
+                workspace_root: row.get(0)?,
+                name: row.get(1)?,
+                last_opened_at: row.get(2)?,
+            })
+        })
+        .map_err(|e| format!("Query error: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {e}"))
+}
+
+#[tauri::command]
+pub async fn delete_project(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    ensure_project_tables(&conn)?;
+    conn.execute(
+        "DELETE FROM projects WHERE workspace_root = ?1",
+        rusqlite::params![workspace_root],
+    )
+    .map_err(|e| format!("Delete project error: {e}"))?;
+    Ok(())
+}
+
 // ─── Git Checkpoints ───
 
 #[tauri::command]
@@ -1344,6 +1428,27 @@ pub async fn git_undo_checkpoint(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn run_git_command(
+    workspace_root: String,
+    args: Vec<String>,
+) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(&args).current_dir(&workspace_root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd.output()
+        .map_err(|e| format!("Failed to run git {:?}: {}", args, e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git command failed: {}", stderr));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1608,7 +1713,7 @@ mod tests {
     #[test]
     fn test_whitespace_normalized_match() {
         let original = "fn main() {\n    println!(\"hello\");\n}";
-        let search = "println ( \"hello\" )";
+        let search = "println! ( \"hello\" )";
         let replace = "println!(\"world\")";
         let result = apply_fuzzy_edit(original, search, replace).unwrap();
         assert!(result.contains("world"));

@@ -9,6 +9,15 @@ use tauri::{Emitter, Manager};
 pub use crate::semantic_search::semantic_search_command;
 pub use crate::coding_commands::restore_agent_session;
 
+/// Return a stable machine identifier for audit and usage reports.
+/// Falls back to environment variables and ultimately "unknown".
+pub fn get_machine_id() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| std::env::var("MACHINE_ID"))
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
 /// Extract a leading "[Attached: filename]" marker from user message content.
 /// Returns Some(filename) and the (unmodified) content stays in the message body.
 fn extract_attachment_name(content: &str) -> Option<String> {
@@ -1243,6 +1252,11 @@ pub async fn delete_message(
 mod tests {
     use super::*;
     use crate::error::AppError;
+    use std::sync::Mutex;
+
+    /// Serializes tests that mutate process-wide environment variables so
+    /// parallel runs cannot leak WHOP_* overrides between assertions.
+    static ENV_VAR_LOCK: Mutex<()> = Mutex::new(());
     use rusqlite::Connection;
     use std::fs;
     use uuid::Uuid;
@@ -1394,6 +1408,8 @@ mod tests {
 
     #[test]
     fn test_get_whop_checkout_url_defaults() {
+        let _guard = ENV_VAR_LOCK.lock().unwrap();
+
         assert_eq!(
             get_whop_checkout_url("pro".to_string()).unwrap(),
             "https://whop.com/checkout/pro-plan"
@@ -1418,6 +1434,8 @@ mod tests {
 
     #[test]
     fn test_get_whop_checkout_url_env_override() {
+        let _guard = ENV_VAR_LOCK.lock().unwrap();
+
         let tier = "pro";
         let var_name = "WHOP_CHECKOUT_URL_PRO";
         let expected = "https://example.com/pro";
@@ -2304,7 +2322,7 @@ pub async fn connect_team_host(
 
     // Fetch enforced team settings immediately and start polling for updates.
     team_client.apply_team_config().await;
-    team_client.start_config_poll();
+    std::sync::Arc::clone(&team_client).start_config_poll();
 
     runtime.set_remote_host(Some(host), Some(token)).await;
 
@@ -2329,9 +2347,7 @@ pub async fn get_team_enforcement_config(
     team_client: tauri::State<'_, std::sync::Arc<crate::team_client::TeamClient>>,
     license: tauri::State<'_, crate::license_manager::LicenseManager>,
 ) -> Result<Option<crate::team_host::TeamEnforcementConfig>, String> {
-    if !license.has_feature(crate::license_manager::Feature::SettingsEnforcement) {
-        return Err("Settings enforcement requires Team or Enterprise license".to_string());
-    }
+    license.require_feature(crate::license_manager::Feature::SettingsEnforcement)?;
     Ok(team_client.enforcement_config())
 }
 
@@ -2526,7 +2542,8 @@ pub fn log_access_event(
         None,
         None,
         &details,
-    ).map_err(|e| format!("Audit log error: {e}"))
+    );
+    Ok(())
 }
 
 

@@ -465,6 +465,9 @@ mod tests {
         seed_usage(&conn);
         drop(conn);
 
+        // Aggregate raw usage_metrics into rollup before billing.
+        UsageTracker::rollup_period(&db_path, "2026-07").unwrap();
+
         // No team_members table means seats fallback to 1.
         let stats = UsageTracker::team_billing_stats(&db_path, "2026-07", 3000.0).unwrap();
         assert_eq!(stats.period, "2026-07");

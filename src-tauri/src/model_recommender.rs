@@ -1258,6 +1258,17 @@ mod tests {
 
     #[tokio::test]
     async fn curated_baseline_repos_are_live() {
+        // This test requires a HuggingFace token because the HF API now
+        // returns 401 for unauthenticated requests. Set HF_TOKEN to run it; in
+        // CI or air-gapped environments it is skipped automatically.
+        let token = match std::env::var("HF_TOKEN") {
+            Ok(t) if !t.is_empty() => t,
+            _ => {
+                eprintln!("Skipping live HF test: HF_TOKEN not set");
+                return;
+            }
+        };
+
         let recommender = ModelRecommender::new();
         let baseline = recommender.get_curated_baseline(64.0, &UseCase::Chat);
 
@@ -1268,7 +1279,8 @@ mod tests {
 
         for rec in &baseline {
             let url = format!("https://huggingface.co/api/models/{}", rec.repo_id);
-            match client.get(&url).send().await {
+            let req = client.get(&url).bearer_auth(&token);
+            match req.send().await {
                 Ok(resp) => {
                     assert!(
                         resp.status().is_success(),

@@ -442,17 +442,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cancel_nonexistent_download_returns_error() {
+    async fn test_cancel_nonexistent_download_is_idempotent() {
         let manager = DownloadManager::new();
-        
-        // Try to cancel a download that doesn't exist
+
+        // Cancelling a download that doesn't exist succeeds so the UI can
+        // clear the entry regardless of race conditions.
         let result = manager.cancel_download("nonexistent-model").await;
-        
-        assert!(result.is_err());
-        if let Err(AppError::DownloadError(msg)) = result {
-            assert!(msg.contains("No active download found"));
-        } else {
-            panic!("Expected DownloadError");
-        }
+        assert!(result.is_ok());
     }
 }

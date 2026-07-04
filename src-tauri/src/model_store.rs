@@ -278,6 +278,17 @@ pub fn scan_external_path_for_gguf(path: &Path) -> Result<Vec<Model>, AppError> 
         scan_dir(path, 0, &mut models, &mut file_count);
     }
 
+    // Deduplicate split/sharded GGUFs. Multiple shards share the same base
+    // model name; keep the first occurrence and accumulate the total size.
+    let mut unique: std::collections::HashMap<String, Model> = std::collections::HashMap::new();
+    for model in models {
+        unique
+            .entry(model.name.clone())
+            .and_modify(|existing| existing.size += model.size)
+            .or_insert(model);
+    }
+    let models: Vec<Model> = unique.into_values().collect();
+
     eprintln!("[scan_external] found {} models, scanned {} gguf files", models.len(), file_count);
     Ok(models)
 }
@@ -291,8 +302,9 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    // Skip hidden directories
-    if dir_name.starts_with('.') {
+    // Skip hidden directories, but not the root directory the user explicitly
+    // asked to scan (e.g., tempdirs created by tests or hidden import folders).
+    if depth > 0 && dir_name.starts_with('.') {
         return;
     }
 
@@ -315,12 +327,14 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
         // Skip symlinks — only when we're sure it IS one. Use the stdlib
         // method that doesn't panic on unavailable metadata (e.g. OneDrive).
         if path.is_symlink() {
+            eprintln!("[scan_dir debug] skipping symlink: {}", path.display());
             continue;
         }
 
         let file_name = path.file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
+        eprintln!("[scan_dir debug] entry: {} is_dir={} is_file={}", path.display(), path.is_dir(), path.is_file());
 
         if path.is_dir() {
             if file_name.starts_with('.') {
@@ -489,7 +503,10 @@ fn find_gguf_in_dir(dir: &Path, model_name: &str, depth: usize) -> Result<Option
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    if dir_name.starts_with('.') {
+    // Skip hidden directories only when recursing; the root directory the user
+    // explicitly requested (often a hidden tempdir or dot-folder import) must
+    // still be searched.
+    if depth > 0 && dir_name.starts_with('.') {
         return Ok(None);
     }
 
@@ -611,10 +628,11 @@ fn scan_ollama_dir(root: &Path, models: &mut Vec<Model>, file_count: &mut usize)
     let manifests_dir = root.join("manifests");
     let blobs_dir = root.join("blobs");
     eprintln!("[scan_ollama] scanning ollama dir: {}", root.display());
-    scan_ollama_manifests(&manifests_dir, &blobs_dir, models, file_count);
+    scan_ollama_manifests(&manifests_dir, &manifests_dir, &blobs_dir, models, file_count);
 }
 
 fn scan_ollama_manifests(
+    manifests_root: &Path,
     dir: &Path,
     blobs_dir: &Path,
     models: &mut Vec<Model>,
@@ -636,7 +654,7 @@ fn scan_ollama_manifests(
         let path = entry.path();
 
         if path.is_dir() {
-            scan_ollama_manifests(&path, blobs_dir, models, file_count);
+            scan_ollama_manifests(manifests_root, &path, blobs_dir, models, file_count);
         } else if path.is_file() {
             *file_count += 1;
             if *file_count > 500 {
@@ -647,7 +665,7 @@ fn scan_ollama_manifests(
             // manifests/<registry>/<namespace>/<model>/<tag>
             // e.g. manifests/registry.ollama.ai/library/llama3/latest
             // The model name we expose is "<model>:<tag>" or just "<model>" if tag is "latest".
-            let model_name = ollama_model_name_from_path(&path, dir);
+            let model_name = ollama_model_name_from_path(&path, manifests_root);
             if model_name.is_none() {
                 continue;
             }
@@ -898,7 +916,7 @@ mod tests {
                 {
                     "mediaType": "application/vnd.ollama.image.model",
                     "digest": digest,
-                    "size": 4661211424
+                    "size": 4661211424_i64
                 },
                 {
                     "mediaType": "application/vnd.ollama.image.license",

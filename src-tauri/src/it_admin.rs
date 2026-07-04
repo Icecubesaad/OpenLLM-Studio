@@ -641,12 +641,36 @@ mod compliance_tests {
         ).unwrap();
     }
 
+    fn setup_team_members(db_path: &std::path::Path) {
+        let conn = Connection::open(db_path).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS team_members (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                status TEXT NOT NULL DEFAULT 'active',
+                invite_token TEXT,
+                joined_at TEXT NOT NULL,
+                last_active TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_members (id, email, name, role, status, joined_at)
+             VALUES ('m1', 'a@example.com', 'Admin', 'admin', 'active', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn compliance_evidence_package_has_artifacts() {
         let db_path = temp_db_path();
         let _ = std::fs::remove_file(&db_path);
         setup_deployment_config(&db_path);
         setup_audit_events(&db_path);
+        setup_team_members(&db_path);
 
         let pkg = ComplianceSuite::generate_soc2_evidence_package(
             &db_path,

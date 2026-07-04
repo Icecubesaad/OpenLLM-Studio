@@ -3,6 +3,7 @@
 // Module declarations
 pub mod app_logging;
 pub mod audit_logger;
+pub mod cluster;
 pub mod coding_commands;
 pub mod commands;
 pub mod document_parser;
@@ -19,17 +20,22 @@ pub mod llama_binaries;
 pub mod local_runtime;
 pub mod lsp;
 pub mod mcp;
+pub mod metrics_aggregator;
 pub mod model_recommender;
 pub mod models;
 pub mod model_store;
 pub mod optimization;
 pub mod permissions;
+pub mod prefix_cache;
 pub mod search_commands;
+pub mod secure_key_storage;
 pub mod semantic_search;
+pub mod sso;
 pub mod team_client;
 pub mod team_host;
 pub mod usage_tracker;
 pub mod terminal;
+pub mod tuner;
 pub mod web_commands;
 
 #[cfg(test)]
@@ -231,6 +237,12 @@ pub fn run() {
                             sql: include_str!("../migrations/025_data_residency.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 26,
+                            description: "create projects table",
+                            sql: include_str!("../migrations/026_projects.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -380,7 +392,7 @@ pub fn run() {
 
             // Determine whether this launch is air-gapped from environment or deployment config.
             let air_gapped = is_air_gapped_launch(&db_path_for_team);
-            log::info!("Air-gapped launch: {air_gapped}");
+            tracing::info!("Air-gapped launch: {air_gapped}");
             app.manage(air_gapped);
             
             // Create and register LicenseManager for B2B feature gating
@@ -570,11 +582,15 @@ pub fn run() {
             coding_commands::list_saved_sessions,
             coding_commands::delete_saved_session,
             coding_commands::restore_agent_session,
+            coding_commands::upsert_project,
+            coding_commands::list_projects,
+            coding_commands::delete_project,
             coding_commands::create_workspace_directory,
             coding_commands::delete_workspace_path,
             coding_commands::rename_workspace_path,
             coding_commands::git_checkpoint,
             coding_commands::git_undo_checkpoint,
+            coding_commands::run_git_command,
             commands::git_get_status,
             commands::git_create_branch,
             commands::git_commit_changes,

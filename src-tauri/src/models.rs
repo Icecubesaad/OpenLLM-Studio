@@ -153,8 +153,15 @@ pub struct HardwareInfo {
 pub struct GpuDevice {
     pub name: String,
     pub backend: GpuBackend,
+    /// Total dedicated/shared GPU memory in GB (legacy alias for `vram_total_gb`)
     pub vram_gb: f64,
+    /// Total dedicated/shared GPU memory in GB
+    pub vram_total_gb: f64,
+    /// Free GPU memory in GB (currently 0.0 when not queryable by the platform)
+    pub vram_free_gb: f64,
     pub is_shared_memory: bool,
+    /// Backend-specific device identifier (e.g. NVIDIA UUID, Metal device index, PCI bus ID)
+    pub device_id: String,
 }
 
 /// GPU backend type for hardware acceleration
@@ -262,6 +269,8 @@ pub struct RuntimeSpawnParams {
     pub use_flash_attention: bool,
     pub use_speculative_decoding: bool,
     pub use_prompt_caching: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_gpus: Option<Vec<GpuDevice>>,
 }
 
 /// Chat options for Ollama API requests
@@ -350,8 +359,9 @@ mod tests {
             role: "user".to_string(),
             content: "Hello, world!".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
-        
+
         let json = serde_json::to_string(&message).unwrap();
         let deserialized: Message = serde_json::from_str(&json).unwrap();
         
@@ -436,8 +446,9 @@ mod tests {
             role: "user".to_string(),
             content: "Hello 👋 世界 🌍".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
-        
+
         let json = serde_json::to_string(&message).unwrap();
         let deserialized: Message = serde_json::from_str(&json).unwrap();
         
@@ -452,8 +463,9 @@ mod tests {
             role: "user".to_string(),
             content: "Test \"quotes\" and 'apostrophes' and \\backslashes\\ and \nnewlines".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
-        
+
         let json = serde_json::to_string(&message).unwrap();
         let deserialized: Message = serde_json::from_str(&json).unwrap();
         

@@ -136,6 +136,33 @@ pub fn recommend_binary(gpu_backend: &GpuBackend, os: &str) -> BinaryVariant {
     }
 }
 
+/// Return the runtime-binaries/ subdirectory name for the given OS and GPU backend.
+/// This matches the manifest layout used by the distributed-GPU cluster layer.
+/// `os` should be one of: "windows", "macos", "linux".
+pub fn runtime_binary_dir(os: &str, gpu_backend: &GpuBackend) -> String {
+    let os_folder = match os {
+        "windows" => "win",
+        "macos" => "macos",
+        _ => "linux",
+    };
+    let backend_folder = match gpu_backend {
+        GpuBackend::Nvidia => "cuda",
+        GpuBackend::Amd => match os {
+            "windows" => "vulkan",
+            "linux" => "rocm",
+            _ => "vulkan",
+        },
+        GpuBackend::Intel => match os {
+            "windows" => "sycl",
+            "linux" => "openvino",
+            _ => "vulkan",
+        },
+        GpuBackend::AppleMetal => "metal",
+        _ => "vulkan",
+    };
+    format!("{}-{}", os_folder, backend_folder)
+}
+
 /// Status of binary download/installation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryStatus {

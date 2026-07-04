@@ -635,7 +635,7 @@ pub async fn semantic_search_command(
 
 #[tauri::command]
 pub async fn index_workspace_command(
-    app_handle: tauri::AppHandle,
+    _app_handle: tauri::AppHandle,
     db_path: tauri::State<'_, std::path::PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     workspace_path: String,

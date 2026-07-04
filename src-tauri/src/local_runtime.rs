@@ -1,9 +1,11 @@
 use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
+use crate::cluster::ClusterRegistry;
 use crate::error::AppError;
 use crate::model_store;
 use crate::models::{
-    ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
+    ChatMessage, ChatOptions, GpuDevice, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
 };
+use crate::prefix_cache::PrefixCache;
 use crate::team_client::TeamClient;
 use crate::team_host::{SharedInferenceEndpoint, TeamEnforcementConfig};
 use futures_util::StreamExt;
@@ -67,6 +69,10 @@ pub struct RuntimeManager {
     inference_endpoint: Arc<Mutex<Option<SharedInferenceEndpoint>>>,
     /// Optional team client for enforcement config and shared model host routing.
     team_client: Option<std::sync::Arc<TeamClient>>,
+    /// Optional cluster registry containing local and remote RPC workers.
+    cluster_registry: Arc<Mutex<Option<ClusterRegistry>>>,
+    /// Shared prefix cache for KV state reuse across agent/coding loops.
+    prefix_cache: Arc<Mutex<PrefixCache>>,
 }
 
 impl RuntimeManager {
@@ -78,7 +84,7 @@ impl RuntimeManager {
     ) -> Self {
         Self {
             model_root,
-            runtime_root,
+            runtime_root: runtime_root.clone(),
             db_path,
             client: reqwest::Client::new(),
             state: Arc::new(Mutex::new(None)),
@@ -90,7 +96,32 @@ impl RuntimeManager {
             remote_token: Arc::new(Mutex::new(None)),
             inference_endpoint: Arc::new(Mutex::new(None)),
             team_client,
+            cluster_registry: Arc::new(Mutex::new(None)),
+            prefix_cache: Arc::new(Mutex::new(PrefixCache::new(
+                runtime_root.join(".cache"),
+            ))),
         }
+    }
+
+    /// Attach a cluster registry so the runtime can discover and use RPC workers.
+    pub async fn set_cluster_registry(&self, registry: Option<ClusterRegistry>) {
+        *self.cluster_registry.lock().await = registry;
+    }
+
+    /// Return the current shared prefix-cache hit/miss metrics.
+    pub async fn prefix_cache_metrics(&self) -> crate::prefix_cache::PrefixCacheMetrics {
+        self.prefix_cache.lock().await.metrics()
+    }
+
+    /// Gracefully shut down the active local llama-server process, if any.
+    pub async fn shutdown(&self) -> Result<(), AppError> {
+        let mut state = self.state.lock().await;
+        if let Some(active) = state.take() {
+            let mut process = active.process;
+            let _ = process.start_kill();
+            let _ = process.wait().await;
+        }
+        Ok(())
     }
 
     /// Apply a team enforcement config to routing decisions.
@@ -1183,6 +1214,87 @@ ws ::= [ \t\n]*"#
         Ok(())
     }
 
+    /// Build llama-server multi-GPU split arguments when more than one GPU is
+    /// available. Ratios are proportional to each GPU's total VRAM and
+    /// normalized so the largest GPU is 1.0. The GPU with the most VRAM is
+    /// selected as the main GPU. Returns an empty vector for a single GPU or
+    /// CPU-only inference.
+    fn build_gpu_split_flags(gpus: &[GpuDevice]) -> Vec<String> {
+        if gpus.len() <= 1 {
+            return Vec::new();
+        }
+
+        let max_vram = gpus
+            .iter()
+            .map(|g| g.vram_total_gb)
+            .fold(0.0, f64::max);
+        if max_vram <= 0.0 {
+            return Vec::new();
+        }
+
+        let ratios: Vec<String> = gpus
+            .iter()
+            .map(|g| format!("{:.6}", g.vram_total_gb / max_vram))
+            .collect();
+        let tensor_split = ratios.join(",");
+
+        let main_gpu = gpus
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                a.vram_total_gb
+                    .partial_cmp(&b.vram_total_gb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+
+        vec![
+            "--split-mode".to_string(),
+            "layer".to_string(),
+            "--tensor-split".to_string(),
+            tensor_split,
+            "--main-gpu".to_string(),
+            main_gpu.to_string(),
+        ]
+    }
+
+    /// Build llama-server arguments for a cluster of distributed backends.
+    /// When multiple server URLs are provided, their roles are inferred from
+    /// the first entry: if it contains a local worker definition it is treated
+    /// as a local-main setup with additional remote workers; otherwise all URLs
+    /// are passed as remote workers and the local instance only coordinates.
+    fn build_cluster_flags(cluster_urls: &[String]) -> Vec<String> {
+        if cluster_urls.is_empty() {
+            return Vec::new();
+        }
+
+        if cluster_urls.len() == 1 {
+            return vec!["--rpc".to_string(), cluster_urls[0].clone()];
+        }
+
+        let first = &cluster_urls[0];
+        let (local_main, workers): (Option<&String>, &[String]) =
+            if first.starts_with("local://") || first.starts_with("http://localhost:") {
+                (Some(first), &cluster_urls[1..])
+            } else {
+                (None, cluster_urls)
+            };
+
+        let mut flags = Vec::new();
+        if let Some(main_url) = local_main {
+            flags.push("--rpc".to_string());
+            flags.push(main_url.clone());
+        }
+
+        for worker in workers {
+            flags.push("--rpc".to_string());
+            flags.push(worker.clone());
+        }
+
+        flags
+    }
+
     async fn spawn_runtime_process(
         &self,
         model_path: &Path,
@@ -1268,23 +1380,34 @@ ws ::= [ \t\n]*"#
             command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");
         }
         if prompt_caching {
-            use std::hash::{Hash, Hasher};
-            let cache_dir = self.runtime_root.join(".cache");
-            let _ = std::fs::create_dir_all(&cache_dir);
-            // Key cache by model path + ctx size so different models or
-            // different context lengths don't share a stale cache file.
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            model_path.hash(&mut hasher);
-            num_ctx.hash(&mut hasher);
-            let hash = hasher.finish();
-            let cache_path = cache_dir.join(format!("prompt_cache_{:016x}.bin", hash));
+            let cache = self.prefix_cache.lock().await;
+            let cache_path = cache.cache_path(model_path, num_ctx, "");
+            drop(cache);
             command.arg("--prompt-cache").arg(&cache_path).arg("--prompt-cache-all");
             eprintln!("[RuntimeManager] prompt cache: {}", cache_path.display());
         }
 
-        command
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
+        if num_gpu_layers != 0 {
+            let params = self.cached_spawn_params.lock().await;
+            if let Some(spawn) = params.as_ref() {
+                if let Some(ref gpus) = spawn.available_gpus {
+                    for flag in Self::build_gpu_split_flags(gpus) {
+                        command.arg(flag);
+                    }
+                }
+                // Clone the registry (it is Arc-based) and release the runtime
+                // manager lock before any await calls.
+                let maybe_registry = self.cluster_registry.lock().await.clone();
+                if let Some(registry) = maybe_registry {
+                    let nodes = registry.list_nodes().await;
+                    let urls: Vec<String> = nodes.iter().map(|n| n.rpc_addr_with_auth()).collect();
+                    for flag in Self::build_cluster_flags(&urls) {
+                        command.arg(flag);
+                    }
+                }
+            }
+        }
+
         command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
@@ -1293,6 +1416,10 @@ ws ::= [ \t\n]*"#
         {
             command.creation_flags(CREATE_NO_WINDOW);
         }
+
+        // Ensure the llama-server process is terminated if the RuntimeManager
+        // is dropped or shut down, so we don't leak GPU memory.
+        command.kill_on_drop(true);
 
         let mut child = command.spawn().map_err(|e| {
             AppError::RuntimeError(format!(
@@ -1677,6 +1804,7 @@ impl RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{GpuBackend, HardwareInfo};
     use crate::team_host::{InferenceBackend, SharedInferenceEndpoint};
     use tempfile::tempdir;
 
@@ -1860,5 +1988,77 @@ mod tests {
         }).await.unwrap();
         assert!(!manager.has_remote_host().await);
         assert!(manager.inference_endpoint().await.is_none());
+    }
+
+    #[test]
+    fn spawn_runtime_uses_tensor_split_for_multiple_gpus() {
+        let gpus = vec![
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 4090".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 24.0,
+                vram_total_gb: 24.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-0".to_string(),
+            },
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 3090".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 12.0,
+                vram_total_gb: 12.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-1".to_string(),
+            },
+        ];
+
+        let hardware = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 4090".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 24.0,
+            ram_gb: 64.0,
+            cpu_cores: 16,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
+            disk_space_gb: None,
+            is_shared_memory: Some(false),
+            selected_gpu_name: Some("NVIDIA GeForce RTX 4090".to_string()),
+            available_gpus: Some(gpus),
+        };
+
+        let flags = RuntimeManager::build_gpu_split_flags(hardware.available_gpus.as_deref().unwrap());
+
+        assert!(flags.contains(&"--split-mode".to_string()));
+        assert!(flags.contains(&"--tensor-split".to_string()));
+        assert!(flags.contains(&"--main-gpu".to_string()));
+
+        let split_idx = flags.iter().position(|a| a == "--tensor-split").unwrap();
+        assert_eq!(flags[split_idx + 1], "1.000000,0.500000");
+
+        let main_idx = flags.iter().position(|a| a == "--main-gpu").unwrap();
+        assert_eq!(flags[main_idx + 1], "0");
+    }
+
+    #[test]
+    fn runtime_includes_rpc_endpoints_when_workers_present() {
+        let urls = vec![
+            "192.168.1.10:50052".to_string(),
+            "192.168.1.11:50052".to_string(),
+        ];
+        let flags = RuntimeManager::build_cluster_flags(&urls);
+        assert_eq!(
+            flags,
+            vec![
+                "--rpc".to_string(),
+                "192.168.1.10:50052".to_string(),
+                "--rpc".to_string(),
+                "192.168.1.11:50052".to_string(),
+            ]
+        );
     }
 }
