@@ -11,10 +11,9 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 describe('CustomTitleBar', () => {
-  it('renders the logo, title, and window controls', () => {
+  it('renders the logo and window controls', () => {
     render(<CustomTitleBar />);
     expect(screen.getByAltText('OpenLLM Studio')).toBeInTheDocument();
-    expect(screen.getByText('OpenLLM Studio')).toBeInTheDocument();
     expect(screen.getByLabelText('Minimize')).toBeInTheDocument();
     expect(screen.getByLabelText('Maximize')).toBeInTheDocument();
     expect(screen.getByLabelText('Close')).toBeInTheDocument();

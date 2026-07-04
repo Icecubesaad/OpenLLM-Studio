@@ -17,7 +17,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { once } from 'events';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import path from 'path';
 
 // Node 24 supports import attributes. Falls back to JSON parsing if needed.
@@ -102,14 +102,46 @@ async function readResponse(
   });
 }
 
-function hasRequiredEnv(entry: MarketplaceEntry): boolean {
-  if (!entry.envSchema) return true;
+export function isStdioEntry(entry: MarketplaceEntry): boolean {
+  return (
+    entry.transport === 'stdio' &&
+    typeof entry.command === 'string' &&
+    entry.command.length > 0 &&
+    Array.isArray(entry.args) &&
+    entry.args.length > 0
+  );
+}
+
+export function hasMissingEnv(
+  entry: MarketplaceEntry,
+): string[] | undefined {
+  if (!entry.envSchema) return undefined;
+  const missing: string[] = [];
   for (const { key, required } of entry.envSchema) {
     if (required && !process.env[key]) {
-      return false;
+      missing.push(key);
     }
   }
-  return true;
+  return missing.length > 0 ? missing : undefined;
+}
+
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(
+    value,
+    (_, v) => {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        return Object.fromEntries(
+          Object.entries(v).sort(([a], [b]) => a.localeCompare(b)),
+        );
+      }
+      return v;
+    },
+    2,
+  ) + '\n';
+}
+
+function hasRequiredEnv(entry: MarketplaceEntry): boolean {
+  return hasMissingEnv(entry) === undefined;
 }
 
 async function fetchTools(entry: MarketplaceEntry): Promise<ToolDefinition[] | null> {
@@ -192,7 +224,13 @@ function snapshotsEqual(a: ToolDefinition[], b: ToolDefinition[]): boolean {
 }
 
 export async function main(): Promise<number> {
-  if (dryRun) {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help')) {
+    log('Usage: npx tsx scripts/mcp-schema-snapshot.ts [--update] [--dry-run]');
+    return 0;
+  }
+  const isDryRun = dryRun || argv.includes('--dry-run');
+  if (isDryRun) {
     log(`Would snapshot ${entries.length} marketplace entries to ${SNAPSHOT_DIR}`);
     log(`Update mode: ${shouldUpdate}`);
     return 0;
@@ -232,10 +270,12 @@ export async function main(): Promise<number> {
   return drift > 0 ? 1 : 0;
 }
 
-main().then(
-  (code) => process.exit(code),
-  (err) => {
-    warn(`Unexpected error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
-  },
-);
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().then(
+    (code) => process.exit(code),
+    (err) => {
+      warn(`Unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    },
+  );
+}

@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFile, writeFile } from 'fs/promises';
 import path from 'path';
-import { runEvalTask, writeFixture, type EvalTask } from './harness';
+import { runEvalTask, runEvalSuite, saveEvalReport, saveEvalBaseline, writeFixture, type EvalTask } from './harness';
 import { Sandbox, DEFAULT_SANDBOX_POLICY } from '../src/lib/coding/sandbox';
 import { getMemoryStore } from '../src/lib/coding/memoryStore';
 import { ModelRouter } from '../src/lib/coding/modelRouter';
@@ -114,5 +114,28 @@ describe('regression suite', () => {
   it('edits a file exactly', async () => {
     const result = await runEvalTask(fileEditRegression);
     expect(result.passed).toBe(true);
+  });
+
+  it('writes a timestamped JSON eval report', async () => {
+    const tasks = [sandboxRegression, memoryRegression, modelRouterRegression, fileEditRegression];
+    const report = await runEvalSuite(tasks);
+    const outputPath = saveEvalReport(report, 'evals/results.json');
+    expect(report.failed).toBe(0);
+    expect(report.passed).toBe(tasks.length);
+    expect(outputPath).toBe(path.resolve('evals/results.json'));
+  });
+
+  it('saves a timestamped baseline file when SAVE_EVAL_BASELINE is set', async () => {
+    if (!process.env.SAVE_EVAL_BASELINE) {
+      // Skip unless explicitly requested so normal test runs do not pile up baselines.
+      return;
+    }
+    const tasks = [sandboxRegression, memoryRegression, modelRouterRegression, fileEditRegression];
+    const report = await runEvalSuite(tasks);
+    const outputPath = saveEvalBaseline(report);
+    expect(outputPath).toMatch(/baseline-.*\.json$/);
+    const content = await readFile(outputPath, 'utf-8');
+    expect(content).toContain('"passed": 4');
+    expect(content).toContain('"failed": 0');
   });
 });

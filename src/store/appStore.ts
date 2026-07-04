@@ -4,6 +4,7 @@ import type { ToastMessage } from '../components/ToastContainer';
 import type { ReleaseManifest } from '../lib/release';
 import type { AgentDefinition } from '../lib/coding/agents';
 import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig';
+import type { Project } from '../lib/coding/tauri';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -94,6 +95,9 @@ interface AppState {
   // Workspace / project root
   workspaceRoot: string | null;
 
+  // Persisted projects from the backend.
+  projects: Project[];
+
   // Main workspace tab: 'editor' for the IDE, 'agent' for the agent chat workspace.
   activeMainTab: 'editor' | 'agent';
 
@@ -116,6 +120,8 @@ interface AppState {
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
+  setProjects: (projects: Project[]) => void;
+  loadProjects: () => Promise<void>;
   setActiveMainTab: (tab: 'editor' | 'agent') => void;
   setLspEnabled: (enabled: boolean) => void;
   setCustomAgents: (agents: AgentDefinition[]) => void;
@@ -200,6 +206,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   editorPreferences: loadEditorPreferences(),
 
   workspaceRoot: null,
+
+  projects: [],
 
   activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'editor',
 
@@ -419,6 +427,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   }),
 
   setWorkspaceRoot: (path) => set({ workspaceRoot: path }),
+
+  setProjects: (projects) => set({ projects }),
+
+  loadProjects: async () => {
+    try {
+      const { listProjects } = await import('../lib/coding/tauri');
+      const projects = await listProjects();
+      set({ projects });
+    } catch {
+      set({ projects: [] });
+    }
+  },
 
   setCustomAgents: (agents) => set({ customAgents: agents }),
 

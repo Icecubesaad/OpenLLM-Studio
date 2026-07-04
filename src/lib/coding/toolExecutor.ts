@@ -4,6 +4,7 @@ import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExit
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
+import { getOutputCapForModel } from './modelTiers';
 import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
 import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
 import { runSubagent } from './subagents';
@@ -252,8 +253,15 @@ export class ToolExecutor {
     }
   }
 
-  /** A7: revert any edits created during the current step. Returns count. */
-  async rollbackCurrentStepEdits(): Promise<number> {
+  /** Finalize the current step by clearing per-step edit tracking. The edits
+   *  remain in history (and pendingEdits, if applicable) as accepted work. */
+  endStep(): void {
+    this.currentStepEditIds.clear();
+  }
+
+  /** A7: revert any edits created during the current step and clear tracking.
+   *  Returns the number of edits successfully reverted. */
+  async rollbackStep(): Promise<number> {
     const ids = Array.from(this.currentStepEditIds);
     this.currentStepEditIds.clear();
     let reverted = 0;
@@ -365,7 +373,6 @@ export class ToolExecutor {
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
 
     switch (toolName) {
-      case 'read_file':
       case 'read_file': {
         if (resolvedPath) this.trackFileRead(resolvedPath);
         return this.readFile(resolvedPath!, args.offset as number | undefined, args.limit as number | undefined);
@@ -850,7 +857,7 @@ export class ToolExecutor {
       if (toolName === 'edit_file' && out.result.startsWith('Error:')) {
         return redact(out);
       }
-      out.result = applyOutputLimit(out.result);
+      out.result = applyOutputLimit(out.result, getOutputCapForModel(this.modelName));
     }
     return redact(out);
   }

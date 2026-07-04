@@ -94,7 +94,10 @@ async function defaultGlobalRulesPath(): Promise<string> {
     import('node:os'),
   ]);
 
-  return nodePath.join(homedir(), '.config', 'openllm', 'global-rules.md');
+  // Honour process.env.HOME when set (e.g. tests) instead of relying on
+  // os.homedir(), which ignores HOME on Windows.
+  const home = process.env.HOME || homedir();
+  return nodePath.join(home, '.config', 'openllm', 'global-rules.md');
 }
 
 export async function resolveProjectRules(
@@ -126,8 +129,11 @@ export async function resolveProjectRules(
     const maxWorkspaceTokens = tokenBudget - estimateTokens(globalRules);
     workspaceRules = truncateToTokens(workspaceRules, maxWorkspaceTokens);
 
+    // Global rules are supplemental; cap them at half the budget so workspace
+    // rules are never completely starved by a large global ruleset.
     const remainingTokens = tokenBudget - estimateTokens(workspaceRules);
-    globalRules = truncateToTokens(globalRules, remainingTokens);
+    const maxGlobalTokens = Math.min(remainingTokens, Math.floor(tokenBudget / 2));
+    globalRules = truncateToTokens(globalRules, maxGlobalTokens);
   }
 
   return {

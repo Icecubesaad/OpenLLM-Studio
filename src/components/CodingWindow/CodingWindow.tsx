@@ -532,16 +532,6 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   return (
     <div className="flex flex-col h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
 
-      {/* Workspace root path */}
-      {workspaceRoot && (
-        <div className="h-10 flex-shrink-0 flex items-center justify-end px-4 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.06)] z-20">
-          <div className="text-[10px] text-[#6c6a64] font-mono truncate max-w-[50%]" title={workspaceRoot || undefined}>
-            {workspaceRoot}
-          </div>
-        </div>
-      )}
-
-
       {activeMainTab === 'agent' ? (
         <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
       ) : (

@@ -3,6 +3,7 @@ import {
   filterToolsByModel,
   getToolAllowlist,
   inferModelTier,
+  getOutputCapForModel,
 } from './modelTiers';
 
 describe('inferModelTier', () => {
@@ -73,6 +74,36 @@ describe('getToolAllowlist', () => {
     expect(tools).toContain('websearch');
     expect(tools).toContain('webfetch');
     expect(tools).toContain('batch_patch');
+  });
+});
+
+describe('getOutputCapForModel', () => {
+  it('returns 15000 by default for missing or unknown models', () => {
+    expect(getOutputCapForModel(undefined)).toBe(15000);
+    expect(getOutputCapForModel('')).toBe(15000);
+    expect(getOutputCapForModel('unknown-local-model')).toBe(15000);
+  });
+
+  it('returns 30000 for cloud provider slugs', () => {
+    expect(getOutputCapForModel('openai:gpt-4o')).toBe(30000);
+    expect(getOutputCapForModel('anthropic/claude-3-5-sonnet')).toBe(30000);
+    expect(getOutputCapForModel('google/gemini-1.5-pro')).toBe(30000);
+  });
+
+  it('returns 30000 for known cloud model names without provider slug', () => {
+    expect(getOutputCapForModel('claude-3-5-sonnet')).toBe(30000);
+    expect(getOutputCapForModel('gpt-4o')).toBe(30000);
+    expect(getOutputCapForModel('gemini-2-flash')).toBe(30000);
+  });
+
+  it('returns 30000 for large-context local models (>=128K)', () => {
+    expect(getOutputCapForModel('llama-3.1-70b-128k')).toBe(30000);
+    expect(getOutputCapForModel('custom-local-128k-instruct')).toBe(30000);
+  });
+
+  it('returns 15000 for small-context local models', () => {
+    expect(getOutputCapForModel('phi-4')).toBe(15000);
+    expect(getOutputCapForModel('qwen2.5-7b-32k')).toBe(15000);
   });
 });
 

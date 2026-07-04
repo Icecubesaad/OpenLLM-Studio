@@ -7,6 +7,14 @@
 export const MAX_AGENT_STEPS = 40;
 export const MAX_PLAN_STEPS = 20;
 
+/**
+ * Effective context-window budget used for token-based compaction in the agent
+ * loop. This matches the Rust floor of num_ctx = max(user_setting, 32768) in
+ * coding_commands.rs. When model metadata with a reliable contextWindow is not
+ * available, we use the 32K floor directly.
+ */
+export const EFFECTIVE_CTX = 32768;
+
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
 
 # When To Use Tools vs When To Just Respond
@@ -102,10 +110,10 @@ export const FAILED_EDIT_THRESHOLD = 2;
  * §4.3 Tool output limits. Truncate the middle of a long tool result so the
  * model still sees the head + tail (most useful parts).
  */
-export function applyOutputLimit(text: string): string {
-  const cap = 15000;
-  if (text.length <= cap) return text;
-  const half = Math.floor((cap - 60) / 2);
+export function applyOutputLimit(text: string, cap?: number): string {
+  const limit = cap ?? 15000;
+  if (text.length <= limit) return text;
+  const half = Math.floor((limit - 60) / 2);
   const head = text.slice(0, half);
   const tail = text.slice(-half);
   const omitted = text.length - head.length - tail.length;

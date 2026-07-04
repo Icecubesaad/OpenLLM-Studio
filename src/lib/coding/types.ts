@@ -87,8 +87,11 @@ export interface ChatSession {
 
 export type InspectorView =
   | { type: 'git' }
-  | { type: 'file'; path: string }
+  | { type: 'environment' }
+  | { type: 'review' }
+  | { type: 'file'; path: string; content?: string }
   | { type: 'diff'; editId: string; path: string }
+  | { type: 'diff'; path: string; oldText: string; newText: string }
   | { type: 'command'; command: string; output: string };
 
 export function getLanguageFromPath(path: string): string {

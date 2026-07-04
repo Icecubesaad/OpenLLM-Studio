@@ -17,21 +17,25 @@ const loadPermissions = vi.fn().mockResolvedValue({});
 const mcpCallTool = vi.fn().mockResolvedValue('');
 const mcpListTools = vi.fn().mockResolvedValue([]);
 
-vi.mock('./tauri', () => ({
-  writeWorkspaceFile: (...args: unknown[]) => writeWorkspaceFile(...args),
-  readWorkspaceFile: (...args: unknown[]) => readWorkspaceFile(...args),
-  deleteWorkspacePath: (...args: unknown[]) => deleteWorkspacePath(...args),
-  renameWorkspacePath: (...args: unknown[]) => renameWorkspacePath(...args),
-  createWorkspaceDirectory: (...args: unknown[]) => createWorkspaceDirectory(...args),
-  listWorkspaceFiles: (...args: unknown[]) => listWorkspaceFiles(...args),
-  runLinter: (...args: unknown[]) => runLinter(...args),
-  gitCheckpoint: (...args: unknown[]) => gitCheckpoint(...args),
-  applyDiff: (...args: unknown[]) => applyDiff(...args),
-  runGitCommand: (...args: unknown[]) => runGitCommand(...args),
-  loadPermissions: (...args: unknown[]) => loadPermissions(...args),
-  mcpCallTool: (...args: unknown[]) => mcpCallTool(...args),
-  mcpListTools: (...args: unknown[]) => mcpListTools(...args),
-}));
+vi.mock('./tauri', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./tauri')>();
+  return {
+    ...actual,
+    writeWorkspaceFile: (...args: unknown[]) => writeWorkspaceFile(...args),
+    readWorkspaceFile: (...args: unknown[]) => readWorkspaceFile(...args),
+    deleteWorkspacePath: (...args: unknown[]) => deleteWorkspacePath(...args),
+    renameWorkspacePath: (...args: unknown[]) => renameWorkspacePath(...args),
+    createWorkspaceDirectory: (...args: unknown[]) => createWorkspaceDirectory(...args),
+    listWorkspaceFiles: (...args: unknown[]) => listWorkspaceFiles(...args),
+    runLinter: (...args: unknown[]) => runLinter(...args),
+    gitCheckpoint: (...args: unknown[]) => gitCheckpoint(...args),
+    applyDiff: (...args: unknown[]) => applyDiff(...args),
+    runGitCommand: (...args: unknown[]) => runGitCommand(...args),
+    loadPermissions: (...args: unknown[]) => loadPermissions(...args),
+    mcpCallTool: (...args: unknown[]) => mcpCallTool(...args),
+    mcpListTools: (...args: unknown[]) => mcpListTools(...args),
+  };
+});
 
 describe('ToolExecutor file registry integration', () => {
   const workspaceRoot = '/workspace';
@@ -64,7 +68,7 @@ describe('ToolExecutor file registry integration', () => {
 
   it('records write_file events after a successful write', async () => {
     executor.setStepNumber(2);
-    await executor.executeTool('write_file', { path: 'foo.txt', content: 'hello' });
+    await executor.executeTool('write_file', { path: 'foo.txt', content: 'hello;\n', overwrite: true });
     expect(executor.fileRegistry.getFileHistory('/workspace/foo.txt')).toEqual([
       { step: 2, action: 'write' },
     ]);
@@ -301,6 +305,65 @@ describe('ToolExecutor skill execution', () => {
     executor.setAvailableSkills([]);
     const out = await executor.executeTool('skill', { skill_id: 'refactor/move-helper' });
     expect(out.result).toMatch(/Error: Unknown skill/);
+  });
+});
+
+describe('ToolExecutor step lifecycle', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readWorkspaceFile.mockResolvedValue('original content');
+    listWorkspaceFiles.mockRejectedValue(new Error('not a dir'));
+    executor = new ToolExecutor(workspaceRoot);
+  });
+
+  it('beginStep clears current step edit tracking and optionally sets step number', async () => {
+    await executor.executeToolWithLimits('write_file', { path: 'foo.txt', content: 'new content;\n', overwrite: true });
+    expect(executor.getPendingEdits()).toHaveLength(1);
+
+    executor.beginStep(5);
+    expect(executor.getStepNumber()).toBe(5);
+    const reverted = await executor.rollbackStep();
+    expect(reverted).toBe(0);
+    expect(executor.getPendingEdits()).toHaveLength(1);
+  });
+
+  it('endStep finalizes edits so they are no longer rolled back by rollbackStep', async () => {
+    await executor.executeToolWithLimits('write_file', { path: 'foo.txt', content: 'new content;\n', overwrite: true });
+    const edit = executor.getPendingEdits()[0];
+    expect(edit).toBeDefined();
+
+    executor.endStep();
+    const reverted = await executor.rollbackStep();
+    expect(reverted).toBe(0);
+    expect(executor.getPendingEdits()).toHaveLength(1);
+    expect(executor.getPendingEdits()[0].id).toBe(edit.id);
+  });
+
+  it('rollbackStep reverts edits created during the current step and clears tracking', async () => {
+    await executor.executeToolWithLimits('write_file', { path: 'foo.txt', content: 'new content;\n', overwrite: true });
+    expect(executor.getPendingEdits()).toHaveLength(1);
+    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/foo.txt', 'new content;\n', '/workspace');
+
+    const reverted = await executor.rollbackStep();
+    expect(reverted).toBe(1);
+    expect(executor.getPendingEdits()).toHaveLength(0);
+    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/foo.txt', 'original content', '/workspace');
+  });
+
+  it('rollbackStep only reverts edits from the current step', async () => {
+    await executor.executeToolWithLimits('write_file', { path: 'a.txt', content: 'a new;\n', overwrite: true });
+    executor.beginStep(2);
+    readWorkspaceFile.mockResolvedValue('b original');
+    await executor.executeToolWithLimits('write_file', { path: 'b.txt', content: 'b new;\n', overwrite: true });
+
+    const reverted = await executor.rollbackStep();
+    expect(reverted).toBe(1);
+    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/b.txt', 'b original', '/workspace');
+    expect(executor.getPendingEdits()).toHaveLength(1);
+    expect(executor.getPendingEdits()[0].path).toBe('/workspace/a.txt');
   });
 });
 

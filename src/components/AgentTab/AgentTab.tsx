@@ -8,10 +8,12 @@ import type { InspectorView } from '../../lib/coding/types';
 import { TerminalPanel } from '../CodingWindow/TerminalPanel';
 import { DiffViewer } from '../CodingWindow/DiffViewer';
 import { useAppStore } from '../../store/appStore';
-import { openFolderDialog } from '../../lib/coding/tauri';
+import { openFolderDialog, runGitCommand } from '../../lib/coding/tauri';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { PendingEdit, ChatSession } from '../../lib/coding/types';
-import { listAgentSessions, createAgentSession } from '../../lib/coding/tauri';
+import { listAgentSessions, createAgentSession, listProjects, upsertProject } from '../../lib/coding/tauri';
+import type { Project } from '../../lib/coding/tauri';
+import { McpPage } from '../CodingWindow/McpPage';
 
 interface AgentTabProps {
   workspaceRoot: string | null;
@@ -20,7 +22,6 @@ interface AgentTabProps {
 
 export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
-  const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const storeSelectedModel = useAppStore((s) => {
     const provider = s.wizardProvider;
     if (provider === 'openrouter') return s.openRouterModel;
@@ -32,14 +33,25 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   const [selectedModel, setSelectedModel] = useState<string>(storeSelectedModel);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
-  const [showTerminal] = useState(true);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [showTerminal] = useState(false);
   const terminalHeight = 220;
   const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
-  const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'git' });
+  const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'environment' });
+  const [rightPanelOpen] = useState(true);
+  const [hasActiveConversation, setHasActiveConversation] = useState(false);
+  const [mcpPageOpen, setMcpPageOpen] = useState(false);
+  const [branchName, setBranchName] = useState('main');
+  const [usedSessionIds, setUsedSessionIds] = useState<Set<string>>(new Set());
 
   const agentPanelRef = useRef<AgentChatPanelHandle>(null);
+
+  // Load persisted projects on mount
+  useEffect(() => {
+    listProjects().then(setProjects).catch(() => {});
+  }, []);
 
   // Load sessions when workspace changes
   useEffect(() => {
@@ -98,6 +110,10 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
       const selected = await openFolderDialog();
       if (selected && typeof selected === 'string') {
         setWorkspaceRoot(selected);
+        const projectName = selected.replace(/\\/g, '/').split('/').filter(Boolean).pop() || selected;
+        await upsertProject(selected, projectName);
+        const updatedProjects = await listProjects();
+        setProjects(updatedProjects);
       }
     } catch (err) {
       console.error('Failed to open directory:', err);
@@ -110,6 +126,21 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
 
   const handleNewSession = useCallback(async () => {
     if (!workspaceRoot) return;
+
+    // If the active session is still unused, don't create another one.
+    if (activeSessionId && !usedSessionIds.has(activeSessionId)) {
+      return;
+    }
+
+    // Reuse an existing empty "New Chat" session if one exists.
+    const unusedSession = sessions.find(
+      (s) => s.title === 'New Chat' && !usedSessionIds.has(s.id)
+    );
+    if (unusedSession) {
+      setActiveSessionId(unusedSession.id);
+      return;
+    }
+
     try {
       const dbSession = await createAgentSession('New Chat', selectedModel, workspaceRoot);
       const newSession: ChatSession = {
@@ -134,11 +165,15 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
       setSessions((prev) => [temp, ...prev]);
       setActiveSessionId(temp.id);
     }
-  }, [workspaceRoot, selectedModel]);
+  }, [workspaceRoot, selectedModel, activeSessionId, usedSessionIds, sessions]);
 
   const handleSelectSession = useCallback((id: string) => {
     setActiveSessionId(id);
   }, []);
+
+  const handleSelectProject = useCallback((root: string) => {
+    setWorkspaceRoot(root);
+  }, [setWorkspaceRoot]);
 
   const handleSend = useCallback((message: string) => {
     agentPanelRef.current?.sendMessage?.(message);
@@ -161,7 +196,33 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     setPendingEdits(edits);
   }, []);
 
+  const handleHasMessagesChange = useCallback((hasMessages: boolean) => {
+    setHasActiveConversation(hasMessages);
+    if (hasMessages && activeSessionId) {
+      setUsedSessionIds((prev) => new Set([...prev, activeSessionId]));
+    }
+  }, [activeSessionId]);
+
   const activePendingEdit = pendingEdits.find((e) => e.id === selectedEditId && e.status === 'pending');
+
+  // Fetch the real git branch whenever the workspace changes.
+  useEffect(() => {
+    if (!workspaceRoot) {
+      setBranchName('main');
+      return;
+    }
+    let cancelled = false;
+    runGitCommand(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
+      .then((branch) => {
+        if (cancelled) return;
+        setBranchName(branch.trim() || 'main');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setBranchName('main');
+      });
+    return () => { cancelled = true; };
+  }, [workspaceRoot]);
 
   if (!workspaceRoot) {
     return (
@@ -182,6 +243,33 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     );
   }
 
+  const projectName = workspaceRoot
+    ? workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workspaceRoot
+    : 'this project';
+
+  const chatPanel = (
+    <AgentChatPanel
+      ref={agentPanelRef}
+      workspaceRoot={workspaceRoot}
+      categorizedModels={categorizedModels}
+      pendingEdits={pendingEdits}
+      onAcceptEdit={handleAcceptEdit}
+      onRejectEdit={handleRejectEdit}
+      onEditsUpdate={handleEditsUpdate}
+      onFileSelect={(path) => setInspectorView({ type: 'file', path })}
+      onFileExplorerRefresh={() => {}}
+      activeFilePath={null}
+      activeSelection={null}
+      minimal
+      externalAgentMode={agentMode}
+      onAgentModeChange={setAgentMode}
+      onRunningChange={setIsRunning}
+      activeSessionId={activeSessionId}
+      onActiveSessionChange={handleSelectSession}
+      onHasMessagesChange={handleHasMessagesChange}
+    />
+  );
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#141413]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -193,55 +281,67 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
           onNewSession={handleNewSession}
           onOpenProject={handleOpenProject}
           onNewProject={handleNewProject}
+          projects={projects}
+          onSelectProject={handleSelectProject}
         />
         <div className="flex-1 flex flex-col min-w-0">
-          <AgentWorkspace>
-            <AgentChatPanel
-              ref={agentPanelRef}
-              workspaceRoot={workspaceRoot}
-              categorizedModels={categorizedModels}
-              pendingEdits={pendingEdits}
-              onAcceptEdit={handleAcceptEdit}
-              onRejectEdit={handleRejectEdit}
-              onEditsUpdate={handleEditsUpdate}
-              onFileSelect={(path) => {
-                // Switch to editor tab and open file
-                setActiveMainTab('editor');
-                // The editor tab needs to know which file to open; we can store this intent in localStorage
-                localStorage.setItem('openllm-agent-selected-file', path);
-              }}
-              onToolSelect={(view) => setInspectorView(view)}
-              onFileExplorerRefresh={() => {}}
-              activeFilePath={null}
-              activeSelection={null}
-              minimal
-              externalAgentMode={agentMode}
-              onAgentModeChange={setAgentMode}
-              onRunningChange={setIsRunning}
-              activeSessionId={activeSessionId}
-              onActiveSessionChange={handleSelectSession}
-            />
-          </AgentWorkspace>
-          <AgentComposer
-            agentMode={agentMode}
-            onModeChange={setAgentMode}
-            onSend={handleSend}
-            onStop={handleStop}
-            isRunning={isRunning}
-            placeholder="What should the agent do?"
-            selectedModel={selectedModel}
-            categorizedModels={categorizedModels}
-            onModelChange={setSelectedModel}
-          />
+          {mcpPageOpen ? (
+            <div className="flex-1 min-w-0 overflow-hidden">
+              <McpPage onClose={() => setMcpPageOpen(false)} initialTab="installed" />
+            </div>
+          ) : !hasActiveConversation ? (
+            <div className="flex-1 flex flex-col items-center justify-center px-6 overflow-y-auto">
+              <div className="w-full max-w-[760px]">
+                <h1 className="text-[28px] font-semibold text-[#faf9f5] text-center mb-8">
+                  What should we build in {projectName}?
+                </h1>
+
+                <div className="hidden">{chatPanel}</div>
+                <AgentComposer
+                  agentMode={agentMode}
+                  onModeChange={setAgentMode}
+                  onSend={handleSend}
+                  onStop={handleStop}
+                  isRunning={isRunning}
+                  placeholder="Do anything"
+                  selectedModel={selectedModel}
+                  categorizedModels={categorizedModels}
+                  onModelChange={setSelectedModel}
+                  projectName={projectName}
+                  branchName={branchName}
+                  variant="inline"
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              <AgentWorkspace>{chatPanel}</AgentWorkspace>
+              <AgentComposer
+                agentMode={agentMode}
+                onModeChange={setAgentMode}
+                onSend={handleSend}
+                onStop={handleStop}
+                isRunning={isRunning}
+                placeholder="Ask for follow-up changes"
+                selectedModel={selectedModel}
+                categorizedModels={categorizedModels}
+                onModelChange={setSelectedModel}
+                projectName={projectName}
+                branchName={branchName}
+              />
+            </>
+          )}
           {showTerminal && (
             <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.06)]">
               <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
             </div>
           )}
         </div>
-        <div className="w-[340px] flex-shrink-0 border-l border-[rgba(250,249,245,0.06)]">
-          <AgentInspector view={inspectorView} workspaceRoot={workspaceRoot} pendingEdits={pendingEdits} onViewChange={setInspectorView} />
-        </div>
+        {!mcpPageOpen && rightPanelOpen && (
+          <div className="w-[340px] flex-shrink-0 bg-[#141413]">
+            <AgentInspector view={inspectorView} workspaceRoot={workspaceRoot} pendingEdits={pendingEdits} branchName={branchName} onViewChange={setInspectorView} />
+          </div>
+        )}
       </div>
       {selectedEditId && activePendingEdit && (
         <div className="fixed inset-y-0 right-0 w-[420px] bg-[#1a1a18] border-l border-[rgba(250,249,245,0.06)] shadow-2xl z-50 flex flex-col">
@@ -268,4 +368,14 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               </button>
               <button
                 onClick={() => handleRejectEdit(activePendingEdit.id)}
-                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-[#C15F3
+                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-[#C15F3C]/20 text-[#C15F3C] hover:bg-[#C15F3C]/30"
+              >
+                Reject
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

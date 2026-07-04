@@ -54,16 +54,17 @@ function TestHarness({ defaultView }: { defaultView?: InspectorView }) {
 describe('AgentInspector', () => {
   beforeEach(() => {
     runGitCommand.mockReset();
+    runGitCommand.mockResolvedValue('');
   });
 
-  it('renders the git status view by default', async () => {
-    mockGitStatus('## main');
+  it('renders the environment view by default', async () => {
     render(<AgentInspector workspaceRoot="/workspace" />);
 
     await waitFor(() => {
-      expect(screen.getByText('Git')).toBeInTheDocument();
+      expect(screen.getByText('Environment')).toBeInTheDocument();
     });
-    expect(screen.getByText('No changes')).toBeInTheDocument();
+    expect(screen.getByText('Changes')).toBeInTheDocument();
+    expect(screen.getByText('Local')).toBeInTheDocument();
   });
 
   it('renders a file view when provided as default', () => {
@@ -79,11 +80,10 @@ describe('AgentInspector', () => {
   });
 
   it('switches views via the ref handle', async () => {
-    mockGitStatus('## main');
     render(<TestHarness />);
 
     await waitFor(() => {
-      expect(screen.getByText('Git')).toBeInTheDocument();
+      expect(screen.getByText('Environment')).toBeInTheDocument();
     });
 
     act(() => {
@@ -125,7 +125,7 @@ describe('AgentInspector', () => {
     expect(screen.getByText('src')).toBeInTheDocument();
   });
 
-  it('returns to the git view from the back button', async () => {
+  it('returns to the environment view from the back button', async () => {
     render(
       <AgentInspector
         workspaceRoot="/workspace"
@@ -135,13 +135,12 @@ describe('AgentInspector', () => {
 
     expect(screen.getByText('ls')).toBeInTheDocument();
 
-    mockGitStatus('## main');
     act(() => {
-      screen.getByRole('button', { name: /back to git/i }).click();
+      screen.getByRole('button', { name: /back/i }).click();
     });
 
     await waitFor(() => {
-      expect(screen.getByText('Git')).toBeInTheDocument();
+      expect(screen.getByText('Environment')).toBeInTheDocument();
     });
   });
 });

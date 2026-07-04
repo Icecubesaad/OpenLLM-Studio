@@ -113,6 +113,12 @@ export interface AgentSession {
   updated_at: string;
 }
 
+export interface Project {
+  workspace_root: string;
+  name: string;
+  last_opened_at: string;
+}
+
 export interface AgentMessageRow {
   id: string;
   session_id: string;
@@ -124,6 +130,18 @@ export interface AgentMessageRow {
 
 export async function createAgentSession(title: string, modelName: string, workspaceRoot: string): Promise<AgentSession> {
   return await invoke<AgentSession>('create_agent_session', { title, modelName, workspaceRoot });
+}
+
+export async function upsertProject(workspaceRoot: string, name: string): Promise<Project> {
+  return await invoke<Project>('upsert_project', { workspaceRoot, name });
+}
+
+export async function listProjects(): Promise<Project[]> {
+  return await invoke<Project[]>('list_projects');
+}
+
+export async function deleteProject(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('delete_project', { workspaceRoot });
 }
 
 export async function listAgentSessions(workspaceRoot: string): Promise<AgentSession[]> {

@@ -4,6 +4,7 @@ import { ToolExecutor } from './toolExecutor';
 import { getAgent, SUBAGENT_RESTRICTED_TOOLS } from './agents';
 import type { AgentDefinition } from './agents';
 import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
+import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 
 // ─── Per-session model mutex ───
 // Each session gets its own lock so subagents in different sessions can
@@ -130,6 +131,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
   // Resolve effective model: explicit override > agent default > parent model
   const effectiveModel = modelOverride ?? agentDef.model ?? modelName;
+  const effectiveCtx = getSubagentContextBudget(effectiveModel);
 
   const maxSteps = agentDef.maxSteps ?? 25;
   let systemPrompt = agentDef.systemPrompt || buildDefaultSubagentPrompt(agentDef);
@@ -169,7 +171,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   executor.setModelName(effectiveModel);
 
   // Build initial messages
-  const apiMessages = buildMessages(systemPrompt, description);
+  let apiMessages: { role: string; content: string; tool_call_id?: string }[] = buildMessages(systemPrompt, description);
 
   let stepsUsed = 0;
   let completed = false;
@@ -180,7 +182,15 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   let consecutiveErrors = 0;
 
   for (let step = 0; step < maxSteps; step++) {
+    executor.beginStep(step + 1);
     onStep?.(step + 1, maxSteps);
+
+    // Inject remaining-step budget reminder so the subagent can pace itself
+    const remainingSteps = maxSteps - step;
+    apiMessages.push({
+      role: 'system',
+      content: `[SYSTEM: You have ${remainingSteps} of ${maxSteps} steps remaining. Pace yourself and call attempt_completion before you run out.]`,
+    });
 
     // ─── Loop detection before API call ───
     // Inject corrective prompt if oscillation or repeat is detected
@@ -232,17 +242,31 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       }
     }
 
-    const mutexSessionId = sessionId ?? 'default';
-    const response = await callWithMutex(async () => {
-      if (apiKey) {
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal);
-      }
-      return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal);
-    }, mutexSessionId);
+    // Compact context before it grows past the trigger threshold
+    if (shouldCompact(apiMessages, effectiveCtx)) {
+      apiMessages = await compactMessages(apiMessages, effectiveModel);
+    }
+
+    let response: { content?: string; tool_calls?: Array<{ id: string; type?: string; function: { name: string; arguments?: string } }> } | undefined;
+    try {
+      const mutexSessionId = sessionId ?? 'default';
+      response = await callWithMutex(async () => {
+        if (apiKey) {
+          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal);
+        }
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal);
+      }, mutexSessionId);
+    } catch (err) {
+      await executor.rollbackStep();
+      lastResult = `Error: ${err instanceof Error ? err.message : String(err)}`;
+      completed = false;
+      break;
+    }
 
     stepsUsed++;
 
     if (signal?.aborted) {
+      await executor.rollbackStep();
       lastResult = '(stopped: user cancelled)';
       completed = true;
       break;
@@ -302,7 +326,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           }
         }
 
-        resultContent = applyOutputLimit(resultContent);
+        resultContent = applyOutputLimit(resultContent, getOutputCapForModel(effectiveModel));
 
         // Track pending edits
         if (execResult.pendingEdit) {
@@ -381,6 +405,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
     // Guard against empty responses
     if (!content && toolCalls.length === 0) {
+      await executor.rollbackStep();
       lastResult = '(empty response)';
       completed = true;
       break;
@@ -388,11 +413,14 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
     // Check token budget — stop if we're getting too long
     const totalTokens = estimateTokenCount(JSON.stringify(apiMessages));
-    if (totalTokens > 24000) {
+    if (totalTokens > effectiveCtx) {
+      await executor.rollbackStep();
       lastResult = `(stopped: context budget exceeded after ${step + 1} steps)`;
       completed = true;
       break;
     }
+
+    executor.endStep();
   }
 
   return { result: lastResult, stepsUsed, completed, filesRead: Array.from(filesRead) };
@@ -468,8 +496,6 @@ export async function compactMessages(
   const systemMessages = messages.filter((m) => m.role === 'system');
   const nonSystem = messages.filter((m) => m.role !== 'system');
 
-  if (nonSystem.length < MIN_COMPACTION_MESSAGES) return messages;
-
   // Find first user message
   const firstUserIdx = nonSystem.findIndex((m) => m.role === 'user');
   const firstUser = firstUserIdx >= 0 ? [nonSystem[firstUserIdx]] : [];
@@ -494,7 +520,7 @@ export async function compactMessages(
   const lastIdx = nonSystem.length - preservedTail.length;
   const middle = nonSystem.slice(firstIdx, lastIdx);
 
-  if (middle.length < 3) return messages;
+  if (middle.length === 0) return messages;
 
   // Try LLM-based summarization first
   let summary: string;

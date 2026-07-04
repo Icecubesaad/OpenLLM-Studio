@@ -3,6 +3,117 @@ export type ModelCapabilityTier = 'limited' | 'standard' | 'full' | 'cloud';
 const CLOUD_PROVIDERS = new Set(['openai', 'anthropic', 'google']);
 
 /**
+ * Default subagent context floor, in tokens, used when no reliable
+ * context-window metadata is available.
+ */
+export const DEFAULT_SUBAGENT_CTX_BUDGET = 32768;
+
+/** Known context-window sizes (in tokens) for common model families. */
+const CONTEXT_WINDOW_BY_MODEL: Record<string, number> = {
+  // Anthropic Claude
+  'claude-3-opus': 200000,
+  'claude-3-sonnet': 200000,
+  'claude-3-haiku': 200000,
+  'claude-3-5-sonnet': 200000,
+  'claude-3-5-haiku': 200000,
+  'claude-3.5-sonnet': 200000,
+  'claude-3.5-haiku': 200000,
+  'claude-4': 200000,
+  // OpenAI
+  'gpt-4': 128000,
+  'gpt-4o': 128000,
+  'gpt-4o-mini': 128000,
+  'gpt-3.5-turbo': 16385,
+  'o1': 128000,
+  'o3': 128000,
+  // Google
+  'gemini-1.5': 128000,
+  'gemini-2': 128000,
+  'gemini-pro': 128000,
+  // Common local / quantized families (conservative defaults)
+  'llama-3.1': 128000,
+  'llama-3.2': 128000,
+  'llama-3': 8192,
+  'mixtral': 32768,
+  'qwen2.5': 32768,
+  'phi-4': 16384,
+  'deepseek': 65536,
+};
+
+function normalizeModelId(modelName: string): string {
+  return modelName.toLowerCase().replace(/[_:/]/g, '-');
+}
+
+/**
+ * Extract a context-window hint from strings like "128k", "32K",
+ * or "1M" embedded in a model identifier.
+ */
+function parseContextWindowHint(modelName: string): number | null {
+  const normalized = normalizeModelId(modelName);
+  const match = normalized.match(/(\d+(?:\.\d+)?)\s*(k|m)\b/);
+  if (!match) return null;
+  const value = parseFloat(match[1]);
+  const unit = match[2];
+  if (unit === 'm') return Math.round(value * 1000000);
+  return Math.round(value * 1000);
+}
+
+/**
+ * Return a model-aware output cap for tool results.
+ *
+ * Cloud-hosted models and large-context local models (>=128K) get a
+ * 30K character cap so less middle content is dropped. Smaller or
+ * unknown models keep the conservative 15K default.
+ */
+export function getOutputCapForModel(modelName?: string): number {
+  if (!modelName) return 15000;
+  const normalized = normalizeModelId(modelName);
+  if (hasCloudProvider(normalized)) return 30000;
+  if (
+    normalized.includes('claude') ||
+    normalized.includes('gpt') ||
+    normalized.includes('gemini')
+  ) {
+    return 30000;
+  }
+  if (getSubagentContextBudget(normalized) >= 128000) return 30000;
+  return 15000;
+}
+
+/**
+ * Return a model-aware context budget for subagents.
+ *
+ * Looks up known model families, parses explicit context-window hints
+ * (e.g. "my-model-128k"), and falls back to provider heuristics for
+ * cloud models. When no reliable metadata is available, returns the
+ * 32K floor (`DEFAULT_SUBAGENT_CTX_BUDGET`).
+ */
+export function getSubagentContextBudget(modelName: string): number {
+  const normalized = normalizeModelId(modelName);
+
+  for (const [prefix, window] of Object.entries(CONTEXT_WINDOW_BY_MODEL)) {
+    if (normalized.includes(prefix)) {
+      return Math.max(DEFAULT_SUBAGENT_CTX_BUDGET, window);
+    }
+  }
+
+  const hint = parseContextWindowHint(normalized);
+  if (hint) {
+    return Math.max(DEFAULT_SUBAGENT_CTX_BUDGET, hint);
+  }
+
+  if (hasCloudProvider(normalized)) {
+    if (normalized.includes('claude')) return 200000;
+    if (normalized.includes('gpt') || normalized.includes('o1') || normalized.includes('o3')) {
+      return 128000;
+    }
+    if (normalized.includes('gemini')) return 128000;
+  }
+
+  return DEFAULT_SUBAGENT_CTX_BUDGET;
+}
+
+/**
  * Extract a parameter count (in billions) from strings like "7B",
  * "1.5B", or model IDs like "qwen2.5-3b-instruct".
  */

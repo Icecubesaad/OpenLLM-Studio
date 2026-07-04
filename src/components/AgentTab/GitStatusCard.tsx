@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { runGitCommand } from '../../lib/coding/tauri';
 import { parseGitStatus, type GitStatus } from '../../lib/coding/gitTools';
 import { LoadingSpinner } from '../LoadingSpinner';
+import { useAppStore } from '../../store/appStore';
 
 interface GitStatusCardProps {
   workspaceRoot: string;
@@ -15,6 +16,7 @@ interface StatusEntry {
 }
 
 export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
+  const addToast = useAppStore((s) => s.addToast);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +34,7 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setError(`Failed to load git status: ${message}`);
-      console.error('Git status failed:', err);
+      addToast(`Git status failed: ${message}`, 'error');
     } finally {
       setLoading(false);
     }
@@ -55,30 +57,32 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
     try {
       await runGitCommand(workspaceRoot, ['add', '-A']);
       await runGitCommand(workspaceRoot, ['commit', '-m', message]);
+      addToast('Committed changes', 'success');
       setCommitMessage('');
       await refreshStatus();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       setError(`Commit failed: ${errorMessage}`);
-      console.error('Commit failed:', err);
+      addToast(`Commit failed: ${errorMessage}`, 'error');
     } finally {
       setCommitting(false);
     }
-  }, [commitMessage, refreshStatus, workspaceRoot]);
+  }, [commitMessage, refreshStatus, workspaceRoot, addToast]);
 
   const handlePush = useCallback(async () => {
     setPushing(true);
     try {
       await runGitCommand(workspaceRoot, ['push']);
+      addToast('Pushed to remote', 'success');
       await refreshStatus();
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       setError(`Push failed: ${errorMessage}`);
-      console.error('Push failed:', err);
+      addToast(`Push failed: ${errorMessage}`, 'error');
     } finally {
       setPushing(false);
     }
-  }, [refreshStatus, workspaceRoot]);
+  }, [refreshStatus, workspaceRoot, addToast]);
 
   const entries: StatusEntry[] = [];
 
@@ -104,7 +108,7 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
   }
 
   return (
-    <div className="flex flex-col h-full bg-[#1a1a18] border-l border-[rgba(250,249,245,0.06)]">
+    <div className="flex flex-col h-auto bg-[#1a1a18]">
       <div className="flex items-center justify-between px-4 h-11 border-b border-[rgba(250,249,245,0.06)]">
         <span className="text-[13px] font-medium text-[#faf9f5]">Git</span>
         {gitStatus && (

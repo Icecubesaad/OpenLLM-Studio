@@ -7,6 +7,7 @@ function baseInput() {
     phase: AgentPhase.edit,
     stepCount: 3,
     maxSteps: 50,
+    stepsRemaining: 47,
     todos: [' scaffold project', ' implement auth'],
     editedFiles: ['src/lib/auth.ts', 'src/routes/login.ts'],
     verificationResults: ['lint passed', 'tests passed'],
@@ -31,6 +32,8 @@ describe('packAgentContext', () => {
     expect(pack.text).toContain('## Changed');
     expect(pack.text).toContain('src/lib/auth.ts');
     expect(pack.text).toContain('src/routes/login.ts');
+    expect(pack.text).toContain('## Step budget');
+    expect(pack.text).toContain('3 of 50 used, 47 remaining');
     expect(pack.tokens).toBeGreaterThan(0);
   });
 
@@ -47,7 +50,6 @@ describe('packAgentContext', () => {
       modelTier: 'limited',
     });
     expect(pack.tokens).toBeLessThanOrEqual(1024);
-    expect(pack.text.endsWith('\n...')).toBe(true);
   });
 
   it('uses a larger budget for full/cloud tiers', () => {

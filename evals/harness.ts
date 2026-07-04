@@ -72,7 +72,7 @@ export function readFixture(workspaceRoot: string, relPath: string): string {
   return readFileSync(path.join(workspaceRoot, relPath), 'utf-8');
 }
 
-async function checkExpectation(
+export async function checkExpectation(
   expectation: Expectation,
   ctx: EvalContext,
 ): Promise<{ passed: boolean; message?: string }> {
@@ -170,4 +170,34 @@ export function formatEvalReport(report: EvalReport): string {
     }
   }
   return lines.join('\n');
+}
+
+export function saveEvalBaseline(report: EvalReport): string {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const targetPath = path.join('evals', `baseline-${timestamp}.json`);
+  return saveEvalReport(report, targetPath);
+}
+
+export function saveEvalReport(report: EvalReport, outputPath?: string): string {
+  const targetPath = outputPath ?? path.join('evals', `results-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+  const output = {
+    timestamp: new Date().toISOString(),
+    passed: report.passed,
+    failed: report.failed,
+    total: report.results.length,
+    durationMs: report.durationMs,
+    results: report.results.map((r) => ({
+      taskId: r.taskId,
+      passed: r.passed,
+      durationMs: r.durationMs,
+      expectations: r.expectationResults.map((e) => ({
+        type: e.expectation.type,
+        passed: e.passed,
+        message: e.message,
+      })),
+    })),
+  };
+  mkdirSync(path.dirname(targetPath), { recursive: true });
+  writeFileSync(targetPath, JSON.stringify(output, null, 2), 'utf-8');
+  return path.resolve(targetPath);
 }

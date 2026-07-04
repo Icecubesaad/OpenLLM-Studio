@@ -29,10 +29,10 @@ function buildHunks(oldText: string, newText: string): HunkInfo[] {
 
   const rows = (() => {
     if (oldLines.length === 1 && oldLines[0] === '') {
-      return newLines.map((line) => ({ type: 'added' as const, newLine: line }));
+      return newLines.map((line) => ({ type: 'added' as const, content: line }));
     }
     if (newLines.length === 1 && newLines[0] === '') {
-      return oldLines.map((line) => ({ type: 'removed' as const, oldLine: line }));
+      return oldLines.map((line) => ({ type: 'removed' as const, content: line }));
     }
 
     const m = oldLines.length;
@@ -52,19 +52,19 @@ function buildHunks(oldText: string, newText: string): HunkInfo[] {
       }
     }
 
-    const result: { type: 'unchanged' | 'added' | 'removed'; oldLine?: string; newLine?: string }[] = [];
+    const result: { type: 'unchanged' | 'added' | 'removed'; content: string }[] = [];
     let i = m;
     let j = n;
     while (i > 0 || j > 0) {
       if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-        result.unshift({ type: 'unchanged', oldLine: oldLines[i - 1], newLine: newLines[j - 1] });
+        result.unshift({ type: 'unchanged', content: oldLines[i - 1] });
         i--;
         j--;
       } else if (j > 0 && (i === 0 || dp[(i - 1) % 2][j] <= dp[i % 2][j - 1])) {
-        result.unshift({ type: 'added', newLine: newLines[j - 1] });
+        result.unshift({ type: 'added', content: newLines[j - 1] });
         j--;
       } else if (i > 0) {
-        result.unshift({ type: 'removed', oldLine: oldLines[i - 1] });
+        result.unshift({ type: 'removed', content: oldLines[i - 1] });
         i--;
       }
     }

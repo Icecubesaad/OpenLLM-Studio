@@ -1,0 +1,53 @@
+{
+  "timestamp": "2026-07-04T18:13:28.928Z",
+  "passed": 4,
+  "failed": 0,
+  "total": 4,
+  "durationMs": 147,
+  "results": [
+    {
+      "taskId": "regression-sandbox-blocks-dangerous",
+      "passed": true,
+      "durationMs": 0,
+      "expectations": [
+        {
+          "type": "output_contains",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "taskId": "regression-memory-recalls-across-calls",
+      "passed": true,
+      "durationMs": 91,
+      "expectations": [
+        {
+          "type": "output_contains",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "taskId": "regression-router-fallback",
+      "passed": true,
+      "durationMs": 0,
+      "expectations": [
+        {
+          "type": "output_contains",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "taskId": "regression-file-edit-works",
+      "passed": true,
+      "durationMs": 22,
+      "expectations": [
+        {
+          "type": "file_contains",
+          "passed": true
+        }
+      ]
+    }
+  ]
+}

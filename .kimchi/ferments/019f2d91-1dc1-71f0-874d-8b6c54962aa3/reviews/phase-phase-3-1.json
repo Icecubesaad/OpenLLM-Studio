@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2d91-1dc1-71f0-874d-8b6c54962aa3",
+  "phaseId": "phase-3",
+  "phaseName": "Persist projects and load project list",
+  "attempt": 1,
+  "timestamp": "2026-07-04T17:35:32.592Z",
+  "goal": "Add a projects table and backend commands so previously opened workspaces survive restarts.",
+  "summary": "Added projects table migration, backend commands, and frontend wiring so opened projects persist and appear in the sidebar.",
+  "stepSummaries": "  1. Create zcode/src-tauri/migrations/026_projects.sql with projects table (workspace_root primary, name, last_opened_at). [verified]\n  2. Add upsert_project, list_projects, and delete_project commands in zcode/src-tauri/src/coding_commands.rs and register them in zcode/src-tauri/src/lib.rs. [verified]\n  3. Wire frontend: opening a project upserts it; sidebar loads projects from DB; selecting a project sets workspaceRoot and loads sessions. [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Steps verified via file existence, cargo check, and tsc",
+      "evidence": "Migration created; cargo check passed; tsc passed"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase goal met: projects persist and are loaded in UI",
+      "evidence": "AgentTab upserts projects; SessionSidebar renders and selects them"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 6,
+        "timedOut": false
+      }
+    ]
+  }
+}

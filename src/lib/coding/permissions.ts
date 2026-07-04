@@ -76,20 +76,28 @@ export function getPermissionsForTrustLevel(
     ...Object.keys(DEFAULT_PERMISSIONS),
   ]);
 
-  const allowAll = (confirm = false): ToolPermission => ({
-    tool: '',
+  const allowAll = (tool: string, confirm = false): ToolPermission => ({
+    tool,
     allow: true,
     confirm,
   });
-  const deny: ToolPermission = { tool: '', allow: false, confirm: false };
-  const ask: ToolPermission = { tool: '', allow: true, confirm: true };
+  const deny = (tool: string): ToolPermission => ({
+    tool,
+    allow: false,
+    confirm: false,
+  });
+  const ask = (tool: string): ToolPermission => ({
+    tool,
+    allow: true,
+    confirm: true,
+  });
 
   const map: Record<string, ToolPermission> = {};
 
   for (const tool of tools) {
     switch (level) {
       case 'high':
-        map[tool] = allowAll(false);
+        map[tool] = allowAll(tool, false);
         break;
       case 'medium': {
         if (
@@ -101,7 +109,7 @@ export function getPermissionsForTrustLevel(
           tool === 'attempt_completion' ||
           tool === 'skill'
         ) {
-          map[tool] = allowAll(false);
+          map[tool] = allowAll(tool, false);
         } else if (
           tool === 'write_file' ||
           tool === 'edit_file' ||
@@ -109,7 +117,7 @@ export function getPermissionsForTrustLevel(
           tool === 'create_directory' ||
           tool === 'rename_path'
         ) {
-          map[tool] = allowAll(false);
+          map[tool] = allowAll(tool, false);
         } else if (
           tool === 'run_command' ||
           tool === 'run_tests' ||
@@ -121,9 +129,9 @@ export function getPermissionsForTrustLevel(
           tool === 'task' ||
           tool === 'lsp'
         ) {
-          map[tool] = ask;
+          map[tool] = ask(tool);
         } else {
-          map[tool] = ask;
+          map[tool] = ask(tool);
         }
         break;
       }
@@ -138,7 +146,7 @@ export function getPermissionsForTrustLevel(
           tool === 'attempt_completion' ||
           tool === 'skill'
         ) {
-          map[tool] = allowAll(false);
+          map[tool] = allowAll(tool, false);
         } else if (
           tool === 'write_file' ||
           tool === 'edit_file' ||
@@ -147,7 +155,7 @@ export function getPermissionsForTrustLevel(
           tool === 'rename_path' ||
           tool === 'git_branch'
         ) {
-          map[tool] = ask;
+          map[tool] = ask(tool);
         } else if (
           tool === 'run_command' ||
           tool === 'git_commit' ||
@@ -158,9 +166,9 @@ export function getPermissionsForTrustLevel(
           tool === 'task' ||
           tool === 'lsp'
         ) {
-          map[tool] = deny;
+          map[tool] = deny(tool);
         } else {
-          map[tool] = deny;
+          map[tool] = deny(tool);
         }
         break;
       }
@@ -184,7 +192,9 @@ export async function loadPermissions(
         getPermissionsForTrustLevel(defaultTrustLevel),
       );
     }
-    const merged: PermissionsMap = { ...DEFAULT_PERMISSIONS };
+    const merged: PermissionsMap = trustMapToPermissionsMap(
+      getPermissionsForTrustLevel(defaultTrustLevel),
+    );
     for (const [tool, value] of Object.entries(stored)) {
       if (value === 'allow' || value === 'ask' || value === 'deny') {
         merged[tool] = value;
