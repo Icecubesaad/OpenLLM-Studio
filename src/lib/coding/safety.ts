@@ -34,6 +34,9 @@ const SECRET_PATTERNS: Array<{ name: string; regex: RegExp }> = [
   { name: 'aws_key', regex: /\bAKIA[0-9A-Z]{16}\b/g },
   { name: 'github_token', regex: /\bghp_[A-Za-z0-9]{36}\b/g },
   { name: 'slack_token', regex: /\bxox[baprs]-[A-Za-z0-9\-]{10,}\b/g },
+  { name: 'openai_key', regex: /\bsk-[a-zA-Z0-9]{20,60}\b/g },
+  { name: 'anthropic_key', regex: /\bsk-ant-[a-zA-Z0-9]{20,80}\b/g },
+  { name: 'aws_secret', regex: /\b[A-Za-z0-9/+=]{40}\b/g },
 ];
 
 /**

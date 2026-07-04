@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import type { CategorizedModels } from '../../hooks/useCloudModels';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
 
@@ -11,6 +12,9 @@ interface AgentComposerProps {
   disabled?: boolean;
   isRunning?: boolean;
   placeholder?: string;
+  selectedModel: string;
+  categorizedModels: CategorizedModels;
+  onModelChange: (model: string) => void;
 }
 
 export function AgentComposer({
@@ -22,9 +26,14 @@ export function AgentComposer({
   disabled,
   isRunning,
   placeholder = 'What should the agent do?',
+  selectedModel,
+  categorizedModels,
+  onModelChange,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -32,6 +41,26 @@ export function AgentComposer({
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 200)}px`;
     }
   }, [text]);
+
+  useEffect(() => {
+    if (!modelDropdownOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
+        setModelDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [modelDropdownOpen]);
+
+  const selectedModelDisplayName = (() => {
+    if (categorizedModels.local.includes(selectedModel)) return selectedModel;
+    for (const provider of ['openrouter', 'openai', 'claude'] as const) {
+      const found = categorizedModels[provider].find((m) => m.id === selectedModel);
+      if (found) return found.name;
+    }
+    return selectedModel;
+  })();
 
   const handleSend = () => {
     const trimmed = text.trim();
@@ -50,6 +79,86 @@ export function AgentComposer({
   return (
     <div className="flex-shrink-0 px-4 py-4 bg-[#141413] border-t border-[rgba(250,249,245,0.06)]">
       <div className="max-w-[900px] mx-auto">
+        <div className="flex items-center justify-end mb-2">
+          <div className="relative" ref={modelDropdownRef}>
+            <button
+              type="button"
+              onClick={() => setModelDropdownOpen((open) => !open)}
+              className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#a09d96] bg-[#1a1a18] hover:bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-lg transition-colors"
+              aria-expanded={modelDropdownOpen}
+              aria-haspopup="listbox"
+            >
+              <span className="truncate max-w-[200px]">{selectedModelDisplayName}</span>
+              <svg
+                className={`w-3 h-3 transition-transform ${modelDropdownOpen ? 'rotate-180' : ''}`}
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                viewBox="0 0 24 24"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+            {modelDropdownOpen && (
+              <div className="absolute right-0 bottom-full mb-1 w-56 max-h-72 overflow-auto bg-[#1a1a18] border border-[rgba(250,249,245,0.1)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1.5 z-20">
+                {categorizedModels.local.length > 0 && (
+                  <div className="px-2 py-1">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6c6a64]">Local</div>
+                    {categorizedModels.local.map((model) => (
+                      <button
+                        key={model}
+                        type="button"
+                        onClick={() => {
+                          onModelChange(model);
+                          setModelDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-2 py-1.5 text-[11px] rounded-md transition-colors ${
+                          model === selectedModel
+                            ? 'bg-[#C15F3C]/20 text-[#faf9f5]'
+                            : 'text-[#a09d96] hover:bg-[#252320] hover:text-[#faf9f5]'
+                        }`}
+                        role="option"
+                        aria-selected={model === selectedModel}
+                      >
+                        {model}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
+                  categorizedModels[provider].length > 0 ? (
+                    <div key={provider} className="px-2 py-1">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6c6a64]">
+                        {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
+                      </div>
+                      {categorizedModels[provider].map((model) => (
+                        <button
+                          key={model.id}
+                          type="button"
+                          onClick={() => {
+                            onModelChange(model.id);
+                            setModelDropdownOpen(false);
+                          }}
+                          className={`w-full text-left px-2 py-1.5 text-[11px] rounded-md transition-colors ${
+                            model.id === selectedModel
+                              ? 'bg-[#C15F3C]/20 text-[#faf9f5]'
+                              : 'text-[#a09d96] hover:bg-[#252320] hover:text-[#faf9f5]'
+                          }`}
+                          role="option"
+                          aria-selected={model.id === selectedModel}
+                        >
+                          {model.name}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null
+                )}
+              </div>
+            )}
+          </div>
+        </div>
         <div className="flex items-end gap-3">
           {/* Mode pills */}
           <div className="flex flex-col gap-1.5 pb-1.5">

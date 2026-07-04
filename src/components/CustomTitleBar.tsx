@@ -1,7 +1,12 @@
+import type { ReactNode } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from '../store/appStore';
 
-export function CustomTitleBar() {
+export interface CustomTitleBarProps {
+  center?: ReactNode;
+}
+
+export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
   const releaseUpdate = useAppStore((state) => state.releaseUpdate);
 
   const handleMinimize = () => {
@@ -27,15 +32,29 @@ export function CustomTitleBar() {
         <span className="text-[#faf9f5] font-medium text-[13px] tracking-tight">OpenLLM Studio</span>
       </div>
 
-      {releaseUpdate && (
-        <button
-          onClick={() => window.open(releaseUpdate.downloadUrl, '_blank', 'noopener,noreferrer')}
-          className="rounded-full border border-[#C15F3C]/40 bg-[#1F1612] px-3 py-1 text-[11px] font-medium text-[#F0C1B0] transition-colors duration-200 ease-editorial hover:border-[#C15F3C] hover:text-white hover:shadow-glow-sm"
-        >
-          Update {releaseUpdate.latestVersion} Available
-        </button>
+      {center !== undefined ? (
+        <div className="flex-1 flex items-center justify-center gap-2 min-w-0 px-4">
+          {center}
+          {releaseUpdate && (
+            <button
+              onClick={() => window.open(releaseUpdate.downloadUrl, '_blank', 'noopener,noreferrer')}
+              className="rounded-full border border-[#C15F3C]/40 bg-[#1F1612] px-3 py-1 text-[11px] font-medium text-[#F0C1B0] transition-colors duration-200 ease-editorial hover:border-[#C15F3C] hover:text-white hover:shadow-glow-sm"
+            >
+              Update {releaseUpdate.latestVersion} Available
+            </button>
+          )}
+        </div>
+      ) : (
+        releaseUpdate && (
+          <button
+            onClick={() => window.open(releaseUpdate.downloadUrl, '_blank', 'noopener,noreferrer')}
+            className="rounded-full border border-[#C15F3C]/40 bg-[#1F1612] px-3 py-1 text-[11px] font-medium text-[#F0C1B0] transition-colors duration-200 ease-editorial hover:border-[#C15F3C] hover:text-white hover:shadow-glow-sm"
+          >
+            Update {releaseUpdate.latestVersion} Available
+          </button>
+        )
       )}
-      
+
       {/* Window controls */}
       <div className="flex items-center gap-0.5">
         <button

@@ -228,6 +228,8 @@ export class ModelRouter {
         const response = await provider.execute({ ...request, model: candidate.model.id });
         const latencyMs = Date.now() - attemptStart;
         this.recordLatency(candidate.provider, latencyMs);
+        // Reset failure count on success so transient errors don't permanently blacklist.
+        this.failureCounts.delete(candidate.provider);
         this.recordTelemetry({
           provider: candidate.provider,
           model: candidate.model.id,

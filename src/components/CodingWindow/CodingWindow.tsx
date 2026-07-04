@@ -28,7 +28,6 @@ interface CodingWindowProps {
 export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const activeMainTab = useAppStore((s) => s.activeMainTab);
-  const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
@@ -533,23 +532,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   return (
     <div className="flex flex-col h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
 
-      {/* Global Editor / Agent tab switcher */}
+      {/* Workspace root path */}
       {workspaceRoot && (
-        <div className="h-10 flex-shrink-0 flex items-center justify-between px-4 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.06)] z-20">
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setActiveMainTab('editor')}
-              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${activeMainTab === 'editor' ? 'bg-[#252320] text-[#faf9f5]' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#252320]/50'}`}
-            >
-              Editor
-            </button>
-            <button
-              onClick={() => setActiveMainTab('agent')}
-              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${activeMainTab === 'agent' ? 'bg-[#252320] text-[#faf9f5]' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#252320]/50'}`}
-            >
-              Agent
-            </button>
-          </div>
+        <div className="h-10 flex-shrink-0 flex items-center justify-end px-4 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.06)] z-20">
           <div className="text-[10px] text-[#6c6a64] font-mono truncate max-w-[50%]" title={workspaceRoot || undefined}>
             {workspaceRoot}
           </div>

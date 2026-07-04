@@ -1,9 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { AgentTopBar } from './AgentTopBar';
 import { SessionSidebar, type AgentMode } from './SessionSidebar';
 import { AgentWorkspace } from './AgentWorkspace';
 import { AgentComposer } from './AgentComposer';
 import { AgentChatPanel, type AgentChatPanelHandle } from '../CodingWindow/AgentChatPanel';
+import { AgentInspector } from './AgentInspector';
+import type { InspectorView } from '../../lib/coding/types';
 import { TerminalPanel } from '../CodingWindow/TerminalPanel';
 import { DiffViewer } from '../CodingWindow/DiffViewer';
 import { useAppStore } from '../../store/appStore';
@@ -31,11 +32,12 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   const [selectedModel, setSelectedModel] = useState<string>(storeSelectedModel);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
-  const [showTerminal, setShowTerminal] = useState(false);
+  const [showTerminal] = useState(true);
   const terminalHeight = 220;
   const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
+  const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'git' });
 
   const agentPanelRef = useRef<AgentChatPanelHandle>(null);
 
@@ -146,8 +148,6 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     agentPanelRef.current?.stop?.();
   }, []);
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-
   const handleAcceptEdit = useCallback(async (id: string) => {
     await agentPanelRef.current?.acceptEdit(id);
   }, []);
@@ -184,24 +184,13 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#141413]">
-      <AgentTopBar
-        workspaceRoot={workspaceRoot}
-        threadTitle={activeSession?.title}
-        onToggleTerminal={() => setShowTerminal((p) => !p)}
-        onToggleMcp={() => {}}
-      />
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <SessionSidebar
           workspaceRoot={workspaceRoot}
           sessions={sessions}
           activeSessionId={activeSessionId}
-          agentMode={agentMode}
-          selectedModel={selectedModel}
           onSelectSession={handleSelectSession}
           onNewSession={handleNewSession}
-
-          onModeChange={setAgentMode}
-          onModelChange={setSelectedModel}
           onOpenProject={handleOpenProject}
           onNewProject={handleNewProject}
         />
@@ -221,6 +210,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
                 // The editor tab needs to know which file to open; we can store this intent in localStorage
                 localStorage.setItem('openllm-agent-selected-file', path);
               }}
+              onToolSelect={(view) => setInspectorView(view)}
               onFileExplorerRefresh={() => {}}
               activeFilePath={null}
               activeSelection={null}
@@ -228,6 +218,8 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               externalAgentMode={agentMode}
               onAgentModeChange={setAgentMode}
               onRunningChange={setIsRunning}
+              activeSessionId={activeSessionId}
+              onActiveSessionChange={handleSelectSession}
             />
           </AgentWorkspace>
           <AgentComposer
@@ -237,12 +229,18 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
             onStop={handleStop}
             isRunning={isRunning}
             placeholder="What should the agent do?"
+            selectedModel={selectedModel}
+            categorizedModels={categorizedModels}
+            onModelChange={setSelectedModel}
           />
           {showTerminal && (
             <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.06)]">
               <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
             </div>
           )}
+        </div>
+        <div className="w-[340px] flex-shrink-0 border-l border-[rgba(250,249,245,0.06)]">
+          <AgentInspector view={inspectorView} workspaceRoot={workspaceRoot} pendingEdits={pendingEdits} onViewChange={setInspectorView} />
         </div>
       </div>
       {selectedEditId && activePendingEdit && (
@@ -270,14 +268,4 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               </button>
               <button
                 onClick={() => handleRejectEdit(activePendingEdit.id)}
-                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-[#C15F3C]/20 text-[#C15F3C] hover:bg-[#C15F3C]/30"
-              >
-                Reject
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-md bg-[#C15F3

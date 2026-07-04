@@ -1,0 +1,411 @@
+{
+  "id": "019f2a08-c140-734f-9d10-3562e33b509d",
+  "name": "Agent Workspace UI Redesign",
+  "description": "implement it",
+  "status": "running",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "opencode-parity",
+    "commit": "a707bee6445adf56ceb73e70d704ed46a728573f"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Implement the approved agent workspace UI redesign: move Editor/Agent tabs into the contextual title bar, reduce the sidebar to chat history only, relocate model/mode controls into the composer, add a persistent right inspector panel for git status and tool diffs/files, improve tool cards, and fix chat session switching.",
+      "confirmedAt": "2026-07-03T22:26:33.566Z"
+    },
+    "criteria": {
+      "answer": "SessionSidebar shows only project header, New chat, and chat history — model selector and agent mode are removed.\nCustomTitleBar accepts contextual children; CodingPage renders Editor/Agent tabs inside it and switching tabs works.\nAgentComposer contains a model selector dropdown and plan/build/auto mode pills.\nAgentTab renders a three-column layout with a persistent ~340px right inspector panel.\nDefault inspector state shows a GitStatusCard with branch, changed files, commit message input, and Commit/Push actions.\nClicking a tool card displays file contents, diff, or command output in the right inspector instead of switching to the editor tab.\nCreating or switching chat sessions updates the active chat view by making AgentChatPanel controlled via external activeSessionId.\nAgentTopBar is removed from the agent workspace.\nTypeScript compiles cleanly: node ./node_modules/typescript/bin/tsc --noEmit exits 0.",
+      "confirmedAt": "2026-07-03T22:26:33.566Z"
+    },
+    "constraints": {
+      "answer": "No new heavy dependencies; use existing React, Tailwind, and Tauri helpers., Preserve existing CodingWindow editor behavior and file-opening logic., Title bar must remain draggable; interactive tabs must not block drag on empty areas., All changes must pass node ./node_modules/typescript/bin/tsc --noEmit., Follow existing component patterns in src/components.",
+      "confirmedAt": "2026-07-03T22:26:33.566Z"
+    },
+    "phases": {
+      "answer": "Title bar + Editor/Agent tabs, Sidebar cleanup + composer controls, Right inspector + git card, Tool cards + inspector integration, Chat switching fix + final verification",
+      "confirmedAt": "2026-07-03T22:26:33.566Z"
+    },
+    "assumptions": {
+      "answer": "CodingWindow is only used by CodingPage, so moving activeMainTab wiring into CodingPage/CustomTitleBar is safe.; runGitCommand can fetch branch/status and run commit/push; if the workspace is not a git repo the GitStatusCard shows a placeholder state.; Tool cards already carry enough metadata (args, resultContent, status) to populate the inspector without backend changes.; The agent workspace remains embedded inside CodingWindow via AgentTab; the editor tab itself is not being redesigned.",
+      "confirmedAt": "2026-07-03T22:26:33.566Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Title bar + Editor/Agent tabs",
+      "goal": "Make CustomTitleBar contextual and move the Editor/Agent tab switch into it",
+      "description": "Update CustomTitleBar to accept center children, render the Editor/Agent tabs from CodingPage, and remove the inline tab chrome from CodingWindow.",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add a center children prop to CustomTitleBar while preserving the drag region and window controls.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T22:42:26.021Z",
+          "completedAt": "2026-07-03T22:55:27.916Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T22:55:27.916Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Lift activeMainTab wiring from CodingWindow into CodingPage and pass the tab switch into CustomTitleBar.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T22:56:30.509Z",
+          "completedAt": "2026-07-03T23:13:12.599Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:13:12.599Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Remove the inline Editor/Agent tab switch from CodingWindow body.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T23:13:59.223Z",
+          "completedAt": "2026-07-03T23:16:47.143Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:16:47.143Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-03T22:42:22.775Z",
+      "completedAt": "2026-07-03T23:17:01.774Z",
+      "summary": "Phase 1 completed: CustomTitleBar now accepts contextual children via a `center` prop, CodingPage owns the Editor/Agent tab state and renders the tab switch in the title bar, and CodingWindow no longer contains an inline Editor/Agent tab switch — it only uses the store-driven activeMainTab for conditional content rendering. TypeScript compiles cleanly and CustomTitleBar tests pass.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T23:17:01.696Z"
+      }
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Sidebar cleanup + composer controls",
+      "goal": "Remove model/mode from the sidebar and add them to the composer",
+      "description": "Strip the model and mode selectors from SessionSidebar, add a model selector dropdown to AgentComposer, and wire AgentTab to pass model list/state.",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Remove the mode selector and model selector sections from SessionSidebar.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T23:18:33.573Z",
+          "completedAt": "2026-07-03T23:22:45.525Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:22:45.525Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add a model selector dropdown and keep the mode pills in AgentComposer.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T23:23:27.430Z",
+          "completedAt": "2026-07-03T23:27:05.774Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:27:05.774Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Wire selectedModel and categorizedModels from AgentTab into AgentComposer.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T23:28:34.856Z",
+          "completedAt": "2026-07-03T23:37:11.908Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:37:11.908Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-03T23:17:42.913Z",
+      "completedAt": "2026-07-03T23:37:25.704Z",
+      "summary": "Phase 2 completed: SessionSidebar now shows only project header, New chat, and chat history — model and mode controls were removed. AgentComposer received a model selector dropdown while keeping the plan/build/auto mode pills. AgentTab wires selectedModel and categorizedModels into AgentComposer so changing the model updates state used for session creation. TypeScript compiles cleanly.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T23:37:25.621Z"
+      }
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Right inspector + git card",
+      "goal": "Add the persistent right inspector panel and default git status card",
+      "description": "Create GitStatusCard and AgentInspector components, then update AgentTab to a three-column layout with the inspector on the right.",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create GitStatusCard using runGitCommand for branch/status and Commit/Push actions.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T23:38:51.834Z",
+          "completedAt": "2026-07-03T23:47:19.652Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:47:19.652Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Create AgentInspector panel that can render git/file/diff/command views.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-03T23:48:15.086Z",
+          "completedAt": "2026-07-03T23:59:39.805Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T23:59:39.805Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Update AgentTab to render left sidebar, center chat, and right inspector columns.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:00:26.832Z",
+          "completedAt": "2026-07-04T00:10:44.663Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T00:10:44.663Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-03T23:38:21.946Z",
+      "completedAt": "2026-07-04T00:11:02.369Z",
+      "summary": "Phase 3 completed: created GitStatusCard with branch, changed files, commit message input, and Commit/Push actions; created AgentInspector panel supporting git/file/diff/command views with an imperative openView handle; updated AgentTab to render a three-column layout with SessionSidebar on the left, chat/composer/terminal in the center, and a persistent ~340px AgentInspector on the right. Removed AgentTopBar from AgentTab. TypeScript compiles cleanly.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-04T00:11:02.315Z"
+      }
+    },
+    {
+      "id": "phase-4",
+      "index": 4,
+      "name": "Tool cards + inspector integration",
+      "goal": "Improve tool cards and route their clicks to the inspector",
+      "description": "Upgrade UnifiedToolCard and CommandRunCard visuals, add selection callbacks, and make AgentChatPanel call them instead of switching to the editor tab.",
+      "parallel": false,
+      "status": "active",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Improve UnifiedToolCard and CommandRunCard visuals and add an onSelect callback.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:21:44.807Z",
+          "completedAt": "2026-07-04T00:34:56.535Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T00:34:56.535Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add selected-tool/file/diff state in AgentTab and pass it to AgentInspector.",
+          "status": "running",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:35:29.980Z"
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Update AgentChatPanel tool-card click handlers to call onToolSelect instead of setActiveMainTab('editor').",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ],
+      "startedAt": "2026-07-04T00:11:52.499Z"
+    },
+    {
+      "id": "phase-5",
+      "index": 5,
+      "name": "Chat switching fix + final verification",
+      "goal": "Fix chat session switching and verify the complete redesign",
+      "description": "Make AgentChatPanel controlled by AgentTab's activeSessionId, remove AgentTopBar, and run final tsc plus manual checks.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Make AgentChatPanel accept activeSessionId as a prop and load messages when it changes.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Remove AgentTopBar from AgentTab and thread title rendering.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Run final tsc and verify the nine completion criteria by code review.",
+          "status": "pending",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    }
+  ],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-07-03T22:10:44.671Z",
+  "updatedAt": "2026-07-04T00:35:29.980Z",
+  "goal": "Implement the approved agent workspace UI redesign: move Editor/Agent tabs into the contextual title bar, reduce the sidebar to chat history only, relocate model/mode controls into the composer, add a persistent right inspector panel for git status and tool diffs/files, improve tool cards, and fix chat session switching.",
+  "successCriteria": [
+    "SessionSidebar shows only project header, New chat, and chat history — model selector and agent mode are removed.",
+    "CustomTitleBar accepts contextual children; CodingPage renders Editor/Agent tabs inside it and switching tabs works.",
+    "AgentComposer contains a model selector dropdown and plan/build/auto mode pills.",
+    "AgentTab renders a three-column layout with a persistent ~340px right inspector panel.",
+    "Default inspector state shows a GitStatusCard with branch, changed files, commit message input, and Commit/Push actions.",
+    "Clicking a tool card displays file contents, diff, or command output in the right inspector instead of switching to the editor tab.",
+    "Creating or switching chat sessions updates the active chat view by making AgentChatPanel controlled via external activeSessionId.",
+    "AgentTopBar is removed from the agent workspace.",
+    "TypeScript compiles cleanly: node ./node_modules/typescript/bin/tsc --noEmit exits 0."
+  ],
+  "constraints": [
+    "No new heavy dependencies; use existing React, Tailwind, and Tauri helpers.",
+    "Preserve existing CodingWindow editor behavior and file-opening logic.",
+    "Title bar must remain draggable; interactive tabs must not block drag on empty areas.",
+    "All changes must pass node ./node_modules/typescript/bin/tsc --noEmit.",
+    "Follow existing component patterns in src/components."
+  ],
+  "lastActiveAt": "2026-07-04T00:11:52.499Z",
+  "activePhaseId": "phase-4"
+}

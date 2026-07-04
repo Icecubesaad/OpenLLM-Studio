@@ -85,6 +85,12 @@ export interface ChatSession {
   cumulativeTokens?: number;
 }
 
+export type InspectorView =
+  | { type: 'git' }
+  | { type: 'file'; path: string }
+  | { type: 'diff'; editId: string; path: string }
+  | { type: 'command'; command: string; output: string };
+
 export function getLanguageFromPath(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase() || '';
   const langMap: Record<string, string> = {

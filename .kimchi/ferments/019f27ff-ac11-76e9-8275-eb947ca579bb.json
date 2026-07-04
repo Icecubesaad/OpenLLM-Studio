@@ -2,7 +2,7 @@
   "id": "019f27ff-ac11-76e9-8275-eb947ca579bb",
   "name": "Production-Grade Agent Parity",
   "description": "Implement the 10 production-grade capability gaps defined in .kimchi/docs/plans/2026-07-03-production-grade-agent-parity.md to bring OpenLLM Studio to parity with frontier agents (Claude Code, Codex CLI, Cursor, Aider).",
-  "status": "running",
+  "status": "complete",
   "worktree": {
     "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
     "branch": "opencode-parity",
@@ -658,7 +658,7 @@
       "goal": "Close gap 4: evaluation harness and continuous quality flywheel.",
       "description": "Add SWE-bench/custom eval harness, regression suite, failure telemetry, and golden-file tests for tool schemas and prompts.",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
@@ -685,59 +685,101 @@
           "id": "step-2",
           "index": 2,
           "description": "Create evals/ harness for running sample tasks end-to-end.",
-          "status": "running",
+          "status": "verified",
           "verification": {
             "command": "ls evals/harness.ts evals/tasks/",
             "retries": 2,
             "retryDelayMs": 1000
           },
           "parallel": false,
-          "startedAt": "2026-07-03T17:45:22.656Z"
+          "startedAt": "2026-07-03T17:45:22.656Z",
+          "completedAt": "2026-07-03T18:17:14.233Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T18:17:14.233Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Add regression suite for known failures.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n 'regression' evals/regression.test.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T18:17:40.756Z",
+          "completedAt": "2026-07-03T18:24:44.147Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T18:24:44.147Z"
+          }
         },
         {
           "id": "step-4",
           "index": 4,
           "description": "Add golden-file/snapshot tests for tool schemas and prompts.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "grep -n 'snapshot' src/lib/coding/tools.test.ts src/lib/coding/prompts.test.ts",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T18:25:17.729Z",
+          "completedAt": "2026-07-03T18:29:41.553Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T18:29:41.553Z"
+          }
         },
         {
           "id": "step-5",
           "index": 5,
           "description": "Run final TypeScript, eval harness, and tests.",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "node ./node_modules/typescript/bin/tsc --noEmit",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-03T18:29:47.755Z",
+          "completedAt": "2026-07-03T18:33:04.139Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-03T18:33:04.139Z"
+          }
         }
       ],
-      "startedAt": "2026-07-03T17:42:14.652Z"
+      "startedAt": "2026-07-03T17:42:14.652Z",
+      "completedAt": "2026-07-03T18:35:33.454Z",
+      "summary": "Phase 6 complete: delivered eval harness + quality flywheel. Created research note, evals/harness.ts, five end-to-end sample tasks, regression suite for known failures, and golden snapshot tests for tool schemas and prompts. Final verification: TypeScript compiles, 14 tests across 8 test files pass (5 eval tasks, 4 regression tests, 5 snapshot tests).",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-03T18:35:33.364Z"
+      }
     }
   ],
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-03T12:41:34.992Z",
-  "updatedAt": "2026-07-03T17:45:22.656Z",
+  "updatedAt": "2026-07-03T18:37:06.168Z",
   "goal": "Implement production-grade scaffolding and verifiable parity on the 10 capability gaps defined in .kimchi/docs/plans/2026-07-03-production-grade-agent-parity.md, bringing OpenLLM Studio materially closer to frontier agents (Claude Code, Codex CLI, Cursor, Aider). Full frontier-agent readiness will still require continuous real-world eval, model improvements, and user feedback beyond this ferment.",
   "successCriteria": [
     "TypeScript build passes: node ./node_modules/typescript/bin/tsc --noEmit exits 0.",
@@ -759,5 +801,9 @@
     "Pre-existing test suite has 59 failures; isolate new tests and fix harness where needed."
   ],
   "lastActiveAt": "2026-07-03T17:42:14.652Z",
-  "activePhaseId": "phase-6"
+  "grade": {
+    "grade": "B",
+    "rationale": "All six phases and every F/C gate passed, and verification named real tools (tsc, vitest, tsx dry-run), which supports the claim that the 10 gaps were addressed. However, the gate rationales are formulaic (\"verified by linked workers using grep, tsc, and vitest\") rather than citing specific files, commands, or test outputs, and multiple F3 verdicts explicitly accept stubs/limitations (HybridIndex reranker, sandbox OS-level isolation, verify-fix callback). Without a diff to confirm clean end-to-end wiring, this is competent delivery but not the cleanly-substantiated A tier.",
+    "gradedAt": "2026-07-03T18:37:06.105Z"
+  }
 }

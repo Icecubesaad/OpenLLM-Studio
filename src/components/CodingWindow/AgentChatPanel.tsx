@@ -83,6 +83,10 @@ interface AgentChatPanelProps {
   onAgentModeChange?: (mode: AgentMode) => void;
   /** Called when the agent starts or stops running. */
   onRunningChange?: (running: boolean) => void;
+  /** Optional controlled active session id. When provided, session switching is handled externally. */
+  activeSessionId?: string;
+  /** Called when the panel wants to change the active session (controlled or uncontrolled). */
+  onActiveSessionChange?: (id: string) => void;
 }
 
 import {
@@ -415,12 +419,14 @@ function UnifiedToolCard({
   status,
   resultContent,
   onOpenFile,
+  onSelect,
 }: {
   toolName: string;
   args: Record<string, unknown>;
   status: 'pending' | 'executing' | 'completed' | 'failed';
   resultContent?: string;
   onOpenFile?: (path: string, args: Record<string, unknown>) => void;
+  onSelect?: (path: string, args: Record<string, unknown>) => void;
 }) {
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
@@ -520,19 +526,23 @@ function UnifiedToolCard({
     ? readStart + Math.max(readLimit, 1) - 1
     : totalLines;
 
-  const label = toolName === 'search_code'
-    ? `Searched for regex ${query}`
-    : `${displayAction} ${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`;
+  const actionText = toolName === 'search_code' ? 'Searched for regex' : displayAction;
+  const fileText = toolName === 'search_code'
+    ? query
+    : `${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`;
 
   const handleOpen = cleanedPath && onOpenFile ? (e: React.MouseEvent) => { e.stopPropagation(); onOpenFile(cleanedPath, args); } : undefined;
+  const handleSelect = cleanedPath && onSelect ? () => onSelect(cleanedPath, args) : undefined;
 
   return (
     <div
+      onClick={handleSelect}
       className={cn(
         'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border shadow-[0_0_0px_transparent] text-[12px] font-mono backdrop-blur-sm transition-all my-1 max-w-full overflow-hidden',
-        isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)]',
-        isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)]',
-        isInProgress && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse'
+        handleSelect && 'cursor-pointer',
+        isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)] hover:bg-red-500/10 active:bg-red-500/15',
+        isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)] hover:bg-emerald-500/10 active:bg-emerald-500/15',
+        isInProgress && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse hover:bg-amber-500/10 active:bg-amber-500/15'
       )}
     >
       <span className="flex-shrink-0">
@@ -551,14 +561,16 @@ function UnifiedToolCard({
       {handleOpen ? (
         <button
           onClick={handleOpen}
-          className={cn('click-scale flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline', statusColor)}
+          className="click-scale flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline"
           title={cleanedPath}
         >
-          {label}
+          <span className={cn('mr-1', statusColor)}>{actionText}</span>
+          <span className="text-[#e8e4dc] font-medium">{fileText}</span>
         </button>
       ) : (
-        <span className={cn('flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis', statusColor)}>
-          {label}
+        <span className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
+          <span className={cn('mr-1', statusColor)}>{actionText}</span>
+          <span className="text-[#e8e4dc] font-medium">{fileText}</span>
         </span>
       )}
       {lineBadge && (
@@ -602,6 +614,7 @@ function CommandRunCard({
   onRun,
   onSkip,
   onAutoApproveSession,
+  onSelect,
 }: {
   command: string;
   workspaceRoot: string;
@@ -612,6 +625,7 @@ function CommandRunCard({
   onRun?: () => void;
   onSkip?: () => void;
   onAutoApproveSession?: () => void;
+  onSelect?: () => void;
 }) {
   const isFailed = status === 'failed';
   const isDone = status === 'completed';
@@ -644,13 +658,18 @@ function CommandRunCard({
     ? 'text-emerald-300'
     : 'text-amber-200';
 
+  const handleSelect = () => onSelect?.();
+
   return (
     <div className="my-1 max-w-full" title={workspaceRoot}>
       {/* Alert pill header */}
       <div
         role="button"
         tabIndex={0}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => {
+          setExpanded((v) => !v);
+          handleSelect();
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -659,9 +678,9 @@ function CommandRunCard({
         }}
         className={cn(
           'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border shadow-[0_0_0px_transparent] text-[12px] font-mono backdrop-blur-sm transition-all cursor-pointer overflow-hidden',
-          isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)]',
-          isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)]',
-          (isPending || isInProgress) && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse'
+          isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)] hover:bg-red-500/10 active:bg-red-500/15',
+          isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)] hover:bg-emerald-500/10 active:bg-emerald-500/15',
+          (isPending || isInProgress) && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse hover:bg-amber-500/10 active:bg-amber-500/15'
         )}
       >
         <svg
@@ -672,7 +691,7 @@ function CommandRunCard({
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
         </svg>
-        <span className={cn('flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left', statusColor)} title={command}>
+        <span className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-[#e8e4dc] font-medium" title={command}>
           {command}
         </span>
 
@@ -963,6 +982,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   externalAgentMode,
   onAgentModeChange,
   onRunningChange,
+  activeSessionId: controlledActiveSessionId,
+  onActiveSessionChange,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -1006,7 +1027,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // ─── Session management ───
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [visibleTabIds, setVisibleTabIds] = useState<string[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const [activeSessionIdInternal, setActiveSessionIdInternal] = useState<string>('');
+  const isControlledActiveSession = controlledActiveSessionId !== undefined;
+  const activeSessionId = isControlledActiveSession ? controlledActiveSessionId : activeSessionIdInternal;
+  const setActiveSessionId = useCallback((id: string) => {
+    setActiveSessionIdInternal(id);
+    onActiveSessionChange?.(id);
+  }, [onActiveSessionChange]);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(AgentPhase.explore);
   // Doom-loop / stuck indicator surfaced to the UI
@@ -3877,6 +3904,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           workspaceRoot={workspaceRoot}
                           status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
                           output={tr.content}
+                          onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
                         />
                       ) : tr.toolName === 'todowrite' ? (
                         <PlanTodoCard
@@ -3893,6 +3921,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           status="completed"
                           resultContent={tr.content}
                           onOpenFile={handleOpenToolFile}
+                          onSelect={handleOpenToolFile}
                         />
                       )
                     )}
@@ -4003,11 +4032,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           setSessionAutoApproveCommands(true);
                           approvalQueueRef.current[0]?.resolve(true);
                         }}
+                        onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
                       />
                     ) : tool.name === 'todowrite' ? (
                       <PlanTodoCard rawArgs={tool.args} status={tool.status} />
                     ) : (
-                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} />
+                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} onSelect={handleOpenToolFile} />
                     )}
                     </div>
                   ))}

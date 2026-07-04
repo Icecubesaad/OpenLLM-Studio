@@ -1,0 +1,429 @@
+{
+  "id": "019f2a74-5541-714b-b2c9-09af13d8ee14",
+  "name": "Fix Coding Agent Gaps",
+  "description": "Address the highest-impact gaps identified in the gap assessment so the coding agent can plan, explore, and delegate reliably on large tasks.",
+  "status": "running",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "opencode-parity",
+    "commit": "a707bee6445adf56ceb73e70d704ed46a728573f"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Address all gaps identified in the gap assessment: fix broken/inconsistent agent configs, remove subagent context/runtime bottlenecks, add checkpoint/rollback, extract a testable headless orchestration runner, establish eval baselines, and consolidate the duplicated src/zcode agent trees.",
+      "confirmedAt": "2026-07-04T00:12:23.305Z"
+    },
+    "criteria": {
+      "answer": "Plan agent can write plan.md (write_file allowed and end-to-end verified).\nExplore agent has search_codebase/find_symbol/get_callers/lsp and 15+ steps.\nSubagent loop compacts context before hitting a model-aware token cap.\nSubagent token cap scales with the selected model context window.\nMain loop and subagents support checkpoint/rollback of file edits.\nAgentChatPanel delegates to a headless AgentRunner class/function that is unit-testable.\nEval harness saves timestamped result JSON with per-task pass/fail/score.\nsrc/lib/coding and zcode/src/lib/coding are consolidated into a single source tree.\nAll existing tests continue to pass; new tests cover changed behavior.",
+      "confirmedAt": "2026-07-04T00:12:23.305Z"
+    },
+    "constraints": {
+      "answer": "No new external dependencies without explicit user approval., Preserve existing UI behavior and tool contracts., Continue using TypeScript/React patterns in the codebase., Each phase must keep the tree in a working state.",
+      "confirmedAt": "2026-07-04T00:12:23.305Z"
+    },
+    "phases": {
+      "answer": "Critical agent config fixes, Subagent context/runtime fixes, Output-limit and self-pacing polish, Checkpoint/rollback, Extract headless AgentRunner, Eval baselines and harness, Repo consolidation",
+      "confirmedAt": "2026-07-04T00:12:23.305Z"
+    },
+    "assumptions": {
+      "answer": "Model context-window metadata is not yet available, so scaling uses a tier-based lookup or model-name heuristic.; The test command is `pnpm test` (fall back to `npm test` if needed).; zcode/ is either archived or will become a consumer of the consolidated src/lib/coding tree.; Checkpoint/rollback will reuse or extend the existing change-transaction infrastructure if present.",
+      "confirmedAt": "2026-07-04T00:12:23.305Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Critical agent config fixes",
+      "goal": "Make the plan agent functional and strengthen explore/plan research tools.",
+      "description": "Add write_file to plan agent allowedTools; extend explore and plan agents with search_codebase, find_symbol, get_callers, and lsp; raise explore maxSteps to 15; fix the EFFECTIVE_CTX contradiction in AgentChatPanel.",
+      "parallel": false,
+      "status": "active",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add write_file to plan agent allowedTools",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q \"'write_file'\" src/lib/coding/agents.ts && pnpm test -- agents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:18:54.721Z",
+          "completedAt": "2026-07-04T00:24:52.147Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T00:24:52.147Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add semantic/code-graph tools to explore and plan agents",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q \"search_codebase\" src/lib/coding/agents.ts && pnpm test -- agents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:25:17.106Z",
+          "completedAt": "2026-07-04T00:29:31.141Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T00:29:31.141Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Raise explore maxSteps from 10 to 15",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q \"maxSteps: 15\" src/lib/coding/agents.ts && pnpm test -- agents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:30:58.340Z",
+          "completedAt": "2026-07-04T00:32:10.220Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T00:32:10.220Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Fix EFFECTIVE_CTX to 32768 or derive from model context window",
+          "status": "running",
+          "verification": {
+            "command": "grep -E \"EFFECTIVE_CTX\\s*=\\s*(32768|modelContext|contextWindow)\" src/components/CodingWindow/AgentChatPanel.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T00:35:25.122Z"
+        }
+      ],
+      "startedAt": "2026-07-04T00:12:31.669Z"
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Subagent context/runtime fixes",
+      "goal": "Remove the 24K hard cap and enable subagent context compaction.",
+      "description": "Wire compactMessages into runSubagent; replace 24000 with a model-aware limit; add step-budget awareness to subagent prompts.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Wire compactMessages into runSubagent loop",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"compactMessages\" src/lib/coding/subagents.ts && pnpm test -- subagents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Replace 24000 constant with model-context scaling",
+          "status": "pending",
+          "verification": {
+            "command": "! grep -q \"24000\" src/lib/coding/subagents.ts && pnpm test -- subagents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Inject remaining-step budget into subagent system prompt",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"steps\" src/lib/coding/subagents.ts && pnpm test -- subagents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Output-limit and self-pacing polish",
+      "goal": "Reduce information loss and help agents pace themselves.",
+      "description": "Make applyOutputLimit configurable; use higher caps for cloud-tier models; inject step budget into main and subagent prompts.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Make applyOutputLimit accept an optional cap parameter",
+          "status": "pending",
+          "verification": {
+            "command": "pnpm test -- agentConstants.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Use tier-aware caps in subagent and main loop",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"applyOutputLimit\" src/lib/coding/subagents.ts && grep -q \"applyOutputLimit\" src/components/CodingWindow/AgentChatPanel.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Inject remaining steps into main loop system prompt",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"steps remaining\\|step budget\" src/lib/coding/agentConstants.ts || grep -q \"steps remaining\\|step budget\" src/components/CodingWindow/AgentChatPanel.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-4",
+      "index": 4,
+      "name": "Checkpoint/rollback",
+      "goal": "Prevent half-finished edits from persisting on failure in main loop and subagents.",
+      "description": "Implement per-step change transactions in ToolExecutor; wire beginStep/rollbackStep into AgentChatPanel and runSubagent; add tests.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add rollbackStep/endStep API to ToolExecutor",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"rollbackStep\" src/lib/coding/toolExecutor.ts && pnpm test -- toolExecutor.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Wire rollback into AgentChatPanel on stall/error/stop",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"rollbackStep\" src/components/CodingWindow/AgentChatPanel.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Wire rollback into runSubagent on failure",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"rollbackStep\" src/lib/coding/subagents.ts && pnpm test -- subagents.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-5",
+      "index": 5,
+      "name": "Extract headless AgentRunner",
+      "goal": "Make the agent loop testable and runnable outside the React UI.",
+      "description": "Extract the core loop from AgentChatPanel.tsx into a pure AgentRunner class/function with event callbacks; keep AgentChatPanel as a thin React wrapper; add unit tests.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create src/lib/coding/agentRunner.ts with the core loop",
+          "status": "pending",
+          "verification": {
+            "command": "test -f src/lib/coding/agentRunner.ts && pnpm test -- agentRunner.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Refactor AgentChatPanel to consume AgentRunner",
+          "status": "pending",
+          "verification": {
+            "command": "grep -q \"AgentRunner\" src/components/CodingWindow/AgentChatPanel.tsx && wc -l src/components/CodingWindow/AgentChatPanel.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Add unit tests for AgentRunner state transitions and stop behavior",
+          "status": "pending",
+          "verification": {
+            "command": "test -f src/lib/coding/agentRunner.test.ts && pnpm test -- agentRunner.test.ts",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-6",
+      "index": 6,
+      "name": "Eval baselines and harness",
+      "goal": "Establish measurable regression tracking.",
+      "description": "Extend evals/harness.ts to write timestamped JSON results; add pass/fail/score tracking per task; commit an initial baseline.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Extend eval harness to write results JSON",
+          "status": "pending",
+          "verification": {
+            "command": "test -f evals/results.json && cat evals/results.json | head -5",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add regression tracking script",
+          "status": "pending",
+          "verification": {
+            "command": "test -f scripts/compare-eval-results.mjs && node scripts/compare-eval-results.mjs evals/results.json evals/results.json",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Run evals and save baseline",
+          "status": "pending",
+          "verification": {
+            "command": "pnpm test -- regression.test.ts && test -f evals/baseline-*.json",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-7",
+      "index": 7,
+      "name": "Repo consolidation",
+      "goal": "Eliminate divergence between src/lib/coding and zcode/src/lib/coding.",
+      "description": "Determine which tree is authoritative; migrate zcode consumers to src/lib/coding; delete or archive the duplicate; update imports and tests.",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Audit zcode consumers and decide consolidation strategy",
+          "status": "pending",
+          "verification": {
+            "command": "grep -R \"from.*zcode/src/lib/coding\" . --include=\"*.ts\" --include=\"*.tsx\" | head -20",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Update zcode imports to use src/lib/coding or delete zcode tree",
+          "status": "pending",
+          "verification": {
+            "command": "! test -d zcode/src/lib/coding || diff -rq src/lib/coding zcode/src/lib/coding | head -5",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Run full test suite after consolidation",
+          "status": "pending",
+          "verification": {
+            "command": "pnpm test",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    }
+  ],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-07-04T00:08:14.912Z",
+  "updatedAt": "2026-07-04T00:35:25.122Z",
+  "goal": "Address all gaps identified in the gap assessment: fix broken/inconsistent agent configs, remove subagent context/runtime bottlenecks, add checkpoint/rollback, extract a testable headless orchestration runner, establish eval baselines, and consolidate the duplicated src/zcode agent trees.",
+  "successCriteria": [
+    "Plan agent can write plan.md (write_file allowed and end-to-end verified).",
+    "Explore agent has search_codebase/find_symbol/get_callers/lsp and 15+ steps.",
+    "Subagent loop compacts context before hitting a model-aware token cap.",
+    "Subagent token cap scales with the selected model context window.",
+    "Main loop and subagents support checkpoint/rollback of file edits.",
+    "AgentChatPanel delegates to a headless AgentRunner class/function that is unit-testable.",
+    "Eval harness saves timestamped result JSON with per-task pass/fail/score.",
+    "src/lib/coding and zcode/src/lib/coding are consolidated into a single source tree.",
+    "All existing tests continue to pass; new tests cover changed behavior."
+  ],
+  "constraints": [
+    "No new external dependencies without explicit user approval.",
+    "Preserve existing UI behavior and tool contracts.",
+    "Continue using TypeScript/React patterns in the codebase.",
+    "Each phase must keep the tree in a working state."
+  ],
+  "lastActiveAt": "2026-07-04T00:12:31.669Z",
+  "activePhaseId": "phase-1"
+}

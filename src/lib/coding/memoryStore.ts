@@ -8,6 +8,7 @@
  */
 
 import { readWorkspaceFile, writeWorkspaceFile } from './tauri';
+import { redactSecrets } from './safety';
 
 export interface MemoryFact {
   id: string;
@@ -32,7 +33,7 @@ export interface MemoryDump {
 }
 
 const MEMORY_PATH = '.openllm/memory.json';
-const PROFILE_KEY = 'openllm-global-profile';
+const PROFILE_KEY = '~/.openllm/profile.json';
 
 function isTauri(): boolean {
   if (typeof window === 'undefined') {
@@ -157,7 +158,7 @@ export class MemoryStore {
       id: generateId(),
       entity: entity.trim(),
       relation: relation.trim(),
-      observation: observation.trim(),
+      observation: redactSecrets(observation.trim()),
       tags: tags.map((t) => t.trim().toLowerCase()).filter(Boolean),
       timestamp: new Date().toISOString(),
     };
@@ -236,7 +237,7 @@ export class MemoryStore {
 
   formatRecallBlock(facts: MemoryFact[]): string {
     if (facts.length === 0) return '';
-    const lines = facts.map((f) => `- ${f.entity} ${f.relation}: ${f.observation}`);
+    const lines = facts.map((f) => `- ${f.entity} ${f.relation}: ${redactSecrets(f.observation)}`);
     return `<recalled_memory>\n${lines.join('\n')}\n</recalled_memory>`;
   }
 }

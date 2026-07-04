@@ -7,12 +7,8 @@ interface SessionSidebarProps {
   workspaceRoot: string | null;
   sessions: ChatSession[];
   activeSessionId: string | null;
-  agentMode: AgentMode;
-  selectedModel: string;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
-  onModeChange: (mode: AgentMode) => void;
-  onModelChange?: (model: string) => void;
   onOpenProject?: () => void;
   onNewProject?: () => void;
 }
@@ -32,12 +28,8 @@ export const SessionSidebar = memo(function SessionSidebar({
   workspaceRoot,
   sessions,
   activeSessionId,
-  agentMode,
-  selectedModel,
   onSelectSession,
   onNewSession,
-  onModeChange,
-  onModelChange,
   onOpenProject,
   onNewProject,
 }: SessionSidebarProps) {
@@ -76,41 +68,6 @@ export const SessionSidebar = memo(function SessionSidebar({
           )}
         </div>
       </div>
-
-      {/* Mode selector */}
-      <div className="px-4 py-3 border-b border-[rgba(250,249,245,0.06)]">
-        <div className="flex items-center p-1 bg-[#141413] rounded-lg">
-          {(['plan', 'build', 'auto'] as AgentMode[]).map((mode) => (
-            <button
-              key={mode}
-              onClick={() => onModeChange(mode)}
-              className={`flex-1 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider rounded-md transition-colors ${
-                agentMode === mode
-                  ? 'bg-[#C15F3C] text-white'
-                  : 'text-[#6c6a64] hover:text-[#faf9f5]'
-              }`}
-            >
-              {mode}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Model selector */}
-      {onModelChange && (
-        <div className="px-4 py-3 border-b border-[rgba(250,249,245,0.06)]">
-          <label className="text-[10px] font-semibold text-[#6c6a64] uppercase tracking-wider mb-2 block">
-            Model
-          </label>
-          <div className="flex items-center gap-2 px-2.5 py-1.5 bg-[#141413] rounded-md border border-[rgba(250,249,245,0.08)]">
-            <span className="w-2 h-2 rounded-full bg-[#7AC090]" />
-            <span className="text-[11px] text-[#faf9f5] truncate flex-1">{selectedModel}</span>
-            <svg className="w-3 h-3 text-[#6c6a64]" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </div>
-        </div>
-      )}
 
       {/* New chat + sessions */}
       <div className="flex-1 flex flex-col min-h-0">
