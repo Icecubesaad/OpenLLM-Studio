@@ -2,7 +2,7 @@
   "id": "019f2d91-1dc1-71f0-874d-8b6c54962aa3",
   "name": "Agent Tab Production Hardening",
   "description": "complete the tasks",
-  "status": "running",
+  "status": "paused",
   "worktree": {
     "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
     "branch": "opencode-parity",
@@ -292,7 +292,7 @@
           "id": "step-2",
           "index": 2,
           "description": "Manual smoke test: run npm run tauri dev and confirm the path bar is gone, git card shows real status and buttons work, projects persist across reload.",
-          "status": "running",
+          "status": "pending",
           "verification": {
             "command": "User confirms runtime behavior in npm run tauri dev",
             "retries": 2,
@@ -306,9 +306,16 @@
     }
   ],
   "decisions": [],
-  "memories": [],
+  "memories": [
+    {
+      "id": "M001",
+      "category": "gotcha",
+      "content": "Tauri v2 allows registered app commands by default; ACL permission entries for custom commands are not required and adding them breaks the build. The runtime button/git/project failures must be diagnosed from DevTools/backend error output.",
+      "createdAt": "2026-07-04T19:19:25.183Z"
+    }
+  ],
   "createdAt": "2026-07-04T14:38:32.893Z",
-  "updatedAt": "2026-07-04T17:46:17.492Z",
+  "updatedAt": "2026-07-04T19:27:22.186Z",
   "goal": "Make the Agent tab production-ready by removing the path-only top bar, wiring every button to real backend commands, replacing the git-card mockup with a real auto-height card, and persisting projects/sessions across restarts.",
   "successCriteria": [
     "The top workspace-path bar above the Agent tab is removed from src/components/CodingWindow/CodingWindow.tsx and not rendered while the Agent tab is active.",

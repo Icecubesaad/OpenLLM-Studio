@@ -46,7 +46,7 @@ describe('SessionSidebar', () => {
     const user = userEvent.setup();
     const { onNewSession } = renderSessionSidebar();
 
-    const button = screen.getByRole('button', { name: /New chat/i });
+    const button = screen.getByRole('button', { name: /^New chat$/i });
     await user.click(button);
 
     expect(onNewSession).toHaveBeenCalledTimes(1);

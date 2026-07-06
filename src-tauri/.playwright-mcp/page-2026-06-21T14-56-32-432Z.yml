@@ -1,0 +1,24 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e3]:
+    - img [ref=e5]
+    - paragraph [ref=e8]: Error 404
+    - heading "Page not found" [level=1] [ref=e9]
+    - paragraph [ref=e10]: The page you're looking for doesn't exist or has been moved. Check the URL or navigate back to the dashboard.
+    - generic [ref=e11]:
+      - link "Go to Dashboard" [ref=e12] [cursor=pointer]:
+        - /url: /dashboard
+        - generic [ref=e13]:
+          - img
+          - text: Go to Dashboard
+      - link "Go Back" [ref=e14] [cursor=pointer]:
+        - /url: "javascript:throw new Error('React has blocked a javascript: URL as a security precaution.')"
+        - generic [ref=e15]:
+          - img
+          - text: Go Back
+    - paragraph [ref=e16]:
+      - text: Need help?
+      - link "Chat with our AI assistant" [ref=e17] [cursor=pointer]:
+        - /url: /chat
+  - region "Notifications alt+T"
+  - button "Open Next.js Dev Tools" [ref=e23] [cursor=pointer]:
+    - img [ref=e24]

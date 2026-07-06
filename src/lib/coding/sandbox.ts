@@ -6,6 +6,26 @@
  * isolation (seccomp, Docker, sandbox-exec) can be added behind the same interface.
  */
 
+/** Normalize a path: unify separators, remove trailing slashes, and resolve `.`/`..`. */
+function normalizePath(input: string): string {
+  let path = input.replace(/\\/g, '/').replace(/[/]+$/, '');
+  const parts = path.split('/').filter((p) => p !== '' && p !== '.');
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!path.startsWith('/')) {
+        stack.push('..');
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+  const prefix = path.startsWith('/') ? '/' : '';
+  return prefix + stack.join('/');
+}
+
 export type CommandRisk = 'read-only' | 'workspace-write' | 'network' | 'dangerous';
 
 export interface SandboxPolicy {
@@ -142,8 +162,8 @@ export class Sandbox {
 
   /** Returns true if the path is inside the workspace root. */
   isInsideWorkspace(path: string): boolean {
-    const normalizedPath = path.replace(/\\/g, '/').replace(/[/]+$/, '');
-    const normalizedRoot = this.workspaceRoot.replace(/\\/g, '/');
+    const normalizedPath = normalizePath(path);
+    const normalizedRoot = normalizePath(this.workspaceRoot);
     return (
       normalizedPath === normalizedRoot ||
       normalizedPath.startsWith(normalizedRoot + '/')

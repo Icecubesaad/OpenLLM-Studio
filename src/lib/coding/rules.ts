@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { basename, configDir, dirname, join } from '@tauri-apps/api/path';
 import { parseAgentsMd, type AgentSafetyPolicy, defaultSafetyPolicy } from './safety';
+import { isNode, join as pathJoin } from './path';
 
 const DEFAULT_TOKEN_BUDGET = 4000;
 
@@ -63,17 +64,20 @@ async function readTextFile(
     }
   }
 
-  const [{ readFile, access }, { default: nodePath }, { homedir }] = await Promise.all([
+  if (!isNode()) {
+    return null;
+  }
+
+  const [{ readFile, access }, { homedir }] = await Promise.all([
     import('node:fs/promises'),
-    import('node:path'),
     import('node:os'),
   ]);
 
   const expanded = filePath.startsWith('~')
-    ? nodePath.join(homedir(), filePath.slice(1))
+    ? pathJoin(homedir(), filePath.slice(1))
     : filePath;
   const resolved = options?.workspaceRoot
-    ? nodePath.join(options.workspaceRoot, expanded)
+    ? pathJoin(options.workspaceRoot, expanded)
     : expanded;
 
   try {
@@ -89,15 +93,18 @@ async function defaultGlobalRulesPath(): Promise<string> {
     return await join(await configDir(), 'openllm', 'global-rules.md');
   }
 
-  const [{ default: nodePath }, { homedir }] = await Promise.all([
-    import('node:path'),
+  if (!isNode()) {
+    return '';
+  }
+
+  const [{ homedir }] = await Promise.all([
     import('node:os'),
   ]);
 
   // Honour process.env.HOME when set (e.g. tests) instead of relying on
   // os.homedir(), which ignores HOME on Windows.
   const home = process.env.HOME || homedir();
-  return nodePath.join(home, '.config', 'openllm', 'global-rules.md');
+  return pathJoin(home, '.config', 'openllm', 'global-rules.md');
 }
 
 export async function resolveProjectRules(

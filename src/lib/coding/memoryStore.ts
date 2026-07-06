@@ -9,6 +9,7 @@
 
 import { readWorkspaceFile, writeWorkspaceFile } from './tauri';
 import { redactSecrets } from './safety';
+import { isNode, join as pathJoin, dirname as pathDirname } from './path';
 
 export interface MemoryFact {
   id: string;
@@ -55,13 +56,16 @@ async function readJsonFile<T>(path: string, fallback: T): Promise<T> {
     }
   }
 
-  const [{ readFile, access }, { default: nodePath }, { homedir }] = await Promise.all([
+  if (!isNode()) {
+    return fallback;
+  }
+
+  const [{ readFile, access }, { homedir }] = await Promise.all([
     import('node:fs/promises'),
-    import('node:path'),
     import('node:os'),
   ]);
   const resolved = path.startsWith('~')
-    ? nodePath.join(homedir(), path.slice(1))
+    ? pathJoin(homedir(), path.slice(1))
     : path;
   try {
     await access(resolved);
@@ -82,15 +86,18 @@ async function writeJsonFile(path: string, value: unknown): Promise<void> {
     return;
   }
 
-  const [{ writeFile, mkdir }, { default: nodePath }, { homedir }] = await Promise.all([
+  if (!isNode()) {
+    return;
+  }
+
+  const [{ writeFile, mkdir }, { homedir }] = await Promise.all([
     import('node:fs/promises'),
-    import('node:path'),
     import('node:os'),
   ]);
   const resolved = path.startsWith('~')
-    ? nodePath.join(homedir(), path.slice(1))
+    ? pathJoin(homedir(), path.slice(1))
     : path;
-  await mkdir(nodePath.dirname(resolved), { recursive: true });
+  await mkdir(pathDirname(resolved), { recursive: true });
   await writeFile(resolved, raw, 'utf-8');
 }
 

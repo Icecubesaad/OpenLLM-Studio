@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {

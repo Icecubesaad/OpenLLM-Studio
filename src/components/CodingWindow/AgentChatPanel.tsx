@@ -86,7 +86,24 @@ interface AgentChatPanelProps {
   onHasMessagesChange?: (hasMessages: boolean) => void;
   /** Called when the user toggles the right inspector panel from the chat header. */
   onToggleRightPanel?: () => void;
+  /** User-controlled approval mode: 'ask' (default), 'auto' (skip dialogs), 'readonly' (block writes). */
+  approvalMode?: 'ask' | 'auto' | 'readonly';
+  /** Called when the panel is ready to send (sessions loaded, active session and model selected). */
+  onReady?: (ready: boolean) => void;
+  /**
+   * Reactive hook for the right-side inspector. Fires when the agent runs a
+   * terminal command, edits a file, or reads/searches a file (adding it to
+   * its context), so the inspector can switch view accordingly. See the UX
+   * plan §3 (Right Sidebar Interaction Map).
+   */
+  onToolEvent?: (event: AgentToolEvent) => void;
 }
+
+/** Events surfaced to the parent for inspector reactivity (UX plan §3). */
+export type AgentToolEvent =
+  | { type: 'command'; command: string; output: string }
+  | { type: 'edit'; path: string; editId?: string }
+  | { type: 'contextFile'; path: string };
 
 import {
   PLAN_PROMPT,
@@ -518,70 +535,87 @@ function UnifiedToolCard({
 
   const handleOpen = cleanedPath && onOpenFile ? (e: React.MouseEvent) => { e.stopPropagation(); onOpenFile(cleanedPath, args); } : undefined;
   const handleSelect = cleanedPath && onSelect ? () => onSelect(cleanedPath, args) : undefined;
+  const [expanded, setExpanded] = React.useState(true);
 
   return (
-    <div
-      onClick={handleSelect}
-      className={cn(
-        'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border shadow-[0_0_0px_transparent] text-[12px] font-mono backdrop-blur-sm transition-all my-1 max-w-full overflow-hidden',
-        handleSelect && 'cursor-pointer',
-        isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)] hover:bg-red-500/10 active:bg-red-500/15',
-        isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)] hover:bg-emerald-500/10 active:bg-emerald-500/15',
-        isInProgress && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse hover:bg-amber-500/10 active:bg-amber-500/15'
-      )}
-    >
-      <span className="flex-shrink-0">
+    <div className="flex flex-col mb-1.5 font-sans">
+      <div 
+        className="flex items-center gap-1.5 text-[13px] text-[#8a8a8a] cursor-pointer hover:text-[#a09d96] w-fit"
+        onClick={() => setExpanded(!expanded)}
+      >
         {toolName === 'run_command' ? (
-          <svg className="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
         ) : toolName === 'search_code' ? (
-          <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
-          <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
         ) : toolName === 'read_file' ? (
-          <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+        ) : toolName === 'write_file' || toolName === 'edit_file' ? (
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}><path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
         ) : (
           <FileIcon name={fileName} size={14} />
         )}
-      </span>
-      {handleOpen ? (
-        <button
-          onClick={handleOpen}
-          className="click-scale flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left hover:underline"
-          title={cleanedPath}
+        
+        <span>
+          {toolName === 'search_code' ? 'Searched codebase' : 
+           toolName === 'run_command' ? 'Ran a command' : 
+           toolName === 'list_directory' || toolName === 'create_directory' ? 'Explored directory' :
+           toolName === 'read_file' ? 'Read a file' :
+           `${actionInfo.past} a file`}
+        </span>
+
+        <svg 
+          className={cn("w-3.5 h-3.5 transition-transform duration-200", expanded ? "" : "-rotate-90")} 
+          fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}
         >
-          <span className={cn('mr-1', statusColor)}>{actionText}</span>
-          <span className="text-[#e8e4dc] font-medium">{fileText}</span>
-        </button>
-      ) : (
-        <span className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
-          <span className={cn('mr-1', statusColor)}>{actionText}</span>
-          <span className="text-[#e8e4dc] font-medium">{fileText}</span>
-        </span>
-      )}
-      {lineBadge && (
-        <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded-full whitespace-nowrap flex-shrink-0">
-          {lineBadge.split(' ').map((part, i) => (
-            <span
-              key={i}
-              className={cn(
-                part.startsWith('+') && 'text-emerald-400',
-                part.startsWith('-') && 'text-red-400',
-                !part.startsWith('+') && !part.startsWith('-') && 'text-slate-500'
-              )}
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+
+        {isInProgress && <Spinner className="w-3 h-3 text-amber-400 ml-1" />}
+        {isFailed && <svg className="w-3 h-3 text-red-400 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
+      </div>
+
+      {expanded && (
+        <div className="flex items-center gap-1.5 text-[13px] mt-1">
+          <span className="text-[#8a8a8a]">{actionText}</span>
+          
+          {handleOpen ? (
+            <button
+              onClick={handleOpen}
+              className="text-[#6CB6FF] hover:underline focus:outline-none min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
+              title={cleanedPath}
             >
-              {part}
+              {fileText}
+            </button>
+          ) : (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              {fileText}
             </span>
-          ))}
-        </span>
+          )}
+
+          {lineBadge && (
+            <span className="flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ml-0.5">
+              {lineBadge.split(' ').map((part, i) => {
+                let colorClass = 'text-[#8a8a8a]';
+                if (part.startsWith('+')) colorClass = 'text-[#3fb950]';
+                if (part.startsWith('-')) colorClass = 'text-[#f85149]';
+                return (
+                  <span key={i} className={colorClass}>
+                    {part}
+                  </span>
+                );
+              })}
+            </span>
+          )}
+
+          {toolName === 'read_file' && readEnd !== null && (
+            <span className="text-[12px] text-[#8a8a8a] whitespace-nowrap flex-shrink-0">
+              L{readStart}-L{readEnd}
+            </span>
+          )}
+        </div>
       )}
-      {toolName === 'read_file' && readEnd !== null && (
-        <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded-full whitespace-nowrap text-slate-400 flex-shrink-0">
-          L{readStart}-L{readEnd}
-        </span>
-      )}
-      {isInProgress && <Spinner className="w-3 h-3 text-amber-400 ml-1" />}
-      {isDone && !isInProgress && <svg className="w-3 h-3 text-emerald-400 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>}
-      {isFailed && !isInProgress && <svg className="w-3 h-3 text-red-400 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
     </div>
   );
 }
@@ -638,10 +672,10 @@ function CommandRunCard({
   };
 
   const statusColor = isFailed
-    ? 'text-red-300'
+    ? 'text-red-400'
     : isDone
-    ? 'text-emerald-300'
-    : 'text-amber-200';
+    ? 'text-[#a09d96]'
+    : 'text-amber-400/80';
 
   const handleSelect = () => onSelect?.();
 
@@ -662,10 +696,8 @@ function CommandRunCard({
           }
         }}
         className={cn(
-          'group flex items-center gap-2.5 px-3 py-1.5 rounded-full border shadow-[0_0_0px_transparent] text-[12px] font-mono backdrop-blur-sm transition-all cursor-pointer overflow-hidden',
-          isFailed && 'bg-red-500/5 border-red-500/30 text-red-300 shadow-[0_0_12px_rgba(224,112,112,0.18)] hover:bg-red-500/10 active:bg-red-500/15',
-          isDone && 'bg-emerald-500/5 border-emerald-500/30 text-emerald-300 shadow-[0_0_12px_rgba(122,192,144,0.15)] hover:bg-emerald-500/10 active:bg-emerald-500/15',
-          (isPending || isInProgress) && 'bg-amber-500/5 border-amber-500/30 text-amber-200 shadow-[0_0_12px_rgba(212,168,67,0.12)] animate-pulse hover:bg-amber-500/10 active:bg-amber-500/15'
+          'group flex items-center gap-1.5 text-[12px] font-mono transition-all cursor-pointer overflow-hidden my-0.5',
+          isFailed ? 'text-red-400' : isDone ? 'text-[#a09d96]' : 'text-amber-400/80 animate-pulse'
         )}
       >
         <svg
@@ -1075,6 +1107,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   activeSessionId: controlledActiveSessionId,
   onActiveSessionChange,
   onHasMessagesChange,
+  approvalMode,
+  onReady,
+  onToolEvent,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const TEST_IDS = {
@@ -1156,25 +1191,28 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   useEffect(() => {
     if (sessionsLoaded) return;
     let cancelled = false;
+    // Pick a valid model for the session, falling back to the first available model.
+    const sessionModel = (modelName?: string) =>
+      modelName && allModelIds.includes(modelName) ? modelName : allModelIds[0] || '';
     (async () => {
       try {
         const dbSessions = await listAgentSessions(workspaceRoot);
         if (cancelled) return;
         if (dbSessions.length === 0) {
           // Create a default session in the DB
-          const defaultDb = await createAgentSession('New Chat', allModelIds[0] || '', workspaceRoot);
+          const defaultDb = await createAgentSession('New Chat', sessionModel(), workspaceRoot);
           if (cancelled) return;
           setSessions([{
             id: defaultDb.id,
             title: defaultDb.title,
             messages: [],
-            modelName: defaultDb.model_name,
+            modelName: sessionModel(defaultDb.model_name),
             createdAt: defaultDb.created_at,
             lastActiveAt: defaultDb.updated_at,
           }]);
           setActiveSessionId(defaultDb.id);
           setVisibleTabIds([defaultDb.id]);
-          setSelectedModel(defaultDb.model_name);
+          setSelectedModel(sessionModel(defaultDb.model_name));
           setSessionsLoaded(true);
           return;
         }
@@ -1220,10 +1258,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           });
         }
         if (!cancelled) {
-          setSessions(loaded);
+          const initialModel = sessionModel(loaded[0].modelName);
+          setSessions(loaded.map((s) =>
+            s.id === loaded[0].id ? { ...s, modelName: initialModel } : s
+          ));
           setActiveSessionId(loaded[0].id);
           setVisibleTabIds([loaded[0].id]);
-          setSelectedModel(loaded[0].modelName);
+          setSelectedModel(initialModel);
           setSessionsLoaded(true);
         }
       } catch {
@@ -1233,7 +1274,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             id: `session-${Date.now()}`,
             title: 'New Chat',
             messages: [],
-            modelName: allModelIds[0] || '',
+            modelName: sessionModel(),
             createdAt: new Date().toISOString(),
             lastActiveAt: new Date().toISOString(),
           };
@@ -1259,6 +1300,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
+
+  // Track when the panel is actually ready to send: sessions are loaded,
+  // a session is active, and a model is selected. A pending message sent
+  // before ready (e.g. user clicks the inline composer too early) is queued
+  // and flushed once the panel becomes ready.
+  const isReady = sessionsLoaded && activeSessionId !== '' && selectedModel !== '';
+  useEffect(() => {
+    onReady?.(isReady);
+  }, [isReady, onReady]);
+  const pendingExternalMessageRef = useRef<string | null>(null);
+
   const [agentModeInternal, setAgentModeInternal] = useState<AgentMode>('build');
   const agentMode = externalAgentMode ?? agentModeInternal;
   const setAgentMode = useCallback((mode: AgentMode) => {
@@ -1503,13 +1555,48 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // ─── Live tool execution display ───
   const [executingTools, setExecutingTools] = useState<Array<{ id: string; streamIndex?: number; name: string; args: Record<string, unknown>; status: 'pending' | 'executing' | 'completed' | 'failed'; output?: string; elapsedSecs?: number }>>([]);
 
+  // Keep a ref to the latest onToolEvent so the watcher effect below doesn't
+  // need to re-subscribe whenever the parent's callback identity changes.
+  const onToolEventRef = useRef(onToolEvent);
+  onToolEventRef.current = onToolEvent;
+  // Track which tool-execution ids we've already reported so each command /
+  // edit / read only fires one inspector event per run.
+  const reportedToolIdsRef = useRef<Set<string>>(new Set());
+
+  // Surface tool activity to the inspector (UX plan §3). We watch
+  // `executingTools` for transitions to 'completed'/'failed' and classify by
+  // tool name: run_command → command view, write/edit tools → review view,
+  // read/search tools → context-file tracking. This requires no backend
+  // changes and stays in sync with whatever the runner actually executed.
+  useEffect(() => {
+    for (const t of executingTools) {
+      if (t.status !== 'completed' && t.status !== 'failed') continue;
+      if (reportedToolIdsRef.current.has(t.id)) continue;
+      reportedToolIdsRef.current.add(t.id);
+      const cb = onToolEventRef.current;
+      if (!cb) continue;
+      const args = t.args || {};
+      if (t.name === 'run_command') {
+        const command = typeof args.command === 'string' ? args.command : '';
+        const output = typeof t.output === 'string' ? t.output : '';
+        cb({ type: 'command', command, output });
+      } else if (t.name === 'write_file' || t.name === 'edit_file' || t.name === 'apply_patch' || t.name === 'batch_patch') {
+        const path = typeof args.path === 'string' ? args.path : '';
+        if (path) cb({ type: 'edit', path });
+      } else if (t.name === 'read_file' || t.name === 'search_code' || t.name === 'list_directory') {
+        const rawPath = typeof args.path === 'string' ? args.path : (typeof args.file === 'string' ? args.file : '');
+        if (rawPath) cb({ type: 'contextFile', path: rawPath });
+      }
+    }
+  }, [executingTools]);
+
   // ─── Command approval queue ───
   const [pendingApproval, setPendingApproval] = useState<{ request: ApprovalRequest; toolCallId: string } | null>(null);
   const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; request: ApprovalRequest; toolCallId: string }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Ref to latest handleSend so Build from Plan can auto-submit
-  const handleSendRef = useRef<() => Promise<void>>();
+  const handleSendRef = useRef<(msg?: string) => Promise<void>>();
   const handleStopRef = useRef<() => Promise<void>>();
   // Parsed structured plan from plan mode, used by Build/Auto execution.
   const currentPlanRef = useRef<AgentPlan | null>(null);
@@ -1522,8 +1609,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
       executor.setSessionId(sessionId);
       executor.setCustomAgents(customAgents);
-      // Map the current agent mode to a trust tier: plan → low, build → medium, auto → high
-      const _trustLevel: TrustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+      // Map approval mode to trust tier: ask/readonly → ask first, auto → high
+      // If approvalMode is explicitly provided, use it; otherwise map from agentMode
+      let _trustLevel: TrustLevel;
+      if (approvalMode) {
+        _trustLevel = approvalMode === 'auto' ? 'high' : approvalMode === 'readonly' ? 'low' : 'medium';
+      } else {
+        _trustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+      }
       executor.setTrustLevel(_trustLevel);
       // Load persisted permission overrides from .openllm/permissions.json
       loadPermissions(workspaceRoot, _trustLevel).then((perms) => {
@@ -1626,17 +1719,24 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       return { success: result.success, finalSummary: result.finalSummary };
     },
     sendMessage: (message: string) => {
-      if (!message.trim() || !activeSessionId || !selectedModel) return;
+      if (!message.trim()) return;
+      // If the panel isn't ready yet (sessions still loading, no model, etc.)
+      // queue the message and send it as soon as ready. This prevents the
+      // inline composer from silently dropping early clicks.
+      if (!isReady) {
+        pendingExternalMessageRef.current = message.trim();
+        return;
+      }
       setInput(message);
       // Defer to the next tick so React has applied the input state before
       // handleSend reads it. handleSendRef is kept in sync at the top of each
       // handleSend invocation, so this works after the first send.
       setTimeout(() => {
         if (handleSendRef.current) {
-          handleSendRef.current();
+          handleSendRef.current(message);
         } else {
           // Fallback: trigger the native submit flow via the form button.
-          const btn = document.querySelector('[data-testid="agent-send-button"]') as HTMLButtonElement | null;
+          const btn = document.querySelector('[data-testid="agent-send-btn"]') as HTMLButtonElement | null;
           btn?.click();
         }
       }, 0);
@@ -1646,6 +1746,23 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     },
   }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel]);
 
+  // Flush any message that arrived before the panel was ready. This must live
+  // after useImperativeHandle so it can call the latest handleSend closure.
+  useEffect(() => {
+    if (isReady && pendingExternalMessageRef.current) {
+      const msg = pendingExternalMessageRef.current;
+      pendingExternalMessageRef.current = null;
+      setInput(msg);
+      setTimeout(() => {
+        if (handleSendRef.current) {
+          handleSendRef.current();
+        } else {
+          const btn = document.querySelector('[data-testid="agent-send-btn"]') as HTMLButtonElement | null;
+          btn?.click();
+        }
+      }, 0);
+    }
+  }, [isReady]);
 
   // ─── Streaming write tracking ───
   // As tokens arrive, we scan for a write_file tool call and extract the
@@ -2244,7 +2361,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   );
 
   // ─── Send handler ───
-  const handleSend = useCallback(async () => {
+  const handleSend = useCallback(async (overrideMessage?: string) => {
     handleSendRef.current = handleSend; // keep ref in sync for Build from Plan
 
     // Clear plan state FIRST — before any guard checks — so the plan card
@@ -2252,12 +2369,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setLatestPlan(null);
     setPlanName(null);
 
-    if (!activeSession || !activeSessionId || !input.trim() || !!pendingApproval || !selectedModel) return;
+    const messageToSend = overrideMessage ?? input;
+
+    if (!activeSession || !activeSessionId || !messageToSend.trim() || !!pendingApproval || !selectedModel) return;
 
     // ─── Slash commands (e.g. /lsp, /help) ───
     // Intercept at the top so slash input never reaches the model. Feedback is
     // posted to the active session and persisted like any assistant message.
-    const trimmedInput = input.trim();
+    const trimmedInput = messageToSend.trim();
     if (trimmedInput.startsWith('/')) {
       const lcCmd = trimmedInput.split(/\s+/, 1)[0].toLowerCase();
       const arg = trimmedInput.split(/\s+/)[1]?.toLowerCase();
@@ -2302,7 +2421,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     // Queue message if agent is currently streaming
     if (isStreaming) {
-      setQueuedMessages((prev) => [...prev, input.trim()]);
+      setQueuedMessages((prev) => [...prev, messageToSend.trim()]);
       setInput('');
       const ta = inputRefA3.current;
       if (ta) { ta.style.height = 'auto'; }
@@ -2321,17 +2440,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
       role: 'user',
-      content: input,
+      content: messageToSend,
       createdAt: new Date().toISOString(),
     };
     // Remember correction-like user messages for future context.
-    const lowerInput = input.trim().toLowerCase();
+    const lowerInput = messageToSend.trim().toLowerCase();
     const correctionPrefixes = ['no', 'wrong', 'incorrect', 'fix', 'actually', "don't", 'do not'];
     if (correctionPrefixes.some((prefix) => lowerInput.startsWith(prefix))) {
-      updateMemory(workspaceRoot, { content: `User correction: ${input}`, tags: ['user-correction'] }).catch(() => {});
+      updateMemory(workspaceRoot, { content: `User correction: ${messageToSend}`, tags: ['user-correction'] }).catch(() => {});
     }
     // A3: resolve @-mentions to attached file blocks before sending.
-    let currentInput = await resolveMentions(input);
+    let currentInput = await resolveMentions(messageToSend);
     if (pendingPlanContent) {
       currentInput = currentInput + `\n\n<approved_plan>\n${pendingPlanContent}\n</approved_plan>`;
       setPendingPlanContent(null);
@@ -2566,6 +2685,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
     }
   }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
+
+  // Keep the imperative ref pointed at the latest handleSend closure so
+  // external callers (AgentComposer in AgentTab, CodingWindow, etc.) can
+  // submit messages before the user has ever interacted with the panel's
+  // own input. Without this, handleSendRef.current is undefined on first
+  // use and external sends silently fail.
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  }, [handleSend]);
 
   const handleBuildFromPlan = useCallback(() => {
     if (!latestPlan || !currentPlanRef.current) return;
@@ -3015,44 +3143,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <div className="flex items-center justify-between mt-2 pt-1 opacity-0 group-hover:opacity-100 transition-opacity">
                   <div className="flex items-center gap-1">
                     <button
-                      className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
-                      title="Helpful"
-                      onClick={() => { /* feedback placeholder */ }}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M14 9V5a3 3 0 00-3-3l-4 9v11h11.28a2 2 0 002-1.7l1.38-9a2 2 0 00-2-2.3H14zM7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3" />
-                      </svg>
-                    </button>
-                    <button
-                      className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
-                      title="Not helpful"
-                      onClick={() => { /* feedback placeholder */ }}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M10 15v4a3 3 0 003 3l4-9V2H5.72a2 2 0 00-2 1.7l-1.38 9a2 2 0 002 2.3H10zM17 2h3a2 2 0 012 2v7a2 2 0 01-2 2h-3" />
-                      </svg>
-                    </button>
-                    <button
-                      className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
+                      className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
                       title="Copy"
                       onClick={() => navigator.clipboard.writeText(msg.content).catch(() => {})}
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                         <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                         <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-                      </svg>
-                    </button>
-                    <button
-                      className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
-                      title="Share"
-                      onClick={() => { /* share placeholder */ }}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                        <circle cx="18" cy="5" r="3" />
-                        <circle cx="6" cy="12" r="3" />
-                        <circle cx="18" cy="19" r="3" />
-                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
                       </svg>
                     </button>
                   </div>

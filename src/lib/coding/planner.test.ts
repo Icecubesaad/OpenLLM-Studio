@@ -5,8 +5,13 @@ import {
   retryStep,
   replan,
   formatPlanAsMarkdown,
+  generateHierarchicalPlan,
+  executeHierarchicalPlan,
   AgentPlan,
   PlanExecutor,
+  HierarchicalAgentPlan,
+  HierarchicalPlanExecutor,
+  HierarchicalPlanVerifier,
 } from './planner';
 
 describe('generatePlan', () => {
@@ -220,5 +225,83 @@ describe('formatPlanAsMarkdown', () => {
 
     const markdown = formatPlanAsMarkdown(plan);
     expect(markdown).toBe('1. [pending] One\n2. [done] Two');
+  });
+});
+
+describe('generateHierarchicalPlan', () => {
+  it('parses numbered markdown into nodes with dependencies', () => {
+    const plan = generateHierarchicalPlan('Refactor', '1. Extract helper\n2. Update callers\n3. Run tests');
+    expect(plan.nodes).toHaveLength(3);
+    expect(plan.nodes[0].description).toBe('Extract helper');
+    expect(plan.nodes[1].dependencies).toContain(plan.nodes[0].id);
+    expect(plan.nodes[2].dependencies).toContain(plan.nodes[1].id);
+  });
+
+  it('attaches custom verification functions', () => {
+    const vfs = [{ id: 'vf-1', type: 'test' as const, description: 'unit tests pass' }];
+    const plan = generateHierarchicalPlan('Feature', '1. Build it', { verificationFunctions: vfs });
+    expect(plan.nodes[0].verificationFunctions).toEqual(vfs);
+  });
+});
+
+describe('executeHierarchicalPlan', () => {
+  it('executes independent nodes in order', async () => {
+    const plan = generateHierarchicalPlan('Feature', '1. Step A\n2. Step B');
+    const executor: HierarchicalPlanExecutor = vi.fn(async () => ({ success: true, result: 'ok' }));
+    const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
+
+    const result = await executeHierarchicalPlan(plan, executor, verifier);
+    expect(result.completed).toBe(true);
+    expect(executor).toHaveBeenCalledTimes(2);
+    expect(verifier).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails when a verification function fails', async () => {
+    const plan = generateHierarchicalPlan('Feature', '1. Step A');
+    plan.nodes[0].verificationFunctions = [{ id: 'vf-1', type: 'test' as const, description: 'must pass' }];
+
+    const executor: HierarchicalPlanExecutor = vi.fn(async () => ({ success: true, result: 'ok' }));
+    const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: false, error: 'tests failed' }));
+
+    const result = await executeHierarchicalPlan(plan, executor, verifier);
+    expect(result.completed).toBe(false);
+    expect(result.plan.nodes[0].status).toBe('failed');
+  });
+
+  it('retries a failed node once by default', async () => {
+    const plan = generateHierarchicalPlan('Feature', '1. Flaky step');
+    const executor: HierarchicalPlanExecutor = vi.fn()
+      .mockResolvedValueOnce({ success: false, error: 'flaky' })
+      .mockResolvedValueOnce({ success: true, result: 'ok' });
+    const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
+
+    const result = await executeHierarchicalPlan(plan, executor, verifier);
+    expect(result.completed).toBe(true);
+    expect(executor).toHaveBeenCalledTimes(2);
+    expect(result.plan.nodes[0].retries).toBe(1);
+  });
+
+  it('calls onReplan when retries are exhausted', async () => {
+    const plan = generateHierarchicalPlan('Feature', '1. Broken step');
+    const executor: HierarchicalPlanExecutor = vi.fn(async () => ({ success: false, error: 'broken' }));
+    const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
+    const onReplan = vi.fn(async () => generateHierarchicalPlan('Feature', '1. Fixed step'));
+
+    const result = await executeHierarchicalPlan(plan, executor, verifier, { maxRetries: 0, onReplan });
+    expect(onReplan).toHaveBeenCalledTimes(1);
+    expect(result.plan.nodes.some((n) => n.description === 'Fixed step')).toBe(true);
+  });
+
+  it('respects dependencies by waiting for prerequisites', async () => {
+    const plan = generateHierarchicalPlan('Feature', '1. First\n2. Second');
+    const order: string[] = [];
+    const executor: HierarchicalPlanExecutor = vi.fn(async (node) => {
+      order.push(node.description);
+      return { success: true, result: node.description };
+    });
+    const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
+
+    await executeHierarchicalPlan(plan, executor, verifier);
+    expect(order).toEqual(['First', 'Second']);
   });
 });

@@ -111,9 +111,9 @@ export function DiffViewer({ oldText, newText }: DiffViewerProps) {
                 key={idx}
                 className={`flex border-b border-[#1A1A1A] ${
                   isAdded
-                    ? 'bg-[#1F3A1F]/30 border-l-2 border-l-[#7AC090]'
+                    ? 'bg-[#1e4620]/30 border-l-2 border-l-[#4ade80]'
                     : isRemoved
-                    ? 'bg-[#3A1F1F]/30 border-l-2 border-l-[#E07070]'
+                    ? 'bg-[#4a1e1e]/30 border-l-2 border-l-[#f87171]'
                     : ''
                 }`}
                 data-diff-row={row.type}
@@ -126,7 +126,7 @@ export function DiffViewer({ oldText, newText }: DiffViewerProps) {
                 </span>
                 <span
                   className={`flex-1 px-2 py-0.5 whitespace-pre ${
-                    isAdded ? 'text-[#7AC090]' : isRemoved ? 'text-[#E07070]' : 'text-[#B1ADA1]'
+                    isAdded ? 'text-[#4ade80]' : isRemoved ? 'text-[#f87171]' : 'text-[#B1ADA1]'
                   }`}
                 >
                   {row.content}

@@ -1,4 +1,5 @@
 import { readWorkspaceFile, writeWorkspaceFile } from './tauri';
+import { isNode, join as pathJoin, dirname as pathDirname } from './path';
 
 export interface MemoryEntry {
   id: string;
@@ -29,12 +30,15 @@ async function readMemoryFile(workspaceRoot: string): Promise<string | null> {
     }
   }
 
-  const [{ readFile, access }, { default: nodePath }] = await Promise.all([
+  if (!isNode()) {
+    return null;
+  }
+
+  const [{ readFile, access }] = await Promise.all([
     import('node:fs/promises'),
-    import('node:path'),
   ]);
 
-  const resolved = nodePath.join(workspaceRoot, MEMORY_PATH);
+  const resolved = pathJoin(workspaceRoot, MEMORY_PATH);
   try {
     await access(resolved);
     return await readFile(resolved, 'utf-8');
@@ -49,13 +53,16 @@ async function writeMemoryFile(workspaceRoot: string, content: string): Promise<
     return;
   }
 
-  const [{ writeFile, mkdir }, { default: nodePath }] = await Promise.all([
+  if (!isNode()) {
+    return;
+  }
+
+  const [{ writeFile, mkdir }] = await Promise.all([
     import('node:fs/promises'),
-    import('node:path'),
   ]);
 
-  const resolved = nodePath.join(workspaceRoot, MEMORY_PATH);
-  await mkdir(nodePath.dirname(resolved), { recursive: true });
+  const resolved = pathJoin(workspaceRoot, MEMORY_PATH);
+  await mkdir(pathDirname(resolved), { recursive: true });
   await writeFile(resolved, content, 'utf-8');
 }
 

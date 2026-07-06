@@ -89,6 +89,8 @@ export type InspectorView =
   | { type: 'git' }
   | { type: 'environment' }
   | { type: 'review' }
+  | { type: 'plan' }
+  | { type: 'sources' }
   | { type: 'file'; path: string; content?: string }
   | { type: 'diff'; editId: string; path: string }
   | { type: 'diff'; path: string; oldText: string; newText: string }

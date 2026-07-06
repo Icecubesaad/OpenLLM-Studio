@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
+import { runGitCommand } from '../../lib/coding/tauri';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
 
@@ -7,7 +8,6 @@ interface AgentComposerProps {
   agentMode: AgentMode;
   onModeChange: (mode: AgentMode) => void;
   onSend: (message: string) => void;
-  onAttach?: () => void;
   onStop?: () => void;
   disabled?: boolean;
   isRunning?: boolean;
@@ -17,14 +17,23 @@ interface AgentComposerProps {
   onModelChange: (model: string) => void;
   projectName?: string;
   branchName?: string;
+  workspaceRoot?: string;
   variant?: 'docked' | 'inline';
+  approvalMode?: 'ask' | 'auto' | 'readonly';
+  onApprovalModeChange?: (mode: 'ask' | 'auto' | 'readonly') => void;
+  onProjectClick?: () => void;
+  /** @deprecated use workspaceRoot + onBranchChange for the branch dropdown */
+  onBranchClick?: () => void;
+  onBranchChange?: (branch: string) => void;
+  showTerminal?: boolean;
+  onToggleTerminal?: () => void;
+  hasMessages?: boolean;
 }
 
 const DEFAULT_MODEL = '5.5 Medium';
 
 export function AgentComposer({
   onSend,
-  onAttach,
   onStop,
   disabled,
   isRunning,
@@ -34,15 +43,30 @@ export function AgentComposer({
   onModelChange,
   projectName = 'this project',
   branchName = 'main',
+  workspaceRoot,
   variant = 'docked',
+  approvalMode,
+  onApprovalModeChange,
+  onProjectClick,
+  onBranchClick,
+  onBranchChange,
+  showTerminal,
+  onToggleTerminal,
+  hasMessages,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
-  const [approvalMode, setApprovalMode] = useState('Ask for approval');
+  const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
+  const [branches, setBranches] = useState<string[]>([]);
+  const [branchLoading, setBranchLoading] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
   const approvalDropdownRef = useRef<HTMLDivElement>(null);
+  const branchDropdownRef = useRef<HTMLDivElement>(null);
+
+  const approvalIcon = approvalMode === 'auto' ? '⚡' : approvalMode === 'readonly' ? '👁' : '🛡';
+  const approvalModeDisplay = approvalMode === 'auto' ? 'Auto-approve' : approvalMode === 'readonly' ? 'Read-only' : 'Ask for approval';
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -73,6 +97,44 @@ export function AgentComposer({
     return () => document.removeEventListener('mousedown', handleClick);
   }, [approvalOpen]);
 
+  useEffect(() => {
+    if (!branchDropdownOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (branchDropdownRef.current && !branchDropdownRef.current.contains(e.target as Node)) {
+        setBranchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [branchDropdownOpen]);
+
+  const loadBranches = useCallback(async () => {
+    if (!workspaceRoot) return;
+    setBranchLoading(true);
+    try {
+      const output = await runGitCommand(workspaceRoot, ['branch', '--format=%(refname:short)']);
+      const list = output.split('\n').map((l) => l.trim()).filter(Boolean);
+      setBranches(list);
+    } catch {
+      setBranches([]);
+    } finally {
+      setBranchLoading(false);
+    }
+  }, [workspaceRoot]);
+
+  const switchBranch = useCallback(async (name: string) => {
+    if (!workspaceRoot) return;
+    try {
+      await runGitCommand(workspaceRoot, ['checkout', name]);
+      onBranchChange?.(name);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[AgentComposer] Failed to switch branch:', err);
+    } finally {
+      setBranchDropdownOpen(false);
+    }
+  }, [workspaceRoot, onBranchChange]);
+
   const selectedModelDisplayName = (() => {
     if (selectedModel === DEFAULT_MODEL) return DEFAULT_MODEL;
     if (categorizedModels.local.includes(selectedModel)) return selectedModel;
@@ -99,181 +161,232 @@ export function AgentComposer({
 
   const composerContent = (
     <>
-      {/* Main input box */}
-        <div className="bg-[#232323] rounded-2xl p-4 transition-all">
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={disabled}
-            placeholder={placeholder}
-            rows={1}
-            className="w-full bg-transparent text-[15px] text-[#faf9f5] placeholder-[#6c6a64] resize-none outline-none min-h-[28px] max-h-[160px]"
-          />
-
-          <div className="flex items-center justify-between mt-4">
-            {/* Left controls */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={onAttach}
-                className="w-8 h-8 flex items-center justify-center rounded-full text-[#8a8a8a] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors"
-                title="Attach file"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                </svg>
-              </button>
-
-              <div className="relative" ref={approvalDropdownRef}>
-                <button
-                  onClick={() => setApprovalOpen((o) => !o)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-[12px] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
-                >
-                  <span>{approvalMode}</span>
-                  <svg className={`w-3.5 h-3.5 transition-transform ${approvalOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
-                  </svg>
-                </button>
-                {approvalOpen && (
-                  <div className="absolute left-0 bottom-full mb-1 w-44 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-lg py-1 z-20">
-                    {['Ask for approval', 'Auto-approve', 'Read-only'].map((mode) => (
-                      <button
-                        key={mode}
-                        onClick={() => {
-                          setApprovalMode(mode);
-                          setApprovalOpen(false);
-                        }}
-                        className="w-full text-left px-3 py-1.5 text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors"
-                      >
-                        {mode}
-                      </button>
-                    ))}
-                  </div>
+      {/* Main input box — refined with subtle border and better radius */}
+        <div className={`rounded-2xl transition-all duration-200 ${
+          variant === 'inline'
+            ? 'bg-[#1a1a18] shadow-[0_2px_16px_-4px_rgba(0,0,0,0.4)]'
+            : 'bg-[#1a1a18]'
+        }`}>
+          <div className={`relative p-4 pb-2 ${hasMessages ? 'pr-12' : ''}`}>
+            <textarea
+              ref={textareaRef}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={disabled}
+              placeholder={placeholder}
+              rows={1}
+              className="w-full bg-transparent text-[14px] text-[#faf9f5] placeholder-[#4a4844] resize-none outline-none min-h-[28px] max-h-[160px] leading-relaxed"
+            />
+            {hasMessages && (
+              <div className="absolute right-2 bottom-2">
+                {isRunning ? (
+                  <button
+                    onClick={onStop}
+                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-all duration-150 focus:outline-none shadow-[0_0_12px_rgba(193,95,60,0.25)]"
+                    title="Stop agent"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                      <rect x="6" y="6" width="12" height="12" rx="2" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleSend}
+                    disabled={!text.trim() || disabled || isRunning}
+                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
+                    </svg>
+                  </button>
                 )}
               </div>
-            </div>
+            )}
+          </div>
 
-            {/* Right controls */}
-            <div className="flex items-center gap-2">
-              <div className="relative" ref={modelDropdownRef}>
-                <button
-                  type="button"
-                  onClick={() => setModelDropdownOpen((open) => !open)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] rounded-lg transition-colors"
-                  aria-expanded={modelDropdownOpen}
-                  aria-haspopup="listbox"
-                >
-                  <span className="truncate max-w-[140px]">{selectedModelDisplayName}</span>
-                  <svg className={`w-3.5 h-3.5 text-[#8a8a8a] transition-transform ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
-                  </svg>
-                </button>
-                {modelDropdownOpen && (
-                  <div className="absolute right-0 bottom-full mb-1 w-56 max-h-72 overflow-auto bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1.5 z-20">
-                    {categorizedModels.local.length > 0 && (
-                      <div className="px-2 py-1">
-                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6c6a64]">Local</div>
-                        {categorizedModels.local.map((model) => (
-                          <button
-                            key={model}
-                            type="button"
-                            onClick={() => {
-                              onModelChange(model);
-                              setModelDropdownOpen(false);
-                            }}
-                            className={`w-full text-left px-2 py-1.5 text-[11px] rounded-md transition-colors ${
-                              model === selectedModel
-                                ? 'bg-[#C15F3C]/20 text-[#faf9f5]'
-                                : 'text-[#a09d96] hover:bg-[#252320] hover:text-[#faf9f5]'
-                            }`}
-                            role="option"
-                            aria-selected={model === selectedModel}
-                          >
-                            {model}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
-                      categorizedModels[provider].length > 0 ? (
-                        <div key={provider} className="px-2 py-1">
-                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6c6a64]">
-                            {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
-                          </div>
-                          {categorizedModels[provider].map((model) => (
+          {/* Controls row — Codex-style bottom bar */}
+          {!hasMessages && (
+            <div className="flex items-center justify-between px-3 py-2 border-t border-[rgba(250,249,245,0.04)]">
+              {/* Left controls */}
+              <div className="flex items-center gap-1">
+                {onToggleTerminal && (
+                  <button
+                    type="button"
+                    onClick={onToggleTerminal}
+                    className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-md transition-all duration-150 focus:outline-none ${
+                      showTerminal
+                        ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.08)]'
+                        : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                    }`}
+                    title={showTerminal ? 'Hide terminal' : 'Show terminal'}
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
+                    </svg>
+                  </button>
+                )}
+                <div className="relative" ref={approvalDropdownRef}>
+                  <button
+                    onClick={() => setApprovalOpen((o) => !o)}
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus:outline-none"
+                  >
+                    <span className="text-[10px]">{approvalIcon}</span>
+                    <span>{approvalModeDisplay}</span>
+                    <svg className={`w-3 h-3 transition-transform duration-150 ${approvalOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {approvalOpen && (
+                    <div className="absolute left-0 bottom-full mb-1.5 w-48 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                      {[
+                        { label: '🛡 Ask for approval', value: 'ask' as const, desc: 'Review before executing' },
+                        { label: '⚡ Auto-approve', value: 'auto' as const, desc: 'Execute immediately' },
+                        { label: '👁 Read-only', value: 'readonly' as const, desc: 'No file modifications' },
+                      ].map(({ label, value, desc }) => (
+                        <button
+                          key={value}
+                          onClick={() => {
+                            onApprovalModeChange?.(value);
+                            setApprovalOpen(false);
+                          }}
+                          className={`w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none ${
+                            approvalMode === value ? 'bg-[rgba(193,95,60,0.08)]' : ''
+                          }`}
+                        >
+                          <div className={`text-[12px] ${approvalMode === value ? 'text-[#C15F3C]' : 'text-[#e8e4dc]'}`}>{label}</div>
+                          <div className="text-[10px] text-[#4a4844] mt-0.5">{desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right controls */}
+              <div className="flex items-center gap-1.5">
+                <div className="relative" ref={modelDropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setModelDropdownOpen((open) => !open)}
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus:outline-none"
+                    aria-expanded={modelDropdownOpen}
+                    aria-haspopup="listbox"
+                  >
+                    <span className="truncate max-w-[120px]">{selectedModelDisplayName}</span>
+                    <svg className={`w-3 h-3 text-[#4a4844] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {modelDropdownOpen && (
+                    <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                      {categorizedModels.local.length > 0 && (
+                        <div className="px-1.5 py-1">
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">Local</div>
+                          {categorizedModels.local.map((model) => (
                             <button
-                              key={model.id}
+                              key={model}
                               type="button"
                               onClick={() => {
-                                onModelChange(model.id);
+                                onModelChange(model);
                                 setModelDropdownOpen(false);
                               }}
-                              className={`w-full text-left px-2 py-1.5 text-[11px] rounded-md transition-colors ${
-                                model.id === selectedModel
-                                  ? 'bg-[#C15F3C]/20 text-[#faf9f5]'
-                                  : 'text-[#a09d96] hover:bg-[#252320] hover:text-[#faf9f5]'
+                              className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
+                                model === selectedModel
+                                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
                               }`}
                               role="option"
-                              aria-selected={model.id === selectedModel}
+                              aria-selected={model === selectedModel}
                             >
-                              {model.name}
+                              {model}
                             </button>
                           ))}
                         </div>
-                      ) : null
-                    )}
-                  </div>
+                      )}
+                      {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
+                        categorizedModels[provider].length > 0 ? (
+                          <div key={provider} className="px-1.5 py-1">
+                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">
+                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
+                            </div>
+                            {categorizedModels[provider].map((model) => (
+                              <button
+                                key={model.id}
+                                type="button"
+                                onClick={() => {
+                                  onModelChange(model.id);
+                                  setModelDropdownOpen(false);
+                                }}
+                                className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
+                                  model.id === selectedModel
+                                    ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                                    : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                                }`}
+                                role="option"
+                                aria-selected={model.id === selectedModel}
+                              >
+                                {model.name}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Attach button placeholder */}
+                <button
+                  type="button"
+                  className="w-7 h-7 flex items-center justify-center rounded-lg text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none"
+                  title="Attach file"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                  </svg>
+                </button>
+
+                {isRunning ? (
+                  <button
+                    onClick={onStop}
+                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-all duration-150 focus:outline-none shadow-[0_0_12px_rgba(193,95,60,0.25)]"
+                    title="Stop agent"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                      <rect x="6" y="6" width="12" height="12" rx="2" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleSend}
+                    disabled={!text.trim() || disabled || isRunning}
+                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
+                    </svg>
+                  </button>
                 )}
               </div>
-
-              <button
-                className="w-8 h-8 flex items-center justify-center rounded-full text-[#8a8a8a] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors"
-                title="Voice input"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
-                </svg>
-              </button>
-
-              {isRunning ? (
-                <button
-                  onClick={onStop}
-                  className="w-9 h-9 flex items-center justify-center rounded-full bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-colors"
-                  title="Stop agent"
-                >
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                    <rect x="6" y="6" width="12" height="12" rx="1" />
-                  </svg>
-                </button>
-              ) : (
-                <button
-                  onClick={handleSend}
-                  disabled={!text.trim() || disabled || isRunning}
-                  className="w-9 h-9 flex items-center justify-center rounded-full bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
-                  </svg>
-                </button>
-              )}
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Context selector pills */}
-        <div className="flex items-center gap-2 mt-3 px-1">
+        {/* Context selector chips — Codex-style */}
+        <div className="flex items-center gap-1.5 mt-2.5 px-0.5">
           <ContextPill
             icon={
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
               </svg>
             }
             label={projectName}
+            onClick={onProjectClick}
           />
           <ContextPill
             icon={
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
                 <line x1="8" y1="21" x2="16" y2="21" />
                 <line x1="12" y1="17" x2="12" y2="21" />
@@ -281,46 +394,93 @@ export function AgentComposer({
             }
             label="Work locally"
           />
-          <ContextPill
-            icon={
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                <line x1="6" y1="3" x2="6" y2="15" />
-                <circle cx="18" cy="6" r="3" />
-                <circle cx="6" cy="18" r="3" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M18 9a9 9 0 01-9 9" />
-              </svg>
-            }
-            label={branchName}
-          />
+          <div className="relative" ref={branchDropdownRef}>
+            <ContextPill
+              icon={
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                  <line x1="6" y1="3" x2="6" y2="15" />
+                  <circle cx="18" cy="6" r="3" />
+                  <circle cx="6" cy="18" r="3" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M18 9a9 9 0 01-9 9" />
+                </svg>
+              }
+              label={branchName}
+              onClick={workspaceRoot ? () => {
+                if (!branchDropdownOpen) loadBranches();
+                setBranchDropdownOpen((o) => !o);
+              } : onBranchClick}
+            />
+            {branchDropdownOpen && (
+              <div className="absolute left-0 bottom-full mb-1.5 w-44 max-h-56 overflow-y-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                {branchLoading ? (
+                  <div className="px-3 py-2 text-[11px] text-[#4a4844]">Loading branches…</div>
+                ) : branches.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-[#4a4844]">No branches found</div>
+                ) : (
+                  branches.map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => switchBranch(b)}
+                      className={`w-full text-left px-3 py-1.5 text-[11px] transition-colors focus:outline-none ${
+                        b === branchName
+                          ? 'bg-[rgba(193,95,60,0.10)] text-[#e8e4dc]'
+                          : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                      }`}
+                    >
+                      {b}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </>
   );
 
   if (variant === 'inline') {
     return (
-      <div className="w-full max-w-[760px] mx-auto">
+      <div className="w-full max-w-[680px] mx-auto">
         {composerContent}
       </div>
     );
   }
 
   return (
-    <div className="flex-shrink-0 px-4 py-5 bg-[#141413]">
-      <div className="max-w-[760px] mx-auto">
+    <div className="flex-shrink-0 px-4 py-4 bg-[#141413] border-t border-[rgba(250,249,245,0.04)]">
+      <div className="max-w-[680px] mx-auto">
         {composerContent}
       </div>
     </div>
   );
 }
 
-function ContextPill({ icon, label }: { icon: React.ReactNode; label: string }) {
+function ContextPill({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick?: () => void }) {
+  const content = (
+    <>
+      <span className="text-[#6c6a64]">{icon}</span>
+      <span className="truncate max-w-[110px]">{label}</span>
+      {onClick && (
+        <svg className="w-2.5 h-2.5 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+        </svg>
+      )}
+    </>
+  );
+  if (!onClick) {
+    return (
+      <div className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(250,249,245,0.03)] text-[11px] text-[#6c6a64] border border-[rgba(250,249,245,0.04)]">
+        {content}
+      </div>
+    );
+  }
   return (
-    <button className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1a1a18] text-[12px] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[#1f1e1b] transition-colors">
-      <span className="text-[#8a8a8a]">{icon}</span>
-      <span className="truncate max-w-[120px]">{label}</span>
-      <svg className="w-3 h-3 text-[#8a8a8a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
-      </svg>
+    <button
+      onClick={onClick}
+      className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(250,249,245,0.03)] text-[11px] text-[#6c6a64] border border-[rgba(250,249,245,0.04)] transition-all duration-150 hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.08)] cursor-pointer focus:outline-none"
+    >
+      {content}
     </button>
   );
 }

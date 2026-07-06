@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 
 export interface CloudModelInfo {
   id: string;
@@ -65,13 +65,21 @@ export function useCloudModels(
     return () => { cancelled = true; };
   }, [openRouterKey, openAiKey, claudeKey]);
 
-  return {
-    models: {
+  // Stabilize the returned object so components like AgentTab don't re-render
+  // on every parent render when the model list hasn't actually changed.
+  const localModelsKey = useMemo(() => localModels.join(','), [localModels]);
+  const models = useMemo(
+    () => ({
       local: localModels,
       openrouter: openRouterModels,
       openai: openAiModels,
       claude: claudeModels,
-    },
+    }),
+    [localModelsKey, openRouterModels, openAiModels, claudeModels]
+  );
+
+  return {
+    models,
     loading,
   };
 }

@@ -27,27 +27,68 @@ export interface AgentSafetyPolicy {
 // Common secret patterns. These are conservative regexes; false positives are
 // acceptable because the replacement text is clearly marked.
 const SECRET_PATTERNS: Array<{ name: string; regex: RegExp }> = [
-  { name: 'api_key', regex: /\b[A-Za-z0-9_\-]{20,60}\b/g },
-  { name: 'bearer_token', regex: /\bBearer\s+[A-Za-z0-9_\-\.]{20,}\b/gi },
-  { name: 'basic_auth', regex: /\b[A-Za-z0-9_\-]+:[A-Za-z0-9_\-]{20,}\b/g },
+  // Most-specific patterns first so they are not swallowed by generic api_key.
   { name: 'private_key', regex: /-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]{0,2000}?-----END (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/gi },
-  { name: 'aws_key', regex: /\bAKIA[0-9A-Z]{16}\b/g },
+  { name: 'bearer_token', regex: /\bBearer\s+[A-Za-z0-9_\-\.]{20,}\b/gi },
   { name: 'github_token', regex: /\bghp_[A-Za-z0-9]{36}\b/g },
   { name: 'slack_token', regex: /\bxox[baprs]-[A-Za-z0-9\-]{10,}\b/g },
   { name: 'openai_key', regex: /\bsk-[a-zA-Z0-9]{20,60}\b/g },
   { name: 'anthropic_key', regex: /\bsk-ant-[a-zA-Z0-9]{20,80}\b/g },
+  { name: 'aws_key', regex: /\bAKIA[0-9A-Z]{16}\b/g },
   { name: 'aws_secret', regex: /\b[A-Za-z0-9/+=]{40}\b/g },
+  { name: 'basic_auth', regex: /\b[A-Za-z0-9_\-]+:[A-Za-z0-9_\-]{20,}\b/g },
+  { name: 'api_key', regex: /\b[A-Za-z0-9_\-]{20,60}\b/g },
 ];
+
+interface RedactionMatch {
+  start: number;
+  end: number;
+  placeholder: string;
+}
 
 /**
  * Redact likely secrets from a string. Replaces matches with a placeholder
  * that includes the secret type but not the value.
+ *
+ * Matches are collected from the original text and applied in a single pass so
+ * that earlier placeholders cannot be re-matched by later patterns.
  */
 export function redactSecrets(text: string): string {
-  let result = text;
+  const matches: RedactionMatch[] = [];
+
   for (const { name, regex } of SECRET_PATTERNS) {
-    result = result.replace(regex, `[REDACTED_${name.toUpperCase()}]`);
+    const localRegex = new RegExp(regex.source, regex.flags.replace('g', '') + 'g');
+    let m: RegExpExecArray | null;
+    while ((m = localRegex.exec(text)) !== null) {
+      matches.push({ start: m.index, end: m.index + m[0].length, placeholder: `[REDACTED_${name.toUpperCase()}]` });
+      if (m[0].length === 0) {
+        localRegex.lastIndex++;
+      }
+    }
   }
+
+  if (matches.length === 0) return text;
+
+  // Prefer more-specific (earlier) patterns when ranges overlap.
+  matches.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: RedactionMatch[] = [];
+  for (const match of matches) {
+    const last = merged[merged.length - 1];
+    if (last && match.start < last.end) {
+      // Overlapping — keep the existing one (earlier / more specific).
+      continue;
+    }
+    merged.push(match);
+  }
+
+  let result = '';
+  let cursor = 0;
+  for (const match of merged) {
+    result += text.slice(cursor, match.start);
+    result += match.placeholder;
+    cursor = match.end;
+  }
+  result += text.slice(cursor);
   return result;
 }
 
@@ -80,8 +121,8 @@ export function parseAgentsMd(content: string): AgentSafetyPolicy {
     const lower = line.toLowerCase();
 
     if (line.startsWith('#')) {
-      if (lower.includes('trust')) section = 'boundaries';
-      else if (lower.includes('untrusted')) section = 'untrusted';
+      if (lower.includes('untrusted')) section = 'untrusted';
+      else if (lower.includes('trust')) section = 'boundaries';
       else if (lower.includes('approval')) section = 'approval';
       else section = null;
       continue;
@@ -104,10 +145,15 @@ export function parseAgentsMd(content: string): AgentSafetyPolicy {
           boundary.requiredTier = tier;
         }
       }
-      const toolMatches = item.match(/`([^`]+)`/g) || item.match(/"([^"]+)"/g) || [];
-      boundary.tools = toolMatches.map((m) => m.slice(1, -1));
-      const pathMatches = item.match(/`(?:\.\/)?([^`]+)`/g) || [];
-      boundary.paths = pathMatches.map((m) => m.slice(1, -1));
+      const pathMatches: string[] = (item.match(/`(?:\.\/)?([^`]+)`/g) || []) as string[];
+      const paths = pathMatches.map((m) => m.slice(1, -1));
+      const pathSet = new Set(paths);
+      // Backtick spans that are already paths should not be double-counted as tools.
+      const backtickToolMatches: string[] = (item.match(/`([^`]+)`/g) || []) as string[];
+      const toolMatches = backtickToolMatches.filter((m) => !pathSet.has(m.slice(1, -1)));
+      const quoteToolMatches: string[] = (item.match(/"([^"]+)"/g) || []) as string[];
+      boundary.paths = paths;
+      boundary.tools = [...toolMatches, ...quoteToolMatches].map((m) => m.slice(1, -1));
       if (boundary.tools.length === 0) delete boundary.tools;
       if (boundary.paths.length === 0) delete boundary.paths;
       policy.boundaries.push(boundary);

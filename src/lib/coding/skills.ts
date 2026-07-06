@@ -35,6 +35,14 @@ function isTauri(): boolean {
   return typeof (window as Window & { __TAURI__?: unknown }).__TAURI__ !== 'undefined';
 }
 
+import {
+  isNode,
+  join as pathJoin,
+  resolve as pathResolve,
+  relative as pathRelative,
+  isAbsolute as pathIsAbsolute,
+} from './path';
+
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -158,9 +166,8 @@ async function nodeDiscoverSkills(
   patterns: string[],
 ): Promise<NodeSkillMatch[]> {
   const fs = await import('node:fs/promises');
-  const path = await import('node:path');
 
-  const root = path.resolve(workspaceRoot);
+  const root = pathResolve(workspaceRoot);
   const results: NodeSkillMatch[] = [];
 
   async function walk(directory: string): Promise<void> {
@@ -173,7 +180,7 @@ async function nodeDiscoverSkills(
 
     for (const entry of entries) {
       const entryName = String(entry.name);
-      const fullPath = path.join(directory, entryName);
+      const fullPath = pathJoin(directory, entryName);
 
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entryName.toLowerCase())) {
@@ -181,7 +188,7 @@ async function nodeDiscoverSkills(
         }
         await walk(fullPath);
       } else if (entry.isFile()) {
-        const relativePath = path.relative(root, fullPath);
+        const relativePath = pathRelative(root, fullPath);
         if (patterns.some((pattern) => matchGlob(relativePath, pattern))) {
           results.push({ absolutePath: fullPath, relativePath });
         }
@@ -216,6 +223,10 @@ export async function discoverSkills(options: SkillDiscoveryOptions): Promise<Sk
     );
   }
 
+  if (!isNode()) {
+    return [];
+  }
+
   const matches = await nodeDiscoverSkills(options.workspaceRoot, patterns);
   const seenPaths = new Set<string>();
   const skills: Skill[] = [];
@@ -237,15 +248,16 @@ export async function loadSkill(skillPath: string, workspaceRoot?: string): Prom
   if (isTauri()) {
     const tauri = await import('./tauri.ts');
     raw = await tauri.readWorkspaceFile(skillPath, workspaceRoot ?? '');
-  } else {
+  } else if (isNode()) {
     const fs = await import('node:fs/promises');
-    const path = await import('node:path');
 
-    const resolvedPath = path.isAbsolute(skillPath)
+    const resolvedPath = pathIsAbsolute(skillPath)
       ? skillPath
-      : path.join(workspaceRoot ?? '', skillPath);
+      : pathJoin(workspaceRoot ?? '', skillPath);
 
     raw = await fs.readFile(resolvedPath, 'utf-8');
+  } else {
+    raw = '';
   }
 
   const id = deriveSkillId(skillPath);

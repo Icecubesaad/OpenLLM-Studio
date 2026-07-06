@@ -1,8 +1,10 @@
+import { useEffect } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { CodingWindow } from '../components/CodingWindow';
 import { MainTabSwitch } from '../components/MainTabSwitch';
 import { useAppStore } from '../store/appStore';
 import { useCloudModels } from '../hooks/useCloudModels';
+import { listProjects } from '../lib/coding/tauri';
 import type { CategorizedModels } from '../hooks/useCloudModels';
 
 export function CodingPage() {
@@ -12,6 +14,29 @@ export function CodingPage() {
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
   const activeMainTab = useAppStore((s) => s.activeMainTab);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
+
+  // Restore the most recently opened project when landing on the coding page
+  // without an active workspace, so the agent workspace is ready immediately.
+  // The store also hydrates from localStorage (openllm-last-workspace-root);
+  // this effect is the DB-backed fallback when that key is absent (e.g. a
+  // fresh install or a cleared cache).
+  useEffect(() => {
+    if (workspaceRoot) return;
+    listProjects()
+      .then((projects) => {
+        if (projects.length === 0) return;
+        const latest = [...projects].sort(
+          (a, b) => new Date(b.last_opened_at).getTime() - new Date(a.last_opened_at).getTime()
+        )[0];
+        setWorkspaceRoot(latest.workspace_root);
+        setActiveMainTab('agent');
+      })
+      .catch(() => {
+        /* non-fatal: user can open a project manually */
+      });
+  }, [workspaceRoot, setWorkspaceRoot, setActiveMainTab]);
 
   const localModels = installedModels.map((m) => m.name);
   const { models } = useCloudModels(openRouterApiKey, openAiApiKey, claudeApiKey, localModels);

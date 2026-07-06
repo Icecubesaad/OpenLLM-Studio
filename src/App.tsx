@@ -163,6 +163,9 @@ function SideNav({
 }) {
   const licenseTier = useAppStore((s) => s.licenseTier);
   const isTeamOrAbove = licenseTier === 'team' || licenseTier === 'enterprise';
+  const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
 
   const topItems: NavItem[] = [
     {
@@ -222,10 +225,25 @@ function SideNav({
   const renderItem = (item: NavItem) => {
     const active = currentPage === item.id;
     const showUpdateDot = item.id === 'settings' && updateAvailable;
+    
+    const handleClick = async () => {
+      onNavigate(item.id);
+      if (item.id === 'coding') {
+        setActiveMainTab('agent');
+        if (!workspaceRoot) {
+          const { getRecentProjects } = await import('./lib/coding/workspace');
+          const recent = getRecentProjects();
+          if (recent.length > 0) {
+            setWorkspaceRoot(recent[0]);
+          }
+        }
+      }
+    };
+
     return (
       <div key={item.id} className="relative group">
         <button
-          onClick={() => onNavigate(item.id)}
+          onClick={handleClick}
           className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus:outline-none active:scale-[0.96] ${
             active
               ? 'bg-[#252320] text-[#faf9f5]'
