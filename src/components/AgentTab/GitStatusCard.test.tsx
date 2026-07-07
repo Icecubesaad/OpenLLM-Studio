@@ -6,15 +6,23 @@ import * as tauri from '../../lib/coding/tauri';
 
 vi.mock('../../lib/coding/tauri', async () => {
   const actual = await vi.importActual<typeof import('../../lib/coding/tauri')>('../../lib/coding/tauri');
+  const runGitCommand = vi.fn();
   return {
     ...actual,
-    runGitCommand: vi.fn(),
+    runGitCommand,
+    createBranch: vi.fn(async (workspaceRoot: string, branchName: string) => {
+      await runGitCommand(workspaceRoot, ['checkout', '-b', branchName]);
+    }),
   };
 });
 
 const runGitCommand = vi.mocked(tauri.runGitCommand);
 
 function mockStatus(output: string) {
+  runGitCommand.mockResolvedValueOnce(output);
+}
+
+function mockBranches(output: string) {
   runGitCommand.mockResolvedValueOnce(output);
 }
 
@@ -124,5 +132,134 @@ describe('GitStatusCard', () => {
     await waitFor(() => {
       expect(screen.getByText('No changes')).toBeInTheDocument();
     });
+  });
+
+  it('calls onOpenDiff when a changed file row is clicked', async () => {
+    const onOpenDiff = vi.fn();
+    mockStatus('## main\n M src/index.ts\nA  src/new.ts');
+
+    render(<GitStatusCard workspaceRoot="/workspace" onOpenDiff={onOpenDiff} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('src/index.ts')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByText('src/index.ts'));
+    expect(onOpenDiff).toHaveBeenCalledWith('src/index.ts');
+
+    await userEvent.click(screen.getByText('src/new.ts'));
+    expect(onOpenDiff).toHaveBeenLastCalledWith('src/new.ts');
+  });
+
+  it('does not make file rows clickable when onOpenDiff is omitted', async () => {
+    mockStatus('## main\n M src/index.ts');
+
+    render(<GitStatusCard workspaceRoot="/workspace" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('src/index.ts')).toBeInTheDocument();
+    });
+
+    const row = screen.getByText('src/index.ts').closest('button');
+    expect(row).toBeDisabled();
+  });
+
+  it('refetches git status when gitRefreshKey changes', async () => {
+    mockStatus('## main');
+
+    const { rerender } = render(<GitStatusCard workspaceRoot="/workspace" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No changes')).toBeInTheDocument();
+    });
+
+    const initialCallCount = runGitCommand.mock.calls.length;
+
+    mockStatus('## main\n M src/refreshed.ts');
+    rerender(<GitStatusCard workspaceRoot="/workspace" gitRefreshKey={1} />);
+
+    await waitFor(() => {
+      expect(runGitCommand.mock.calls.length).toBeGreaterThan(initialCallCount);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('src/refreshed.ts')).toBeInTheDocument();
+    });
+  });
+
+  it('opens inline branch creation input and creates a branch on submit', async () => {
+    mockStatus('## main');
+    mockBranches('* main\n  feature');
+    runGitCommand.mockResolvedValueOnce(''); // git checkout -b new-branch
+    mockStatus('## new-branch'); // refresh after create
+
+    render(<GitStatusCard workspaceRoot="/workspace" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No changes')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByTitle('Switch branch'));
+    await userEvent.click(screen.getByText('Create branch'));
+
+    const input = screen.getByPlaceholderText('Branch name');
+    await userEvent.type(input, 'new-branch');
+    await userEvent.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(runGitCommand).toHaveBeenCalledWith('/workspace', ['checkout', '-b', 'new-branch']);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('new-branch')).toBeInTheDocument();
+    });
+  });
+
+  it('shows inline error when branch creation fails', async () => {
+    mockStatus('## main');
+    mockBranches('* main');
+
+    render(<GitStatusCard workspaceRoot="/workspace" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No changes')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByTitle('Switch branch'));
+    await userEvent.click(screen.getByText('Create branch'));
+
+    const input = screen.getByPlaceholderText('Branch name');
+    await userEvent.type(input, 'bad/branch');
+
+    runGitCommand.mockRejectedValueOnce(new Error('fatal: not a valid branch name'));
+    await userEvent.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(screen.getByText(/not a valid branch name/i)).toBeInTheDocument();
+    });
+  });
+
+  it('cancels branch creation on Escape', async () => {
+    mockStatus('## main');
+    mockBranches('* main');
+
+    render(<GitStatusCard workspaceRoot="/workspace" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('No changes')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByTitle('Switch branch'));
+    await userEvent.click(screen.getByText('Create branch'));
+
+    const input = screen.getByPlaceholderText('Branch name');
+    await userEvent.type(input, 'abandoned');
+    await userEvent.keyboard('{Escape}');
+
+    await waitFor(() => {
+      expect(screen.queryByPlaceholderText('Branch name')).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Create branch')).toBeInTheDocument();
   });
 });

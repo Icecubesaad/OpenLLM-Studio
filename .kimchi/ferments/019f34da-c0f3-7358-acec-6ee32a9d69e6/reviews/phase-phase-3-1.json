@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f34da-c0f3-7358-acec-6ee32a9d69e6",
+  "phaseId": "phase-3",
+  "phaseName": "IT Administration command registration",
+  "attempt": 1,
+  "timestamp": "2026-07-06T17:59:30.370Z",
+  "goal": "Expose it_admin.rs helpers as Tauri commands and tier-gate them.",
+  "summary": "Phase 3 completed: exposed it_admin.rs helpers as Tauri commands in commands.rs, gated them to Feature::AirGap/AutoUpdateControl/UsageReportingApi, registered them in lib.rs, and added Free/Pro/Team rejection and Enterprise/Team allowance tests in command_gating_tests.rs. Full cargo test --lib passes.",
+  "stepSummaries": "  1. Add #[tauri::command] wrappers in src-tauri/src/commands.rs for apply_deployment_config, load_deployment_config, get_auto_update_config, set_auto_update_config, export_gpo_template, generate_it_usage_report [verified]\n  2. Gate each IT Admin command to the correct feature (e.g. AutoUpdateControl for auto-update, AirGap for deployment/air-gap, ProxySupport for proxy config, TeamDashboard for IT usage reports if Team+, otherwise Enterprise) [verified]\n  3. Register the new commands in src-tauri/src/lib.rs [verified]\n  4. Add rejection tests to command_gating_tests.rs for the mapped features [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All four steps used real verification: cargo check/test passed",
+      "evidence": "cargo test --lib --jobs=1: 291 passed, 1 ignored"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase goal delivered: six IT Admin commands are wrapped, gated, registered, and tested",
+      "evidence": "commands.rs wrappers, lib.rs generate_handler, command_gating_tests.rs tests"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in Phase 3; all four steps completed",
+      "evidence": "All steps marked done and verified"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 5,
+        "timedOut": false
+      }
+    ]
+  }
+}

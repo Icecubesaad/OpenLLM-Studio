@@ -22,6 +22,7 @@ pub mod models;
 pub mod model_store;
 pub mod optimization;
 pub mod permissions;
+pub mod policy;
 pub mod search_commands;
 pub mod team_client;
 pub mod team_host;
@@ -161,6 +162,60 @@ pub fn run() {
                             sql: include_str!("../migrations/013_web_search_providers.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 14,
+                            description: "create agent_sessions and agent_messages tables",
+                            sql: include_str!("../migrations/014_agent_sessions.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 15,
+                            description: "add edited_at and metadata columns to messages",
+                            sql: include_str!("../migrations/015_message_metadata.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 16,
+                            description: "create licenses_v2 table",
+                            sql: include_str!("../migrations/016_licenses_v2.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 17,
+                            description: "create usage_counts table",
+                            sql: include_str!("../migrations/017_usage_counts.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 18,
+                            description: "create audit_events table",
+                            sql: include_str!("../migrations/018_audit_events.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 19,
+                            description: "create team collaboration tables",
+                            sql: include_str!("../migrations/019_team_tables.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 20,
+                            description: "create enterprise_config table",
+                            sql: include_str!("../migrations/020_enterprise_config.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 21,
+                            description: "create usage_metrics table",
+                            sql: include_str!("../migrations/021_usage_metrics.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 22,
+                            description: "create user_profile table",
+                            sql: include_str!("../migrations/022_user_profile.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -193,7 +248,10 @@ pub fn run() {
             
             // Enable WAL mode for better concurrency and crash resilience
             if let Ok(conn) = rusqlite::Connection::open(&db_path) {
-                let _ = conn.execute("PRAGMA journal_mode=WAL;", []);
+                let _ = conn.pragma_update(None, "journal_mode", "WAL");
+                let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+                let _ = crate::coding_commands::ensure_agent_tables(&conn);
+                let _ = crate::license_manager::ensure_license_tables(&conn);
             }
             
             let model_root = app_data_dir.join("models");
@@ -354,6 +412,9 @@ pub fn run() {
             
             // Create file watcher manager for instant workspace sync
             app.manage(file_watcher::FileWatcherManager::new());
+
+            // Workspace root state used by backend scope guards.
+            app.manage(crate::policy::WorkspaceState::new());
 
             // Create MCP manager for external tool integration.
             // Servers are started lazily on the first tool call or tools/list request.

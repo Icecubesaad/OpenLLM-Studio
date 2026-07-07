@@ -428,3 +428,109 @@ describe('ToolExecutor MCP permission gate', () => {
     expect(out.result).toMatch(/User denied permission/);
   });
 });
+
+describe('ToolExecutor risk classification and approval gating', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readWorkspaceFile.mockResolvedValue('original content');
+    listWorkspaceFiles.mockRejectedValue(new Error('not a dir'));
+    executor = new ToolExecutor(workspaceRoot);
+  });
+
+  it('executes read_file without approval regardless of permission', async () => {
+    readWorkspaceFile.mockResolvedValue('file content');
+    executor.setPermissions({ read_file: 'ask' });
+    const out = await executor.executeToolWithLimits('read_file', { path: 'foo.txt' });
+    expect(out.needsApproval).toBeFalsy();
+    expect(out.result).toContain('file content');
+    expect(readWorkspaceFile).toHaveBeenCalledWith('/workspace/foo.txt', '/workspace');
+  });
+
+  it('classifies run_command as terminal and returns needsApproval under ask', async () => {
+    executor.setPermissions({ run_command: 'ask' });
+    const out = await executor.executeToolWithLimits('run_command', { command: 'npm test' });
+    expect(out.needsApproval).toBe(true);
+    expect(out.command).toBe('npm test');
+    expect(out.result).toMatch(/requires user approval/);
+  });
+
+  it('blocks dangerous terminal commands before prompting', async () => {
+    executor.setPermissions({ run_command: 'ask' });
+    const out = await executor.executeToolWithLimits('run_command', { command: 'rm -rf /' });
+    expect(out.needsApproval).toBeFalsy();
+    expect(out.result).toMatch(/blocked|dangerous/i);
+  });
+
+  it('executes run_command directly when permission is allow', async () => {
+    executor.setPermissions({ run_command: 'allow' });
+    const out = await executor.executeToolWithLimits('run_command', { command: 'echo ok' });
+    expect(out.needsApproval).toBeFalsy();
+    // The terminal layer is not mocked in this suite; expect a clean execution
+    // attempt rather than an approval prompt.
+    expect(out.result).not.toMatch(/requires user approval/);
+  });
+
+  it('returns a controlled error for write_file when permission is deny', async () => {
+    executor.setPermissions({ write_file: 'deny' });
+    const out = await executor.executeToolWithLimits('write_file', {
+      path: 'foo.txt',
+      content: 'hello;\n',
+      description: 'test',
+    });
+    expect(out.needsApproval).toBeFalsy();
+    expect(out.result).toMatch(/denied by project permissions/);
+    expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  });
+
+  it('returns needsApproval for write_file when permission is ask', async () => {
+    executor.setPermissions({ write_file: 'ask' });
+    const out = await executor.executeToolWithLimits('write_file', {
+      path: 'foo.txt',
+      content: 'hello;\n',
+      description: 'test',
+    });
+    expect(out.needsApproval).toBe(true);
+    expect(out.command).toBe('__TOOL__write_file');
+    expect(out.result).toMatch(/requires user approval/);
+    expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  });
+
+  it('executes write_file directly when permission is allow', async () => {
+    readWorkspaceFile.mockRejectedValue(new Error('file not found'));
+    executor.setPermissions({ write_file: 'allow' });
+    const out = await executor.executeToolWithLimits('write_file', {
+      path: 'foo.txt',
+      content: 'hello;\n',
+      description: 'test',
+    });
+    expect(out.needsApproval).toBeFalsy();
+    expect(out.result).toContain('Created foo.txt');
+    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/foo.txt', 'hello;\n', '/workspace');
+  });
+
+  it('executeToolWithPermission overrides permission for a single call', async () => {
+    readWorkspaceFile.mockRejectedValue(new Error('file not found'));
+    executor.setPermissions({ write_file: 'ask' });
+    const out = await executor.executeToolWithPermission('write_file', {
+      path: 'foo.txt',
+      content: 'hello;\n',
+      description: 'test',
+    }, 'allow');
+    expect(out.needsApproval).toBeFalsy();
+    expect(out.result).toContain('Created foo.txt');
+    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/foo.txt', 'hello;\n', '/workspace');
+
+    // Original permission map is restored, so a follow-up call still asks.
+    writeWorkspaceFile.mockClear();
+    const out2 = await executor.executeToolWithLimits('write_file', {
+      path: 'bar.txt',
+      content: 'world',
+      description: 'test',
+    });
+    expect(out2.needsApproval).toBe(true);
+    expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  });
+});

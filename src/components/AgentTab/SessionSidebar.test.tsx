@@ -42,21 +42,21 @@ const sampleSession: ChatSession = {
 };
 
 describe('SessionSidebar', () => {
-  it('renders New chat button and clicking calls onNewSession', async () => {
+  it('renders New session button and clicking calls onNewSession', async () => {
     const user = userEvent.setup();
     const { onNewSession } = renderSessionSidebar();
 
-    const button = screen.getByRole('button', { name: /^New chat$/i });
+    const button = screen.getByRole('button', { name: /New session/i });
     await user.click(button);
 
     expect(onNewSession).toHaveBeenCalledTimes(1);
   });
 
-  it('renders MCP button and clicking calls onOpenPlugins', async () => {
+  it('renders Skills & Tools button and clicking calls onOpenPlugins', async () => {
     const user = userEvent.setup();
     const { onOpenPlugins } = renderSessionSidebar();
 
-    const button = screen.getByRole('button', { name: /MCP/i });
+    const button = screen.getByRole('button', { name: /Skills & Tools/i });
     await user.click(button);
 
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
@@ -81,6 +81,68 @@ describe('SessionSidebar', () => {
 
     expect(onSelectSession).toHaveBeenCalledTimes(1);
     expect(onSelectSession).toHaveBeenCalledWith('session-1');
+  });
+
+  it('renders a session search input', () => {
+    renderSessionSidebar();
+
+    expect(screen.getByTestId('session-search-input')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument();
+  });
+
+  it('filters sessions by title when typing in the search input', async () => {
+    const user = userEvent.setup();
+    const sessions: ChatSession[] = [
+      { ...sampleSession, id: 'session-alpha', title: 'Alpha session' },
+      { ...sampleSession, id: 'session-beta', title: 'Beta session' },
+      { ...sampleSession, id: 'session-gamma', title: 'Another meeting' },
+    ];
+    renderSessionSidebar({ sessions });
+
+    expect(screen.getByRole('button', { name: /Alpha session/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Beta session/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Another meeting/i })).toBeInTheDocument();
+
+    const searchInput = screen.getByTestId('session-search-input');
+    await user.type(searchInput, 'alpha');
+
+    expect(screen.getByRole('button', { name: /Alpha session/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Beta session/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Another meeting/i })).not.toBeInTheDocument();
+  });
+
+  it('performs case-insensitive session search', async () => {
+    const user = userEvent.setup();
+    const sessions: ChatSession[] = [
+      { ...sampleSession, id: 'session-upper', title: 'UPPER CASE' },
+      { ...sampleSession, id: 'session-lower', title: 'lower case' },
+    ];
+    renderSessionSidebar({ sessions });
+
+    const searchInput = screen.getByTestId('session-search-input');
+    await user.type(searchInput, 'upper');
+
+    expect(screen.getByRole('button', { name: /UPPER CASE/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /lower case/i })).not.toBeInTheDocument();
+  });
+
+  it('shows all sessions again when the search query is cleared', async () => {
+    const user = userEvent.setup();
+    const sessions: ChatSession[] = [
+      { ...sampleSession, id: 'session-foo', title: 'Foo session' },
+      { ...sampleSession, id: 'session-bar', title: 'Bar session' },
+    ];
+    renderSessionSidebar({ sessions });
+
+    const searchInput = screen.getByTestId('session-search-input');
+    await user.type(searchInput, 'foo');
+
+    expect(screen.queryByRole('button', { name: /Bar session/i })).not.toBeInTheDocument();
+
+    await user.clear(searchInput);
+
+    expect(screen.getByRole('button', { name: /Foo session/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Bar session/i })).toBeInTheDocument();
   });
 
   it('shows "No project open" Open project button when workspaceRoot is null', async () => {

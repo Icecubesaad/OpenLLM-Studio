@@ -78,7 +78,7 @@ describe('parseGitStatus', () => {
 
   it('categorizes renamed files', () => {
     const status = parseGitStatus('## main\nR  old.ts -> new.ts\n');
-    expect(status.renamed).toEqual(['old.ts -> new.ts']);
+    expect(status.renamed).toEqual([{ oldPath: 'old.ts', newPath: 'new.ts' }]);
   });
 
   it('categorizes conflicted files', () => {
@@ -117,7 +117,7 @@ describe('parseGitStatus', () => {
     expect(status.added).toEqual(['added.ts']);
     expect(status.deleted).toEqual(['deleted.ts']);
     expect(status.untracked).toEqual(['untracked.txt']);
-    expect(status.renamed).toEqual(['old.ts -> new.ts']);
+    expect(status.renamed).toEqual([{ oldPath: 'old.ts', newPath: 'new.ts' }]);
     expect(status.conflicted).toEqual(['conflict.txt']);
     expect(status.dirty).toBe(true);
   });

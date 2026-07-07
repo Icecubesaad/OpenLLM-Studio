@@ -388,6 +388,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
           <div className="flex items-center gap-4 text-xs text-[#555]">
             <button
               onClick={() => onNavigate('chat')}
+              data-testid="chat-without-project"
               className="hover:text-[#B1ADA1] transition-colors"
             >
               Chat without a project

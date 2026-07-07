@@ -1,6 +1,6 @@
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::process::{Child, Command as StdCommand, Stdio};
 #[cfg(target_os = "windows")]
@@ -635,6 +635,25 @@ mod unix_process_tree {
         }
     }
 
+    /// `setup` for `std::process::Command` used by background-process spawning.
+    pub fn setup_std(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if setpgid(0, 0) == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+
+    /// Return the child's pid, which is also its process-group id after `setup(_std)`.
+    pub fn pgid_from_child(child: &std::process::Child) -> Option<i32> {
+        Some(child.id() as i32)
+    }
+
     /// Send SIGKILL to every process in the group identified by `pgid`.
     pub fn kill_group(pgid: i32) {
         if pgid > 0 {
@@ -763,6 +782,17 @@ mod windows_process_tree {
         };
         unsafe { AssignProcessToJobObject(job.0, handle) != 0 }
     }
+
+    /// Assign a `std::process::Child` to the job object.
+    pub fn assign_child_std(child: &std::process::Child, job: &JobHandle) -> bool {
+        if !job.is_valid() {
+            return false;
+        }
+        use std::os::windows::io::AsRawHandle;
+        let handle = child.as_raw_handle();
+        unsafe { AssignProcessToJobObject(job.0, handle) != 0 }
+    }
+
     pub fn terminate(job: Option<&JobHandle>) {
         if let Some(job) = job {
             if job.is_valid() {
@@ -873,7 +903,7 @@ async fn terminal_run_command_inner(
         .spawn()
         .map_err(|e| format!("Failed to spawn command: {}", e))?;
 
-    let _pid = child.id();
+    let pid = child.id();
 
     #[cfg(unix)]
     let pgid = pid.map(|id| id as i32).unwrap_or(0);
@@ -1079,11 +1109,103 @@ async fn terminal_run_command_inner(
 
 // ── Background process management ─────────────────────────────────────────
 
+/// Maximum bytes retained per background process stream (stdout/stderr).
+pub(crate) const BACKGROUND_OUTPUT_CAP: usize = 64 * 1024;
+
+/// Byte ring buffer that drops oldest data when the cap is exceeded.
+#[derive(Debug)]
+struct CappedBuffer {
+    buf: VecDeque<u8>,
+    cap: usize,
+}
+
+impl CappedBuffer {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            buf: VecDeque::with_capacity(cap.min(1024)),
+            cap,
+        }
+    }
+
+    fn extend(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.buf.push_back(b);
+        }
+        while self.buf.len() > self.cap {
+            self.buf.pop_front();
+        }
+    }
+
+    fn drain(&mut self) -> String {
+        let bytes: Vec<u8> = self.buf.drain(..).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.buf.len()
+    }
+}
+
 struct BackgroundProcess {
     owner_run_id: Option<String>,
+    workspace_root: String,
     child: Arc<Mutex<Option<Child>>>,
-    stdout_buf: Arc<Mutex<String>>,
-    stderr_buf: Arc<Mutex<String>>,
+    stdout_buf: Arc<Mutex<CappedBuffer>>,
+    stderr_buf: Arc<Mutex<CappedBuffer>>,
+    /// Unix: the child's process-group id, used to kill the whole tree.
+    #[cfg(unix)]
+    pgid: Option<i32>,
+    /// Windows: job object that groups the child and its descendants.
+    #[cfg(windows)]
+    job: Option<windows_process_tree::JobHandle>,
+}
+
+impl BackgroundProcess {
+    /// Kill the entire process tree using the tracked group/job, then poll the
+    /// immediate child for up to five seconds before giving up. The child is
+    /// taken from its Arc so subsequent readers see it as completed.
+    fn kill_tree(&self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            unix_process_tree::kill_group(pgid);
+        }
+        #[cfg(windows)]
+        windows_process_tree::terminate(self.job.as_ref());
+
+        if let Ok(mut child_guard) = self.child.lock() {
+            if child_guard.is_some() {
+                let start = std::time::Instant::now();
+                let timeout = Duration::from_secs(5);
+                loop {
+                    let finished = matches!(
+                        child_guard.as_mut().unwrap().try_wait(),
+                        Ok(Some(_))
+                    );
+                    if finished {
+                        break;
+                    }
+                    if start.elapsed() >= timeout {
+                        break;
+                    }
+                    // Release the lock while sleeping to avoid blocking readers.
+                    drop(child_guard);
+                    std::thread::sleep(Duration::from_millis(100));
+                    child_guard = match self.child.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    if child_guard.is_none() {
+                        return;
+                    }
+                }
+                let _ = child_guard.take();
+            }
+        }
+    }
 }
 
 pub struct ProcessManager {
@@ -1098,15 +1220,48 @@ impl ProcessManager {
     }
 }
 
+impl Drop for ProcessManager {
+    fn drop(&mut self) {
+        if let Ok(processes) = self.processes.lock() {
+            for proc in processes.values() {
+                proc.kill_tree();
+            }
+        }
+    }
+}
+
 /// Spawn a command in the background and return immediately.
 /// Use `terminal_read_process_output` to poll output.
 #[tauri::command]
 pub async fn terminal_start_process(
     id: String,
     command: String,
+    workspace_root: String,
     cwd: String,
     owner_run_id: Option<String>,
     manager: tauri::State<'_, ProcessManager>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
+) -> Result<(), String> {
+    terminal_start_process_inner(
+        id,
+        command,
+        workspace_root,
+        cwd,
+        owner_run_id,
+        &manager,
+        &workspace_state,
+    )
+    .await
+}
+
+pub(crate) async fn terminal_start_process_inner(
+    id: String,
+    command: String,
+    workspace_root: String,
+    cwd: String,
+    owner_run_id: Option<String>,
+    manager: &ProcessManager,
+    workspace_state: &crate::policy::WorkspaceState,
 ) -> Result<(), String> {
     {
         let processes = manager.processes.lock().map_err(|e| e.to_string())?;
@@ -1114,6 +1269,14 @@ pub async fn terminal_start_process(
             return Err(format!("Process '{}' already exists", id));
         }
     }
+
+    // Scope guard: workspace_root must be inside the app's configured workspace.
+    let allowed_root = workspace_state.get()?;
+    let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
+
+    // Scope guard: cwd must be inside the command's workspace_root.
+    let workspace_policy = crate::policy::Policy::new(&workspace_root)?;
+    let _ = workspace_policy.require_scope(&cwd)?;
 
     #[cfg(target_os = "windows")]
     let mut child = {
@@ -1143,14 +1306,32 @@ pub async fn terminal_start_process(
         child.creation_flags(CREATE_NO_WINDOW);
     }
 
+    // Place the child in its own process group/job so we can terminate the
+    // whole tree instead of only the immediate shell.
+    #[cfg(unix)]
+    unix_process_tree::setup_std(&mut child);
+
+    #[cfg(windows)]
+    let job = windows_process_tree::create_job();
+
     let mut spawned = child.spawn().map_err(|e| format!("Failed to spawn process: {}", e))?;
+
+    #[cfg(unix)]
+    let pgid = unix_process_tree::pgid_from_child(&spawned);
+
+    #[cfg(windows)]
+    if let Some(ref job) = job {
+        let _ = windows_process_tree::assign_child_std(&spawned, job);
+    }
 
     let stdout = spawned.stdout.take().ok_or_else(|| "No stdout pipe".to_string())?;
     let stderr = spawned.stderr.take().ok_or_else(|| "No stderr pipe".to_string())?;
 
     let child_arc: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(spawned)));
-    let stdout_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-    let stderr_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let stdout_buf: Arc<Mutex<CappedBuffer>> =
+        Arc::new(Mutex::new(CappedBuffer::with_capacity(BACKGROUND_OUTPUT_CAP)));
+    let stderr_buf: Arc<Mutex<CappedBuffer>> =
+        Arc::new(Mutex::new(CappedBuffer::with_capacity(BACKGROUND_OUTPUT_CAP)));
 
     // Reader threads — drain stdout/stderr into ring buffers
     {
@@ -1163,7 +1344,7 @@ pub async fn terminal_start_process(
                     Ok(0) => break,
                     Ok(n) => {
                         if let Ok(mut b) = buf.lock() {
-                            b.push_str(&String::from_utf8_lossy(&buf_inner[..n]));
+                            b.extend(&buf_inner[..n]);
                         }
                     }
                     Err(_) => break,
@@ -1182,7 +1363,7 @@ pub async fn terminal_start_process(
                     Ok(0) => break,
                     Ok(n) => {
                         if let Ok(mut b) = buf.lock() {
-                            b.push_str(&String::from_utf8_lossy(&buf_inner[..n]));
+                            b.extend(&buf_inner[..n]);
                         }
                     }
                     Err(_) => break,
@@ -1193,9 +1374,14 @@ pub async fn terminal_start_process(
 
     let process = BackgroundProcess {
         owner_run_id,
+        workspace_root,
         child: child_arc,
         stdout_buf,
         stderr_buf,
+        #[cfg(unix)]
+        pgid,
+        #[cfg(windows)]
+        job,
     };
 
     manager
@@ -1209,36 +1395,47 @@ pub async fn terminal_start_process(
 
 /// Read buffered output from a background process since the last call.
 /// Returns stdout, stderr (if any), plus process status.
+/// Completed processes are reaped from the registry on read.
 #[tauri::command]
 pub async fn terminal_read_process_output(
     id: String,
     manager: tauri::State<'_, ProcessManager>,
 ) -> Result<String, String> {
-    let processes = manager.processes.lock().map_err(|e| e.to_string())?;
+    terminal_read_process_output_inner(id, &manager).await
+}
+
+pub(crate) async fn terminal_read_process_output_inner(
+    id: String,
+    manager: &ProcessManager,
+) -> Result<String, String> {
+    let mut processes = manager.processes.lock().map_err(|e| e.to_string())?;
     let proc = processes
-        .get(&id)
+        .remove(&id)
         .ok_or_else(|| format!("Process '{}' not found", id))?;
 
     let stdout = {
         let mut buf = proc.stdout_buf.lock().map_err(|e| e.to_string())?;
-        std::mem::take(&mut *buf)
+        buf.drain()
     };
     let stderr = {
         let mut buf = proc.stderr_buf.lock().map_err(|e| e.to_string())?;
-        std::mem::take(&mut *buf)
+        buf.drain()
     };
 
-    let mut child_guard = proc.child.lock().map_err(|e| e.to_string())?;
-    let status_info = if let Some(child_ref) = child_guard.as_mut() {
-        match child_ref.try_wait() {
-            Ok(Some(status)) => {
-                format!("[exit_code: {}]", status.code().unwrap_or(-1))
+    let (status_info, is_running) = {
+        let mut child_guard = proc.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child_ref) = child_guard.as_mut() {
+            match child_ref.try_wait() {
+                Ok(Some(status)) => (
+                    format!("[exit_code: {}]", status.code().unwrap_or(-1)),
+                    false,
+                ),
+                Ok(None) => ("[running]".to_string(), true),
+                Err(e) => (format!("[error: {}]", e), false),
             }
-            Ok(None) => "[running]".to_string(),
-            Err(e) => format!("[error: {}]", e),
+        } else {
+            ("[completed]".to_string(), false)
         }
-    } else {
-        "[completed]".to_string()
     };
 
     let mut result = String::new();
@@ -1256,6 +1453,11 @@ pub async fn terminal_read_process_output(
     }
     result.push_str(&status_info);
 
+    // Reap completed processes immediately; re-insert still-running ones.
+    if is_running {
+        processes.insert(id, proc);
+    }
+
     Ok(result)
 }
 
@@ -1263,16 +1465,36 @@ pub async fn terminal_read_process_output(
 #[tauri::command]
 pub async fn terminal_kill_process(
     id: String,
+    workspace_root: String,
     manager: tauri::State<'_, ProcessManager>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<(), String> {
+    terminal_kill_process_inner(id, workspace_root, &manager, &workspace_state).await
+}
+
+pub(crate) async fn terminal_kill_process_inner(
+    id: String,
+    workspace_root: String,
+    manager: &ProcessManager,
+    workspace_state: &crate::policy::WorkspaceState,
+) -> Result<(), String> {
+    // Scope guard: the caller-supplied workspace must be within the allowed root,
+    // and the process must have been started in the same workspace.
+    let allowed_root = workspace_state.get()?;
+    let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
+
     let mut processes = manager.processes.lock().map_err(|e| e.to_string())?;
-    if let Some(proc) = processes.remove(&id) {
-        let mut child_guard = proc.child.lock().map_err(|e| e.to_string())?;
-        if let Some(child_ref) = child_guard.as_mut() {
-            let _ = child_ref.kill();
-            let _ = child_ref.wait();
+    if let Some(proc) = processes.get(&id) {
+        if proc.workspace_root != workspace_root {
+            return Err(format!(
+                "Process '{}' was started in a different workspace",
+                id
+            ));
         }
+        // Kill the entire tree first, wait briefly, then remove from the registry.
+        proc.kill_tree();
     }
+    processes.remove(&id);
     Ok(())
 }
 
@@ -1280,6 +1502,12 @@ pub async fn terminal_kill_process(
 #[tauri::command]
 pub async fn terminal_list_processes(
     manager: tauri::State<'_, ProcessManager>,
+) -> Result<Vec<String>, String> {
+    terminal_list_processes_inner(&manager).await
+}
+
+pub(crate) async fn terminal_list_processes_inner(
+    manager: &ProcessManager,
 ) -> Result<Vec<String>, String> {
     let processes = manager.processes.lock().map_err(|e| e.to_string())?;
     let mut running = Vec::new();
@@ -1304,25 +1532,40 @@ pub async fn terminal_list_processes(
 #[tauri::command]
 pub async fn terminal_kill_owned_processes(
     run_id: String,
+    workspace_root: String,
     manager: tauri::State<'_, ProcessManager>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<usize, String> {
+    terminal_kill_owned_processes_inner(run_id, workspace_root, &manager, &workspace_state).await
+}
+
+pub(crate) async fn terminal_kill_owned_processes_inner(
+    run_id: String,
+    workspace_root: String,
+    manager: &ProcessManager,
+    workspace_state: &crate::policy::WorkspaceState,
+) -> Result<usize, String> {
+    // Scope guard: the caller-supplied workspace must be within the allowed root.
+    let allowed_root = workspace_state.get()?;
+    let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
+
     let mut map = manager.processes.lock().map_err(|e| e.to_string())?;
     let owned_ids: Vec<String> = map
         .iter()
-        .filter(|(_, p)| p.owner_run_id.as_deref() == Some(run_id.as_str()))
+        .filter(|(_, p)| {
+            p.owner_run_id.as_deref() == Some(run_id.as_str())
+                && p.workspace_root == workspace_root
+        })
         .map(|(id, _)| id.clone())
         .collect();
     let mut killed = 0usize;
     for id in owned_ids {
-        if let Some(proc) = map.remove(&id) {
-            if let Ok(mut child_opt) = proc.child.lock() {
-                if let Some(mut child) = child_opt.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
+        // Kill the entire tree first, wait briefly, then remove from the registry.
+        if let Some(proc) = map.get(&id) {
+            proc.kill_tree();
             killed += 1;
         }
+        map.remove(&id);
     }
     Ok(killed)
 }
@@ -1479,5 +1722,398 @@ mod tests {
             .expect("child should finish quickly after job termination")
             .expect("wait should succeed");
         assert!(!status.success());
+    }
+
+    #[tokio::test]
+    async fn terminal_mcp_lsp_policy_start_process_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+        let result = super::terminal_start_process_inner(
+            "test-id".to_string(),
+            "echo hello".to_string(),
+            outside_dir.path().to_string_lossy().to_string(),
+            outside_dir.path().to_string_lossy().to_string(),
+            None,
+            &manager,
+            &workspace_state,
+        )
+        .await;
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("outside workspace root") || err.contains("outside"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_mcp_lsp_policy_start_process_accepts_inside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let workspace_dir = allowed_dir.path().join("workspace");
+        std::fs::create_dir(&workspace_dir).unwrap();
+        let cwd_dir = workspace_dir.join("cwd");
+        std::fs::create_dir(&cwd_dir).unwrap();
+
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+        let result = super::terminal_start_process_inner(
+            "test-id".to_string(),
+            "echo hello".to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            cwd_dir.to_string_lossy().to_string(),
+            None,
+            &manager,
+            &workspace_state,
+        )
+        .await;
+
+        assert!(result.is_ok(), "expected inside workspace to be accepted: {:?}", result);
+    }
+
+    #[tokio::test]
+    async fn terminal_mcp_lsp_policy_kill_process_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+        let result = super::terminal_kill_process_inner(
+            "test-id".to_string(),
+            outside_dir.path().to_string_lossy().to_string(),
+            &manager,
+            &workspace_state,
+        )
+        .await;
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
+
+    #[tokio::test]
+    async fn terminal_mcp_lsp_policy_kill_owned_processes_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+        let result = super::terminal_kill_owned_processes_inner(
+            "run-1".to_string(),
+            outside_dir.path().to_string_lossy().to_string(),
+            &manager,
+            &workspace_state,
+        )
+        .await;
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
+
+    /// Background processes must be tracked with a process group (Unix) or job
+    /// object (Windows) so the whole spawned tree can be terminated together.
+    #[tokio::test]
+    async fn background_process_group() {
+        eprintln!("BG_GROUP: start");
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let workspace_dir = allowed_dir.path().join("workspace");
+        std::fs::create_dir(&workspace_dir).unwrap();
+        let cwd_dir = workspace_dir.join("cwd");
+        std::fs::create_dir(&cwd_dir).unwrap();
+
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+
+        #[cfg(unix)]
+        let command = "echo done";
+        #[cfg(windows)]
+        let command = "echo done";
+
+        super::terminal_start_process_inner(
+            "bg-group-test".to_string(),
+            command.to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            cwd_dir.to_string_lossy().to_string(),
+            None,
+            &manager,
+            &workspace_state,
+        )
+        .await
+        .expect("background process should start");
+
+        // Give the shell a moment to start the descendant.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        {
+            let processes = manager.processes.lock().expect("lock processes");
+            let proc = processes
+                .get("bg-group-test")
+                .expect("process should be registered");
+
+            #[cfg(unix)]
+            {
+                let pgid = proc.pgid.expect("pgid should be tracked");
+                assert!(pgid > 0, "pgid should be positive, got {}", pgid);
+
+                let child_guard = proc.child.lock().expect("lock child");
+                let child = child_guard.as_ref().expect("child should exist");
+                let child_pid = child.id() as i32;
+                // After setpgid(0, 0) the child is the group leader, so its
+                // descendants inherit this pgid.
+                assert_eq!(
+                    pgid, child_pid,
+                    "tracked pgid should equal child pid (group leader)"
+                );
+            }
+
+            #[cfg(windows)]
+            {
+                let job = proc.job.as_ref().expect("job handle should be tracked");
+                assert!(job.is_valid(), "job handle should be valid");
+            }
+        }
+
+        // Clean up the whole tree.
+        let _ = super::terminal_kill_process_inner(
+            "bg-group-test".to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            &manager,
+            &workspace_state,
+        )
+        .await;
+    }
+
+    /// Regression: killing a background process must terminate its descendant
+    /// tree, not just the immediate shell. On Unix this is verified by looking
+    /// for a sleep descendant in the tracked process group; on Windows we
+    /// verify the tracked job object is valid and that the kill path succeeds.
+    #[tokio::test]
+    async fn terminal_tree_kill() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let workspace_dir = allowed_dir.path().join("workspace");
+        std::fs::create_dir(&workspace_dir).unwrap();
+
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+
+        #[cfg(unix)]
+        let command = "sleep 60";
+        #[cfg(windows)]
+        let command = "timeout /t 60 /nobreak";
+
+        super::terminal_start_process_inner(
+            "tree-kill-test".to_string(),
+            command.to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            None,
+            &manager,
+            &workspace_state,
+        )
+        .await
+        .expect("background process should start");
+
+        // Give the shell a moment to start the descendant.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        #[cfg(unix)]
+        {
+            use std::process::Command as StdCommand;
+
+            let pgid = {
+                let processes = manager.processes.lock().expect("lock processes");
+                let proc = processes
+                    .get("tree-kill-test")
+                    .expect("process should be registered");
+                proc.pgid.expect("pgid should be tracked")
+            };
+            assert!(pgid > 0, "pgid should be positive, got {}", pgid);
+
+            let descendant_alive = || {
+                let output = StdCommand::new("pgrep")
+                    .arg("-g")
+                    .arg(pgid.to_string())
+                    .arg("sleep")
+                    .output()
+                    .expect("pgrep");
+                output.status.success() && !output.stdout.is_empty()
+            };
+
+            assert!(
+                descendant_alive(),
+                "expected a sleep descendant in pgid {}",
+                pgid
+            );
+
+            super::terminal_kill_process_inner(
+                "tree-kill-test".to_string(),
+                workspace_dir.to_string_lossy().to_string(),
+                &manager,
+                &workspace_state,
+            )
+            .await
+            .expect("kill process should succeed");
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut gone = false;
+            while std::time::Instant::now() < deadline {
+                if !descendant_alive() {
+                    gone = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(
+                gone,
+                "descendant sleep process still alive after tree kill"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let job_valid = {
+                let processes = manager.processes.lock().expect("lock processes");
+                let proc = processes
+                    .get("tree-kill-test")
+                    .expect("process should be registered");
+                proc.job
+                    .as_ref()
+                    .map(|j| j.is_valid())
+                    .unwrap_or(false)
+            };
+            assert!(job_valid, "tracked job handle should be valid");
+
+            super::terminal_kill_process_inner(
+                "tree-kill-test".to_string(),
+                workspace_dir.to_string_lossy().to_string(),
+                &manager,
+                &workspace_state,
+            )
+            .await
+            .expect("kill process should succeed");
+        }
+    }
+
+    /// Regression: background process stdout/stderr buffers must be capped, and
+    /// completed entries must be reaped from the registry on read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_bounded_cleanup() {
+        fn extract_stdout_len(output: &str) -> usize {
+            for (idx, line) in output.lines().enumerate() {
+                if line.starts_with("[stderr]")
+                    || line.starts_with("[exit_code:")
+                    || line.starts_with("[running]")
+                    || line.starts_with("[completed]")
+                    || line.starts_with("[error:")
+                {
+                    return output
+                        .lines()
+                        .take(idx)
+                        .map(|l| l.len() + 1)
+                        .sum::<usize>()
+                        .saturating_sub(1);
+                }
+            }
+            output.len()
+        }
+
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let workspace_dir = allowed_dir.path().join("workspace");
+        std::fs::create_dir(&workspace_dir).unwrap();
+
+        let workspace_state = crate::policy::WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = super::ProcessManager::new();
+
+        // Produce ~200KB of stdout, well above the 64KiB per-stream cap.
+        let command = r#"for i in $(seq 1 20000); do echo "line $i"; done"#;
+        super::terminal_start_process_inner(
+            "bounded-cleanup-test".to_string(),
+            command.to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            workspace_dir.to_string_lossy().to_string(),
+            None,
+            &manager,
+            &workspace_state,
+        )
+        .await
+        .expect("background process should start");
+
+        // Wait for the process to finish, draining output as it runs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut completed = false;
+        while std::time::Instant::now() < deadline {
+            let output = super::terminal_read_process_output_inner(
+                "bounded-cleanup-test".to_string(),
+                &manager,
+            )
+            .await
+            .unwrap_or_default();
+            if output.contains("[exit_code:") || output.contains("[completed]") {
+                completed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(completed, "process should have completed");
+
+        // Read the final output; completed entries are reaped on this read.
+        let output = super::terminal_read_process_output_inner(
+            "bounded-cleanup-test".to_string(),
+            &manager,
+        )
+        .await
+        .expect("final read should succeed");
+
+        let stdout_len = extract_stdout_len(&output);
+        assert!(
+            stdout_len <= super::BACKGROUND_OUTPUT_CAP + 1024,
+            "stdout should be capped near 64KiB, got {} bytes",
+            stdout_len
+        );
+
+        // Completed process should not be listed as running.
+        let running = super::terminal_list_processes_inner(&manager)
+            .await
+            .expect("list processes should succeed");
+        assert!(
+            !running.contains(&"bounded-cleanup-test".to_string()),
+            "completed process should not be listed as running"
+        );
+
+        // Process entry should be reaped from the registry entirely.
+        {
+            let processes = manager.processes.lock().expect("lock processes");
+            assert!(
+                !processes.contains_key("bounded-cleanup-test"),
+                "completed process entry should be reaped"
+            );
+        }
     }
 }

@@ -1,0 +1,374 @@
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+pub use crate::permissions::Permission;
+
+/// A map of tool names to their resolved permission levels.
+pub type PermissionsMap = HashMap<String, Permission>;
+
+/// Backend policy guard for a single workspace.
+///
+/// `Policy` holds a canonical workspace root and exposes synchronous helpers
+/// for scope validation and permission checks. It is intended to be used from
+/// command handlers (both sync and async) to guarantee that backend operations
+/// cannot escape the workspace or bypass the permission file.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    workspace_root: PathBuf,
+}
+
+impl Policy {
+    /// Create a new policy for the given workspace root.
+    ///
+    /// The root is canonicalized so that scope checks are robust against
+    /// symlinks and relative components in the root path itself.
+    pub fn new(workspace_root: impl AsRef<Path>) -> Result<Self, String> {
+        let root = workspace_root.as_ref();
+        let canonical = root
+            .canonicalize()
+            .map_err(|e| format!("Invalid workspace root: {}", e))?;
+        Ok(Self { workspace_root: canonical })
+    }
+
+    /// Return the canonical workspace root.
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    /// Verify that `path` resolves to a location inside the workspace root.
+    ///
+    /// The path does not need to exist on disk. Parent-directory traversal
+    /// (`..`) and absolute paths outside the workspace are rejected.
+    pub fn require_scope(&self, path: &str) -> Result<PathBuf, String> {
+        require_workspace_scope(path, &self.workspace_root)
+    }
+
+    /// Load the workspace's `.openllm/permissions.json` into a permission map.
+    ///
+    /// The workspace root itself is validated against the policy scope before
+    /// reading. Any invalid permission values in the file are normalized to
+    /// `Ask` so that a malformed file cannot silently widen access.
+    pub fn load_permissions(&self) -> Result<PermissionsMap, String> {
+        // Guard against a workspace-root argument that tries to escape scope.
+        self.require_scope(
+            self.workspace_root
+                .to_str()
+                .ok_or("Workspace root is not valid UTF-8")?,
+        )?;
+
+        let raw = crate::permissions::load_permissions(
+            self.workspace_root
+                .to_str()
+                .ok_or("Workspace root is not valid UTF-8")?,
+        )?;
+
+        let mut map = PermissionsMap::new();
+        for (tool, value) in raw {
+            let permission = match value.as_str() {
+                "allow" => Permission::Allow,
+                "deny" => Permission::Deny,
+                "ask" => Permission::Ask,
+                // Unknown values default to Ask so we never implicitly allow.
+                _ => Permission::Ask,
+            };
+            map.insert(tool, permission);
+        }
+        Ok(map)
+    }
+
+    /// Resolve the effective permission for `tool_name` for this workspace.
+    ///
+    /// Loads the permission file each time; command handlers that need to check
+    /// many tools should call `load_permissions` once and use
+    /// `check_tool_permission`.
+    pub fn check_tool_permission(&self, tool_name: &str) -> Result<Permission, String> {
+        let permissions = self.load_permissions()?;
+        Ok(check_tool_permission(&permissions, tool_name))
+    }
+}
+
+/// Validate that `path` resolves inside `workspace_root` without leaving it.
+///
+/// `workspace_root` must already be canonical. The check is purely logical and
+/// does not require the target path to exist on disk.
+///
+/// Rejects:
+/// - parent-directory traversal components (`..`)
+/// - absolute paths outside the workspace root
+/// - relative paths that would resolve outside the workspace root
+pub fn require_workspace_scope(path: &str, workspace_root: &Path) -> Result<PathBuf, String> {
+    let input = PathBuf::from(path);
+
+    for component in input.components() {
+        if component == Component::ParentDir {
+            return Err("Path contains parent-directory traversal".to_string());
+        }
+    }
+
+    let resolved = if input.is_absolute() {
+        input
+    } else {
+        workspace_root.join(&input)
+    };
+
+    let normalized = normalize_path(&resolved);
+
+    let mut root_with_sep = workspace_root.to_path_buf();
+    root_with_sep.push("");
+    if normalized != *workspace_root && !normalized.starts_with(&root_with_sep) {
+        return Err("Path is outside workspace root".to_string());
+    }
+
+    Ok(normalized)
+}
+
+/// Normalize a path by removing `.` components and applying `..` components.
+///
+/// Parent-directory components should already be rejected at the policy layer,
+/// but this handles any that remain defensively.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => result.push(prefix.as_os_str()),
+            Component::RootDir => result.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !result.pop() {
+                    result.push("..");
+                }
+            }
+            Component::Normal(name) => result.push(name),
+        }
+    }
+    result
+}
+
+/// Application-wide workspace root state.
+///
+/// Holds the canonical workspace root that the frontend has opened. Commands
+/// use it as the "allowed root" so that raw invocations cannot pass a
+/// `workspace_root` outside the current workspace.
+#[derive(Debug, Default)]
+pub struct WorkspaceState {
+    root: Mutex<Option<PathBuf>>,
+}
+
+impl WorkspaceState {
+    /// Create an empty workspace state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the allowed workspace root.
+    ///
+    /// The path is canonicalized so scope checks are robust against symlinks
+    /// and relative components.
+    pub fn set(&self, root: impl AsRef<Path>) -> Result<(), String> {
+        let canonical = root
+            .as_ref()
+            .canonicalize()
+            .map_err(|e| format!("Invalid workspace root: {}", e))?;
+        let mut guard = self.root.lock().map_err(|e| e.to_string())?;
+        *guard = Some(canonical);
+        Ok(())
+    }
+
+    /// Return the canonical allowed workspace root, if configured.
+    pub fn get(&self) -> Result<PathBuf, String> {
+        let guard = self.root.lock().map_err(|e| e.to_string())?;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "No workspace root configured".to_string())
+    }
+}
+
+/// Validate that `workspace_root` resolves inside `allowed_root`.
+///
+/// Both roots are canonicalized. Returns the canonical workspace root on
+/// success. This is the guard used by mutating commands to ensure the
+/// caller-supplied workspace is within the app's configured workspace.
+pub fn require_workspace_within_allowed(
+    allowed_root: &Path,
+    workspace_root: &str,
+) -> Result<PathBuf, String> {
+    let allowed_policy = Policy::new(allowed_root)?;
+    allowed_policy.require_scope(workspace_root)
+}
+
+/// Return the effective permission for a tool given a loaded permission map.
+///
+/// If the tool is not present in the map, the workspace default is used.
+pub fn check_tool_permission(permissions: &PermissionsMap, tool_name: &str) -> Permission {
+    permissions
+        .get(tool_name)
+        .cloned()
+        .unwrap_or_else(|| {
+            let empty = HashMap::new();
+            crate::permissions::effective_permission(tool_name, &empty)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_policy_scope_rejects_absolute_outside_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_path = outside.path().join("escape.txt");
+
+        let result = require_workspace_scope(
+            outside_path.to_str().unwrap(),
+            &root,
+        );
+        assert!(
+            result.is_err(),
+            "expected absolute path outside workspace to be rejected"
+        );
+    }
+
+    #[test]
+    fn backend_policy_scope_resolves_relative_paths_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        let result = require_workspace_scope("src/main.rs", &root).unwrap();
+        assert_eq!(result, root.join("src").join("main.rs"));
+    }
+
+    #[test]
+    fn backend_policy_scope_rejects_parent_dir_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        let result = require_workspace_scope("../escape.txt", &root);
+        assert!(
+            result.is_err(),
+            "expected parent-directory traversal to be rejected"
+        );
+    }
+
+    #[test]
+    fn backend_policy_scope_allows_absolute_inside_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let inside = root.join("nested").join("file.txt");
+
+        let result = require_workspace_scope(inside.to_str().unwrap(), &root).unwrap();
+        assert_eq!(result, inside);
+    }
+
+    #[test]
+    fn backend_policy_scope_rejects_similar_named_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // A path that shares a prefix with the root must still be rejected.
+        let sibling = format!("{}-sibling/file.txt", root.to_str().unwrap());
+
+        let result = require_workspace_scope(&sibling, &root);
+        assert!(
+            result.is_err(),
+            "expected sibling directory with matching prefix to be rejected"
+        );
+    }
+
+    #[test]
+    fn backend_policy_permission_helper_returns_allow_ask_deny() {
+        let mut permissions = PermissionsMap::new();
+        permissions.insert("read_file".to_string(), Permission::Allow);
+        permissions.insert("delete_path".to_string(), Permission::Deny);
+        // run_command is intentionally omitted so the default applies.
+
+        assert_eq!(
+            check_tool_permission(&permissions, "read_file"),
+            Permission::Allow
+        );
+        assert_eq!(
+            check_tool_permission(&permissions, "delete_path"),
+            Permission::Deny
+        );
+        assert_eq!(
+            check_tool_permission(&permissions, "run_command"),
+            Permission::Ask
+        );
+    }
+
+    #[test]
+    fn backend_policy_loads_permissions_from_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let openllm = root.join(".openllm");
+        std::fs::create_dir_all(&openllm).unwrap();
+
+        let content = r#"{
+            "version": 1,
+            "tools": {
+                "read_file": "allow",
+                "delete_path": "deny",
+                "run_command": "ask"
+            }
+        }"#;
+        std::fs::write(openllm.join("permissions.json"), content).unwrap();
+
+        let policy = Policy::new(&root).unwrap();
+        let permissions = policy.load_permissions().unwrap();
+
+        assert_eq!(permissions.get("read_file"), Some(&Permission::Allow));
+        assert_eq!(permissions.get("delete_path"), Some(&Permission::Deny));
+        assert_eq!(permissions.get("run_command"), Some(&Permission::Ask));
+    }
+
+    #[test]
+    fn backend_policy_load_permissions_normalizes_invalid_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let openllm = root.join(".openllm");
+        std::fs::create_dir_all(&openllm).unwrap();
+
+        let content = r#"{
+            "version": 1,
+            "tools": {
+                "read_file": "unknown_value"
+            }
+        }"#;
+        std::fs::write(openllm.join("permissions.json"), content).unwrap();
+
+        let policy = Policy::new(&root).unwrap();
+        let permissions = policy.load_permissions().unwrap();
+
+        assert_eq!(permissions.get("read_file"), Some(&Permission::Ask));
+    }
+
+    #[test]
+    fn backend_policy_check_tool_permission_uses_file_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let openllm = root.join(".openllm");
+        std::fs::create_dir_all(&openllm).unwrap();
+
+        let content = r#"{
+            "version": 1,
+            "tools": {
+                "read_file": "deny"
+            }
+        }"#;
+        std::fs::write(openllm.join("permissions.json"), content).unwrap();
+
+        let policy = Policy::new(&root).unwrap();
+
+        assert_eq!(
+            policy.check_tool_permission("read_file").unwrap(),
+            Permission::Deny
+        );
+        assert_eq!(
+            policy.check_tool_permission("run_command").unwrap(),
+            Permission::Ask
+        );
+    }
+}

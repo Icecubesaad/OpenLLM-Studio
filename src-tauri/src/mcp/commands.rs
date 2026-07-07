@@ -1,5 +1,7 @@
 use crate::mcp::config;
 use crate::mcp::manager::{McpManager, McpStartResult};
+use crate::permissions::Permission;
+use crate::policy::{require_workspace_within_allowed, WorkspaceState};
 
 #[tauri::command]
 pub async fn mcp_list_servers(
@@ -21,7 +23,8 @@ pub async fn mcp_start_server(
     manager: tauri::State<'_, McpManager>,
     name: String,
 ) -> Result<(), String> {
-    license_manager.require_feature(crate::license_manager::Feature::McpServers)?;
+    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
+    // license_manager.require_feature(crate::license_manager::Feature::McpServers)?;
     // Check active server count against tier limit
     let active = manager.list_servers().await.unwrap_or_default();
     let active_count = active.iter().filter(|s| s.running).count() as u32;
@@ -50,14 +53,66 @@ pub async fn mcp_list_tools(
     Ok(manager.list_all_tools().await)
 }
 
+/// Returns true if the tool name matches common mutating/external-effect patterns.
+///
+/// These tools can modify files, run commands, or produce external side effects,
+/// so they require an explicit `allow` permission in the workspace permissions file.
+fn is_mutating_tool_name(tool_name: &str) -> bool {
+    let lower = tool_name.to_lowercase();
+    let patterns = [
+        "write", "delete", "remove", "create", "edit", "patch", "apply",
+        "run", "exec", "shell", "command", "spawn", "kill", "move", "rename", "copy",
+    ];
+    patterns.iter().any(|p| lower.contains(p))
+}
+
 #[tauri::command]
 pub async fn mcp_call_tool(
     manager: tauri::State<'_, McpManager>,
     server_name: String,
     tool_name: String,
     arguments: serde_json::Value,
+    workspace_root: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<String, String> {
-    manager.call_tool(&server_name, &tool_name, arguments).await
+    mcp_call_tool_inner(
+        &manager,
+        &server_name,
+        &tool_name,
+        arguments,
+        &workspace_root,
+        &workspace_state,
+    )
+    .await
+}
+
+pub(crate) async fn mcp_call_tool_inner(
+    manager: &McpManager,
+    server_name: &str,
+    tool_name: &str,
+    arguments: serde_json::Value,
+    workspace_root: &str,
+    workspace_state: &WorkspaceState,
+) -> Result<String, String> {
+    // Scope guard: the command's workspace must be within the app's workspace.
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    // Permission guard for mutating/external-effect tools.
+    if is_mutating_tool_name(tool_name) {
+        let policy = crate::policy::Policy::new(workspace_root)?;
+        match policy.check_tool_permission(tool_name)? {
+            Permission::Allow => {}
+            Permission::Deny | Permission::Ask => {
+                return Err(format!(
+                    "Tool '{}' requires permission in workspace '{}'. Denied from raw invoke.",
+                    tool_name, workspace_root
+                ));
+            }
+        }
+    }
+
+    manager.call_tool(server_name, tool_name, arguments).await
 }
 
 #[tauri::command]

@@ -25,6 +25,71 @@ import { autoReviewEscalation } from './autoReview';
 import { MemoryStore, getMemoryStore } from './memoryStore';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
+/** Risk classification for built-in coding tools. */
+export type ToolRiskClass =
+  | 'read-only'
+  | 'workspace-write'
+  | 'destructive'
+  | 'terminal'
+  | 'network';
+
+const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
+  // read-only
+  read_file: 'read-only',
+  list_directory: 'read-only',
+  search_code: 'read-only',
+  search_codebase: 'read-only',
+  find_symbol: 'read-only',
+  get_callers: 'read-only',
+  get_callees: 'read-only',
+  get_implementations: 'read-only',
+  blast_radius: 'read-only',
+  glob: 'read-only',
+  grep: 'read-only',
+  git_status: 'read-only',
+  git_diff: 'read-only',
+  read_process_output: 'read-only',
+  list_processes: 'read-only',
+  skill: 'read-only',
+  attempt_completion: 'read-only',
+  todowrite: 'read-only',
+  memory_recall: 'read-only',
+
+  // workspace-write
+  write_file: 'workspace-write',
+  edit_file: 'workspace-write',
+  apply_patch: 'workspace-write',
+  batch_patch: 'workspace-write',
+  create_directory: 'workspace-write',
+  rename_path: 'workspace-write',
+  memory_store: 'workspace-write',
+  lsp: 'workspace-write',
+  git_branch: 'workspace-write',
+  create_checkpoint: 'workspace-write',
+  undo_checkpoint: 'workspace-write',
+
+  // destructive
+  delete_path: 'destructive',
+  memory_forget: 'destructive',
+
+  // terminal
+  run_command: 'terminal',
+  run_tests: 'terminal',
+  start_process: 'terminal',
+  kill_process: 'terminal',
+
+  // network
+  webfetch: 'network',
+  websearch: 'network',
+  task: 'network',
+  git_commit: 'network',
+};
+
+/** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
+export function getToolRiskClass(toolName: string): ToolRiskClass {
+  return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
+}
+
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
 const MCP_MUTATING_PATTERNS = [
   'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
@@ -825,29 +890,67 @@ export class ToolExecutor {
       return redact({ result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` });
     }
 
-    // For 'allow' permissions, bypass approval for tools that normally require it
-    if (perm === 'allow') {
-      const bypassResult = await this.tryBypassApproval(toolName, args);
-      if (bypassResult) return redact(bypassResult);
+    const riskClass = getToolRiskClass(toolName);
+
+    // Read-only tools bypass permission checks entirely.
+    if (riskClass === 'read-only') {
+      const out = await this.executeTool(toolName, args);
+      return redact(this.postProcessToolOutput(out, toolName));
     }
 
-    // Normal flow (perm === 'ask' or tool doesn't have special approval handling)
-    const out = await this.executeTool(toolName, args);
+    // Risky tools with 'ask' permission require interactive approval.
+    if (perm === 'ask') {
+      // For terminal tools, run the sandbox check first so obviously dangerous
+      // commands are blocked instead of being presented for approval.
+      if (riskClass === 'terminal') {
+        const decision = this.sandbox.evaluate(args.command as string);
+        if (!decision.allowed && !decision.needsApproval) {
+          return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
+        }
+      }
 
-    // Auto-review high-risk escalations before prompting the user.
-    if (out.needsApproval) {
-      const risk = out.command?.startsWith('__DELETE__') ? 'dangerous' : 'workspace-write';
+      const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+      const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
       const review = autoReviewEscalation({
         toolName,
-        command: out.command,
+        command: approval.command,
         path: args.path as string | undefined,
-        risk,
+        risk: reviewRisk,
       });
       if (review.verdict === 'deny') {
         return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
       }
+      return redact(approval);
     }
 
+    // perm === 'allow': execute the risky tool directly.
+    const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+    const out = await this.executeApprovedTool(toolName, args, approval.command);
+    return redact(this.postProcessToolOutput(out, toolName));
+  }
+
+  /** Execute a single tool call with an explicit permission override. Used by
+   *  the agent runner to replay an approved tool without mutating the stored
+   *  permission map. */
+  async executeToolWithPermission(
+    toolName: string,
+    args: Record<string, unknown>,
+    permission: ToolPermissionValue,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    const saved = this.permissions;
+    this.permissions = { ...saved, [toolName]: permission };
+    try {
+      return await this.executeToolWithLimits(toolName, args);
+    } finally {
+      this.permissions = saved;
+    }
+  }
+
+  /** Shared post-execution bookkeeping: edit tracking and output truncation. */
+  private postProcessToolOutput(
+    out: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string },
+    toolName: string,
+  ): { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } {
     if (out.pendingEdit) {
       this.currentStepEditIds.add(out.pendingEdit.id);
     }
@@ -855,69 +958,82 @@ export class ToolExecutor {
       // Don't truncate edit_file errors — the model needs the full file content
       // to retry with the correct search string.
       if (toolName === 'edit_file' && out.result.startsWith('Error:')) {
-        return redact(out);
+        return out;
       }
       out.result = applyOutputLimit(out.result, getOutputCapForModel(this.modelName));
     }
-    return redact(out);
+    return out;
   }
 
-  /** When a tool is 'allow', bypass the approval prompt for tools that normally
-   *  require it (run_command, delete_path, rename_path). Returns null if the
-   *  tool doesn't need special bypass handling — let the normal flow run. */
-  private async tryBypassApproval(
+  /** Build the approval payload for a risky tool. The returned `command` is the
+   *  encoded operation the UI will approve; for run_command/delete_path/rename_path
+   *  it matches the legacy format, and for other tools it uses `__TOOL__<name>`. */
+  private async buildApprovalResponse(
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } | null> {
+    _riskClass: ToolRiskClass,
+  ): Promise<{ result: string; needsApproval: true; command: string }> {
+    switch (toolName) {
+      case 'run_command': {
+        const cmd = args.command as string;
+        return { result: `Command requires user approval: ${cmd}`, needsApproval: true, command: cmd };
+      }
+      case 'delete_path': {
+        const rawPath = args.path as string | undefined;
+        if (!rawPath) {
+          return { result: 'Error: delete_path requires a path', needsApproval: true, command: '' };
+        }
+        const resolved = this.resolvePath(rawPath);
+        const isDir = await codingTauri.listWorkspaceFiles(resolved, this.workspaceRoot).then(() => true).catch(() => false);
+        const desc = isDir ? `Delete directory: ${this.relativizePath(resolved)}` : `Delete file: ${this.relativizePath(resolved)}`;
+        return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${resolved}` };
+      }
+      case 'rename_path': {
+        const oldRaw = args.old_path as string | undefined;
+        const newRaw = args.new_path as string | undefined;
+        if (!oldRaw || !newRaw) {
+          return { result: 'Error: rename_path requires old_path and new_path', needsApproval: true, command: '' };
+        }
+        const oldResolved = this.resolvePath(oldRaw);
+        const newResolved = this.resolvePath(newRaw);
+        const oldName = oldResolved.split(/[\\/]/).pop() || oldResolved;
+        const newName = newResolved.split(/[\\/]/).pop() || newResolved;
+        return {
+          result: `Rename requires user approval: ${oldName} -> ${newName}`,
+          needsApproval: true,
+          command: `__RENAME__${oldResolved}::${newResolved}`,
+        };
+      }
+      default:
+        return { result: `${toolName} requires user approval`, needsApproval: true, command: `__TOOL__${toolName}` };
+    }
+  }
+
+  /** Execute a risky tool after permission has been resolved to 'allow'. */
+  private async executeApprovedTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    command?: string,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     switch (toolName) {
       case 'run_command': {
         const cmd = args.command as string;
         if (!cmd || cmd.trim().length === 0) {
           return { result: 'Error: run_command called with empty command' };
         }
-        const maxTime = args.max_time_secs as number | undefined;
-        const output = await this.runApprovedCommand(cmd, maxTime);
+        const output = await this.runApprovedCommand(cmd, args.max_time_secs as number | undefined);
         return { result: output };
       }
       case 'delete_path': {
-        const rawPath = args.path as string | undefined;
-        if (!rawPath) return { result: 'Error: delete_path requires a path' };
-        const resolved = this.resolvePath(rawPath);
-        await codingTauri.deleteWorkspacePath(resolved, this.workspaceRoot);
-        this.fileRegistry.recordDelete(resolved, this.currentStepNumber);
-        return { result: `Deleted: ${this.relativizePath(resolved)}` };
+        if (!command) return { result: 'Error: missing approval command for delete_path' };
+        return { result: await this.runApprovedFileOperation(command) };
       }
       case 'rename_path': {
-        const oldRaw = args.old_path as string | undefined;
-        const newRaw = args.new_path as string | undefined;
-        if (!oldRaw || !newRaw) return { result: 'Error: rename_path requires old_path and new_path' };
-        const oldResolved = this.resolvePath(oldRaw);
-        const newResolved = this.resolvePath(newRaw);
-        await codingTauri.renameWorkspacePath(oldResolved, newResolved, this.workspaceRoot);
-        this.fileRegistry.recordRename(oldResolved, newResolved, this.currentStepNumber);
-        return { result: `Renamed: ${this.relativizePath(oldResolved)} -> ${this.relativizePath(newResolved)}` };
-      }
-      case 'start_process': {
-        const id = args.id as string;
-        const cmd = args.command as string;
-        if (!id || !cmd) return { result: 'Error: start_process requires id and command' };
-        await terminalStartProcess(id, cmd, this.workspaceRoot, this.currentRunId ?? undefined);
-        return { result: `Background process started: ${id}\nCommand: ${cmd}\nUse read_process_output(\"${id}\") to check output.` };
-      }
-      case 'read_process_output': {
-        const id = args.id as string;
-        if (!id) return { result: 'Error: read_process_output requires id' };
-        const output = await terminalReadProcessOutput(id);
-        return { result: output };
-      }
-      case 'kill_process': {
-        const id = args.id as string;
-        if (!id) return { result: 'Error: kill_process requires id' };
-        await terminalKillProcess(id);
-        return { result: `Process ${id} killed.` };
+        if (!command) return { result: 'Error: missing approval command for rename_path' };
+        return { result: await this.runApprovedFileOperation(command) };
       }
       default:
-        return null;
+        return this.executeTool(toolName, args);
     }
   }
 

@@ -6,11 +6,12 @@ import { AgentChatPanel, type AgentChatPanelHandle, type AgentToolEvent } from '
 import { AgentInspector } from './AgentInspector';
 import type { InspectorView } from '../../lib/coding/types';
 import { TerminalPanel } from '../CodingWindow/TerminalPanel';
-import { DiffViewer } from '../CodingWindow/DiffViewer';
 import { useAppStore } from '../../store/appStore';
 import { openFolderDialog, runGitCommand } from '../../lib/coding/tauri';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
-import type { PendingEdit, ChatSession } from '../../lib/coding/types';
+import type { PendingEdit, ChatSession, CommandHistoryItem } from '../../lib/coding/types';
+import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
+import type { PlanState } from '../../lib/coding/agentRunner';
 import { listAgentSessions, createAgentSession, listProjects, upsertProject, renameAgentSession, deleteAgentSession } from '../../lib/coding/tauri';
 import type { Project } from '../../lib/coding/tauri';
 import { McpPage } from '../CodingWindow/McpPage';
@@ -20,7 +21,26 @@ interface AgentTabProps {
   categorizedModels: CategorizedModels;
 }
 
-export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
+function normalizeRoot(root: string | null): string | null {
+  if (!root) return null;
+  const normalized = root.replace(/\\/g, '/').replace(/\/+$/, '');
+  return normalized || root;
+}
+
+function dedupeProjects(projects: Project[]): Project[] {
+  const seen = new Set<string>();
+  const result: Project[] = [];
+  for (const p of projects) {
+    const root = normalizeRoot(p.workspace_root);
+    if (!root || seen.has(root.toLowerCase())) continue;
+    seen.add(root.toLowerCase());
+    result.push({ ...p, workspace_root: root });
+  }
+  return result;
+}
+
+export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }: AgentTabProps) {
+  const workspaceRoot = normalizeRoot(rawWorkspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const addToast = useAppStore((s) => s.addToast);
@@ -33,28 +53,59 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
 
   const [agentMode, setAgentMode] = useState<AgentMode>('build');
   const [selectedModel, setSelectedModel] = useState<string>(storeSelectedModel);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const sessions = useAppStore((s) => s.agentSessions);
+  const setSessions = useAppStore((s) => s.setAgentSessions);
+  const activeSessionId = useAppStore((s) => s.activeAgentSessionId);
+  const setActiveSessionId = useAppStore((s) => s.setActiveAgentSessionId);
   const [projects, setProjects] = useState<Project[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
   const terminalHeight = 220;
-  const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
-  const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
+  const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
+  const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [isRunning, setIsRunning] = useState(false);
   const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'environment' });
   // Dynamically-tracked context files for the Sources panel (UX plan §4A).
   // Populated from read_file / search_code tool events emitted by the chat panel.
-  const [contextFiles, setContextFiles] = useState<string[]>([]);
+  const contextFiles = useAppStore((s) => s.agentContextFiles);
+  const setContextFiles = useAppStore((s) => s.setAgentContextFiles);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [hasActiveConversation, setHasActiveConversation] = useState(false);
   const [mcpPageOpen, setMcpPageOpen] = useState(false);
-  const [inspectorWidth, setInspectorWidth] = useState(300);
-  const [branchName, setBranchName] = useState('main');
+  const [planRefreshKey, setPlanRefreshKey] = useState(0);
+  const [gitRefreshKey, setGitRefreshKey] = useState(0);
+  const [livePlan, setLivePlan] = useState<PlanState | null>(null);
+  const commandHistory = useAppStore((s) => s.agentCommandHistory);
+  const setCommandHistory = useAppStore((s) => s.setAgentCommandHistory);
+  const [commandBadgeCount, setCommandBadgeCount] = useState(0);
+  const INSPECTOR_WIDTH_KEY = 'openllm:agentInspectorWidth';
+  const [inspectorWidth, setInspectorWidth] = useState(() => {
+    if (typeof window === 'undefined') return 300;
+    const saved = window.localStorage.getItem(INSPECTOR_WIDTH_KEY);
+    if (!saved) return 300;
+    const parsed = parseInt(saved, 10);
+    return Number.isFinite(parsed) && parsed >= 180 && parsed <= 800 ? parsed : 300;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(inspectorWidth));
+  }, [inspectorWidth]);
+
+  const [branchName, setBranchName] = useState<string | null>(null);
+
+  // Ref to capture latest selectedModel without triggering session reload.
+  const selectedModelRef = useRef(selectedModel);
+  useEffect(() => { selectedModelRef.current = selectedModel; }, [selectedModel]);
+
   const [approvalMode, setApprovalMode] = useState<'ask' | 'auto' | 'readonly'>('ask');
   const [agentReady, setAgentReady] = useState(false);
+  const agentPhase = useAppStore((s) => s.agentPhase);
+  const setAgentPhase = useAppStore((s) => s.setAgentPhase);
   // Track empty/newly-created sessions per project so repeated "New chat" clicks
   // don't spawn unlimited empty chats. One empty session per project is enough.
   const emptySessionIdsRef = useRef<Map<string, Set<string>>>(new Map());
+  const loadingProjectsRef = useRef(false);
+  const loadingSessionsRef = useRef(false);
 
   const allModelIds = useMemo(() => {
     const ids: string[] = [];
@@ -80,20 +131,25 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   const agentPanelRef = useRef<AgentChatPanelHandle>(null);
 
   const [projectSessions, setProjectSessions] = useState<Map<string, ChatSession[]>>(new Map());
+  const sessionsRef = useRef<ChatSession[]>(sessions);
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
 
   // Load persisted projects and their sessions
   const loadProjectsAndSessions = useCallback(async () => {
+    if (loadingProjectsRef.current) return;
+    loadingProjectsRef.current = true;
     try {
       const dbProjects = await listProjects();
-      setProjects(dbProjects);
-      if (dbProjects.length > 0) {
+      const normalizedProjects = dedupeProjects(dbProjects);
+      setProjects(normalizedProjects);
+      if (normalizedProjects.length > 0) {
         const sessionsMap = new Map<string, ChatSession[]>();
-        const results = await Promise.allSettled(
-          dbProjects.map((p) => listAgentSessions(p.workspace_root))
-        );
-        results.forEach((result, i) => {
-          if (result.status === 'fulfilled') {
-            sessionsMap.set(dbProjects[i].workspace_root, result.value.map((s) => ({
+        for (const p of normalizedProjects) {
+          try {
+            const sessions = await listAgentSessions(p.workspace_root);
+            sessionsMap.set(p.workspace_root, sessions.map((s) => ({
               id: s.id,
               title: s.title,
               messages: [],
@@ -101,12 +157,16 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
               createdAt: s.created_at,
               lastActiveAt: s.updated_at,
             })));
+          } catch (e) {
+            // Ignore failure for individual project
           }
-        });
+        }
         setProjectSessions(sessionsMap);
       }
     } catch {
       setProjects([]);
+    } finally {
+      loadingProjectsRef.current = false;
     }
   }, []);
 
@@ -127,9 +187,11 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
       return;
     }
     // Guard against creating sessions with an empty/invalid model while models load.
-    const modelToUse = allModelIds.includes(selectedModel) ? selectedModel : allModelIds[0] || '';
+    const modelToUse = allModelIds.includes(selectedModelRef.current) ? selectedModelRef.current : allModelIds[0] || '';
     let cancelled = false;
     (async () => {
+      if (loadingSessionsRef.current) return;
+      loadingSessionsRef.current = true;
       try {
         const dbSessions = await listAgentSessions(workspaceRoot);
         if (cancelled) return;
@@ -160,8 +222,15 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
           createdAt: s.created_at,
           lastActiveAt: s.updated_at,
         }));
-        setSessions(loaded);
-        setActiveSessionId(loaded[0].id);
+        const merged = [...loaded];
+        for (const local of sessionsRef.current) {
+          if (!merged.some((s) => s.id === local.id)) {
+            merged.push(local);
+          }
+        }
+        merged.sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime());
+        setSessions(merged);
+        setActiveSessionId((prev) => merged.some((s) => s.id === prev) ? prev : merged[0]?.id || '');
       } catch {
         const fallback: ChatSession = {
           id: `session-${Date.now()}`,
@@ -173,10 +242,13 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
         };
         setSessions([fallback]);
         setActiveSessionId(fallback.id);
+      } finally {
+        loadingSessionsRef.current = false;
       }
     })();
     return () => { cancelled = true; };
-  }, [workspaceRoot, selectedModel]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot]);
 
   // Keep the cross-project session cache in sync with the current project's
   // session list. This is what makes existing projects and their chats show
@@ -203,7 +275,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
         const projectName = selected.replace(/\\/g, '/').split('/').filter(Boolean).pop() || selected;
         await upsertProject(selected, projectName);
         const updatedProjects = await listProjects();
-        setProjects(updatedProjects);
+        setProjects(dedupeProjects(updatedProjects));
       }
     } catch (err) {
       console.error('[AgentTab] Failed to open directory:', err);
@@ -220,6 +292,10 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
 
   const handleToggleTerminal = useCallback(() => {
     setShowTerminal((prev) => !prev);
+  }, []);
+
+  const handleOpenGitDiff = useCallback((path: string, oldPath?: string) => {
+    setInspectorView({ type: 'diff', path, oldPath });
   }, []);
 
   const handleInspectorResize = useCallback((e: React.PointerEvent) => {
@@ -244,19 +320,36 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
 
   // Route agent tool activity to the right inspector view (UX plan §3) and
   // accumulate read/search targets into the Sources panel (§4A).
-  // - run_command → open Command Output view so raw CLI logs stream on the
-  //   right instead of cluttering the chat.
-  // - write_file / edit_file → open Review/Diff view for accept/reject.
-  // - read_file / search_code → track the path under Sources.
+  // Non-disruptive: only auto-switch when the user is currently on the
+  // Environment overview. Otherwise increment row badges and let the user
+  // decide when to open the relevant panel.
   const handleToolEvent = useCallback((event: AgentToolEvent) => {
     if (event.type === 'command') {
-      setInspectorView({ type: 'command', command: event.command, output: event.output });
+      const newItem: CommandHistoryItem = {
+        id: crypto.randomUUID(),
+        command: event.command,
+        output: event.output,
+        timestamp: Date.now(),
+      };
+      setCommandHistory((prev) => [...prev, newItem]);
+      setCommandBadgeCount((c) => c + 1);
+      if (inspectorView.type === 'environment') {
+        setInspectorView({ type: 'command', selectedCommandId: newItem.id });
+      }
     } else if (event.type === 'edit') {
-      setInspectorView({ type: 'review' });
+      if (inspectorView.type === 'environment') {
+        setInspectorView({ type: 'review' });
+      }
+      setGitRefreshKey((k) => k + 1);
+      const planFiles = ['plan.md', 'task.md', '.openllm/plan.md', 'PLAN.md', 'TODO.md'];
+      const lower = event.path.toLowerCase();
+      if (planFiles.some((p) => lower.endsWith(p.toLowerCase()))) {
+        setPlanRefreshKey((k) => k + 1);
+      }
     } else if (event.type === 'contextFile') {
       setContextFiles((prev) => prev.includes(event.path) ? prev : [...prev, event.path]);
     }
-  }, []);
+  }, [inspectorView.type]);
 
   // Allow the Sources panel to drop a file from the agent's tracked context.
   const handleRemoveContextFile = useCallback((path: string) => {
@@ -366,9 +459,12 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
   }, [sessions, activeSessionId, addToast]);
 
   const handleSelectProject = useCallback((root: string) => {
+    const cached = projectSessions.get(root) ?? [];
+    setSessions(cached);
+    setActiveSessionId(cached[0]?.id ?? '');
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
-  }, [setWorkspaceRoot, setActiveMainTab]);
+  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId]);
 
   const handleNewSessionInProject = useCallback(async (root: string) => {
     setWorkspaceRoot(root);
@@ -384,7 +480,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     const projectName = root.replace(/\\/g, '/').split('/').filter(Boolean).pop() || root;
     await upsertProject(root, projectName);
     const updatedProjects = await listProjects();
-    setProjects(updatedProjects);
+    setProjects(dedupeProjects(updatedProjects));
     try {
       const dbSession = await createAgentSession('New Chat', selectedModel, root);
       const newSession: ChatSession = {
@@ -399,10 +495,11 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
       const projectSet = emptySessionIdsRef.current.get(root) ?? new Set<string>();
       projectSet.add(newSession.id);
       emptySessionIdsRef.current.set(root, projectSet);
-    } catch {
-      // Session creation failure handled silently; workspace switch succeeds regardless
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      addToast(`New chat failed: ${message}`, 'error');
     }
-  }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions]);
+  }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions, addToast]);
 
   const handleContextProjectClick = useCallback(() => {
     handleOpenProject();
@@ -421,12 +518,13 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
 
   const handleAcceptEdit = useCallback(async (id: string) => {
     await agentPanelRef.current?.acceptEdit(id);
+    setInspectorView((prev) => (prev.type === 'diff' && 'editId' in prev && prev.editId === id ? { type: 'review' } : prev));
   }, []);
 
   const handleRejectEdit = useCallback(async (id: string) => {
     await agentPanelRef.current?.rejectEdit(id);
-    if (selectedEditId === id) setSelectedEditId(null);
-  }, [selectedEditId]);
+    setInspectorView((prev) => (prev.type === 'diff' && 'editId' in prev && prev.editId === id ? { type: 'review' } : prev));
+  }, []);
 
   const handleEditsUpdate = useCallback((edits: PendingEdit[]) => {
     setPendingEdits(edits);
@@ -439,28 +537,33 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
     }
   }, [workspaceRoot, activeSessionId]);
 
-  const activePendingEdit = pendingEdits.find((e) => e.id === selectedEditId && e.status === 'pending');
-
   // Fetch the real git branch whenever the workspace changes.
   // A non-git workspace is normal: we silently fall back to 'main' and let
   // GitStatusCard surface the "Initialize Git repository" action.
   useEffect(() => {
     if (!workspaceRoot) {
-      setBranchName('main');
+      setBranchName(null);
       return;
     }
     let cancelled = false;
     runGitCommand(workspaceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
       .then((branch) => {
         if (cancelled) return;
-        setBranchName(branch.trim() || 'main');
+        setBranchName(branch.trim() || null);
       })
       .catch(() => {
         if (cancelled) return;
-        setBranchName('main');
+        setBranchName(null);
       });
     return () => { cancelled = true; };
   }, [workspaceRoot]);
+
+  // Refresh Git status when the user opens the Git inspector view.
+  useEffect(() => {
+    if (inspectorView.type === 'git') {
+      setGitRefreshKey((k) => k + 1);
+    }
+  }, [inspectorView.type]);
 
   /* ────────────────────────────────────────────────────────
      No workspace — Show sidebar + empty state with project open
@@ -525,7 +628,9 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
       activeSelection={null}
       minimal
       externalAgentMode={agentMode}
+      selectedModel={selectedModel}
       onAgentModeChange={setAgentMode}
+      onModelChange={setSelectedModel}
       onRunningChange={setIsRunning}
       activeSessionId={activeSessionId}
       onActiveSessionChange={handleSelectSession}
@@ -534,6 +639,11 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
       approvalMode={approvalMode}
       onReady={setAgentReady}
       onToolEvent={handleToolEvent}
+      onPhaseChange={setAgentPhase}
+      onPlanUpdate={(plan) => {
+        setLivePlan(plan);
+        if (plan) setPlanRefreshKey((k) => k + 1);
+      }}
     />
   );
 
@@ -573,49 +683,50 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
                 only while there is no conversation yet.
               */}
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
-                {/* ─── Top Header (Codex style) ─── */}
-                <div className="flex-shrink-0 h-11 flex items-center justify-between px-4 border-b border-[rgba(250,249,245,0.04)] bg-[#111110]">
-                  <div className="flex items-center gap-2">
-                    {/* Model Selector dropdown (moved from Composer) */}
-                    <div className="relative">
-                      <select
-                        value={selectedModel}
-                        onChange={(e) => setSelectedModel(e.target.value)}
-                        className="appearance-none bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.06)] rounded-md px-2 py-1 text-[11px] text-[#a09d96] focus:outline-none hover:bg-[rgba(250,249,245,0.06)] hover:text-[#e8e4dc] transition-colors"
-                      >
-                        {categorizedModels.local.length > 0 && <optgroup label="Local">{categorizedModels.local.map(m => <option key={m} value={m}>{m}</option>)}</optgroup>}
-                        {categorizedModels.openrouter.length > 0 && <optgroup label="OpenRouter">{categorizedModels.openrouter.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</optgroup>}
-                        {categorizedModels.openai.length > 0 && <optgroup label="OpenAI">{categorizedModels.openai.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</optgroup>}
-                        {categorizedModels.claude.length > 0 && <optgroup label="Claude">{categorizedModels.claude.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</optgroup>}
-                      </select>
+                
+                {/* ─── Floating Top-Right Toggles (Cursor/VS Code style) ─── */}
+                <div className="absolute top-3 right-4 z-20 flex items-center gap-2">
+                  {isRunning && (
+                    <div
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] text-[11px] text-[#a09d96] shadow-sm"
+                      data-testid="agent-phase-indicator"
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          agentPhase === AgentPhase.complete
+                            ? 'bg-[#7AC090]'
+                            : agentPhase === AgentPhase.repair
+                            ? 'bg-[#E07070]'
+                            : 'bg-[#C15F3C]'
+                        }`}
+                      />
+                      <span>{PHASE_LABELS[agentPhase]}</span>
                     </div>
-                    {/* Approval Mode dropdown */}
-                    <div className="relative">
-                      <select
-                        value={approvalMode}
-                        onChange={(e) => setApprovalMode(e.target.value as 'ask' | 'auto' | 'readonly')}
-                        className="appearance-none bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.06)] rounded-md px-2 py-1 text-[11px] text-[#a09d96] focus:outline-none hover:bg-[rgba(250,249,245,0.06)] hover:text-[#e8e4dc] transition-colors"
-                      >
-                        <option value="ask">🛡 Ask for approval</option>
-                        <option value="auto">⚡ Auto-approve</option>
-                        <option value="readonly">👁 Read-only</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
+                  )}
+                  <div className="flex items-center bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm">
                     <button
                       onClick={handleToggleTerminal}
-                      className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-md transition-all duration-150 focus:outline-none ${showTerminal ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.08)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'}`}
-                      title="Toggle Terminal"
+                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus:outline-none ${
+                        showTerminal ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                      }`}
+                      title="Toggle Terminal (Bottom Panel)"
                     >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" /></svg>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 15h18" />
+                      </svg>
                     </button>
                     <button
                       onClick={handleToggleRightPanel}
-                      className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-md transition-all duration-150 focus:outline-none ${rightPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.08)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'}`}
-                      title="Toggle Inspector"
+                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus:outline-none ${
+                        rightPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                      }`}
+                      title="Toggle Inspector (Right Sidebar)"
                     >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 3v18" />
+                      </svg>
                     </button>
                   </div>
                 </div>
@@ -670,8 +781,8 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
                         categorizedModels={categorizedModels}
                         onModelChange={setSelectedModel}
                         projectName={projectName}
-                        branchName={branchName}
-                        workspaceRoot={workspaceRoot}
+                        branchName={branchName ?? undefined}
+                        workspaceRoot={workspaceRoot ?? ''}
                         approvalMode={approvalMode}
                         onApprovalModeChange={setApprovalMode}
                         onProjectClick={handleContextProjectClick}
@@ -703,8 +814,8 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
                   categorizedModels={categorizedModels}
                   onModelChange={setSelectedModel}
                   projectName={projectName}
-                  branchName={branchName}
-                  workspaceRoot={workspaceRoot}
+                  branchName={branchName ?? undefined}
+                  workspaceRoot={workspaceRoot ?? ''}
                   approvalMode={approvalMode}
                   onApprovalModeChange={setApprovalMode}
                   onProjectClick={handleContextProjectClick}
@@ -716,7 +827,7 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
           )}
           {showTerminal && (
             <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.04)]">
-              <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
+              <TerminalPanel workspaceRoot={workspaceRoot ?? ''} visible={showTerminal} />
             </div>
           )}
         </div>
@@ -732,49 +843,32 @@ export function AgentTab({ workspaceRoot, categorizedModels }: AgentTabProps) {
             <div className="flex-1 min-w-0">
               <AgentInspector
                 view={inspectorView}
-                workspaceRoot={workspaceRoot}
+                workspaceRoot={workspaceRoot ?? ''}
                 pendingEdits={pendingEdits}
-                branchName={branchName}
+                branchName={branchName ?? undefined}
+                contextFiles={contextFiles}
+                onRemoveContextFile={handleRemoveContextFile}
                 onViewChange={setInspectorView}
                 onClose={handleToggleRightPanel}
+                onAcceptEdit={handleAcceptEdit}
+                onRejectEdit={handleRejectEdit}
+                onRefreshEdits={() => {
+                  const edits = agentPanelRef.current?.getAllEdits?.();
+                  if (edits) setPendingEdits(edits);
+                }}
+                planRefreshKey={planRefreshKey}
+                gitRefreshKey={gitRefreshKey}
+                commandHistory={commandHistory}
+                commandBadgeCount={commandBadgeCount}
+                onClearCommandBadge={() => setCommandBadgeCount(0)}
+                onOpenGitDiff={handleOpenGitDiff}
+                plan={livePlan}
+                agentMode={agentMode}
               />
             </div>
           </div>
         )}
       </div>
-      {selectedEditId && activePendingEdit && (
-        <div className="fixed inset-y-0 right-0 w-[420px] bg-[#111110] border-l border-[rgba(250,249,245,0.06)] shadow-[0_0_40px_rgba(0,0,0,0.5)] z-50 flex flex-col animate-rise-in">
-          <div className="flex items-center justify-between px-4 h-11 border-b border-[rgba(250,249,245,0.05)]">
-            <span className="text-[13px] font-medium text-[#e8e4dc]">Review changes</span>
-            <button
-              onClick={() => setSelectedEditId(null)}
-              className="p-1.5 rounded-lg text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.06)]"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
-                <path d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-          <div className="flex-1 overflow-auto p-4 space-y-3">
-            <div className="text-[12px] text-[#6c6a64] font-mono">{activePendingEdit.path}</div>
-            <DiffViewer oldText={activePendingEdit.original} newText={activePendingEdit.proposed} />
-            <div className="flex gap-2">
-              <button
-                onClick={() => handleAcceptEdit(activePendingEdit.id)}
-                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#7AC090]/15 text-[#7AC090] hover:bg-[#7AC090]/25 border border-[#7AC090]/20 transition-all duration-150"
-              >
-                Accept
-              </button>
-              <button
-                onClick={() => handleRejectEdit(activePendingEdit.id)}
-                className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-all duration-150"
-              >
-                Reject
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

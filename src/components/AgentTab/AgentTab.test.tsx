@@ -1,0 +1,362 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, act } from '@testing-library/react';
+import { AgentTab } from './AgentTab';
+import type { CategorizedModels } from '../../hooks/useCloudModels';
+
+const INSPECTOR_WIDTH_KEY = 'openllm:agentInspectorWidth';
+
+const categorizedModels: CategorizedModels = {
+  local: [],
+  openrouter: [],
+  openai: [],
+  claude: [],
+};
+
+const mockStore = vi.hoisted(() => {
+  const state: Record<string, unknown> = {
+    setWorkspaceRoot: vi.fn(),
+    setActiveMainTab: vi.fn(),
+    addToast: vi.fn(),
+    wizardProvider: 'openrouter',
+    openRouterModel: '',
+    claudeModel: '',
+    openAiModel: '',
+    agentSessions: [],
+    setAgentSessions: vi.fn((value: unknown) => {
+      state.agentSessions = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentSessions) : value;
+    }),
+    activeAgentSessionId: '',
+    setActiveAgentSessionId: vi.fn((value: unknown) => {
+      state.activeAgentSessionId = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.activeAgentSessionId) : value;
+    }),
+    pendingAgentEdits: [],
+    setPendingAgentEdits: vi.fn((value: unknown) => {
+      state.pendingAgentEdits = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.pendingAgentEdits) : value;
+    }),
+    agentPhase: 'explore',
+    setAgentPhase: vi.fn((value: unknown) => {
+      state.agentPhase = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentPhase) : value;
+    }),
+    agentContextFiles: [],
+    setAgentContextFiles: vi.fn((value: unknown) => {
+      state.agentContextFiles = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentContextFiles) : value;
+    }),
+    agentCommandHistory: [],
+    setAgentCommandHistory: vi.fn((value: unknown) => {
+      state.agentCommandHistory = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentCommandHistory) : value;
+    }),
+  };
+  return state;
+});
+
+vi.mock('../../store/appStore', () => ({
+  useAppStore: (selector: (s: unknown) => unknown) => selector(mockStore),
+}));
+
+vi.mock('../../lib/coding/tauri', () => ({
+  listProjects: vi.fn().mockResolvedValue([]),
+  listAgentSessions: vi.fn().mockResolvedValue([]),
+  createAgentSession: vi.fn().mockResolvedValue({
+    id: 'session-1',
+    title: 'New Chat',
+    model_name: '',
+    workspace_root: '/workspace',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }),
+  upsertProject: vi.fn().mockResolvedValue(undefined),
+  renameAgentSession: vi.fn().mockResolvedValue(undefined),
+  deleteAgentSession: vi.fn().mockResolvedValue(undefined),
+  runGitCommand: vi.fn().mockResolvedValue('main'),
+  openFolderDialog: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock('./SessionSidebar', () => ({
+  SessionSidebar: () => <aside data-testid="session-sidebar" />,
+}));
+
+vi.mock('./AgentWorkspace', () => ({
+  AgentWorkspace: ({ children }: { children: React.ReactNode }) => (
+    <div data-testid="agent-workspace">{children}</div>
+  ),
+}));
+
+vi.mock('./AgentComposer', () => ({
+  AgentComposer: () => <div data-testid="agent-composer" />,
+}));
+
+let agentChatPanelProps: {
+  onToolEvent?: (event: { type: string; [key: string]: unknown }) => void;
+  onRunningChange?: (running: boolean) => void;
+  onPhaseChange?: (phase: string) => void;
+} = {};
+
+vi.mock('../CodingWindow/AgentChatPanel', () => ({
+  AgentChatPanel: (props: {
+    onToolEvent?: (event: { type: string; [key: string]: unknown }) => void;
+    onRunningChange?: (running: boolean) => void;
+    onPhaseChange?: (phase: string) => void;
+  }) => {
+    agentChatPanelProps = props;
+    return <div data-testid="agent-chat-panel" />;
+  },
+}));
+
+let agentInspectorProps: Record<string, unknown> = {};
+
+vi.mock('./AgentInspector', () => ({
+  AgentInspector: (props: Record<string, unknown>) => {
+    agentInspectorProps = props;
+    return <div data-testid="agent-inspector" />;
+  },
+}));
+
+vi.mock('../CodingWindow/TerminalPanel', () => ({
+  TerminalPanel: () => <div data-testid="terminal-panel" />,
+}));
+
+vi.mock('../CodingWindow/McpPage', () => ({
+  McpPage: () => <div data-testid="mcp-page" />,
+}));
+
+function getOuterInspectorPanel(): HTMLElement | null {
+  const inspector = screen.queryByTestId('agent-inspector');
+  if (!inspector) return null;
+  // Inspector is inside an inner flex div; the outer panel div holds the width style.
+  return inspector.parentElement?.parentElement ?? null;
+}
+
+function getResizeHandle(container: HTMLElement): HTMLElement | null {
+  return container.querySelector('[class*="cursor-ew-resize"]');
+}
+
+function resetMockStore() {
+  mockStore.agentSessions = [];
+  mockStore.activeAgentSessionId = '';
+  mockStore.pendingAgentEdits = [];
+  mockStore.agentPhase = 'explore';
+  mockStore.agentContextFiles = [];
+  mockStore.agentCommandHistory = [];
+}
+
+describe('AgentTab inspector width persistence', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    agentChatPanelProps = {};
+    agentInspectorProps = {};
+    resetMockStore();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    agentChatPanelProps = {};
+    agentInspectorProps = {};
+    resetMockStore();
+  });
+
+  it('restores the inspector width from localStorage', async () => {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, '520');
+
+    const { container } = render(
+      <AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />
+    );
+
+    await waitFor(() => {
+      const panel = getOuterInspectorPanel();
+      expect(panel).toBeTruthy();
+      expect(panel?.style.width).toBe('520px');
+    });
+
+    expect(container.querySelector('[data-testid="agent-inspector"]')).toBeInTheDocument();
+  });
+
+  it('falls back to the default width for invalid localStorage values', async () => {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, 'not-a-number');
+
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(getOuterInspectorPanel()?.style.width).toBe('300px');
+    });
+  });
+
+  it('falls back to the default width for out-of-range values', async () => {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, '900');
+
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(getOuterInspectorPanel()?.style.width).toBe('300px');
+    });
+  });
+
+  it('persists the inspector width to localStorage after resizing', async () => {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, '400');
+
+    const { container } = render(
+      <AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />
+    );
+
+    const handle = await waitFor(() => {
+      const h = getResizeHandle(container);
+      expect(h).toBeTruthy();
+      return h!;
+    });
+
+    act(() => {
+      handle.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 0 })
+      );
+    });
+
+    act(() => {
+      document.dispatchEvent(
+        new MouseEvent('pointermove', { bubbles: true, clientX: -120 })
+      );
+    });
+
+    act(() => {
+      document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    });
+
+    await waitFor(() => {
+      expect(getOuterInspectorPanel()?.style.width).toBe('520px');
+    });
+
+    expect(localStorage.getItem(INSPECTOR_WIDTH_KEY)).toBe('520');
+  });
+
+  it('passes command history and badge count to AgentInspector after a command tool event', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm test',
+        output: 'Tests passed',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
+      expect(agentInspectorProps.commandHistory[0]).toMatchObject({ command: 'npm test', output: 'Tests passed' });
+      expect(agentInspectorProps.commandBadgeCount).toBe(1);
+    });
+  });
+
+  it('does not auto-switch inspector view for command events when not on environment', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      // Simulate user already on sources view.
+      agentInspectorProps.onViewChange?.({ type: 'sources' });
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm test',
+        output: 'Tests passed',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.commandBadgeCount).toBe(1);
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
+    });
+    expect(agentInspectorProps.view).toEqual({ type: 'sources' });
+  });
+
+  it('auto-switches to command view for command events when currently on environment', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm test',
+        output: 'Tests passed',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.view).toMatchObject({ type: 'command' });
+      expect(agentInspectorProps.view.selectedCommandId).toEqual(expect.any(String));
+      expect(agentInspectorProps.commandHistory[0].id).toBe(agentInspectorProps.view.selectedCommandId);
+    });
+  });
+
+  it('only auto-switches to review for edit events when currently on environment', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentInspectorProps.onViewChange?.({ type: 'plan' });
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'edit',
+        path: 'src/index.ts',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.view).toEqual({ type: 'plan' });
+    });
+    expect(agentInspectorProps.planRefreshKey).toBe(0);
+  });
+
+  it('bumps planRefreshKey for plan file edits', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'edit',
+        path: 'plan.md',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.planRefreshKey).toBe(1);
+    });
+  });
+
+  it('displays the agent phase indicator while running', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onRunningChange).toBeDefined();
+      expect(agentChatPanelProps.onPhaseChange).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onRunningChange?.(true);
+      agentChatPanelProps.onPhaseChange?.('plan');
+    });
+
+    await waitFor(() => {
+      const indicator = screen.getByTestId('agent-phase-indicator');
+      expect(indicator).toBeInTheDocument();
+      expect(indicator.textContent).toBe('Planning');
+    });
+  });
+});

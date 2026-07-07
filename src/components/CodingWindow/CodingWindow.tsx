@@ -29,10 +29,12 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const activeMainTab = useAppStore((s) => s.activeMainTab);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
-  const [activeFile, setActiveFile] = useState<string | null>(null);
+  const activeFile = useAppStore((s) => s.activeFile);
+  const setActiveFile = useAppStore((s) => s.setActiveFile);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string>('');
-  const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
+  const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
+  const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
   // streamingWritePath tracks which file is being live-written so we can
   // clear the preview once the tool call finishes.
@@ -52,7 +54,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const [editorZoom, setEditorZoom] = useState(0);
   const [showShortcuts, setShowShortcuts] = useState(false);
   // A4: current editor selection — surfaced to the agent for auto-context.
-  const [editorSelection, setEditorSelection] = useState<string>('');
+  const editorSelection = useAppStore((s) => s.editorSelection) ?? '';
+  const setEditorSelection = useAppStore((s) => s.setEditorSelection);
   // A2: Cmd+K inline edit modal.
   const [inlineEditOpen, setInlineEditOpen] = useState(false);
   const [savedFile, setSavedFile] = useState<string | null>(null);

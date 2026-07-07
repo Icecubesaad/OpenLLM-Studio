@@ -22,16 +22,24 @@ import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/to
 import { buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt, type ProjectContext } from '../../lib/coding/projectDetector';
 import { captureEnvironment, buildEnvBlock } from '../../lib/coding/environment';
-import { globSearch, lspDocumentSymbols } from '../../lib/coding/tauri';
+import { globSearch, lspDocumentSymbols, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
 import { getOrBuildCodebaseIndex, formatCodebaseMap, clearCodebaseIndexCache } from '../../lib/coding/codebaseIndex';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import { generatePlan, executePlan, type AgentPlan } from '../../lib/coding/planner';
+import type { PlanState, ApprovalRequestPayload } from '../../lib/coding/agentRunner';
 import { loadMemory, updateMemory, formatMemoryBlock, type AgentMemory } from '../../lib/coding/memory';
+import {
+  detectMentionTrigger,
+  insertMention,
+  resolveMentions as resolveMentionsAsync,
+  fetchMentionSuggestions,
+  suggestionLabel,
+  type MentionSuggestion,
+} from '../../lib/coding/mentions';
 import { runVerifyFixLoop } from '../../lib/coding/verifyFixLoop';
 import { AgentRunner } from '../../lib/coding/agentRunner';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
-import { cn } from '../../lib/utils';
 import { DiffViewer } from './DiffViewer';
 import { PendingEditsPanel } from './PendingEditsPanel';
 import { ApprovalDialog, type ApprovalRequest } from './ApprovalDialog';
@@ -49,6 +57,8 @@ export interface AgentChatPanelHandle {
   stop: () => void;
   /** Run the verify-fix loop after a batch of edits. */
   runVerifyFixLoop: () => Promise<{ success: boolean; finalSummary: string }>;
+  /** Return the current list of pending edits from the active tool executor. */
+  getAllEdits: () => PendingEdit[];
 }
 
 interface AgentChatPanelProps {
@@ -74,8 +84,12 @@ interface AgentChatPanelProps {
   minimal?: boolean;
   /** When provided, agent mode is controlled externally. */
   externalAgentMode?: AgentMode;
+  /** When provided, the selected model is controlled externally. */
+  selectedModel?: string;
   /** Called when the user changes mode from inside the panel. */
   onAgentModeChange?: (mode: AgentMode) => void;
+  /** Called when the user changes the model from inside the panel. */
+  onModelChange?: (model: string) => void;
   /** Called when the agent starts or stops running. */
   onRunningChange?: (running: boolean) => void;
   /** Optional controlled active session id. When provided, session switching is handled externally. */
@@ -97,6 +111,10 @@ interface AgentChatPanelProps {
    * plan §3 (Right Sidebar Interaction Map).
    */
   onToolEvent?: (event: AgentToolEvent) => void;
+  /** Called whenever the agent's workflow phase changes. */
+  onPhaseChange?: (phase: AgentPhase) => void;
+  /** Called whenever a live plan is generated or cleared. */
+  onPlanUpdate?: (plan: PlanState | null) => void;
 }
 
 /** Events surfaced to the parent for inspector reactivity (UX plan §3). */
@@ -108,8 +126,10 @@ export type AgentToolEvent =
 import {
   PLAN_PROMPT,
 } from '../../lib/coding/agentConstants';
+import { parsePlanFromMarkdown } from '../AgentTab/PlanPanel';
 import { getSystemPromptForModel } from '../../lib/coding/prompts';
 import { PlanTodoCard } from './PlanTodoCard';
+import { Spinner, UnifiedToolCard, CommandRunCard } from './ToolCards';
 
 /** Convert a planner plan into a checklist the PlanTodoCard can render. */
 function formatPlanForDisplay(plan: AgentPlan): string {
@@ -227,29 +247,28 @@ function ContextStatusBar({
   );
 }
 
+const THINKING_WORDS = ['Thinking...', 'Analyzing...', 'Generating...', 'Formulating...'];
+
 function ThinkingIndicator() {
+  const [wordIndex, setWordIndex] = useState(0);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setWordIndex((i) => (i + 1) % THINKING_WORDS.length);
+    }, 1500);
+    return () => clearInterval(interval);
+  }, []);
+
   return (
-    <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 w-fit backdrop-blur-sm shadow-sm animate-pulse mb-2 mt-1">
-      <div className="relative flex items-center justify-center w-3 h-3">
+    <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] w-fit backdrop-blur-sm shadow-sm mb-2 mt-1 transition-all duration-300 ease-in-out overflow-hidden min-w-[120px]">
+      <div className="relative flex items-center justify-center w-3 h-3 flex-shrink-0">
         <span className="absolute inline-flex h-full w-full rounded-full bg-[#C15F3C] opacity-40 animate-ping"></span>
         <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#C15F3C]"></span>
       </div>
-      <span className="text-[12px] text-[#e8e4dc] font-medium tracking-wide">Thinking...</span>
+      <span className="text-[12px] text-[#e8e4dc] font-medium tracking-wide animate-pulse">
+        {THINKING_WORDS[wordIndex]}
+      </span>
     </div>
-  );
-}
-
-/** Inline spinner SVG for tool call cards */
-function Spinner({ className = '' }: { className?: string }) {
-  return (
-    <svg
-      className={`animate-spin ${className}`}
-      viewBox="0 0 24 24"
-      fill="none"
-    >
-      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeOpacity="0.2" />
-      <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
   );
 }
 
@@ -412,414 +431,6 @@ function splitContentSegments(text: string): ContentSegment[] {
 }
 
 
-/** Unified tool card — used both during live execution and in chat history.
- *  Shows ONE card per tool call with filename, action, and line info.
- *  No separate "processing" / "done" boxes — just one card that transitions. */
-function UnifiedToolCard({
-  toolName,
-  args,
-  status,
-  resultContent,
-  onOpenFile,
-  onSelect,
-}: {
-  toolName: string;
-  args: Record<string, unknown>;
-  status: 'pending' | 'executing' | 'completed' | 'failed';
-  resultContent?: string;
-  onOpenFile?: (path: string, args: Record<string, unknown>) => void;
-  onSelect?: (path: string, args: Record<string, unknown>) => void;
-}) {
-  const actionMap: Record<string, { active: string; past: string }> = {
-    read_file: { active: 'Reading', past: 'Read' },
-    write_file: { active: 'Creating', past: 'Created' },
-    edit_file: { active: 'Editing', past: 'Edited' },
-    list_directory: { active: 'Listing', past: 'Listed' },
-    search_code: { active: 'Searching', past: 'Searched' },
-    run_command: { active: 'Running', past: 'Ran' },
-    create_directory: { active: 'Creating folder', past: 'Created folder' },
-    delete_path: { active: 'Deleting', past: 'Deleted' },
-    rename_path: { active: 'Renaming', past: 'Renamed' },
-  };
-  const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
-
-  // Extract path/filename from args (handles both parsed and raw streaming args)
-  const rawArgs = (args.__raw as string | undefined) || '';
-  const extractFromRaw = (key: string): string => {
-    const re = new RegExp(`["']${key}["']\\s*:\\s*["']([^"']*)`);
-    const m = rawArgs.match(re);
-    return m ? m[1] : '';
-  };
-  const pathKeys = ['TargetFile', 'path', 'file', 'file_path', 'filepath', 'filename', 'target_file', 'old_path', 'source', 'AbsolutePath', 'SearchPath', 'DirectoryPath'];
-  
-  let path = '';
-  for (const k of pathKeys) {
-    const v = extractFromRaw(k);
-    if (v) { path = v; break; }
-  }
-  if (!path) {
-    for (const k of pathKeys) {
-      const v = args[k];
-      if (typeof v === 'string' && v) { path = v; break; }
-    }
-  }
-
-  const command = (args.command as string) || extractFromRaw('command') || '';
-  const query = (args.query as string) || extractFromRaw('query') || '';
-  
-  // Clean string and handle double backslashes correctly (e.g. C:\\Users)
-  const cleanedPath = typeof path === 'string' ? path.replace(/^[{[\s"'`]+|[}\]\s"'`]+$/g, '').replace(/\\\\/g, '\\').replace(/^[/\\]+/, '') : '';
-  const isFileTool = ['write_file', 'edit_file', 'read_file', 'delete_path', 'rename_path', 'apply_patch'].includes(toolName);
-  const pathParts = cleanedPath.split(/[\\/]+/).filter(Boolean);
-  const fileName = pathParts.length > 0 
-    ? pathParts[pathParts.length - 1] 
-    : isFileTool
-      ? (status === 'pending' || status === 'executing' ? 'file...' : 'file')
-      : command || query || (status === 'pending' || status === 'executing' ? '...' : toolName);
-
-  // Auto-detect error/pending from result content
-  const effectiveFailed = status === 'failed' || 
-    (status === 'completed' && resultContent && (
-      resultContent.trimStart().startsWith('Error') ||
-      resultContent.includes('Error:')
-    ));
-
-  const isDone = status === 'completed' && !effectiveFailed;
-  const isFailed = effectiveFailed;
-  const isInProgress = status === 'pending' || status === 'executing';
-  const statusColor = isFailed ? 'text-[#E07070]' : isDone ? 'text-[#7AC090]' : 'text-[#B1ADA1]';
-
-  // Prefer exact diff stats captured by the executor once the edit is computed.
-  const totalLineMatch = resultContent?.match(/\((\d+)\s+lines\)/i);
-  const totalLines = totalLineMatch ? Number(totalLineMatch[1]) : null;
-  let lineBadge: string | null = null;
-  const diffAdded = typeof args.__diffAdded === 'number' ? (args.__diffAdded as number) : null;
-  const diffRemoved = typeof args.__diffRemoved === 'number' ? (args.__diffRemoved as number) : null;
-  const editKind = typeof args.__editKind === 'string' ? String(args.__editKind) : null;
-  if (diffAdded !== null && diffRemoved !== null && editKind === 'edit') {
-    lineBadge = `+${diffAdded} -${diffRemoved}`;
-  } else if (toolName === 'write_file') {
-    if (typeof args.content === 'string') {
-      lineBadge = `+${(args.content as string).split('\n').length} -0`;
-    } else {
-      const contentMatch = rawArgs.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)/);
-      const rawContent = contentMatch ? contentMatch[1] : '';
-      const lines = (rawContent.match(/\\n/g) || []).length + (rawContent ? 1 : 0);
-      lineBadge = `+${lines} -0`;
-    }
-  } else if (toolName === 'edit_file') {
-    const newStr = (args.replace as string) || extractFromRaw('replace') || '';
-    const oldStr = (args.search as string) || extractFromRaw('search') || '';
-    const added = newStr ? newStr.split('\n').length : 0;
-    const removed = oldStr ? oldStr.split('\n').length : 0;
-    lineBadge = `+${added} -${removed}`;
-  } else if (toolName === 'read_file' && totalLines !== null) {
-    lineBadge = `${totalLines} lines`;
-  }
-
-  const displayAction = typeof args.__displayAction === 'string'
-    ? String(args.__displayAction)
-    : (isDone || isFailed ? actionInfo.past : actionInfo.active);
-  const reviewCount = typeof args.__reviewCount === 'number' ? (args.__reviewCount as number) : null;
-  const readOffset = typeof args.offset === 'number' ? (args.offset as number) : 1;
-  const readLimit = typeof args.limit === 'number' ? (args.limit as number) : null;
-  const readStart = readOffset > 0 ? readOffset : 1;
-  const readEnd = readLimit !== null
-    ? readStart + Math.max(readLimit, 1) - 1
-    : totalLines;
-
-  const actionText = toolName === 'search_code' ? 'Searched for regex' : displayAction;
-  const fileText = toolName === 'search_code'
-    ? query
-    : `${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`;
-
-  const handleOpen = cleanedPath && onOpenFile ? (e: React.MouseEvent) => { e.stopPropagation(); onOpenFile(cleanedPath, args); } : undefined;
-  const handleSelect = cleanedPath && onSelect ? () => onSelect(cleanedPath, args) : undefined;
-  const [expanded, setExpanded] = React.useState(true);
-
-  return (
-    <div className="flex flex-col mb-1.5 font-sans">
-      <div 
-        className="flex items-center gap-1.5 text-[13px] text-[#8a8a8a] cursor-pointer hover:text-[#a09d96] w-fit"
-        onClick={() => setExpanded(!expanded)}
-      >
-        {toolName === 'run_command' ? (
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        ) : toolName === 'search_code' ? (
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-        ) : toolName === 'read_file' ? (
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-        ) : toolName === 'write_file' || toolName === 'edit_file' ? (
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}><path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
-        ) : (
-          <FileIcon name={fileName} size={14} />
-        )}
-        
-        <span>
-          {toolName === 'search_code' ? 'Searched codebase' : 
-           toolName === 'run_command' ? 'Ran a command' : 
-           toolName === 'list_directory' || toolName === 'create_directory' ? 'Explored directory' :
-           toolName === 'read_file' ? 'Read a file' :
-           `${actionInfo.past} a file`}
-        </span>
-
-        <svg 
-          className={cn("w-3.5 h-3.5 transition-transform duration-200", expanded ? "" : "-rotate-90")} 
-          fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-        </svg>
-
-        {isInProgress && <Spinner className="w-3 h-3 text-amber-400 ml-1" />}
-        {isFailed && <svg className="w-3 h-3 text-red-400 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>}
-      </div>
-
-      {expanded && (
-        <div className="flex items-center gap-1.5 text-[13px] mt-1">
-          <span className="text-[#8a8a8a]">{actionText}</span>
-          
-          {handleOpen ? (
-            <button
-              onClick={handleOpen}
-              className="text-[#6CB6FF] hover:underline focus:outline-none min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
-              title={cleanedPath}
-            >
-              {fileText}
-            </button>
-          ) : (
-            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-              {fileText}
-            </span>
-          )}
-
-          {lineBadge && (
-            <span className="flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ml-0.5">
-              {lineBadge.split(' ').map((part, i) => {
-                let colorClass = 'text-[#8a8a8a]';
-                if (part.startsWith('+')) colorClass = 'text-[#3fb950]';
-                if (part.startsWith('-')) colorClass = 'text-[#f85149]';
-                return (
-                  <span key={i} className={colorClass}>
-                    {part}
-                  </span>
-                );
-              })}
-            </span>
-          )}
-
-          {toolName === 'read_file' && readEnd !== null && (
-            <span className="text-[12px] text-[#8a8a8a] whitespace-nowrap flex-shrink-0">
-              L{readStart}-L{readEnd}
-            </span>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-
-/** Compact command alert — same glowing pill style as UnifiedToolCard.
- *  The command is shown in the header pill; output expands below. */
-function CommandRunCard({
-  command,
-  workspaceRoot,
-  status,
-  output,
-  elapsedSecs,
-  isPendingApproval,
-  onRun,
-  onSkip,
-  onAutoApproveSession,
-  onSelect,
-}: {
-  command: string;
-  workspaceRoot: string;
-  status: 'pending' | 'executing' | 'completed' | 'failed';
-  output?: string;
-  elapsedSecs?: number;
-  isPendingApproval?: boolean;
-  onRun?: () => void;
-  onSkip?: () => void;
-  onAutoApproveSession?: () => void;
-  onSelect?: () => void;
-}) {
-  const isFailed = status === 'failed';
-  const isDone = status === 'completed';
-  const isInProgress = status === 'executing';
-  const isPending = status === 'pending';
-  const [expanded, setExpanded] = useState(isInProgress || isDone || isFailed);
-  const [showFullOutput, setShowFullOutput] = useState(false);
-
-  useEffect(() => {
-    if (isInProgress || isDone || isFailed) {
-      setExpanded(true);
-    }
-  }, [isInProgress, isDone, isFailed]);
-
-  // Truncate output to last 100 lines by default to prevent browser freezes
-  const MAX_DISPLAY_LINES = 100;
-  const outputLines = output ? output.split('\n') : [];
-  const truncated = outputLines.length > MAX_DISPLAY_LINES && !showFullOutput;
-  const displayOutput = truncated ? outputLines.slice(-MAX_DISPLAY_LINES).join('\n') : output;
-
-  const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (!command) return;
-    navigator.clipboard.writeText(command).catch(() => {});
-  };
-
-  const statusColor = isFailed
-    ? 'text-red-400'
-    : isDone
-    ? 'text-[#a09d96]'
-    : 'text-amber-400/80';
-
-  const handleSelect = () => onSelect?.();
-
-  return (
-    <div className="my-1 max-w-full" title={workspaceRoot}>
-      {/* Alert pill header */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => {
-          setExpanded((v) => !v);
-          handleSelect();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setExpanded((v) => !v);
-          }
-        }}
-        className={cn(
-          'group flex items-center gap-1.5 text-[12px] font-mono transition-all cursor-pointer overflow-hidden my-0.5',
-          isFailed ? 'text-red-400' : isDone ? 'text-[#a09d96]' : 'text-amber-400/80 animate-pulse'
-        )}
-      >
-        <svg
-          className={cn('w-3.5 h-3.5 flex-shrink-0', statusColor)}
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-        </svg>
-        <span className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-[#e8e4dc] font-medium" title={command}>
-          {command}
-        </span>
-
-        {isInProgress && <Spinner className="w-3 h-3 text-amber-400 flex-shrink-0" />}
-        {isDone && !isInProgress && (
-          <svg className="w-3 h-3 text-emerald-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-        {isFailed && !isInProgress && (
-          <svg className="w-3 h-3 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        )}
-
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0"
-          title="Copy command"
-        >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-          </svg>
-        </button>
-
-        <svg
-          className={cn('w-3 h-3 flex-shrink-0 transition-transform', expanded && 'rotate-180')}
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
-      </div>
-
-      {/* Pending approval buttons */}
-      {isPendingApproval && (
-        <div className="flex items-center gap-2 px-3 py-2 mt-1">
-          <button
-            onClick={onRun}
-            className="click-scale flex items-center gap-1 px-3 py-1 text-[11px] font-medium rounded-lg bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] transition-all"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-            Run
-          </button>
-          <button
-            onClick={onSkip}
-            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-            Skip
-          </button>
-          {onAutoApproveSession && (
-            <button
-              onClick={onAutoApproveSession}
-              className="click-scale flex items-center gap-1 px-3 py-1 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all ml-auto"
-              title="Automatically approve all commands for the rest of this session"
-            >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-              </svg>
-              Auto-approve for session
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Expandable output */}
-      {expanded && (
-        <div className="mt-1 rounded-lg border border-[rgba(250,249,245,0.07)] bg-[#0D0D0D] overflow-hidden">
-          <div className="max-h-60 overflow-y-auto px-3 py-2">
-            {isInProgress && (
-              <div className="flex items-center gap-1.5 mb-1.5">
-                <Spinner className="w-3 h-3 text-[#D4A843]" />
-                <span className="text-[10px] text-[#D4A843]">
-                  Running{elapsedSecs !== undefined ? ` (${elapsedSecs}s)` : ''}...
-                </span>
-              </div>
-            )}
-            {isPending && !isPendingApproval && (
-              <div className="flex items-center gap-1.5 mb-1.5">
-                <Spinner className="w-3 h-3 text-[#5B6D86]" />
-                <span className="text-[10px] text-[#5B6D86]">Waiting...</span>
-              </div>
-            )}
-            {(isDone || isInProgress) && output && (
-              <pre className="text-[11px] text-[#A3B3C9] font-mono whitespace-pre-wrap break-words">{displayOutput}</pre>
-            )}
-            {isFailed && (
-              <pre className="text-[11px] text-[#E07070] font-mono whitespace-pre-wrap break-words">{displayOutput || 'Command failed or was skipped'}</pre>
-            )}
-            {truncated && (
-              <button
-                onClick={() => setShowFullOutput(true)}
-                className="mt-1 text-[10px] text-[#5B6D86] hover:text-[#8FA1B8] transition-colors"
-              >
-                Show all {outputLines.length} lines
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 /** Strip bare tool-call JSON blocks from plain text.  Uses brace-balancing
  *  (not regex) so it correctly handles nested objects / braces inside file
@@ -1098,11 +709,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   onStreamingWriteDone,
   onFileModified,
   pendingEdits,
-  activeFilePath,
-  activeSelection,
+  activeFilePath: propActiveFilePath,
+  activeSelection: propActiveSelection,
   minimal,
   externalAgentMode,
+  selectedModel: externalSelectedModel,
   onAgentModeChange,
+  onModelChange,
   onRunningChange,
   activeSessionId: controlledActiveSessionId,
   onActiveSessionChange,
@@ -1110,8 +723,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   approvalMode,
   onReady,
   onToolEvent,
+  onPhaseChange,
+  onPlanUpdate,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
+  const storeActiveFile = useAppStore((s) => s.activeFile);
+  const storeSelection = useAppStore((s) => s.editorSelection);
+  const activeFilePath = propActiveFilePath ?? storeActiveFile;
+  const activeSelection = propActiveSelection ?? storeSelection;
+
   const TEST_IDS = {
     container: 'agent-chat-panel',
     modelSelector: 'agent-model-selector',
@@ -1187,13 +807,30 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
   }, [workspaceRoot, loadCustomAgents]);
 
-  // Load sessions from DB on mount (or create default)
+  // Load sessions from DB on mount (or create default). When the parent
+  // controls the active session / model, don't clobber its selection.
   useEffect(() => {
     if (sessionsLoaded) return;
     let cancelled = false;
+    const controlledActive = isControlledActiveSession ? controlledActiveSessionId : undefined;
+    const controlledModel = externalSelectedModel ?? undefined;
     // Pick a valid model for the session, falling back to the first available model.
+    const isValidModel = (modelName?: string) => {
+      if (!modelName) return false;
+      if (categorizedModels.local.includes(modelName)) return true;
+      if (categorizedModels.openrouter.some((m) => m.id === modelName)) return true;
+      if (categorizedModels.openai.some((m) => m.id === modelName)) return true;
+      if (categorizedModels.claude.some((m) => m.id === modelName)) return true;
+      return false;
+    };
+    const firstModel =
+      categorizedModels.local[0] ??
+      categorizedModels.openrouter[0]?.id ??
+      categorizedModels.openai[0]?.id ??
+      categorizedModels.claude[0]?.id ??
+      '';
     const sessionModel = (modelName?: string) =>
-      modelName && allModelIds.includes(modelName) ? modelName : allModelIds[0] || '';
+      isValidModel(modelName) ? modelName! : firstModel;
     (async () => {
       try {
         const dbSessions = await listAgentSessions(workspaceRoot);
@@ -1210,9 +847,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             createdAt: defaultDb.created_at,
             lastActiveAt: defaultDb.updated_at,
           }]);
-          setActiveSessionId(defaultDb.id);
+          if (!controlledActive) setActiveSessionId(defaultDb.id);
           setVisibleTabIds([defaultDb.id]);
-          setSelectedModel(sessionModel(defaultDb.model_name));
+          if (controlledModel === undefined) setSelectedModel(sessionModel(defaultDb.model_name));
           setSessionsLoaded(true);
           return;
         }
@@ -1262,9 +899,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           setSessions(loaded.map((s) =>
             s.id === loaded[0].id ? { ...s, modelName: initialModel } : s
           ));
-          setActiveSessionId(loaded[0].id);
-          setVisibleTabIds([loaded[0].id]);
-          setSelectedModel(initialModel);
+          const targetId = controlledActive && loaded.some((s) => s.id === controlledActive)
+            ? controlledActive
+            : loaded[0].id;
+          if (!controlledActive) setActiveSessionId(loaded[0].id);
+          setVisibleTabIds([targetId]);
+          if (controlledModel === undefined) setSelectedModel(initialModel);
           setSessionsLoaded(true);
         }
       } catch {
@@ -1279,27 +919,34 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             lastActiveAt: new Date().toISOString(),
           };
           setSessions([fallback]);
-          setActiveSessionId(fallback.id);
+          if (!controlledActive) setActiveSessionId(fallback.id);
           setVisibleTabIds([fallback.id]);
-          setSelectedModel(fallback.modelName);
+          if (controlledModel === undefined) setSelectedModel(fallback.modelName);
           setSessionsLoaded(true);
         }
       }
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceRoot]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot, sessionsLoaded, isControlledActiveSession, controlledActiveSessionId, externalSelectedModel, setActiveSessionId]);
 
   // ─── Per-session state ───
   const [input, setInput] = useState('');
   const [queuedMessages, setQueuedMessages] = useState<string[]>([]);
   // A3: @-mention picker state
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
-  const [mentionResults, setMentionResults] = useState<string[]>([]);
+  const [mentionResults, setMentionResults] = useState<MentionSuggestion[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const inputRefA3 = useRef<HTMLTextAreaElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [selectedModelInternal, setSelectedModelInternal] = useState('');
+  const selectedModel = externalSelectedModel ?? selectedModelInternal;
+  const setSelectedModel = useCallback((model: string) => {
+    onModelChange?.(model);
+    if (externalSelectedModel === undefined) {
+      setSelectedModelInternal(model);
+    }
+  }, [externalSelectedModel, onModelChange]);
 
   // Track when the panel is actually ready to send: sessions are loaded,
   // a session is active, and a model is selected. A pending message sent
@@ -1323,6 +970,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   useEffect(() => {
     onRunningChange?.(isStreaming);
   }, [isStreaming, onRunningChange]);
+
+  useEffect(() => {
+    onPhaseChange?.(agentPhase);
+  }, [agentPhase, onPhaseChange]);
 
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
   const [planName, setPlanName] = useState<string | null>(null);
@@ -1359,6 +1010,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setIsAtBottom(true);
   }, [activeSessionId]);
 
+  // Emit parsed live plan to the parent inspector whenever a plan is generated.
+  useEffect(() => {
+    onPlanUpdate?.(latestPlan ? parsePlanFromMarkdown(latestPlan) : null);
+  }, [latestPlan, onPlanUpdate]);
+
+  const fetchedSessionIdsRef = useRef<Set<string>>(new Set());
+
   // Load messages for the active session when an externally-controlled
   // activeSessionId changes (or when we first learn about a session after
   // the initial load). This keeps the chat in sync with the DB/source of truth.
@@ -1369,9 +1027,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const session = sessions.find((s) => s.id === resolvedId);
     if (resolvedId.startsWith('temp-')) return;
     if (session && session.messages.length > 0) return;
+    if (fetchedSessionIdsRef.current.has(resolvedId)) return;
 
     let cancelled = false;
     (async () => {
+      fetchedSessionIdsRef.current.add(resolvedId);
       try {
         const dbMessages = await getAgentMessages(resolvedId);
         if (cancelled) return;
@@ -1402,15 +1062,44 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             ...extra,
           };
         });
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === resolvedId
-              ? { ...s, messages: hydrated, lastActiveAt: new Date().toISOString() }
-              : s
-          )
-        );
+        setSessions((prev) => {
+          const exists = prev.some((s) => s.id === resolvedId);
+          if (exists) {
+            return prev.map((s) =>
+              s.id === resolvedId
+                ? { ...s, messages: hydrated, lastActiveAt: new Date().toISOString() }
+                : s
+            );
+          } else {
+            return [
+              {
+                id: resolvedId,
+                title: 'New Chat',
+                messages: hydrated,
+                modelName: selectedModel,
+                createdAt: new Date().toISOString(),
+                lastActiveAt: new Date().toISOString(),
+              },
+              ...prev,
+            ];
+          }
+        });
       } catch {
         // Ignore DB read errors; state remains empty for this session.
+        setSessions((prev) => {
+          if (prev.some((s) => s.id === resolvedId)) return prev;
+          return [
+            {
+              id: resolvedId,
+              title: 'New Chat',
+              messages: [],
+              modelName: selectedModel,
+              createdAt: new Date().toISOString(),
+              lastActiveAt: new Date().toISOString(),
+            },
+            ...prev,
+          ];
+        });
       }
     })();
     return () => { cancelled = true; };
@@ -1583,7 +1272,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       } else if (t.name === 'write_file' || t.name === 'edit_file' || t.name === 'apply_patch' || t.name === 'batch_patch') {
         const path = typeof args.path === 'string' ? args.path : '';
         if (path) cb({ type: 'edit', path });
-      } else if (t.name === 'read_file' || t.name === 'search_code' || t.name === 'list_directory') {
+      } else if (t.name === 'read_file' || t.name === 'search_code') {
         const rawPath = typeof args.path === 'string' ? args.path : (typeof args.file === 'string' ? args.file : '');
         if (rawPath) cb({ type: 'contextFile', path: rawPath });
       }
@@ -1594,6 +1283,47 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [pendingApproval, setPendingApproval] = useState<{ request: ApprovalRequest; toolCallId: string } | null>(null);
   const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; request: ApprovalRequest; toolCallId: string }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Enqueue an approval request from the runner and render the first one.
+  const enqueueApprovalRequest = useCallback((payload: ApprovalRequestPayload): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if (sessionAutoApproveCommands) {
+        resolve(true);
+        return;
+      }
+      const request: ApprovalRequest = {
+        id: `approval-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        tier:
+          payload.toolName === 'delete_path' || payload.toolName === 'rename_path'
+            ? 'dangerous'
+            : 'workspace-write',
+        title:
+          payload.command.startsWith('__DELETE__')
+            ? `Delete ${String(payload.args.path ?? 'path')}`
+            : payload.command.startsWith('__RENAME__')
+            ? `Rename ${String(payload.args.old_path ?? 'path')} → ${String(payload.args.new_path ?? 'path')}`
+            : `Run command: ${payload.command}`,
+        description: `The agent wants to execute ${payload.toolName}.`,
+        command: payload.command,
+      };
+      const entry = { resolve, request, toolCallId: payload.toolCallId };
+      const wasEmpty = approvalQueueRef.current.length === 0;
+      approvalQueueRef.current.push(entry);
+      if (wasEmpty) {
+        setPendingApproval({ request, toolCallId: payload.toolCallId });
+      }
+    });
+  }, [sessionAutoApproveCommands]);
+
+  // Resolve the current approval and show the next queued request, if any.
+  const resolveApproval = useCallback((approved: boolean) => {
+    const entry = approvalQueueRef.current.shift();
+    if (entry) {
+      entry.resolve(approved);
+    }
+    const next = approvalQueueRef.current[0] ?? null;
+    setPendingApproval(next ? { request: next.request, toolCallId: next.toolCallId } : null);
+  }, []);
 
   // Ref to latest handleSend so Build from Plan can auto-submit
   const handleSendRef = useRef<(msg?: string) => Promise<void>>();
@@ -1744,6 +1474,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     stop: () => {
       handleStopRef.current?.();
     },
+    getAllEdits: () => toolExecutor.getPendingEdits(),
   }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel]);
 
   // Flush any message that arrived before the panel was ready. This must live
@@ -1755,7 +1486,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setInput(msg);
       setTimeout(() => {
         if (handleSendRef.current) {
-          handleSendRef.current();
+          handleSendRef.current(msg);
         } else {
           const btn = document.querySelector('[data-testid="agent-send-btn"]') as HTMLButtonElement | null;
           btn?.click();
@@ -2229,13 +1960,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       modelName: selectedModel,
       workspaceRoot,
       agentMode,
+      sessionId,
       apiKeys: {
         openai: openAiApiKey || undefined,
         claude: claudeApiKey || undefined,
         openrouter: openRouterApiKey || undefined,
       },
       abortSignal: abortControllerRef.current?.signal,
-      autoApproveCommands: false,
+      autoApproveCommands: sessionAutoApproveCommands,
       executor,
       callbacks: {
         onMessage: (message) => {
@@ -2261,6 +1993,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         onFileModified: (path) => onFileModified?.(path),
         onFileExplorerRefresh: () => onFileExplorerRefresh(),
         onStreamingWriteDone: () => onStreamingWriteDone?.(),
+        onNeedsApproval: enqueueApprovalRequest,
         onStop: () => persistStoppedPartial(sessionId),
       },
     });
@@ -2273,35 +2006,33 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     isStreamingRef.current = false;
     setIsStreaming(false);
 
-  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified]);
+  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified, sessionAutoApproveCommands, enqueueApprovalRequest]);
 
   // ─── A3: @-mention picker ───
-  // Detect a trailing "@..." token in the input and fetch matching files via
-  // glob search. The dropdown is rendered just above the textarea.
+  // Detect a trailing "@..." token in the input and fetch matching files,
+  // folders and symbols. The dropdown is rendered just above the textarea.
   useEffect(() => {
     if (mentionQuery === null) return;
     let cancelled = false;
     const q = mentionQuery.trim();
-    const pattern = q.length === 0 ? '**/*' : `**/*${q}*`;
     (async () => {
       try {
-        const matches = await globSearch(workspaceRoot, pattern, 12);
+        const suggestions = await fetchMentionSuggestions(q, {
+          workspaceRoot,
+          globSearch,
+          searchCode,
+          lspWorkspaceSymbols,
+          activeFilePath,
+        });
         if (cancelled) return;
-        setMentionResults(matches.filter((m) => !m.is_dir).slice(0, 8).map((m) => m.path));
+        setMentionResults(suggestions);
         setMentionIndex(0);
       } catch {
         if (!cancelled) setMentionResults([]);
       }
     })();
     return () => { cancelled = true; };
-  }, [mentionQuery, workspaceRoot]);
-
-  /** Detect trailing "@token" in the cursor position. Returns null if none. */
-  const detectMentionTrigger = (text: string, caret: number): string | null => {
-    const before = text.slice(0, caret);
-    const m = before.match(/@([\w.\-/]*)$/);
-    return m ? m[1] : null;
-  };
+  }, [mentionQuery, workspaceRoot, activeFilePath]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
@@ -2311,13 +2042,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setMentionQuery(trigger);
   };
 
-  const insertMention = (path: string) => {
+  const insertMentionAtCaret = (value: string) => {
     const ta = inputRefA3.current;
     const caret = ta?.selectionStart || input.length;
-    const before = input.slice(0, caret);
-    const after = input.slice(caret);
-    const replaced = before.replace(/@([\w.\-/]*)$/, `@${path} `);
-    setInput(replaced + after);
+    const next = insertMention(input, caret, value);
+    setInput(next);
     setMentionQuery(null);
     setMentionResults([]);
     requestAnimationFrame(() => {
@@ -2325,37 +2054,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         ta.style.height = 'auto';
         ta.style.height = Math.min(ta.scrollHeight, 140) + 'px';
         ta.focus();
-        const pos = (replaced).length;
+        const pos = next.indexOf(`@${value} `) + value.length + 2;
         ta.setSelectionRange(pos, pos);
       }
     });
   };
 
-  /** Resolve @path mentions in `text` to attached file blocks appended after.
-   *  Returns the original text plus an "<attached_files>" section. */
+  /** Resolve @file, @folder/ and @symbol mentions to attached file blocks. */
   const resolveMentions = useCallback(
     async (text: string): Promise<string> => {
-      const re = /@([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)/g;
-      const seen = new Set<string>();
-      const matches: string[] = [];
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text)) !== null) {
-        if (!seen.has(m[1])) {
-          seen.add(m[1]);
-          matches.push(m[1]);
-        }
-      }
-      if (matches.length === 0) return text;
-      const blocks: string[] = [];
-      for (const path of matches) {
-        try {
-          const content = await readWorkspaceFile(path, workspaceRoot);
-          const trimmed = content.length > 6000 ? content.slice(0, 6000) + '\n... (truncated)' : content;
-          blocks.push(`<file path="${path}">\n${trimmed}\n</file>`);
-        } catch { /* file missing — ignore */ }
-      }
-      if (blocks.length === 0) return text;
-      return `${text}\n\n<attached_files>\n${blocks.join('\n\n')}\n</attached_files>`;
+      return resolveMentionsAsync(text, {
+        workspaceRoot,
+        readFile: readWorkspaceFile,
+        globSearch,
+        searchCode,
+      });
     },
     [workspaceRoot]
   );
@@ -3075,7 +2788,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           </div>
         )}
 
-        {activeMessages.map((msg) => (
+        {activeMessages.map((msg, index) => (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
             {msg.role === 'user' ? (
               <div className="flex justify-end mb-2">
@@ -3117,6 +2830,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
                           output={tr.content}
                           onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
+                          defaultCollapsed={index < activeMessages.length - 1}
                         />
                       ) : tr.toolName === 'todowrite' ? (
                         <PlanTodoCard
@@ -3134,6 +2848,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           resultContent={tr.content}
                           onOpenFile={handleOpenToolFile}
                           onSelect={handleOpenToolFile}
+                          defaultCollapsed={index < activeMessages.length - 1}
                         />
                       )
                     )}
@@ -3258,11 +2973,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                         output={tool.output}
                         elapsedSecs={tool.elapsedSecs}
                         isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
-                        onRun={() => approvalQueueRef.current[0]?.resolve(true)}
-                        onSkip={() => approvalQueueRef.current[0]?.resolve(false)}
+                        onRun={() => resolveApproval(true)}
+                        onSkip={() => resolveApproval(false)}
                         onAutoApproveSession={() => {
                           setSessionAutoApproveCommands(true);
-                          approvalQueueRef.current[0]?.resolve(true);
+                          resolveApproval(true);
                         }}
                         onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
                       />
@@ -3283,11 +2998,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
             <ApprovalDialog
               request={pendingApproval.request}
-              onAllow={() => approvalQueueRef.current[0]?.resolve(true)}
-              onDeny={() => approvalQueueRef.current[0]?.resolve(false)}
+              onAllow={() => resolveApproval(true)}
+              onDeny={() => resolveApproval(false)}
               onAutoApproveSession={sessionAutoApproveCommands ? undefined : () => {
                 setSessionAutoApproveCommands(true);
-                approvalQueueRef.current[0]?.resolve(true);
+                resolveApproval(true);
               }}
             />
           </div>
@@ -3434,16 +3149,20 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         {/* A3: @-mention picker dropdown */}
         {mentionQuery !== null && mentionResults.length > 0 && (
           <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-[#2A303A] bg-[#11161D] shadow-lg">
-            {mentionResults.map((path, idx) => (
+            {mentionResults.map((suggestion, idx) => (
               <button
-                key={path}
+                key={`${suggestion.type}:${suggestion.value}`}
                 type="button"
-                onMouseDown={(e) => { e.preventDefault(); insertMention(path); }}
+                onMouseDown={(e) => { e.preventDefault(); insertMentionAtCaret(suggestion.value); }}
                 className={`click-scale w-full text-left px-3 py-1.5 text-[12px] font-mono truncate transition-colors ${
                   idx === mentionIndex ? 'bg-[#1F2A3A] text-[#F2D7CB]' : 'text-[#B1ADA1] hover:bg-[#1A2028]'
                 }`}
               >
-                <span className="text-[#C15F3C]">@</span>{path}
+                <span className="text-[#C15F3C]">@</span>
+                {suggestionLabel(suggestion)}
+                {suggestion.type !== 'file' && (
+                  <span className="ml-2 text-[10px] uppercase tracking-wider text-[#6c6a64]">{suggestion.type}</span>
+                )}
               </button>
             ))}
           </div>
@@ -3503,7 +3222,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 }
                 if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
                   e.preventDefault();
-                  insertMention(mentionResults[mentionIndex]);
+                  insertMentionAtCaret(mentionResults[mentionIndex].value);
                   return;
                 }
                 if (e.key === 'Escape') {
@@ -3517,7 +3236,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 handleSend();
               }
             }}
-            placeholder={allModelIds.length === 0 ? 'No models available' : isStreaming ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ to mention files, Shift+Enter for new line)'}
+            placeholder={allModelIds.length === 0 ? 'No models available' : isStreaming ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ files/folders/symbols, Shift+Enter for new line)'}
             disabled={!!pendingApproval || allModelIds.length === 0}
             rows={1}
             className="flex-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#6c6a64] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
@@ -3548,7 +3267,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             return (
               <button
                 data-testid={TEST_IDS.sendBtn}
-                onClick={handleSend}
+                onClick={() => handleSend()}
                 disabled={!input.trim() || allModelIds.length === 0}
                 className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
                 title={isStreaming ? 'Queue message' : 'Send'}

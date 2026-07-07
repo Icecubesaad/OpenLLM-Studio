@@ -244,6 +244,7 @@ function SideNav({
       <div key={item.id} className="relative group">
         <button
           onClick={handleClick}
+          data-testid={`nav-${item.id}`}
           className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus:outline-none active:scale-[0.96] ${
             active
               ? 'bg-[#252320] text-[#faf9f5]'

@@ -4,6 +4,7 @@ import {
   type SubagentParams,
   compactMessages,
   shouldCompact,
+  slidingWindowCompactMessages,
   COMPACTION_TRIGGER_RATIO,
   MIN_COMPACTION_MESSAGES,
 } from './subagents';
@@ -171,6 +172,114 @@ describe('shouldCompact', () => {
       content,
     }));
     expect(shouldCompact(messages, DEFAULT_SUBAGENT_CTX_BUDGET)).toBe(true);
+  });
+});
+
+describe('slidingWindowCompactMessages', () => {
+  it('returns only system messages when there are no other messages', () => {
+    const messages = [{ role: 'system', content: 'system prompt' }];
+    const result = slidingWindowCompactMessages(messages);
+    expect(result).toEqual(messages);
+  });
+
+  it('keeps the last 6 turns and all system messages', () => {
+    const messages = [
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: 'turn 1 user' },
+      { role: 'assistant', content: 'turn 1 assistant' },
+      { role: 'tool', content: 'turn 1 tool', tool_call_id: 'tc1' },
+      { role: 'user', content: 'turn 2 user' },
+      { role: 'assistant', content: 'turn 2 assistant' },
+      { role: 'tool', content: 'turn 2 tool', tool_call_id: 'tc2' },
+      { role: 'user', content: 'turn 3 user' },
+      { role: 'assistant', content: 'turn 3 assistant' },
+      { role: 'tool', content: 'turn 3 tool', tool_call_id: 'tc3' },
+      { role: 'user', content: 'turn 4 user' },
+      { role: 'assistant', content: 'turn 4 assistant' },
+      { role: 'tool', content: 'turn 4 tool', tool_call_id: 'tc4' },
+      { role: 'user', content: 'turn 5 user' },
+      { role: 'assistant', content: 'turn 5 assistant' },
+      { role: 'tool', content: 'turn 5 tool', tool_call_id: 'tc5' },
+      { role: 'user', content: 'turn 6 user' },
+      { role: 'assistant', content: 'turn 6 assistant' },
+      { role: 'tool', content: 'turn 6 tool', tool_call_id: 'tc6' },
+      { role: 'user', content: 'turn 7 user' },
+      { role: 'assistant', content: 'turn 7 assistant' },
+      { role: 'tool', content: 'turn 7 tool', tool_call_id: 'tc7' },
+    ];
+
+    const result = slidingWindowCompactMessages(messages);
+
+    // System preserved.
+    expect(result[0]).toEqual({ role: 'system', content: 'system prompt' });
+    // First user dropped (outside the 6-turn window).
+    expect(result.some((m) => m.content === 'turn 1 user')).toBe(false);
+    // Last 6 turns preserved.
+    expect(result.some((m) => m.content === 'turn 2 user')).toBe(true);
+    expect(result.some((m) => m.content === 'turn 7 user')).toBe(true);
+    expect(result.filter((m) => m.role === 'user').length).toBe(6);
+  });
+
+  it('summarizes tool results outside the last 3 tool results', () => {
+    const messages = [
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'tool', content: 'tool result 1', tool_call_id: 'tc1' },
+      { role: 'tool', content: 'tool result 2', tool_call_id: 'tc2' },
+      { role: 'assistant', content: 'a2' },
+      { role: 'tool', content: 'tool result 3', tool_call_id: 'tc3' },
+      { role: 'tool', content: 'tool result 4', tool_call_id: 'tc4' },
+      { role: 'assistant', content: 'a3' },
+      { role: 'tool', content: 'tool result 5', tool_call_id: 'tc5' },
+    ];
+
+    const result = slidingWindowCompactMessages(messages);
+
+    // Last 3 tool results kept in full.
+    expect(result.some((m) => m.content === 'tool result 3')).toBe(true);
+    expect(result.some((m) => m.content === 'tool result 4')).toBe(true);
+    expect(result.some((m) => m.content === 'tool result 5')).toBe(true);
+    // Older tool results summarized.
+    expect(result.some((m) => m.content === 'tool result 1')).toBe(false);
+    expect(result.some((m) => m.content === 'tool result 2')).toBe(false);
+    expect(
+      result.some(
+        (m) =>
+          m.role === 'tool' &&
+          m.content === '[Earlier tool result omitted to save context window]',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps all tool results when there are fewer than 3', () => {
+    const messages = [
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'tool', content: 'tool result 1', tool_call_id: 'tc1' },
+      { role: 'tool', content: 'tool result 2', tool_call_id: 'tc2' },
+    ];
+
+    const result = slidingWindowCompactMessages(messages);
+
+    expect(result.some((m) => m.content === 'tool result 1')).toBe(true);
+    expect(result.some((m) => m.content === 'tool result 2')).toBe(true);
+    expect(
+      result.some((m) => m.content === '[Earlier tool result omitted to save context window]'),
+    ).toBe(false);
+  });
+
+  it('is deterministic and synchronous', () => {
+    const messages = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'u' },
+      { role: 'assistant', content: 'a' },
+      { role: 'tool', content: 't', tool_call_id: 'tc' },
+    ];
+    const r1 = slidingWindowCompactMessages(messages);
+    const r2 = slidingWindowCompactMessages(messages);
+    expect(r1).toEqual(r2);
   });
 });
 

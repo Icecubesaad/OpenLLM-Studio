@@ -510,7 +510,7 @@ mod tests {
         let mut conn = setup_test_db()?;
         
         let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
-        let message = save_message(&mut conn, &conversation.id, "user", "Hello!")?;
+        let message = save_message(&mut conn, &conversation.id, "user", "Hello!", None)?;
         
         assert!(!message.id.is_empty());
         assert_eq!(message.conversation_id, conversation.id);
@@ -525,9 +525,9 @@ mod tests {
         let mut conn = setup_test_db()?;
         
         let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
-        save_message(&mut conn, &conversation.id, "user", "First message")?;
+        save_message(&mut conn, &conversation.id, "user", "First message", None)?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        save_message(&mut conn, &conversation.id, "assistant", "Second message")?;
+        save_message(&mut conn, &conversation.id, "assistant", "Second message", None)?;
         
         let messages = get_messages(&conn, &conversation.id)?;
         
@@ -546,7 +546,7 @@ mod tests {
         let original_updated_at = conversation.updated_at.clone();
         
         std::thread::sleep(std::time::Duration::from_millis(10));
-        save_message(&mut conn, &conversation.id, "user", "Hello!")?;
+        save_message(&mut conn, &conversation.id, "user", "Hello!", None)?;
         
         let conversations = get_conversations(&conn)?;
         assert_eq!(conversations.len(), 1);
@@ -560,7 +560,7 @@ mod tests {
         
         let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let content = "Hello 👋 世界 🌍";
-        let message = save_message(&mut conn, &conversation.id, "user", content)?;
+        let message = save_message(&mut conn, &conversation.id, "user", content, None)?;
         
         assert_eq!(message.content, content);
         
@@ -575,7 +575,7 @@ mod tests {
         
         let conversation = create_conversation(&conn, "llama3.2:1b", "Test")?;
         let content = "Test \"quotes\" and 'apostrophes' and \\backslashes\\ and \nnewlines";
-        let message = save_message(&mut conn, &conversation.id, "user", content)?;
+        let message = save_message(&mut conn, &conversation.id, "user", content, None)?;
         
         assert_eq!(message.content, content);
         

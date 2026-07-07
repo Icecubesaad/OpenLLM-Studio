@@ -1,12 +1,29 @@
 use crate::lsp::manager::LspManager;
+use crate::policy::{require_workspace_within_allowed, WorkspaceState};
 
 #[tauri::command]
 pub fn lsp_start_server(
     manager: tauri::State<'_, LspManager>,
     workspace_root: String,
     file_path: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<String, String> {
-    manager.start_server(&workspace_root, &file_path)
+    lsp_start_server_inner(&manager, &workspace_root, &file_path, &workspace_state)
+}
+
+pub(crate) fn lsp_start_server_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    file_path: &str,
+    workspace_state: &WorkspaceState,
+) -> Result<String, String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    let workspace_policy = crate::policy::Policy::new(workspace_root)?;
+    let _ = workspace_policy.require_scope(file_path)?;
+
+    manager.start_server(workspace_root, file_path)
 }
 
 #[tauri::command]
@@ -14,8 +31,21 @@ pub fn lsp_stop_server(
     manager: tauri::State<'_, LspManager>,
     workspace_root: String,
     language: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<(), String> {
-    manager.stop_server(&workspace_root, &language)
+    lsp_stop_server_inner(&manager, &workspace_root, &language, &workspace_state)
+}
+
+pub(crate) fn lsp_stop_server_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    language: &str,
+    workspace_state: &WorkspaceState,
+) -> Result<(), String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    manager.stop_server(workspace_root, language)
 }
 
 #[tauri::command]
@@ -25,8 +55,33 @@ pub fn lsp_go_to_definition(
     file_path: String,
     line: u32,
     character: u32,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<Vec<crate::lsp::manager::LspDefinitionResult>, String> {
-    manager.go_to_definition(&workspace_root, &file_path, line, character)
+    lsp_go_to_definition_inner(
+        &manager,
+        &workspace_root,
+        &file_path,
+        line,
+        character,
+        &workspace_state,
+    )
+}
+
+pub(crate) fn lsp_go_to_definition_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    file_path: &str,
+    line: u32,
+    character: u32,
+    workspace_state: &WorkspaceState,
+) -> Result<Vec<crate::lsp::manager::LspDefinitionResult>, String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    let workspace_policy = crate::policy::Policy::new(workspace_root)?;
+    let _ = workspace_policy.require_scope(file_path)?;
+
+    manager.go_to_definition(workspace_root, file_path, line, character)
 }
 
 #[tauri::command]
@@ -36,8 +91,33 @@ pub fn lsp_find_references(
     file_path: String,
     line: u32,
     character: u32,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<Vec<crate::lsp::manager::LspReferenceItem>, String> {
-    manager.find_references(&workspace_root, &file_path, line, character)
+    lsp_find_references_inner(
+        &manager,
+        &workspace_root,
+        &file_path,
+        line,
+        character,
+        &workspace_state,
+    )
+}
+
+pub(crate) fn lsp_find_references_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    file_path: &str,
+    line: u32,
+    character: u32,
+    workspace_state: &WorkspaceState,
+) -> Result<Vec<crate::lsp::manager::LspReferenceItem>, String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    let workspace_policy = crate::policy::Policy::new(workspace_root)?;
+    let _ = workspace_policy.require_scope(file_path)?;
+
+    manager.find_references(workspace_root, file_path, line, character)
 }
 
 #[tauri::command]
@@ -47,8 +127,33 @@ pub fn lsp_hover(
     file_path: String,
     line: u32,
     character: u32,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<crate::lsp::manager::LspHoverResult, String> {
-    manager.hover(&workspace_root, &file_path, line, character)
+    lsp_hover_inner(
+        &manager,
+        &workspace_root,
+        &file_path,
+        line,
+        character,
+        &workspace_state,
+    )
+}
+
+pub(crate) fn lsp_hover_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    file_path: &str,
+    line: u32,
+    character: u32,
+    workspace_state: &WorkspaceState,
+) -> Result<crate::lsp::manager::LspHoverResult, String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    let workspace_policy = crate::policy::Policy::new(workspace_root)?;
+    let _ = workspace_policy.require_scope(file_path)?;
+
+    manager.hover(workspace_root, file_path, line, character)
 }
 
 #[tauri::command]
@@ -56,8 +161,24 @@ pub fn lsp_document_symbols(
     manager: tauri::State<'_, LspManager>,
     workspace_root: String,
     file_path: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<Vec<crate::lsp::manager::LspSymbolItem>, String> {
-    manager.document_symbols(&workspace_root, &file_path)
+    lsp_document_symbols_inner(&manager, &workspace_root, &file_path, &workspace_state)
+}
+
+pub(crate) fn lsp_document_symbols_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    file_path: &str,
+    workspace_state: &WorkspaceState,
+) -> Result<Vec<crate::lsp::manager::LspSymbolItem>, String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    let workspace_policy = crate::policy::Policy::new(workspace_root)?;
+    let _ = workspace_policy.require_scope(file_path)?;
+
+    manager.document_symbols(workspace_root, file_path)
 }
 
 #[tauri::command]
@@ -66,8 +187,25 @@ pub fn lsp_workspace_symbols(
     workspace_root: String,
     query: String,
     file_path: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<Vec<crate::lsp::manager::LspSymbolItem>, String> {
-    manager.workspace_symbols(&workspace_root, &query, &file_path)
+    lsp_workspace_symbols_inner(&manager, &workspace_root, &query, &file_path, &workspace_state)
+}
+
+pub(crate) fn lsp_workspace_symbols_inner(
+    manager: &LspManager,
+    workspace_root: &str,
+    query: &str,
+    file_path: &str,
+    workspace_state: &WorkspaceState,
+) -> Result<Vec<crate::lsp::manager::LspSymbolItem>, String> {
+    let allowed_root = workspace_state.get()?;
+    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+
+    let workspace_policy = crate::policy::Policy::new(workspace_root)?;
+    let _ = workspace_policy.require_scope(file_path)?;
+
+    manager.workspace_symbols(workspace_root, query, file_path)
 }
 
 #[tauri::command]
@@ -75,4 +213,169 @@ pub fn lsp_detect_language(
     file_path: String,
 ) -> crate::lsp::manager::LspLanguageInfo {
     crate::lsp::manager::LspManager::detect_language(&file_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lsp_start_server_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_start_server_inner(
+            &manager,
+            outside_dir.path().to_string_lossy().as_ref(),
+            outside_dir.path().join("file.ts").to_string_lossy().as_ref(),
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("outside workspace root") || err.contains("outside"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn lsp_stop_server_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_stop_server_inner(
+            &manager,
+            outside_dir.path().to_string_lossy().as_ref(),
+            "typescript",
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
+
+    #[test]
+    fn lsp_go_to_definition_rejects_file_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let workspace_dir = allowed_dir.path().join("workspace");
+        std::fs::create_dir(&workspace_dir).unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_go_to_definition_inner(
+            &manager,
+            workspace_dir.to_string_lossy().as_ref(),
+            "../escape.ts",
+            0,
+            0,
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected file outside workspace to be rejected");
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("parent-directory traversal") || err.contains("outside"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn lsp_find_references_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_find_references_inner(
+            &manager,
+            outside_dir.path().to_string_lossy().as_ref(),
+            outside_dir.path().join("file.ts").to_string_lossy().as_ref(),
+            0,
+            0,
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
+
+    #[test]
+    fn lsp_hover_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_hover_inner(
+            &manager,
+            outside_dir.path().to_string_lossy().as_ref(),
+            outside_dir.path().join("file.ts").to_string_lossy().as_ref(),
+            0,
+            0,
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
+
+    #[test]
+    fn lsp_document_symbols_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_document_symbols_inner(
+            &manager,
+            outside_dir.path().to_string_lossy().as_ref(),
+            outside_dir.path().join("file.ts").to_string_lossy().as_ref(),
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
+
+    #[test]
+    fn lsp_workspace_symbols_rejects_outside_workspace() {
+        let allowed_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let workspace_state = WorkspaceState::new();
+        workspace_state
+            .set(allowed_dir.path())
+            .expect("set allowed root");
+
+        let manager = LspManager::new();
+        let result = lsp_workspace_symbols_inner(
+            &manager,
+            outside_dir.path().to_string_lossy().as_ref(),
+            "symbol",
+            outside_dir.path().join("file.ts").to_string_lossy().as_ref(),
+            &workspace_state,
+        );
+
+        assert!(result.is_err(), "expected outside workspace to be rejected");
+    }
 }

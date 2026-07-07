@@ -61,7 +61,7 @@ struct CircuitState {
 }
 
 pub struct McpManager {
-    servers: RwLock<HashMap<String, McpServerInstance>>,
+    servers: Arc<RwLock<HashMap<String, McpServerInstance>>>,
     tools_cache: Arc<RwLock<Option<(Vec<McpDiscoveredTool>, Instant)>>>,
     lazy_start: bool,
     circuit_breaker: Arc<RwLock<HashMap<String, CircuitState>>>,
@@ -70,7 +70,7 @@ pub struct McpManager {
 impl McpManager {
     pub fn new() -> Self {
         Self {
-            servers: RwLock::new(HashMap::new()),
+            servers: Arc::new(RwLock::new(HashMap::new())),
             tools_cache: Arc::new(RwLock::new(None)),
             lazy_start: true,
             circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
@@ -313,13 +313,27 @@ impl McpManager {
             }
         }
 
-        // Lazily start all configured servers before fetching tools.
+        // Fire-and-forget: start servers in the background so they become
+        // available for future calls, but don't block the current response.
+        // The call_tool path already does lazy start per-server when needed.
         if self.lazy_start {
-            if let Ok(config) = load_config() {
-                for server_cfg in &config.servers {
-                    let _ = self.ensure_server_started(&server_cfg.name).await;
+            let servers_clone = self.servers.clone();
+            let tools_cache_clone = self.tools_cache.clone();
+            tokio::spawn(async move {
+                if let Ok(config) = load_config() {
+                    let manager_for_bg = McpManager {
+                        servers: servers_clone,
+                        tools_cache: tools_cache_clone,
+                        lazy_start: false,
+                        circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
+                    };
+                    for server_cfg in &config.servers {
+                        let _ = manager_for_bg.ensure_server_started(&server_cfg.name).await;
+                    }
+                    // Invalidate the cache so the next list picks up newly-started servers.
+                    manager_for_bg.invalidate_tools_cache().await;
                 }
-            }
+            });
         }
 
         // Collect tools from running servers.

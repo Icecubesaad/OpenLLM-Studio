@@ -2,6 +2,11 @@
  * Git status/diff parsing helpers used by the coding agent's git tools.
  */
 
+export interface RenamedEntry {
+  oldPath: string;
+  newPath: string;
+}
+
 export interface GitStatus {
   branch: string;
   ahead: number;
@@ -10,7 +15,7 @@ export interface GitStatus {
   added: string[];
   deleted: string[];
   untracked: string[];
-  renamed: string[];
+  renamed: RenamedEntry[];
   conflicted: string[];
   dirty: boolean;
 }
@@ -174,14 +179,19 @@ function isConflictCode(indexCode: string, workTreeCode: string): boolean {
 }
 
 function parsePath(rest: string): string {
-  // For renames, rest includes a `->` separator; this helper returns the full
-  // rest string when we only need the display path.
-  return rest.split(' -> ').pop() ?? rest;
+  // For renames, rest includes a `->` separator; this helper returns the final
+  // path when we only need the display path.
+  return rest.split(' -> ').pop()?.trim() ?? rest;
 }
 
-function parseRenamePath(rest: string): string {
-  // Renames are shown as `old -> new`; keep both for display.
-  return rest;
+function parseRenamePath(rest: string): RenamedEntry {
+  // Renames are shown as `old -> new`; keep both paths.
+  const parts = rest.split(' -> ');
+  if (parts.length === 2) {
+    return { oldPath: parts[0].trim(), newPath: parts[1].trim() };
+  }
+  // Fallback if the separator is missing for some reason.
+  return { oldPath: rest.trim(), newPath: rest.trim() };
 }
 
 /**
@@ -260,7 +270,10 @@ export function formatGitStatus(status: GitStatus): string {
   section('Changes to be committed', status.added);
   section('Modified', status.modified);
   section('Deleted', status.deleted);
-  section('Renamed', status.renamed);
+  section(
+    'Renamed',
+    status.renamed.map((r) => `${r.oldPath} -> ${r.newPath}`)
+  );
   section('Untracked files', status.untracked);
   section('Unmerged paths', status.conflicted);
 

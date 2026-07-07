@@ -1,9 +1,13 @@
-import { useEffect, useState, useMemo, useImperativeHandle, forwardRef } from 'react';
+import { useEffect, useState, useMemo, useCallback, useImperativeHandle, forwardRef } from 'react';
 import { GitStatusCard } from './GitStatusCard';
 import { DiffViewer } from '../CodingWindow/DiffViewer';
+import { SkillsPanel, SkillsIcon } from './SkillsPanel';
+import { RulesPanel, RulesIcon } from './RulesPanel';
+import { MemoryPanel, MemoryIcon } from './MemoryPanel';
+import { PlanPanel } from './PlanPanel';
 import { readWorkspaceFile, runGitCommand } from '../../lib/coding/tauri';
-import { useAppStore } from '../../store/appStore';
-import type { InspectorView, PendingEdit } from '../../lib/coding/types';
+import type { InspectorView, PendingEdit, CommandHistoryItem } from '../../lib/coding/types';
+import type { PlanState } from '../../lib/coding/agentRunner';
 
 export type { InspectorView };
 
@@ -17,8 +21,21 @@ interface AgentInspectorProps {
   workspaceRoot: string;
   pendingEdits?: PendingEdit[];
   branchName?: string;
+  contextFiles?: string[];
+  onRemoveContextFile?: (path: string) => void;
   onViewChange?: (view: InspectorView) => void;
   onClose?: () => void;
+  onAcceptEdit?: (id: string) => void;
+  onRejectEdit?: (id: string) => void;
+  onRefreshEdits?: () => void;
+  planRefreshKey?: number;
+  plan?: PlanState | null;
+  agentMode?: 'plan' | 'build' | 'auto';
+  commandHistory?: CommandHistoryItem[];
+  commandBadgeCount?: number;
+  onClearCommandBadge?: () => void;
+  onOpenGitDiff?: (path: string) => void;
+  gitRefreshKey?: number;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -33,6 +50,12 @@ function viewTitle(view: InspectorView): string {
       return 'Plan';
     case 'sources':
       return 'Sources';
+    case 'skills':
+      return 'Skills';
+    case 'rules':
+      return 'Rules';
+    case 'memory':
+      return 'Memory';
     case 'file':
       return view.path;
     case 'diff':
@@ -44,9 +67,13 @@ function viewTitle(view: InspectorView): string {
   }
 }
 
+const EMPTY_PENDING_EDITS: PendingEdit[] = [];
+
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits = [], branchName, onViewChange, onClose }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, branchName, contextFiles, onRemoveContextFile, onViewChange, onClose, onAcceptEdit, onRejectEdit, onRefreshEdits, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey }, ref) {
+  const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const [internalView, setInternalView] = useState<InspectorView>(defaultView ?? { type: 'environment' });
+  const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(new Set());
   const view = controlledView ?? internalView;
 
   useImperativeHandle(ref, () => ({
@@ -60,6 +87,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     setInternalView(next);
     onViewChange?.(next);
   };
+
+  const handleOpenGitDiff = useCallback((path: string) => {
+    handleViewChange({ type: 'diff', path });
+    onOpenGitDiff?.(path);
+  }, [onOpenGitDiff]);
 
   const [fileContent, setFileContent] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -104,24 +136,96 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     };
   }, [view, workspaceRoot]);
 
-  const activeEdit = useMemo(() => {
-    if (view.type !== 'diff') return null;
-    if ('oldText' in view && 'newText' in view) {
-      return {
-        id: `diff-${Date.now()}`,
-        path: view.path,
-        original: view.oldText,
-        proposed: view.newText,
-        description: 'Diff view',
-        kind: 'edit' as const,
-        addedLines: 0,
-        removedLines: 0,
-        status: 'pending' as const,
-        editCount: 1,
-      };
+  const [resolvedDiff, setResolvedDiff] = useState<{ original: string; proposed: string } | null>(null);
+  const [resolvedDiffLoading, setResolvedDiffLoading] = useState(false);
+  const [resolvedDiffError, setResolvedDiffError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (view.type !== 'diff') {
+      setResolvedDiff(null);
+      setResolvedDiffError(null);
+      setResolvedDiffLoading(false);
+      return;
     }
-    return pendingEdits.find((e) => e.id === view.editId) || null;
-  }, [view, pendingEdits]);
+
+    if ('oldText' in view && 'newText' in view) {
+      setResolvedDiff({ original: view.oldText, proposed: view.newText });
+      setResolvedDiffError(null);
+      setResolvedDiffLoading(false);
+      return;
+    }
+
+    const pendingEdit = 'editId' in view ? pendingEdits.find((e) => e.id === view.editId) : undefined;
+    if (pendingEdit) {
+      setResolvedDiff({ original: pendingEdit.original, proposed: pendingEdit.proposed });
+      setResolvedDiffError(null);
+      setResolvedDiffLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setResolvedDiffLoading(true);
+    setResolvedDiffError(null);
+    setResolvedDiff(null);
+
+    (async () => {
+      try {
+        let gitRoot = workspaceRoot;
+        try {
+          gitRoot = (await runGitCommand(workspaceRoot, ['rev-parse', '--show-toplevel'])).trim() || workspaceRoot;
+        } catch {
+          gitRoot = '';
+        }
+        if (!gitRoot) {
+          if (cancelled) return;
+          setResolvedDiffError('No git history — this file is shown as new.');
+          setResolvedDiffLoading(false);
+          return;
+        }
+
+        const gitPath = ('oldPath' in view && view.oldPath) ? view.oldPath : view.path;
+        const worktreePath = view.path;
+
+        let original = '';
+        let proposed = '';
+        try {
+          original = await runGitCommand(gitRoot, ['show', `HEAD:${gitPath}`]);
+        } catch {
+          original = '';
+        }
+        try {
+          proposed = await readWorkspaceFile(worktreePath, gitRoot);
+        } catch {
+          proposed = '';
+        }
+        if (cancelled) return;
+        setResolvedDiff({ original, proposed });
+      } catch (err) {
+        if (cancelled) return;
+        setResolvedDiffError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!cancelled) setResolvedDiffLoading(false);
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [view, workspaceRoot, pendingEdits]);
+
+  const activeEdit = useMemo(() => {
+    if (view.type !== 'diff' || !resolvedDiff) return null;
+    return {
+      id: 'editId' in view ? view.editId : `diff-${Date.now()}`,
+      path: view.path,
+      original: resolvedDiff.original,
+      proposed: resolvedDiff.proposed,
+      description: 'Diff view',
+      kind: 'edit' as const,
+      addedLines: 0,
+      removedLines: 0,
+      status: 'pending' as const,
+      editCount: 1,
+    };
+  }, [view, resolvedDiff]);
 
   const isDetailView = view.type !== 'environment';
 
@@ -177,30 +281,79 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
 
       <div className="flex-1 min-h-0 overflow-hidden">
         {view.type === 'environment' && (
-          <EnvironmentPanel pendingEdits={pendingEdits} workspaceRoot={workspaceRoot} branchName={branchName} onViewChange={handleViewChange} />
+          <EnvironmentPanel
+            pendingEdits={pendingEdits}
+            workspaceRoot={workspaceRoot}
+            branchName={branchName}
+            contextFiles={contextFiles}
+            planRefreshKey={planRefreshKey}
+            agentMode={agentMode}
+            currentView={view}
+            commandHistory={commandHistory}
+            commandBadgeCount={commandBadgeCount}
+            selectedSkillCount={selectedSkillIds.size}
+            onClearCommandBadge={onClearCommandBadge}
+            onViewChange={handleViewChange}
+          />
         )}
 
         {view.type === 'review' && (
           <div className="h-full overflow-hidden">
-            <ReviewPanel pendingEdits={pendingEdits} onViewChange={handleViewChange} />
+            <ReviewPanel
+              pendingEdits={pendingEdits}
+              onViewChange={handleViewChange}
+              onRefreshEdits={onRefreshEdits}
+            />
           </div>
         )}
 
         {view.type === 'plan' && (
           <div className="h-full overflow-hidden">
-            <PlanPanel workspaceRoot={workspaceRoot} />
+            <PlanPanel workspaceRoot={workspaceRoot} planRefreshKey={planRefreshKey} plan={plan} />
           </div>
         )}
 
         {view.type === 'sources' && (
           <div className="h-full overflow-hidden">
-            <SourcesPanel workspaceRoot={workspaceRoot} />
+            <SourcesPanel workspaceRoot={workspaceRoot} contextFiles={contextFiles ?? []} onRemoveContextFile={onRemoveContextFile} />
+          </div>
+        )}
+
+        {view.type === 'skills' && (
+          <div className="h-full overflow-hidden">
+            <SkillsPanel
+              workspaceRoot={workspaceRoot}
+              selectedIds={Array.from(selectedSkillIds)}
+              onToggleSkill={(id) => {
+                setSelectedSkillIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) {
+                    next.delete(id);
+                  } else {
+                    next.add(id);
+                  }
+                  return next;
+                });
+              }}
+            />
+          </div>
+        )}
+
+        {view.type === 'rules' && (
+          <div className="h-full overflow-hidden">
+            <RulesPanel workspaceRoot={workspaceRoot} />
+          </div>
+        )}
+
+        {view.type === 'memory' && (
+          <div className="h-full overflow-hidden">
+            <MemoryPanel workspaceRoot={workspaceRoot} />
           </div>
         )}
 
         {view.type === 'git' && (
           <div className="h-full p-2">
-            <GitStatusCard workspaceRoot={workspaceRoot} />
+            <GitStatusCard workspaceRoot={workspaceRoot} onOpenDiff={handleOpenGitDiff} gitRefreshKey={gitRefreshKey} />
           </div>
         )}
 
@@ -217,7 +370,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
               </div>
             )}
             {!fileLoading && !fileError && fileContent !== null && (
-              <pre className="p-3 text-[12px] font-mono whitespace-pre text-[#B1ADA1]">
+              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#B1ADA1]">
                 <code>{fileContent}</code>
               </pre>
             )}
@@ -226,28 +379,50 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
 
         {view.type === 'diff' && (
           <div className="w-full h-full overflow-auto p-4 bg-[#111110]">
-            {activeEdit ? (
-              <DiffViewer oldText={activeEdit.original} newText={activeEdit.proposed} />
+            {resolvedDiffLoading ? (
+              <div className="flex items-center justify-center h-full text-[12px] text-[#4a4844]">
+                Loading diff…
+              </div>
+            ) : resolvedDiffError ? (
+              <div className="p-4 text-[12px] text-[#E07070]">
+                Failed to load diff: {resolvedDiffError}
+              </div>
+            ) : activeEdit ? (
+              <div className="space-y-3">
+                <DiffViewer oldText={activeEdit.original} newText={activeEdit.proposed} />
+                {'editId' in view && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onAcceptEdit?.(view.editId)}
+                      className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#7AC090]/15 text-[#7AC090] hover:bg-[#7AC090]/25 border border-[#7AC090]/20 transition-all duration-150"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRejectEdit?.(view.editId)}
+                      className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-all duration-150"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="text-[12px] text-[#4a4844]">
-                No pending edit found for {view.path}.
+                No diff available for {view.path}.
               </div>
             )}
           </div>
         )}
 
         {view.type === 'command' && (
-          <div className="w-full h-full overflow-auto bg-[#111110]">
-            <div className="p-3 border-b border-[rgba(250,249,245,0.05)]">
-              <span className="text-[10px] text-[#4a4844] uppercase tracking-[0.08em] font-semibold">Command</span>
-              <pre className="mt-1 text-[12px] font-mono whitespace-pre-wrap break-all text-[#e8e4dc]">
-                {view.command}
-              </pre>
-            </div>
-            <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#B1ADA1]">
-              {view.output}
-            </pre>
-          </div>
+          <CommandHistoryPanel
+            view={view}
+            commandHistory={commandHistory ?? []}
+            onViewChange={handleViewChange}
+          />
         )}
       </div>
     </div>
@@ -262,14 +437,29 @@ function EnvironmentPanel({
   pendingEdits,
   workspaceRoot,
   branchName,
+  contextFiles,
+  planRefreshKey,
+  agentMode,
+  currentView,
+  commandHistory,
+  commandBadgeCount,
+  selectedSkillCount,
+  onClearCommandBadge,
   onViewChange,
 }: {
   pendingEdits: PendingEdit[];
   workspaceRoot: string;
   branchName?: string;
+  contextFiles?: string[];
+  planRefreshKey?: number;
+  agentMode?: 'plan' | 'build' | 'auto';
+  currentView: InspectorView;
+  commandHistory?: CommandHistoryItem[];
+  commandBadgeCount?: number;
+  selectedSkillCount?: number;
+  onClearCommandBadge?: () => void;
   onViewChange: (view: InspectorView) => void;
 }) {
-  const addToast = useAppStore((s) => s.addToast);
   const [githubUrl, setGithubUrl] = useState<string | null>(null);
   const totalAdded = pendingEdits.reduce((sum, e) => sum + e.addedLines, 0);
   const totalRemoved = pendingEdits.reduce((sum, e) => sum + e.removedLines, 0);
@@ -296,6 +486,7 @@ function EnvironmentPanel({
         <InspectorRow
           icon={<ChangesIcon />}
           label="Changes"
+          badge={pendingEdits.length > 0 ? pendingEdits.length : undefined}
           stat={
             (totalAdded > 0 || totalRemoved > 0) ? (
               <span className="text-[11px] font-mono tabular-nums">
@@ -307,16 +498,32 @@ function EnvironmentPanel({
           onClick={() => onViewChange({ type: 'review' })}
         />
         <InspectorRow
+          icon={<TerminalIcon />}
+          label="Command Output"
+          badge={commandBadgeCount && commandBadgeCount > 0 ? commandBadgeCount : undefined}
+          onClick={() => {
+            const lastItem = commandHistory?.[commandHistory.length - 1];
+            if (lastItem) {
+              onViewChange({ type: 'command', selectedCommandId: lastItem.id });
+            } else {
+              onViewChange({ type: 'command' });
+            }
+            onClearCommandBadge?.();
+          }}
+        />
+        <InspectorRow
           icon={<MonitorIcon />}
           label="Local"
           chevron
           muted
         />
-        <InspectorRow
-          icon={<BranchIcon />}
-          label={branchName || 'main'}
-          chevron
-        />
+        {branchName && (
+          <InspectorRow
+            icon={<BranchIcon />}
+            label={branchName}
+            chevron
+          />
+        )}
         <InspectorRow
           icon={<CommitIcon />}
           label="Commit or push"
@@ -334,11 +541,13 @@ function EnvironmentPanel({
       <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
 
       {/* Plan section — Codex-inspired */}
-      <div className="p-2">
+      <div className="p-2 space-y-0.5">
         <SectionHeader label="Plan" />
         <InspectorRow
           icon={<PlanIcon />}
           label="View agent plan"
+          dot={!!planRefreshKey && planRefreshKey > 0 && currentView.type !== 'plan'}
+          badge={agentMode === 'plan' ? 'live' : undefined}
           onClick={() => onViewChange({ type: 'plan' })}
         />
       </div>
@@ -351,140 +560,47 @@ function EnvironmentPanel({
         <InspectorRow
           icon={<SourcesIcon />}
           label="Context files"
+          badge={(contextFiles?.length ?? 0) > 0 ? contextFiles!.length : undefined}
           onClick={() => onViewChange({ type: 'sources' })}
         />
       </div>
-    </div>
-  );
-}
 
-/* ────────────────────────────────────────────────────────────
-   Plan Panel — reads plan.md / task.md from workspace
-   ──────────────────────────────────────────────────────────── */
+      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
 
-function PlanPanel({ workspaceRoot }: { workspaceRoot: string }) {
-  const [planContent, setPlanContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-
-    // Try reading plan.md, then task.md, then .openllm/plan.md
-    const candidates = ['plan.md', 'task.md', '.openllm/plan.md', 'PLAN.md', 'TODO.md'];
-    
-    (async () => {
-      for (const file of candidates) {
-        try {
-          const content = await readWorkspaceFile(file, workspaceRoot);
-          if (!cancelled && content) {
-            setPlanContent(content);
-            setLoading(false);
-            return;
-          }
-        } catch {
-          // try next
-        }
-      }
-      if (!cancelled) {
-        setPlanContent(null);
-        setLoading(false);
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [workspaceRoot]);
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full text-[12px] text-[#4a4844]">
-        <div className="flex items-center gap-2">
-          <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-          </svg>
-          Loading plan…
-        </div>
+      {/* Skills section */}
+      <div className="p-2">
+        <SectionHeader label="Skills" />
+        <InspectorRow
+          icon={<SkillsIcon className="w-4 h-4" />}
+          label="Available skills"
+          badge={selectedSkillCount && selectedSkillCount > 0 ? selectedSkillCount : undefined}
+          onClick={() => onViewChange({ type: 'skills' })}
+        />
       </div>
-    );
-  }
 
-  if (!planContent) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-          <PlanIcon className="w-5 h-5 text-[#4a4844]" />
-        </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">No plan found</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[200px]">
-          Create a <span className="font-mono text-[#6c6a64]">plan.md</span> or <span className="font-mono text-[#6c6a64]">task.md</span> in your project root to track the agent's work.
-        </p>
+      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
+
+      {/* Rules section */}
+      <div className="p-2">
+        <SectionHeader label="Rules" />
+        <InspectorRow
+          icon={<RulesIcon className="w-4 h-4" />}
+          label="Project rules"
+          onClick={() => onViewChange({ type: 'rules' })}
+        />
       </div>
-    );
-  }
 
-  // Parse simple markdown checklist
-  const lines = planContent.split('\n');
-  return (
-    <div className="h-full overflow-y-auto p-3 space-y-1">
-      {lines.map((line, i) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={i} className="h-1.5" />;
+      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
 
-        // Headings
-        if (trimmed.startsWith('# ')) {
-          return <div key={i} className="text-[13px] font-semibold text-[#e8e4dc] mt-2 mb-1">{trimmed.slice(2)}</div>;
-        }
-        if (trimmed.startsWith('## ')) {
-          return <div key={i} className="text-[12px] font-semibold text-[#a09d96] mt-2 mb-0.5">{trimmed.slice(3)}</div>;
-        }
-
-        // Checklist items
-        const checkMatch = trimmed.match(/^- \[([ xX/])\] (.+)$/);
-        if (checkMatch) {
-          const checked = checkMatch[1].toLowerCase() === 'x';
-          const inProgress = checkMatch[1] === '/';
-          const text = checkMatch[2];
-          return (
-            <div key={i} className="flex items-start gap-2 py-0.5 group">
-              <div className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 mt-0.5 border ${
-                checked
-                  ? 'bg-[#7AC090]/20 border-[#7AC090]/30'
-                  : inProgress
-                  ? 'bg-[#E0A85F]/15 border-[#E0A85F]/30'
-                  : 'border-[rgba(250,249,245,0.12)] bg-[rgba(250,249,245,0.03)]'
-              }`}>
-                {checked && (
-                  <svg className="w-2.5 h-2.5 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                )}
-                {inProgress && (
-                  <div className="w-2 h-2 rounded-full bg-[#E0A85F] animate-pulse" />
-                )}
-              </div>
-              <span className={`text-[12px] leading-[1.4] ${
-                checked ? 'text-[#6c6a64] line-through' : inProgress ? 'text-[#E0A85F]' : 'text-[#a09d96]'
-              }`}>
-                {text}
-              </span>
-            </div>
-          );
-        }
-
-        // Regular list items
-        if (trimmed.startsWith('- ')) {
-          return (
-            <div key={i} className="flex items-start gap-2 py-0.5 pl-1">
-              <span className="text-[#4a4844] text-[10px] mt-1">•</span>
-              <span className="text-[12px] text-[#a09d96] leading-[1.4]">{trimmed.slice(2)}</span>
-            </div>
-          );
-        }
-
-        // Regular text
-        return <div key={i} className="text-[12px] text-[#8a8a8a] leading-[1.4]">{trimmed}</div>;
-      })}
+      {/* Memory section */}
+      <div className="p-2">
+        <SectionHeader label="Memory" />
+        <InspectorRow
+          icon={<MemoryIcon className="w-4 h-4" />}
+          label="Project memory"
+          onClick={() => onViewChange({ type: 'memory' })}
+        />
+      </div>
     </div>
   );
 }
@@ -493,18 +609,59 @@ function PlanPanel({ workspaceRoot }: { workspaceRoot: string }) {
    Sources Panel — shows context files the agent has accessed
    ──────────────────────────────────────────────────────────── */
 
-function SourcesPanel({ workspaceRoot: _workspaceRoot }: { workspaceRoot: string }) {
-  // In the future, this would read from the agent's context tracker.
-  // For now, show a placeholder that explains what this panel will do.
-  return (
-    <div className="flex flex-col items-center justify-center h-full px-6 text-center">
-      <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-        <SourcesIcon className="w-5 h-5 text-[#4a4844]" />
+function SourcesPanel({
+  workspaceRoot: _workspaceRoot,
+  contextFiles,
+  onRemoveContextFile,
+}: {
+  workspaceRoot: string;
+  contextFiles: string[];
+  onRemoveContextFile?: (path: string) => void;
+}) {
+  if (contextFiles.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full px-6 text-center">
+        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
+          <SourcesIcon className="w-5 h-5 text-[#4a4844]" />
+        </div>
+        <p className="text-[13px] text-[#6c6a64] mb-1.5">No files read yet.</p>
+        <p className="text-[11px] text-[#4a4844] max-w-[200px]">
+          Files loaded into the agent's context will appear here during an active session.
+        </p>
       </div>
-      <p className="text-[13px] text-[#6c6a64] mb-1.5">Context sources</p>
-      <p className="text-[11px] text-[#4a4844] max-w-[200px]">
-        Files loaded into the agent's context will appear here during an active session.
-      </p>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-y-auto p-2">
+      <ul className="space-y-1">
+        {contextFiles.map((path) => {
+          const fileName = path.split(/[\\/]/).pop() || path;
+          return (
+            <li
+              key={path}
+              className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[rgba(250,249,245,0.02)] border border-[rgba(250,249,245,0.04)] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+            >
+              <span
+                className="text-[12px] text-[#a09d96] truncate min-w-0"
+                title={path}
+              >
+                {fileName}
+              </span>
+              <button
+                type="button"
+                onClick={() => onRemoveContextFile?.(path)}
+                className="flex-shrink-0 p-1 rounded-md text-[#4a4844] hover:text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
+                title={`Remove ${path}`}
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
+                  <path d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -516,22 +673,14 @@ function SourcesPanel({ workspaceRoot: _workspaceRoot }: { workspaceRoot: string
 function ReviewPanel({
   pendingEdits,
   onViewChange,
+  onRefreshEdits,
 }: {
   pendingEdits: PendingEdit[];
   onViewChange: (view: InspectorView) => void;
+  onRefreshEdits?: () => void;
 }) {
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const totalAdded = pendingEdits.reduce((sum, e) => sum + e.addedLines, 0);
   const totalRemoved = pendingEdits.reduce((sum, e) => sum + e.removedLines, 0);
-
-  const toggleExpanded = (id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
 
   return (
     <div className="h-full overflow-y-auto">
@@ -553,12 +702,12 @@ function ReviewPanel({
       <div className="flex items-center gap-1 px-3 py-2 border-b border-[rgba(250,249,245,0.04)]">
         <span className="text-[10px] text-[#4a4844]">…</span>
         <div className="flex-1" />
-        <button className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors" title="Undo all">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h10a5 5 0 015 5v2M3 10l4-4M3 10l4 4" />
-          </svg>
-        </button>
-        <button className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors" title="Refresh">
+        <button
+          type="button"
+          onClick={() => onRefreshEdits?.()}
+          className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors"
+          title="Refresh"
+        >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
@@ -580,13 +729,11 @@ function ReviewPanel({
         {pendingEdits.map((edit) => {
           const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
           const ext = fileName.split('.').pop() || '';
-          const isExpanded = expandedIds.has(edit.id);
           return (
             <div key={edit.id} className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)] overflow-hidden">
               <button
                 onClick={() => {
-                  toggleExpanded(edit.id);
-                  if (!isExpanded) onViewChange({ type: 'diff', editId: edit.id, path: edit.path });
+                  onViewChange({ type: 'diff', editId: edit.id, path: edit.path });
                 }}
                 className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-[rgba(250,249,245,0.03)] transition-colors"
               >
@@ -603,19 +750,92 @@ function ReviewPanel({
                     <span className="text-[#7AC090]">+{edit.addedLines}</span>{' '}
                     <span className="text-[#E07070]">-{edit.removedLines}</span>
                   </span>
-                  <svg className={`w-3 h-3 text-[#4a4844] transition-transform duration-150 ${isExpanded ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                  <svg className="w-3 h-3 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
                   </svg>
                 </div>
               </button>
-              {isExpanded && (
-                <div className="h-48 border-t border-[rgba(250,249,245,0.05)]">
-                  <DiffViewer oldText={edit.original} newText={edit.proposed} />
-                </div>
-              )}
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+/* ────────────────────────────────────────────────────────────
+   Command History Panel — split-pane command output history
+   ──────────────────────────────────────────────────────────── */
+
+function CommandHistoryPanel({
+  view,
+  commandHistory,
+  onViewChange,
+}: {
+  view: Extract<InspectorView, { type: 'command' }>;
+  commandHistory: CommandHistoryItem[];
+  onViewChange: (view: InspectorView) => void;
+}) {
+  const selectedId = view.selectedCommandId ?? commandHistory[commandHistory.length - 1]?.id;
+  const selectedItem = commandHistory.find((item) => item.id === selectedId);
+
+  if (commandHistory.length === 0) {
+    return (
+      <div className="w-full h-full flex items-center justify-center p-6 text-center">
+        <p className="text-[13px] text-[#6c6a64]">No command output yet.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full h-full flex bg-[#111110]">
+      <div className="w-1/3 min-w-0 h-full overflow-y-auto border-r border-[rgba(250,249,245,0.05)]">
+        <div className="p-2 space-y-1">
+          {commandHistory.map((item, index) => {
+            const isSelected = item.id === selectedId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onViewChange({ type: 'command', selectedCommandId: item.id })}
+                className={`w-full text-left px-2 py-1.5 rounded-lg transition-colors ${
+                  isSelected
+                    ? 'bg-[rgba(250,249,245,0.08)] border border-[rgba(250,249,245,0.08)]'
+                    : 'hover:bg-[rgba(250,249,245,0.04)] border border-transparent'
+                }`}
+                title={item.command}
+              >
+                <div className={`text-[11px] font-mono truncate ${isSelected ? 'text-[#e8e4dc]' : 'text-[#a09d96]'}`}>
+                  {item.command}
+                </div>
+                <div className="text-[9px] text-[#4a4844] mt-0.5">
+                  {new Date(item.timestamp).toLocaleTimeString()} · #{index + 1}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="w-2/3 min-w-0 h-full flex flex-col">
+        {selectedItem ? (
+          <>
+            <div className="flex-shrink-0 p-3 border-b border-[rgba(250,249,245,0.05)]">
+              <span className="text-[10px] text-[#4a4844] uppercase tracking-[0.08em] font-semibold">Command</span>
+              <pre className="mt-1 text-[12px] font-mono whitespace-pre-wrap break-all text-[#e8e4dc]">
+                {selectedItem.command}
+              </pre>
+            </div>
+            <div className="flex-1 min-h-0 overflow-auto">
+              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#B1ADA1]">
+                {selectedItem.output}
+              </pre>
+            </div>
+          </>
+        ) : (
+          <div className="flex-1 flex items-center justify-center p-6 text-center">
+            <p className="text-[13px] text-[#6c6a64]">Select a command to view its output.</p>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -633,10 +853,26 @@ function SectionHeader({ label }: { label: string }) {
   );
 }
 
+function Badge({ count }: { count: number }) {
+  return (
+    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-[rgba(193,95,60,0.15)] text-[#C15F3C] text-[10px] font-medium tabular-nums">
+      {count}
+    </span>
+  );
+}
+
+function Dot() {
+  return (
+    <span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C]" aria-hidden="true" />
+  );
+}
+
 function InspectorRow({
   icon,
   label,
   stat,
+  badge,
+  dot,
   chevron,
   muted,
   onClick,
@@ -644,6 +880,8 @@ function InspectorRow({
   icon: React.ReactNode;
   label: string;
   stat?: React.ReactNode;
+  badge?: number | string;
+  dot?: boolean;
   chevron?: boolean;
   muted?: boolean;
   onClick?: () => void;
@@ -660,8 +898,15 @@ function InspectorRow({
         <span className="w-4 h-4 flex items-center justify-center text-[#6c6a64]">{icon}</span>
         <span className={`text-[12px] truncate ${muted ? 'text-[#4a4844]' : 'text-[#a09d96]'}`}>{label}</span>
       </div>
-      <div className="flex items-center gap-1 flex-shrink-0">
+      <div className="flex items-center gap-1.5 flex-shrink-0">
         {stat}
+        {badge !== undefined && typeof badge === 'number' && badge > 0 && <Badge count={badge} />}
+        {badge !== undefined && typeof badge === 'string' && (
+          <span className="inline-flex items-center px-1.5 h-[18px] rounded bg-[rgba(122,192,144,0.15)] text-[#7AC090] text-[10px] font-medium">
+            {badge}
+          </span>
+        )}
+        {dot && <Dot />}
         {chevron && (
           <svg className="w-3 h-3 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
@@ -685,6 +930,15 @@ function normalizeGitRemoteUrl(remote: string): string | null {
 }
 
 /* ── Icons ─────────────────────────────────────────────── */
+
+function TerminalIcon() {
+  return (
+    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M8 9l3 3-3 3m5 0h6" />
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+    </svg>
+  );
+}
 
 function ChangesIcon() {
   return (

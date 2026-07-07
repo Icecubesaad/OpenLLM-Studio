@@ -5,6 +5,8 @@ import type { ReleaseManifest } from '../lib/release';
 import type { AgentDefinition } from '../lib/coding/agents';
 import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig';
 import type { Project } from '../lib/coding/tauri';
+import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding/types';
+import { AgentPhase } from '../lib/coding/agentState';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -117,6 +119,16 @@ interface AppState {
   upgradeBannerFeature: string | null;
   teamConnection: { host: string; token: string } | null;
 
+  // Shared agent state across the editor and agent tabs.
+  agentSessions: ChatSession[];
+  activeAgentSessionId: string;
+  pendingAgentEdits: PendingEdit[];
+  agentPhase: AgentPhase;
+  agentContextFiles: string[];
+  agentCommandHistory: CommandHistoryItem[];
+  activeFile: string | null;
+  editorSelection: string | null;
+
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
@@ -162,6 +174,16 @@ interface AppState {
   checkLicense: () => Promise<void>;
   dismissUpgradeBanner: () => void;
   setTeamConnection: (connection: { host: string; token: string } | null) => void;
+
+  // Shared agent state setters
+  setAgentSessions: (sessions: ChatSession[] | ((prev: ChatSession[]) => ChatSession[])) => void;
+  setActiveAgentSessionId: (id: string | ((prev: string) => string)) => void;
+  setPendingAgentEdits: (edits: PendingEdit[] | ((prev: PendingEdit[]) => PendingEdit[])) => void;
+  setAgentPhase: (phase: AgentPhase | ((prev: AgentPhase) => AgentPhase)) => void;
+  setAgentContextFiles: (files: string[] | ((prev: string[]) => string[])) => void;
+  setAgentCommandHistory: (history: CommandHistoryItem[] | ((prev: CommandHistoryItem[]) => CommandHistoryItem[])) => void;
+  setActiveFile: (path: string | null | ((prev: string | null) => string | null)) => void;
+  setEditorSelection: (selection: string | null | ((prev: string | null) => string | null)) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -221,6 +243,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   showUpgradeBanner: false,
   upgradeBannerFeature: null,
   teamConnection: null,
+
+  agentSessions: [],
+  activeAgentSessionId: '',
+  pendingAgentEdits: [],
+  agentPhase: AgentPhase.explore,
+  agentContextFiles: [],
+  agentCommandHistory: [],
+  activeFile: null,
+  editorSelection: null,
 
   // Actions
   setActiveMainTab: (tab) => {
@@ -419,6 +450,44 @@ export const useAppStore = create<AppState>((set, get) => ({
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
 
   setTeamConnection: (teamConnection) => set({ teamConnection }),
+
+  setAgentSessions: (agentSessions) =>
+    set((state) => ({
+      agentSessions: typeof agentSessions === 'function' ? agentSessions(state.agentSessions) : agentSessions,
+    })),
+  setActiveAgentSessionId: (activeAgentSessionId) =>
+    set((state) => ({
+      activeAgentSessionId:
+        typeof activeAgentSessionId === 'function' ? activeAgentSessionId(state.activeAgentSessionId) : activeAgentSessionId,
+    })),
+  setPendingAgentEdits: (pendingAgentEdits) =>
+    set((state) => ({
+      pendingAgentEdits:
+        typeof pendingAgentEdits === 'function' ? pendingAgentEdits(state.pendingAgentEdits) : pendingAgentEdits,
+    })),
+  setAgentPhase: (agentPhase) =>
+    set((state) => ({
+      agentPhase: typeof agentPhase === 'function' ? agentPhase(state.agentPhase) : agentPhase,
+    })),
+  setAgentContextFiles: (agentContextFiles) =>
+    set((state) => ({
+      agentContextFiles:
+        typeof agentContextFiles === 'function' ? agentContextFiles(state.agentContextFiles) : agentContextFiles,
+    })),
+  setAgentCommandHistory: (agentCommandHistory) =>
+    set((state) => ({
+      agentCommandHistory:
+        typeof agentCommandHistory === 'function' ? agentCommandHistory(state.agentCommandHistory) : agentCommandHistory,
+    })),
+  setActiveFile: (activeFile) =>
+    set((state) => ({
+      activeFile: typeof activeFile === 'function' ? activeFile(state.activeFile) : activeFile,
+    })),
+  setEditorSelection: (editorSelection) =>
+    set((state) => ({
+      editorSelection:
+        typeof editorSelection === 'function' ? editorSelection(state.editorSelection) : editorSelection,
+    })),
 
   setEditorPreferences: (partial) => set((state) => {
     const merged = { ...state.editorPreferences, ...partial };

@@ -1,8 +1,17 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentComposer } from './AgentComposer';
+import { expandMentions } from '../../lib/coding/mentions';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
+
+vi.mock('../../lib/coding/mentions', () => ({
+  expandMentions: vi.fn((message: string) =>
+    Promise.resolve(message.replace('@folder/src', '(folder src: a.ts, b.ts)')),
+  ),
+}));
+
+const mockedExpandMentions = vi.mocked(expandMentions);
 
 const categorizedModels: CategorizedModels = {
   local: ['llama3', 'qwen2'],
@@ -30,6 +39,22 @@ function renderComposer(props: Partial<Parameters<typeof AgentComposer>[0]> = {}
   );
   return { ...view, onModelChange, onModeChange, onSend };
 }
+
+describe('AgentComposer mention expansion', () => {
+  it('expands @folder mentions before sending', async () => {
+    const user = userEvent.setup();
+    const { onSend } = renderComposer({ workspaceRoot: '/ws' });
+
+    const textarea = screen.getByPlaceholderText('Do anything');
+    await user.type(textarea, 'look at @folder/src');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(mockedExpandMentions).toHaveBeenCalledWith('look at @folder/src', '/ws');
+      expect(onSend).toHaveBeenCalledWith('look at (folder src: a.ts, b.ts)');
+    });
+  });
+});
 
 describe('AgentComposer model dropdown', () => {
   it('displays the currently selected model name', () => {

@@ -4,6 +4,13 @@ import { filterToolsByModel } from './modelTiers';
  *  shown only the `search_mcp_tools` meta-tool instead of the full enumerated list. */
 export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 30;
 
+// Lightweight frontend cache for the MCP tools system message. The backend also
+// caches tools, but starting slow/idle MCP servers can still stall the first
+// call. We cache here too and never block a user request waiting for servers.
+let mcpMessageCache: { message: string; fetchedAt: number } | null = null;
+const MCP_MESSAGE_CACHE_TTL_MS = 30_000;
+const MCP_LIST_TIMEOUT_MS = 1_000;
+
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
   prefix: string;
@@ -969,7 +976,12 @@ export async function getToolsForModel(
   let allTools: { function: { name: string } }[] = base;
   try {
     const { mcpListTools } = await import('./tauri');
-    const mcpTools = await mcpListTools();
+    const mcpTools = await Promise.race([
+      mcpListTools(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
+      ),
+    ]) as any[];
     const mcpFormatted = mcpTools
       .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
       .map(mcpToolToOpenAI) as { function: { name: string } }[];
@@ -1031,31 +1043,48 @@ export function buildToolsSystemMessage(workspaceRoot?: string): string {
 }
 
 export async function buildMcpToolsSystemMessage(): Promise<string> {
+  if (mcpMessageCache && Date.now() - mcpMessageCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+    return mcpMessageCache.message;
+  }
+
   try {
     const { mcpListTools } = await import('./tauri');
-    const mcpTools = await mcpListTools();
-    if (mcpTools.length === 0) return '';
-    if (mcpTools.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD) {
-      return [
-        '',
-        '# MCP Tools',
-        '',
-        `There are ${mcpTools.length} MCP tools available across configured servers. The full catalog is too large to list here. Use the \`search_mcp_tools\` tool with a keyword query to discover relevant external tools.`,
-        '',
-      ].join('\n');
-    }
-    const lines: string[] = [
+    const mcpTools = await Promise.race([
+      mcpListTools(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
+      ),
+    ]);
+
+    const message = formatMcpToolsMessage(mcpTools);
+    mcpMessageCache = { message, fetchedAt: Date.now() };
+    return message;
+  } catch (err) {
+    console.warn('[MCP] tool listing failed or timed out; skipping MCP system message', err);
+    return '';
+  }
+}
+
+function formatMcpToolsMessage(mcpTools: { namespaced_name: string; server_name: string; description?: string }[]): string {
+  if (mcpTools.length === 0) return '';
+  if (mcpTools.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD) {
+    return [
       '',
       '# MCP Tools',
       '',
-      'You have additional tools provided by MCP (Model Context Protocol) servers. Each MCP tool is namespaced as `mcp_<server>__<tool>`. Use them by emitting a tool call with the namespaced name and the tool\'s own parameters.',
+      `There are ${mcpTools.length} MCP tools available across configured servers. The full catalog is too large to list here. Use the \`search_mcp_tools\` tool with a keyword query to discover relevant external tools.`,
       '',
-    ];
-    for (const t of mcpTools) {
-      lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
-    }
-    return lines.join('\n');
-  } catch {
-    return '';
+    ].join('\n');
   }
+  const lines: string[] = [
+    '',
+    '# MCP Tools',
+    '',
+    'You have additional tools provided by MCP (Model Context Protocol) servers. Each MCP tool is namespaced as `mcp_<server>__<tool>`. Use them by emitting a tool call with the namespaced name and the tool\'s own parameters.',
+    '',
+  ];
+  for (const t of mcpTools) {
+    lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
+  }
+  return lines.join('\n');
 }

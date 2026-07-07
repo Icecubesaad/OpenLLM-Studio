@@ -192,6 +192,10 @@ export async function runGitCommand(workspaceRoot: string, args: string[]): Prom
   return invoke<string>('run_git_command', { workspaceRoot, args });
 }
 
+export async function createBranch(workspaceRoot: string, branchName: string): Promise<void> {
+  await runGitCommand(workspaceRoot, ['checkout', '-b', branchName]);
+}
+
 export async function agentLog(message: string): Promise<void> {
   return await invoke<void>('agent_log', { message });
 }

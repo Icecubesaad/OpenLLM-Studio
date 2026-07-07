@@ -604,3 +604,92 @@ function buildCompactionSummary(messages: { role: string; content: string }[]): 
     ? parts.join('\n\n')
     : `(${messages.length} messages were compacted)`;
 }
+
+// ─── Sliding-window compaction ───
+
+export interface SlidingWindowCompactOptions {
+  /** Number of recent turns to retain. */
+  turnWindow?: number;
+  /** Number of recent tool result messages to retain in full. */
+  toolWindow?: number;
+}
+
+/**
+ * Deterministic sliding-window compaction.
+ *
+ * Preserves:
+ *   - all system messages
+ *   - the last `turnWindow` non-system turns (a turn starts with a user/assistant
+ *     message and includes any contiguous tool messages that follow it)
+ *   - the full content of the last `toolWindow` tool result messages
+ *
+ * Older tool results inside the kept window are replaced with a short placeholder.
+ * This gives the model the recent context it needs without letting long tool
+ * outputs dominate the context window.
+ */
+export function slidingWindowCompactMessages(
+  messages: { role: string; content: string; tool_call_id?: string }[],
+  options: SlidingWindowCompactOptions = {},
+): { role: string; content: string; tool_call_id?: string }[] {
+  const { turnWindow = 6, toolWindow = 3 } = options;
+
+  const systemMessages = messages.filter((m) => m.role === 'system');
+  const nonSystem = messages.filter((m) => m.role !== 'system');
+
+  if (nonSystem.length === 0) return [...systemMessages];
+
+  // Split non-system messages into turns. A turn starts at a user message and
+  // includes the assistant message and any tool results that follow, up to the
+  // next user message. If the conversation starts with an assistant/tool
+  // message, that forms the first turn.
+  const turns: Array<Array<{ role: string; content: string; tool_call_id?: string }>> = [];
+  let currentTurn: Array<{ role: string; content: string; tool_call_id?: string }> = [];
+  for (const m of nonSystem) {
+    if (m.role === 'user') {
+      if (currentTurn.length > 0) {
+        turns.push(currentTurn);
+      }
+      currentTurn = [m];
+    } else {
+      if (currentTurn.length === 0 && turns.length === 0) {
+        // Leading assistant/tool without a preceding user.
+        currentTurn = [m];
+      } else {
+        currentTurn.push(m);
+      }
+    }
+  }
+  if (currentTurn.length > 0) {
+    turns.push(currentTurn);
+  }
+
+  const keptTurns = turns.slice(-turnWindow);
+
+  // Collect tool messages inside the kept window and decide which to summarize.
+  const keptTools: Array<{ index: number; message: { role: string; content: string; tool_call_id?: string } }> = [];
+  for (let i = 0; i < keptTurns.length; i++) {
+    for (const m of keptTurns[i]) {
+      if (m.role === 'tool') {
+        keptTools.push({ index: i, message: m });
+      }
+    }
+  }
+
+  const toolsToKeepFull = new Set(
+    keptTools.slice(-toolWindow).map(({ message }) => message.tool_call_id ?? message.content),
+  );
+
+  const compactedTurns = keptTurns.map((turn) =>
+    turn.map((m) => {
+      if (m.role !== 'tool') return m;
+      const key = m.tool_call_id ?? m.content;
+      if (toolsToKeepFull.has(key)) return m;
+      return {
+        ...m,
+        content: '[Earlier tool result omitted to save context window]',
+      };
+    }),
+  );
+
+  return [...systemMessages, ...compactedTurns.flat()];
+}

@@ -148,16 +148,6 @@ export const SessionSidebar = memo(function SessionSidebar({
     setContextMenu({ sessionId, x: e.clientX, y: e.clientY });
   }, [onRenameSession, onDeleteSession]);
 
-  /**
-   * Returns the visible slice of sessions for a project, honoring the top-5
-   * truncation unless the project is expanded or the user is searching.
-   */
-  const visibleSessionsFor = useCallback((root: string, list: ChatSession[]): ChatSession[] => {
-    if (searchQuery.trim()) return list; // show all matches while searching
-    const isExpanded = expandedProjects.has(root);
-    return isExpanded ? list : list.slice(0, MAX_SESSIONS_PER_PROJECT);
-  }, [expandedProjects, searchQuery]);
-
   const currentProjectName = workspaceRoot
     ? workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workspaceRoot
     : null;
@@ -178,6 +168,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           label="New session"
           onClick={onNewSession}
           shortcut="Ctrl B"
+          data-testid="new-session-button"
         />
         <SidebarRow icon={<PluginIcon />} label="Skills & Tools" onClick={onOpenPlugins} />
       </div>
@@ -191,6 +182,7 @@ export const SessionSidebar = memo(function SessionSidebar({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search sessions..."
+            data-testid="session-search-input"
             className="flex-1 bg-transparent text-[12px] text-[#e8e4dc] placeholder-[#4a4844] outline-none"
           />
         </div>
@@ -221,6 +213,7 @@ export const SessionSidebar = memo(function SessionSidebar({
             <p className="text-[12px] text-[#6c6a64] mb-3">No project open</p>
             <button
               onClick={onOpenProject}
+              data-testid="open-project-button"
               className="px-3 py-1.5 rounded-lg bg-[rgba(193,95,60,0.12)] text-[12px] text-[#C15F3C] hover:bg-[rgba(193,95,60,0.20)] transition-colors focus:outline-none font-medium"
             >
               Open project
@@ -391,7 +384,7 @@ export const SessionSidebar = memo(function SessionSidebar({
  * current-workspace-not-in-projects branch so behaviour stays consistent.
  */
 function SessionList({
-  root,
+  root: _root,
   sessions,
   activeSessionId,
   onSelectSession,
@@ -501,16 +494,19 @@ function SidebarRow({
   label,
   onClick,
   shortcut,
+  'data-testid': testId,
 }: {
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
   active?: boolean;
   shortcut?: string;
+  'data-testid'?: string;
 }) {
   return (
     <button
       onClick={() => onClick?.()}
+      data-testid={testId}
       className="w-full flex items-center gap-2.5 px-2.5 py-[6px] rounded-lg text-left text-[12px] transition-all duration-150 focus:outline-none text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc] group"
     >
       <span className="w-4 h-4 flex items-center justify-center text-[#6c6a64] group-hover:text-[#a09d96] transition-colors">{icon}</span>

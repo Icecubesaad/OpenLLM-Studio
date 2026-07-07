@@ -85,16 +85,27 @@ export interface ChatSession {
   cumulativeTokens?: number;
 }
 
+export interface CommandHistoryItem {
+  id: string;
+  command: string;
+  output: string;
+  timestamp: number;
+}
+
 export type InspectorView =
   | { type: 'git' }
   | { type: 'environment' }
   | { type: 'review' }
   | { type: 'plan' }
   | { type: 'sources' }
+  | { type: 'skills' }
+  | { type: 'rules' }
+  | { type: 'memory' }
   | { type: 'file'; path: string; content?: string }
   | { type: 'diff'; editId: string; path: string }
   | { type: 'diff'; path: string; oldText: string; newText: string }
-  | { type: 'command'; command: string; output: string };
+  | { type: 'diff'; path: string; oldPath?: string }
+  | { type: 'command'; selectedCommandId?: string };
 
 export function getLanguageFromPath(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase() || '';

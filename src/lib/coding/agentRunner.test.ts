@@ -1,5 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { AgentRunner } from './agentRunner';
+import {
+  AgentRunner,
+  buildToolFailureRecoveryPrompt,
+  isToolLoop,
+  type LoopCheckEntry,
+} from './agentRunner';
 import type { AgentMessage, PendingEdit, ToolCall } from './types';
 import { AgentPhase } from './agentState';
 
@@ -59,6 +64,25 @@ const mockExecutor = {
   }),
   runApprovedCommand: vi.fn(async () => 'mock command output'),
   runApprovedFileOperation: vi.fn(async () => 'mock file operation'),
+  executeToolWithPermission: vi.fn(async (_tool: string, args: Record<string, unknown>) => {
+    if (_tool === 'write_file') {
+      const edit: PendingEdit = {
+        id: `edit-${Date.now()}`,
+        path: String(args.path || 'file.ts'),
+        original: '',
+        proposed: String(args.content || ''),
+        description: 'Mock edit',
+        kind: 'create',
+        addedLines: 1,
+        removedLines: 0,
+        editCount: 1,
+        status: 'pending',
+      };
+      mockPendingEdits.push(edit);
+      return { result: 'OK: wrote file after approval', pendingEdit: edit };
+    }
+    return { result: 'OK: mock approved tool result' };
+  }),
   getPendingEdits: vi.fn(() => [...mockPendingEdits]),
   getTodos: vi.fn(() => []),
   setStepNumber: vi.fn(),
@@ -458,5 +482,670 @@ describe('AgentRunner', () => {
     for (let i = 1; i < nonZeroSteps.length; i++) {
       expect(nonZeroSteps[i]).toBeGreaterThan(nonZeroSteps[i - 1]);
     }
+  });
+
+  describe('phase transitions based on tool activity', () => {
+    it('moves to verify when run_tests is called', async () => {
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-verify',
+              type: 'function',
+              function: {
+                name: 'run_tests',
+                arguments: JSON.stringify({ command: 'npm test' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-complete',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const phases: AgentPhase[] = [];
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+        callbacks: { onPhase: (p) => phases.push(p) },
+      });
+
+      await runner.run([{ role: 'user', content: 'run tests' }]);
+
+      expect(phases).toContain(AgentPhase.verify);
+      expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+    });
+
+    it('moves to edit when write_file is called', async () => {
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-edit',
+              type: 'function',
+              function: {
+                name: 'write_file',
+                arguments: JSON.stringify({ path: 'src/lib/new.ts', content: '// new' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-complete',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const phases: AgentPhase[] = [];
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+        callbacks: { onPhase: (p) => phases.push(p) },
+      });
+
+      await runner.run([{ role: 'user', content: 'write a file' }]);
+
+      expect(phases).toContain(AgentPhase.edit);
+      expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+    });
+
+    it('moves to plan when todowrite is called', async () => {
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-plan',
+              type: 'function',
+              function: {
+                name: 'todowrite',
+                arguments: JSON.stringify({ todos: ['step one'] }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-complete',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const phases: AgentPhase[] = [];
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+        callbacks: { onPhase: (p) => phases.push(p) },
+      });
+
+      await runner.run([{ role: 'user', content: 'plan the work' }]);
+
+      expect(phases).toContain(AgentPhase.plan);
+      expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+    });
+
+    it('moves to plan when writing plan.md', async () => {
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-plan-md',
+              type: 'function',
+              function: {
+                name: 'write_file',
+                arguments: JSON.stringify({ path: 'plan.md', content: '# Plan' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-complete',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const phases: AgentPhase[] = [];
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+        callbacks: { onPhase: (p) => phases.push(p) },
+      });
+
+      await runner.run([{ role: 'user', content: 'save the plan' }]);
+
+      expect(phases).toContain(AgentPhase.plan);
+      expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+    });
+
+    it('injects a recovery prompt on tool failure and continues execution', async () => {
+      mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
+        result: 'Error: file not found',
+      });
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-fail',
+              type: 'function',
+              function: {
+                name: 'read_file',
+                arguments: JSON.stringify({ path: 'missing.ts' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-done',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done after recovery' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+      });
+
+      const result = await runner.run([{ role: 'user', content: 'read a file' }]);
+
+      expect(result.completed).toBe(true);
+      expect(result.summary).toBe('Done after recovery');
+      expect(codingAgentChat).toHaveBeenCalledTimes(2);
+
+      const secondCallMessages = codingAgentChat.mock.calls[1][1] as Array<{
+        role: string;
+        content: string;
+      }>;
+      expect(
+        secondCallMessages.some(
+          (m) =>
+            m.role === 'system' &&
+            m.content.includes('read_file') &&
+            m.content.includes('failed'),
+        ),
+      ).toBe(true);
+    });
+
+    it('injects a break-loop prompt when tool calls repeat in a cycle', async () => {
+      mockExecutor.executeToolWithLimits.mockResolvedValue({ result: 'OK: mock result' });
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-a1',
+              type: 'function',
+              function: {
+                name: 'read_file',
+                arguments: JSON.stringify({ path: 'a.ts' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-b1',
+              type: 'function',
+              function: {
+                name: 'read_file',
+                arguments: JSON.stringify({ path: 'b.ts' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-a2',
+              type: 'function',
+              function: {
+                name: 'read_file',
+                arguments: JSON.stringify({ path: 'a.ts' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-b2',
+              type: 'function',
+              function: {
+                name: 'read_file',
+                arguments: JSON.stringify({ path: 'b.ts' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-done',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+      });
+
+      const result = await runner.run([{ role: 'user', content: 'explore files' }]);
+
+      expect(result.completed).toBe(true);
+      expect(result.summary).toBe('Done');
+      expect(codingAgentChat).toHaveBeenCalledTimes(5);
+
+      let foundLoopPrompt = false;
+      for (const call of codingAgentChat.mock.calls) {
+        const messages = call[1] as Array<{ role: string; content: string }>;
+        if (
+          messages.some(
+            (m) => m.role === 'system' && m.content.includes('stuck in a tool loop'),
+          )
+        ) {
+          foundLoopPrompt = true;
+          break;
+        }
+      }
+      expect(foundLoopPrompt).toBe(true);
+    });
+
+    it('returns to explore when a read-only tool follows a non-explore phase', async () => {
+      codingAgentChat
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-verify',
+              type: 'function',
+              function: {
+                name: 'run_command',
+                arguments: JSON.stringify({ command: 'echo hi' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-explore',
+              type: 'function',
+              function: {
+                name: 'read_file',
+                arguments: JSON.stringify({ path: 'file.ts' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        })
+        .mockResolvedValueOnce({
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-complete',
+              type: 'function',
+              function: {
+                name: 'attempt_completion',
+                arguments: JSON.stringify({ summary: 'Done' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        });
+
+      const phases: AgentPhase[] = [];
+      const runner = new AgentRunner({
+        modelName: 'qwen2.5-coder',
+        workspaceRoot: '/tmp/ws',
+        callbacks: { onPhase: (p) => phases.push(p) },
+      });
+
+      const result = await runner.run([{ role: 'user', content: 'verify then explore' }]);
+      expect(result.steps).toBe(3);
+
+      const verifyIndex = phases.indexOf(AgentPhase.verify);
+      const exploreAfterVerify = phases.indexOf(AgentPhase.explore, verifyIndex + 1);
+      expect(verifyIndex).toBeGreaterThan(-1);
+      expect(exploreAfterVerify).toBeGreaterThan(verifyIndex);
+      expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+    });
+  });
+
+  it('pauses and calls onNeedsApproval when a tool requires approval, then continues on approval', async () => {
+    mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
+      result: 'Command requires user approval: echo hello',
+      needsApproval: true,
+      command: 'echo hello',
+    });
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-approve',
+            type: 'function',
+            function: {
+              name: 'run_command',
+              arguments: JSON.stringify({ command: 'echo hello' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done after approval' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      });
+
+    const payloads: Array<{ toolName: string; command: string; toolCallId: string }> = [];
+    const onNeedsApproval = vi.fn(async (payload) => {
+      payloads.push({
+        toolName: payload.toolName,
+        command: payload.command,
+        toolCallId: payload.toolCallId,
+      });
+      return true;
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      sessionId: 'session-abc',
+      callbacks: { onNeedsApproval },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'run a command' }]);
+
+    expect(result.completed).toBe(true);
+    expect(result.summary).toBe('Done after approval');
+    expect(onNeedsApproval).toHaveBeenCalledTimes(1);
+    expect(payloads[0]).toMatchObject({
+      toolName: 'run_command',
+      command: 'echo hello',
+      toolCallId: 'tc-approve',
+    });
+    expect(mockExecutor.runApprovedCommand).toHaveBeenCalledWith(
+      'echo hello',
+      undefined,
+      expect.any(Object),
+    );
+  });
+
+  it('skips the command when onNeedsApproval returns false', async () => {
+    mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
+      result: 'Command requires user approval: echo hello',
+      needsApproval: true,
+      command: 'echo hello',
+    });
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-deny',
+            type: 'function',
+            function: {
+              name: 'run_command',
+              arguments: JSON.stringify({ command: 'echo hello' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done after skip' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      });
+
+    const onNeedsApproval = vi.fn(async () => false);
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: { onNeedsApproval },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'run a command' }]);
+
+    expect(result.completed).toBe(true);
+    expect(result.summary).toBe('Done after skip');
+    expect(onNeedsApproval).toHaveBeenCalledTimes(1);
+    expect(mockExecutor.runApprovedCommand).not.toHaveBeenCalled();
+  });
+
+  it('calls executeToolWithPermission for __TOOL__ approvals and surfaces the pending edit', async () => {
+    mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
+      result: 'write_file requires user approval',
+      needsApproval: true,
+      command: '__TOOL__write_file',
+    });
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-write-approve',
+            type: 'function',
+            function: {
+              name: 'write_file',
+              arguments: JSON.stringify({ path: 'src/foo.ts', content: 'export const x = 1;\n', description: 'add foo' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done after write approval' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      });
+
+    const onNeedsApproval = vi.fn(async (payload) => {
+      return payload.command === '__TOOL__write_file';
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: { onNeedsApproval },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'write a file' }]);
+
+    expect(result.completed).toBe(true);
+    expect(result.summary).toBe('Done after write approval');
+    expect(onNeedsApproval).toHaveBeenCalledTimes(1);
+    expect(mockExecutor.executeToolWithPermission).toHaveBeenCalledWith(
+      'write_file',
+      expect.objectContaining({ path: 'src/foo.ts' }),
+      'allow',
+    );
+    expect(result.pendingEdits).toHaveLength(1);
+    expect(mockExecutor.runApprovedCommand).not.toHaveBeenCalled();
+  });
+
+  describe('buildToolFailureRecoveryPrompt', () => {
+    it('includes the tool name and error preview', () => {
+      const prompt = buildToolFailureRecoveryPrompt('read_file', 'Error: file not found');
+      expect(prompt).toContain('read_file');
+      expect(prompt).toContain('Error: file not found');
+      expect(prompt).toContain('Do not retry');
+    });
+
+    it('truncates very long errors', () => {
+      const longError = 'Error: ' + 'x'.repeat(1000);
+      const prompt = buildToolFailureRecoveryPrompt('run_command', longError);
+      expect(prompt.length).toBeLessThan(longError.length + 100);
+      expect(prompt).toContain('...');
+    });
+  });
+
+  describe('isToolLoop', () => {
+    it('returns false for fewer than 4 calls', () => {
+      expect(
+        isToolLoop([
+          { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+          { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+          { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        ]).loop,
+      ).toBe(false);
+    });
+
+    it('detects three consecutive identical calls', () => {
+      const result = isToolLoop([
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+      ]);
+      expect(result.loop).toBe(true);
+      expect(result.reason).toContain('called repeatedly');
+    });
+
+    it('detects an A->B->A->B cycle', () => {
+      const result = isToolLoop([
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+      ]);
+      expect(result.loop).toBe(true);
+      expect(result.reason).toContain('cycling');
+    });
+
+    it('detects an A->B->C->A->B->C cycle', () => {
+      const result = isToolLoop([
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'c.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'c.ts' }) },
+      ]);
+      expect(result.loop).toBe(true);
+      expect(result.reason).toContain('cycling');
+    });
+
+    it('ignores non-repeating sequences', () => {
+      const result = isToolLoop([
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'c.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'd.ts' }) },
+      ]);
+      expect(result.loop).toBe(false);
+    });
+
+    it('ignores repeated calls that are not consecutive', () => {
+      const result = isToolLoop([
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'c.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
+      ]);
+      expect(result.loop).toBe(false);
+    });
   });
 });

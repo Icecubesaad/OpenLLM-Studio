@@ -358,6 +358,7 @@ mod tests {
             role: "user".to_string(),
             content: "Hello, world!".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
         
         let json = serde_json::to_string(&message).unwrap();
@@ -444,6 +445,7 @@ mod tests {
             role: "user".to_string(),
             content: "Hello 👋 世界 🌍".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
         
         let json = serde_json::to_string(&message).unwrap();
@@ -460,6 +462,7 @@ mod tests {
             role: "user".to_string(),
             content: "Test \"quotes\" and 'apostrophes' and \\backslashes\\ and \nnewlines".to_string(),
             created_at: "2024-01-15T10:30:00Z".to_string(),
+            attachment_name: None,
         };
         
         let json = serde_json::to_string(&message).unwrap();

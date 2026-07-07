@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
-import { runGitCommand } from '../../lib/coding/tauri';
+import { createBranch, runGitCommand } from '../../lib/coding/tauri';
 import { parseGitStatus, parseGitBranch, type GitStatus, type GitBranch } from '../../lib/coding/gitTools';
 import { LoadingSpinner } from '../LoadingSpinner';
 import { useAppStore } from '../../store/appStore';
 
 interface GitStatusCardProps {
   workspaceRoot: string;
+  onOpenDiff?: (path: string, oldPath?: string) => void;
+  gitRefreshKey?: number;
 }
 
 interface StatusEntry {
   path: string;
+  oldPath?: string;
   status: 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed' | 'conflicted';
   label: string;
   color: string;
 }
 
-export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
+export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitStatusCardProps) {
   const addToast = useAppStore((s) => s.addToast);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -28,6 +31,10 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranch[]>([]);
   const [branchLoading, setBranchLoading] = useState(false);
+  const [branchCreateMode, setBranchCreateMode] = useState(false);
+  const [createBranchLoading, setCreateBranchLoading] = useState(false);
+  const [newBranchName, setNewBranchName] = useState('');
+  const [branchError, setBranchError] = useState<string | null>(null);
   const [remoteUrl, setRemoteUrl] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [initLoading, setInitLoading] = useState(false);
@@ -58,9 +65,9 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
 
   useEffect(() => {
     // eslint-disable-next-line no-console
-    console.log('[GitStatusCard] mount/refresh', { workspaceRoot });
+    console.log('[GitStatusCard] mount/refresh', { workspaceRoot, gitRefreshKey });
     refreshStatus();
-  }, [refreshStatus]);
+  }, [refreshStatus, gitRefreshKey]);
 
   const handleCommit = useCallback(async () => {
     // eslint-disable-next-line no-console
@@ -162,6 +169,42 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
     }
   }, [refreshStatus, workspaceRoot, addToast]);
 
+  const handleCreateBranch = useCallback(async () => {
+    const name = newBranchName.trim();
+    if (!name) {
+      setBranchError('Please enter a branch name.');
+      return;
+    }
+    if (createBranchLoading) return;
+
+    setBranchError(null);
+    setCreateBranchLoading(true);
+    try {
+      await createBranch(workspaceRoot, name);
+      addToast(`Created and switched to ${name}`, 'success');
+      setNewBranchName('');
+      setBranchMenuOpen(false);
+      await refreshStatus();
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      setBranchError(errorMessage);
+    } finally {
+      setCreateBranchLoading(false);
+    }
+  }, [newBranchName, createBranchLoading, refreshStatus, workspaceRoot, addToast]);
+
+  const startBranchCreation = useCallback(() => {
+    setNewBranchName('');
+    setBranchError(null);
+    setBranchCreateMode(true);
+  }, []);
+
+  const cancelBranchCreation = useCallback(() => {
+    setNewBranchName('');
+    setBranchError(null);
+    setBranchCreateMode(false);
+  }, []);
+
   const openRemote = useCallback(async () => {
     if (remoteUrl) {
       window.open(remoteUrl, '_blank', 'noopener,noreferrer');
@@ -193,8 +236,8 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
     for (const path of gitStatus.deleted) {
       entries.push({ path, status: 'deleted', label: 'D', color: '#C15F3C' });
     }
-    for (const path of gitStatus.renamed) {
-      entries.push({ path, status: 'renamed', label: 'R', color: '#6FA8D3' });
+    for (const entry of gitStatus.renamed) {
+      entries.push({ path: entry.newPath, oldPath: entry.oldPath, status: 'renamed', label: 'R', color: '#6FA8D3' });
     }
     for (const path of gitStatus.conflicted) {
       entries.push({ path, status: 'conflicted', label: 'C', color: '#D96C6C' });
@@ -205,7 +248,7 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
   }
 
   return (
-    <div className="flex flex-col h-full bg-[#1a1a18]">
+    <div className="flex flex-col h-full bg-transparent">
       <div className="flex items-center justify-between px-4 h-11 border-b border-[rgba(250,249,245,0.06)]">
         <div className="flex items-center gap-3">
           <span className="text-[13px] font-medium text-[#faf9f5]">Git</span>
@@ -242,29 +285,69 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
               </button>
               {branchMenuOpen && (
                 <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] max-h-[240px] overflow-y-auto bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-xl py-1">
-                  {branchLoading ? (
-                    <div className="px-3 py-2 flex items-center gap-2 text-[11px] text-[#6c6a64]">
-                      <LoadingSpinner size="sm" color="gray" />
-                      Loading branches…
+                  {branchCreateMode ? (
+                    <div className="px-3 py-2 space-y-1.5">
+                      <input
+                        autoFocus
+                        type="text"
+                        value={newBranchName}
+                        onChange={(e) => {
+                          setNewBranchName(e.target.value);
+                          if (branchError) setBranchError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleCreateBranch();
+                          } else if (e.key === 'Escape') {
+                            cancelBranchCreation();
+                          }
+                        }}
+                        placeholder="Branch name"
+                        disabled={createBranchLoading}
+                        className="w-full px-2 py-1 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-md text-[#faf9f5] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50"
+                      />
+                      {branchError && (
+                        <div className="text-[10px] text-[#C15F3C]">{branchError}</div>
+                      )}
                     </div>
-                  ) : branches.length === 0 ? (
-                    <div className="px-3 py-2 text-[11px] text-[#6c6a64]">No branches found</div>
                   ) : (
-                    branches.map((branch) => (
+                    <>
                       <button
-                        key={branch.name}
-                        onClick={() => switchBranch(branch.name)}
-                        disabled={branch.current}
-                        className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors focus:outline-none ${
-                          branch.current
-                            ? 'bg-[rgba(193,95,60,0.12)] text-[#faf9f5] cursor-default'
-                            : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5]'
-                        }`}
+                        onClick={startBranchCreation}
+                        className="w-full text-left px-3 py-1.5 text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors focus:outline-none flex items-center gap-1.5"
                       >
-                        <span className="font-mono">{branch.name}</span>
-                        {branch.remote && <span className="ml-2 text-[10px] text-[#6c6a64]">{branch.remote}</span>}
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                        </svg>
+                        <span>Create branch</span>
                       </button>
-                    ))
+                      <div className="my-1 border-t border-[rgba(250,249,245,0.08)]" />
+                      {branchLoading ? (
+                        <div className="px-3 py-2 flex items-center gap-2 text-[11px] text-[#6c6a64]">
+                          <LoadingSpinner size="sm" color="gray" />
+                          Loading branches…
+                        </div>
+                      ) : branches.length === 0 ? (
+                        <div className="px-3 py-2 text-[11px] text-[#6c6a64]">No branches found</div>
+                      ) : (
+                        branches.map((branch) => (
+                          <button
+                            key={branch.name}
+                            onClick={() => switchBranch(branch.name)}
+                            disabled={branch.current}
+                            className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors focus:outline-none ${
+                              branch.current
+                                ? 'bg-[rgba(193,95,60,0.12)] text-[#faf9f5] cursor-default'
+                                : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5]'
+                            }`}
+                          >
+                            <span className="font-mono">{branch.name}</span>
+                            {branch.remote && <span className="ml-2 text-[10px] text-[#6c6a64]">{branch.remote}</span>}
+                          </button>
+                        ))
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -324,10 +407,15 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
         {entries.length > 0 && (
           <div className="space-y-1 mb-4">
             {entries.map((entry) => (
-              <div
+              <button
                 key={`${entry.status}:${entry.path}`}
-                className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[rgba(250,249,245,0.03)] transition-colors"
-                title={entry.status}
+                type="button"
+                onClick={() => entry.oldPath ? onOpenDiff?.(entry.path, entry.oldPath) : onOpenDiff?.(entry.path)}
+                disabled={!onOpenDiff}
+                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left transition-colors ${
+                  onOpenDiff ? 'hover:bg-[rgba(250,249,245,0.05)] cursor-pointer' : 'cursor-default'
+                }`}
+                title={onOpenDiff ? `View diff: ${entry.path}` : entry.status}
               >
                 <span
                   className="flex-shrink-0 w-5 text-[10px] font-semibold font-mono text-center"
@@ -335,10 +423,10 @@ export function GitStatusCard({ workspaceRoot }: GitStatusCardProps) {
                 >
                   {entry.label}
                 </span>
-                <span className="text-[11px] text-[#a09d96] truncate font-mono" title={entry.path}>
-                  {entry.path}
+                <span className="text-[11px] text-[#a09d96] truncate font-mono" title={entry.oldPath ? `${entry.oldPath} -> ${entry.path}` : entry.path}>
+                  {entry.oldPath ? `${entry.oldPath} -> ${entry.path}` : entry.path}
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         )}
