@@ -323,11 +323,12 @@ Run on **Windows 11**, **macOS 13+ (Apple Silicon preferred)**, **Ubuntu 24.04**
 
 ### Phase R2 — Multi-OS 1.0
 
-- [ ] Apple notarization in CI  
-- [ ] Windows code signing  
-- [ ] Skills S0+S1 + MCP M0+M1  
-- [ ] Full section 6 checklist green on all three  
-- [ ] Local model path verified on at least one GPU config per OS family  
+- [ ] Apple notarization in CI
+- [ ] Windows code signing
+- [ ] Skills S0+S1 + MCP M0+M1
+- [ ] Full section 6 checklist green on all three
+- [ ] Local model path verified on at least one GPU config per OS family
+- [x] Fast PR compile gate (`.github/workflows/pr-check.yml`: `cargo check` + `npm run build` on Win/Ubuntu/macOS, secrets-free)
 
 ---
 
@@ -338,7 +339,7 @@ Run on **Windows 11**, **macOS 13+ (Apple Silicon preferred)**, **Ubuntu 24.04**
 3. **macOS:** decide notarize budget vs “power user only” messaging.  
 4. **MCP M0:** stdio framing + stderr logs before marketing MCP.  
 5. **Document** Node/Git/GPU prerequisites per OS in website + first-run.  
-6. **Add** optional CI job: build matrix on PR (compile-only) to catch platform breakages early.
+6. **Add** optional CI job: build matrix on PR (compile-only) to catch platform breakages early. ✅ (`.github/workflows/pr-check.yml`: `cargo check` + `npm run build` on Win/Ubuntu/macOS, secrets-free)
 
 ---
 
