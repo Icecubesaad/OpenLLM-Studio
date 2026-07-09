@@ -520,6 +520,31 @@ export async function mcpImportFromClaudeCursor(sourcePath: string): Promise<str
   return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath });
 }
 
+export async function mcpEncryptSecret(plain: string): Promise<string> {
+  return await invoke<string>('mcp_encrypt_secret', { plain });
+}
+
+export async function mcpDecryptSecret(token: string): Promise<string> {
+  return await invoke<string>('mcp_decrypt_secret', { token });
+}
+
+export async function setTelemetryOptIn(optIn: boolean): Promise<void> {
+  return await invoke<void>('set_telemetry_opt_in', { optIn });
+}
+
+export async function getTelemetryOptIn(): Promise<boolean> {
+  return await invoke<boolean>('get_telemetry_opt_in');
+}
+
+export interface TelemetrySummary {
+  opt_in: boolean;
+  server_starts: Record<string, [number, number]>;
+}
+
+export async function getTelemetrySummary(): Promise<TelemetrySummary> {
+  return await invoke<TelemetrySummary>('get_telemetry_summary');
+}
+
 export async function mcpSaveConfig(config: unknown): Promise<void> {
   return await invoke<void>('mcp_save_config', { config });
 }

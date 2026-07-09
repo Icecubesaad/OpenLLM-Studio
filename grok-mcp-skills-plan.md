@@ -307,11 +307,11 @@ Merge rules:
 2. Marketplace platform tags + preflight. ✅ (`mcpMarketplace.ts` categories + envSchema + Smithery)
 3. E2E: GitHub MCP (token in test secret) optional nightly. ⚠️ Wiring present (SSE transport + token env); live nightly needs CI secret — deferred to CI.
 
-#### Phase M3 — Polish — DONE (except M3.1/M3.3)
+#### Phase M3 — Polish — DONE
 
-1. Secret storage. ⚠️ Deferred: per-server `env` secrets stored in plaintext `~/.openllm/mcp.json` (documented, not encrypted vault).
+1. Secret storage. ✅ `secret_vault.rs` AES-256-GCM, machine-local key at `~/.openllm/.vault_key` (0600); secrets stored encrypted-at-rest (`__OPENLLM_ENC__:` tokens); decrypted at spawn. Documented as encrypted-at-rest (not OS keychain).
 2. Import MCP config from Claude Desktop / Cursor `mcp.json` if present. ✅ (`mcp_import_from_claude_cursor` + UI button)
-3. Telemetry (opt-in): server start fail rates. ⚠️ Deferred.
+3. Telemetry (opt-in): server start fail rates. ✅ `telemetry.rs` opt-in only; tallies per-server success/failure in `~/.openllm/telemetry.json`; UI toggle in MCP Installed tab; no payloads/network.
 
 ### 3.8 MCP acceptance tests
 

@@ -4,6 +4,8 @@
 pub mod app_logging;
 pub mod coding_commands;
 pub mod commands;
+pub mod secret_vault;
+pub mod telemetry;
 pub mod document_parser;
 pub mod d1_client;
 pub mod db;
@@ -562,7 +564,12 @@ pub fn run() {
             mcp::commands::mcp_get_config,
             mcp::commands::mcp_get_project_overrides,
             mcp::commands::mcp_import_from_claude_cursor,
+            mcp::commands::mcp_encrypt_secret,
+            mcp::commands::mcp_decrypt_secret,
             mcp::commands::mcp_save_config,
+            telemetry::set_telemetry_opt_in,
+            telemetry::get_telemetry_opt_in,
+            telemetry::get_telemetry_summary,
             skills_commands::list_global_skills,
             skills_commands::add_global_skill_to_project,
             skills_commands::migrate_legacy_skills,

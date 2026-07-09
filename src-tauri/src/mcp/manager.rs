@@ -171,7 +171,14 @@ impl McpManager {
             }
         }
 
-        let result = McpStartResult { started: started.clone(), failed };
+        let result = McpStartResult { started: started.clone(), failed: failed.clone() };
+        // M3.3: opt-in telemetry — tally outcomes (no-op unless user opted in).
+        for name in &started {
+            crate::telemetry::record_server_start(name, true);
+        }
+        for f in &failed {
+            crate::telemetry::record_server_start(&f.name, false);
+        }
         if !started.is_empty() {
             self.invalidate_tools_cache().await;
         }

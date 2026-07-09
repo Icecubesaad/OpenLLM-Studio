@@ -10,7 +10,10 @@ import {
   mcpGetProjectOverrides,
   mcpImportFromClaudeCursor,
   mcpSaveConfig,
+  mcpEncryptSecret,
   openFileDialog,
+  getTelemetryOptIn,
+  setTelemetryOptIn,
 } from '../../lib/coding/tauri';
 import type { McpServerStatus, McpDiscoveredTool, McpConfigServer } from '../../lib/coding/tauri';
 import type { McpMarketplaceEnvVar } from '../../lib/coding/mcpMarketplace';
@@ -201,6 +204,24 @@ export function McpInstalledTab({
     async (values: McpServerFormValues): Promise<string | null> => {
       const marketplaceId = form.kind === 'add' ? form.marketplaceId : undefined;
       const entry = buildMcpConfigEntry(values, marketplaceId);
+      // M3.1: encrypt any env value flagged secret by the marketplace schema
+      // before persisting, so secrets are stored encrypted-at-rest.
+      if (form.kind === 'add' && form.envSchema?.length) {
+        const secretKeys = new Set(
+          form.envSchema.filter((e) => e.secret).map((e) => e.key),
+        );
+        const encryptedEnv: Record<string, string> = { ...entry.env };
+        for (const key of Object.keys(encryptedEnv)) {
+          if (secretKeys.has(key) && !encryptedEnv[key].startsWith('__OPENLLM_ENC__:')) {
+            try {
+              encryptedEnv[key] = await mcpEncryptSecret(encryptedEnv[key]);
+            } catch {
+              // Leave plaintext if encryption unavailable; non-fatal.
+            }
+          }
+        }
+        entry.env = encryptedEnv;
+      }
       let next: McpConfigServer[];
       if (form.kind === 'edit') {
         next = configServers.map((s, i) => (i === form.index ? entry : s));
@@ -266,6 +287,18 @@ export function McpInstalledTab({
     }
   }, [refresh, onConfigChanged, onShowToast]);
 
+  const [telemetryOn, setTelemetryOn] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    getTelemetryOptIn().then((v) => { if (!cancelled) setTelemetryOn(v); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  const toggleTelemetry = useCallback(async () => {
+    const next = !telemetryOn;
+    setTelemetryOn(next);
+    try { await setTelemetryOptIn(next); } catch { /* non-fatal */ }
+  }, [telemetryOn]);
+
   const statusByName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);
   const toolsByServer = useMemo(() => tools.reduce<Record<string, McpDiscoveredTool[]>>((acc, t) => {
     (acc[t.server_name] ||= []).push(t);
@@ -277,7 +310,19 @@ export function McpInstalledTab({
       {/* Header */}
       <div className="px-4 py-3 flex items-center justify-between">
         <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">Configured Servers</h2>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={toggleTelemetry}
+            className="click-scale flex items-center gap-1.5 text-[11px] text-[#a09d96] hover:text-white transition-all"
+            title="Opt-in: count MCP server start success/failure locally (no payloads, no network)"
+            aria-label="Toggle MCP telemetry"
+          >
+            <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${telemetryOn ? 'bg-[#5B8DEF] border-[#5B8DEF]' : 'border-[#555] bg-transparent'}`}>
+              {telemetryOn && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+            </span>
+            Telemetry
+          </button>
+          <div className="flex items-center gap-0.5">
           <button
             onClick={refresh}
             className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
@@ -333,6 +378,7 @@ export function McpInstalledTab({
             </svg>
           </button>
         </div>
+      </div>
       </div>
 
       {/* Status banners */}

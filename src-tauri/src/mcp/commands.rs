@@ -144,6 +144,16 @@ pub fn mcp_import_from_claude_cursor(
 }
 
 #[tauri::command]
+pub fn mcp_encrypt_secret(plain: String) -> Result<String, String> {
+    crate::secret_vault::encrypt(&plain)
+}
+
+#[tauri::command]
+pub fn mcp_decrypt_secret(token: String) -> Result<String, String> {
+    crate::secret_vault::decrypt(&token)
+}
+
+#[tauri::command]
 pub fn mcp_get_project_overrides(
     workspace_root: Option<String>,
 ) -> Result<Vec<String>, String> {

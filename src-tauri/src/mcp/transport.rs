@@ -224,7 +224,9 @@ impl StdioTransport {
             .stderr(Stdio::piped());
 
         for (key, val) in &config.env {
-            cmd.env(key, val);
+            // M3.1: decrypt any vault-encrypted secret before passing to child.
+            let resolved = crate::secret_vault::decrypt(val).unwrap_or_else(|_| val.clone());
+            cmd.env(key, resolved);
         }
 
         #[cfg(target_os = "windows")]
