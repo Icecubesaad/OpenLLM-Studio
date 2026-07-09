@@ -15,7 +15,8 @@ interface RulesPanelProps {
   onSelectRule?: (id: string) => void;
 }
 
-const PROJECT_RULES_DIR = '.kimchi/rules';
+const PROJECT_RULES_DIR = '.openllm/rules';
+const LEGACY_KIMCHI_RULES_DIR = '.kimchi/rules';
 const CURSOR_RULES_DIR = '.cursor/rules';
 
 export function RulesPanel({ workspaceRoot, selectedId, onSelectRule }: RulesPanelProps) {
@@ -34,15 +35,16 @@ export function RulesPanel({ workspaceRoot, selectedId, onSelectRule }: RulesPan
 
     async function load() {
       try {
-        const [kimchiRules, cursorRules, cursorRulesFile, claudeRulesFile] = await Promise.all([
-          loadDirectoryRules(PROJECT_RULES_DIR, workspaceRoot, '.kimchi/rules'),
+        const [openllmRules, kimchiRules, cursorRules, cursorRulesFile, claudeRulesFile] = await Promise.all([
+          loadDirectoryRules(PROJECT_RULES_DIR, workspaceRoot, '.openllm/rules'),
+          loadDirectoryRules(LEGACY_KIMCHI_RULES_DIR, workspaceRoot, 'kimchi (legacy)'),
           loadDirectoryRules(CURSOR_RULES_DIR, workspaceRoot, '.cursor/rules'),
           loadRootRule('.cursorrules', workspaceRoot, '.cursorrules'),
           loadRootRule('.clauderules', workspaceRoot, '.clauderules'),
         ]);
         if (cancelled) return;
 
-        const combined = [...kimchiRules, ...cursorRules, ...cursorRulesFile, ...claudeRulesFile];
+        const combined = [...openllmRules, ...kimchiRules, ...cursorRules, ...cursorRulesFile, ...claudeRulesFile];
         const sorted = combined.sort((a, b) => a.name.localeCompare(b.name));
         setRules(sorted);
         if (sorted.length > 0 && activeSelectedId === null) {
@@ -100,7 +102,7 @@ export function RulesPanel({ workspaceRoot, selectedId, onSelectRule }: RulesPan
         <p className="text-[13px] text-[#6c6a64] mb-1.5">No rules found.</p>
         <p className="text-[11px] text-[#4a4844] max-w-[220px]">
           Add rule files under{' '}
-          <span className="font-mono text-[#6c6a64]">.kimchi/rules</span>, or create{' '}
+          <span className="font-mono text-[#6c6a64]">.openllm/rules</span>, or create{' '}
           <span className="font-mono text-[#6c6a64]">.cursorrules</span> /{' '}
           <span className="font-mono text-[#6c6a64]">.clauderules</span> in your project root.
         </p>
