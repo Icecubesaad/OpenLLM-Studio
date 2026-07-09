@@ -1287,7 +1287,15 @@ export class AgentRunner {
           const hasCodingKeywords = /\b(build|create|write|implement|fix|refactor|update|edit|add|generate)\b/i.test(
             chatMessages.find((m) => m.role === 'user')?.content || '',
           );
+          // Work already happened this run (files read / tools executed)? Then a
+          // text-only turn is a conclusion, not a lazy stall — terminate instead
+          // of re-prompting with ACTION_HINT and burning filler turns (Steps 5-7).
+          const workWasDone = loopHistory.length > 0 || filesRead.size > 0 || successfulEdits > 0;
           if (step === 1 && !hasCodeBlock && !hasToolRef && !hasCodingKeywords) {
+            await rollbackCurrentStep();
+            break;
+          }
+          if (workWasDone) {
             await rollbackCurrentStep();
             break;
           }

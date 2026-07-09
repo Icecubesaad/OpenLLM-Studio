@@ -225,6 +225,44 @@ describe('AgentRunner', () => {
     expect(tools[0].tool).toBe('attempt_completion');
   });
 
+  it('concludes immediately on a text-only answer after doing real work (no filler retries)', async () => {
+    // Simulates the reported bug: model reads files (Steps 1-3), then returns a
+    // text-only overview at Step 4. The loop must terminate there instead of
+    // re-prompting with ACTION_HINT and emitting Steps 5-7 of filler.
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-1',
+            type: 'function',
+            function: { name: 'read_file', arguments: JSON.stringify({ path: 'server.js' }) },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content:
+          '## Overview\nThis is an Express + SQLite task app with JWT auth and a vanilla-JS frontend. Let me know if you want changes.',
+        tool_calls: [],
+        finish_reason: 'stop',
+      });
+
+    const messages: AgentMessage[] = [];
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: { onMessage: (m) => messages.push(m) },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'give me an overview of this codebase' }]);
+
+    expect(result.completed).toBe(false); // no explicit attempt_completion, but loop ends
+    // Exactly two model calls: the read, then the overview. No corrective re-prompt.
+    expect(codingAgentChat).toHaveBeenCalledTimes(2);
+    expect(codingAgentChat.mock.calls.length).toBe(2);
+  });
+
   it('handles a text-only response with the corrective re-prompt path', async () => {
     // First call returns text with no tools; second call returns completion.
     codingAgentChat
