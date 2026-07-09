@@ -30,10 +30,10 @@ interface AgentTabProps {
 function normalizeRoot(root: string | null): string | null {
   if (!root) return null;
   let normalized = root.replace(/\\/g, '/').replace(/\/+$/, '');
-  // Lowercase Windows drive letter to match backend normalization.
-  if (normalized.length >= 2 && normalized[1] === ':') {
-    normalized = normalized[0].toLowerCase() + normalized.slice(1);
-  }
+  // Lowercase the entire path: Windows filesystem paths are case-insensitive,
+  // and OneDrive/backend canonicalization can yield different casing, which
+  // previously let the same project appear twice (duplicate highlighted tabs).
+  normalized = normalized.toLowerCase();
   return normalized || root;
 }
 

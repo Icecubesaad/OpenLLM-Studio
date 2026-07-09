@@ -704,21 +704,6 @@ function FileEditSummaryCard({
   );
 }
 
-function formatRelativeTime(date?: string | Date): string {
-  if (!date) return '';
-  const d = typeof date === 'string' ? new Date(date) : date;
-  const now = new Date();
-  const diffMs = now.getTime() - d.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-  const diffHours = Math.floor(diffMs / 3600000);
-  const diffDays = Math.floor(diffMs / 86400000);
-  if (diffMins < 1) return 'just now';
-  if (diffMins < 60) return `${diffMins}m ago`;
-  if (diffHours < 24) return `${diffHours}h ago`;
-  if (diffDays < 30) return `${diffDays}d ago`;
-  return d.toLocaleDateString();
-}
-
 /* ─── Zed-inspired feel: add click-scale to interactive elements ─── */
 
 export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelProps>(function AgentChatPanel({
@@ -1867,7 +1852,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     isProgrammaticScroll.current = true;
     container.scrollTop = container.scrollHeight - container.clientHeight;
     isProgrammaticScroll.current = false;
-  }, [activeMessages, streamingContent]);
+  }, [activeMessages, streamingContent, executingTools, latestPlan, agentStep]);
 
   // Track whether the user is at/near the bottom of the message list.
   // Threshold: within 80px of the bottom counts as "at bottom".
@@ -2126,10 +2111,30 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       executor,
       callbacks: {
         onMessage: (message) => {
+          // During an active run, assistant *text* is shown live via the
+          // streaming bubble — don't also drop a separate per-step text bubble.
+          // This keeps the chat as one coherent response instead of fragmented
+          // "Step N" snippets the user shouldn't see. Tool results, edits, and
+          // plan cards still persist immediately. The final text is committed
+          // as a single message when the run ends (see run/stop handlers).
+          const isLiveAssistantText =
+            message.role === 'assistant' &&
+            !message.toolResults?.length &&
+            !message.pendingEdits?.length &&
+            !message.editSummary &&
+            isStreamingRef.current;
+          if (isLiveAssistantText) return;
           updateSessionMessages(sessionId, (prev) => [...prev, message]);
           dbSaveMessage(sessionId, message);
         },
-        onStep: (step) => setAgentStep(step),
+        onStep: (step) => {
+          setAgentStep(step);
+          // Reset the live streaming bubble at the start of each step so the
+          // previous step's text doesn't linger at the bottom of the chat while
+          // the next step's thinking happens above it.
+          streamingContentRef.current = '';
+          setStreamingContent('');
+        },
         onPhase: (phase) => setAgentPhase(phase),
         onStreaming: (streaming, content) => {
           isStreamingRef.current = streaming;
@@ -2201,6 +2206,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     isStreamingRef.current = false;
     setIsStreaming(false);
     setPrepStatus(null);
+    // Commit the final assistant text as a single coherent message (per-step
+    // text was shown live via the streaming bubble and not persisted mid-run).
+    const finalText = streamingContentRef.current.trim();
+    if (finalText) {
+      const finalMessage: AgentMessage = {
+        id: `msg-${Date.now()}-final`,
+        role: 'assistant',
+        content: streamingContentRef.current,
+        createdAt: new Date().toISOString(),
+      };
+      updateSessionMessages(sessionId, (prev) => [...prev, finalMessage]);
+      dbSaveMessage(sessionId, finalMessage);
+    }
+    streamingContentRef.current = '';
+    setStreamingContent('');
 
   }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified, sessionAutoApproveCommands, approvalMode, enqueueApprovalRequest, scheduleStreamingPaint, flushStreamingPaint]);
 
@@ -2350,6 +2370,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setStreamingContent('');
     setExecutingTools([]);
     pendingToolPlaceholderRef.current = false;
+    // Re-arm auto-scroll for a fresh run so the chat follows generation
+    // instead of staying pinned where the user last scrolled.
+    hasManuallyScrolledRef.current = false;
+    isAtBottomRef.current = true;
+    userScrollTimeRef.current = 0;
 
     // Reset session auto-approve on a new user request
     setSessionAutoApproveCommands(false);
@@ -3120,23 +3145,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     )}
                   </div>
                 )}
-                {/* Metadata row for assistant messages */}
-                <div className="flex items-center justify-between mt-2 pt-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <div className="flex items-center gap-1">
-                    <button
-                      className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
-                      title="Copy"
-                      onClick={() => navigator.clipboard.writeText(msg.content).catch(() => {})}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                        <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-                      </svg>
-                    </button>
-                  </div>
-                  <span className="text-[11px] text-[#8a8a8a]">
-                    {formatRelativeTime(msg.createdAt)}
-                  </span>
+                {/* Minimal hover-reveal copy per assistant message (no timestamp / no per-step clutter) */}
+                <div className="flex items-center justify-end mt-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button
+                    className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
+                    title="Copy"
+                    onClick={() => navigator.clipboard.writeText(msg.content).catch(() => {})}
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
+                    </svg>
+                  </button>
                 </div>
               </div>
             )}
@@ -3156,7 +3176,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <span className="text-[11px] font-semibold text-[#e8e4dc]">Generated Plan</span>
               </div>
               <div className="p-3 text-[13px] text-[#e8e4dc] leading-relaxed whitespace-pre-wrap">
-                <SmartContent text={latestPlan.split(/^\s*\d+\.\s+\[/m)[0] || latestPlan} />
+                <SmartContent text={latestPlan} />
               </div>
               <div className="p-0 border-t border-[rgba(250,249,245,0.07)]">
                 <PlanTodoCard resultContent={latestPlan} status="completed" />
@@ -3193,7 +3213,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 ⚠ Stuck
               </span>
             )}
-            <span className="text-[9px] text-[#6c6a64] font-mono ml-1">Step {agentStep}</span>
+            <span className={agentStuck ? 'text-[9px] text-[#f59e0b] font-semibold' : 'text-[9px] text-[#6c6a64] font-mono ml-1'}>
+              {agentStuck ? 'Stuck' : ''}
+            </span>
           </div>
         )}
 
