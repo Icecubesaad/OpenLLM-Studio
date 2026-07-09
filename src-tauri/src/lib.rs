@@ -481,6 +481,7 @@ pub fn run() {
             commands::send_chat_message,
             commands::stop_chat_generation,
             commands::runtime_bench,
+            commands::runtime_version,
             commands::delete_model,
             commands::save_message,
             commands::detect_hardware,

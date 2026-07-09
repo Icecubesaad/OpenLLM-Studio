@@ -1,6 +1,6 @@
 import type { OptimizationSettings, HardwareInfo } from '../lib/types';
-import { useState } from 'react';
-import { runtimeBench, type BenchResult } from '../lib/coding/tauri';
+import { useState, useEffect } from 'react';
+import { runtimeBench, runtimeVersion, type BenchResult } from '../lib/coding/tauri';
 
 interface OptimizationSettingsSectionProps {
   settings: OptimizationSettings | null;
@@ -33,6 +33,15 @@ export function OptimizationSettingsSection({
   const [benchResult, setBenchResult] = useState<BenchResult | null>(null);
   const [benchError, setBenchError] = useState<string | null>(null);
   const [benchBusy, setBenchBusy] = useState(false);
+  const [runtimeVer, setRuntimeVer] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    runtimeVersion()
+      .then((v) => { if (!cancelled) setRuntimeVer(v); })
+      .catch(() => { if (!cancelled) setRuntimeVer(null); });
+    return () => { cancelled = true; };
+  }, []);
 
   const runBench = async () => {
     if (benchBusy || !benchModel.trim()) return;
@@ -349,6 +358,11 @@ export function OptimizationSettingsSection({
         {/* Built-in bench (plan §9) */}
         <div className="pt-4 border-t border-[#2A2A2A]">
           <label className="text-sm text-[#B1ADA1] block mb-3">Inference Benchmark</label>
+          {runtimeVer && (
+            <div className="text-[10px] text-[#777] font-mono mb-2">
+              llama.cpp runtime: {runtimeVer}
+            </div>
+          )}
           <input
             type="text"
             value={benchModel}

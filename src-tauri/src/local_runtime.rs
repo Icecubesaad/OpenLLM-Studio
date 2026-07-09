@@ -83,6 +83,79 @@ pub struct RuntimeManager {
     cached_spawn_params: Mutex<Option<RuntimeSpawnParams>>,
 }
 
+/// L2.4: model-specific speculative draft allowlist.
+///
+/// Blind ngram drafting is disabled by default (L0) because it fails to beat
+/// the baseline on many modern MoE models. When the user opts into speculative
+/// decoding we prefer a *real* draft model from this allowlist (matched by a
+/// substring of the main model's filename), falling back to ngram only if no
+/// allowlist entry matches. The draft GGUF must exist on disk next to the
+/// model or under `model_root`; otherwise speculative is skipped entirely.
+struct DraftEntry {
+    matches: &'static str,   // substring of the main model filename
+    draft: &'static str,     // draft GGUF filename
+    use_mtp: bool,           // multi-token prediction vs chained draft
+}
+
+const DRAFT_ALLOWLIST: &[DraftEntry] = &[
+    DraftEntry { matches: "qwen2.5-7b", draft: "qwen2.5-0.5b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "qwen2.5-14b", draft: "qwen2.5-0.5b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "qwen2.5-32b", draft: "qwen2.5-3b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "llama-3.1-8b", draft: "llama-3.2-1b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "llama-3.2-3b", draft: "llama-3.2-1b-instruct-q8_0.gguf", use_mtp: false },
+];
+
+/// Resolve a draft model for `model_path` if it hits the allowlist and the
+/// draft GGUF exists on disk. Returns (draft_path, use_mtp).
+fn resolve_draft_spec(
+    model_path: &Path,
+    model_root: &Path,
+) -> Option<(PathBuf, bool)> {
+    let file_name = model_path.file_name()?.to_string_lossy().to_lowercase();
+    for entry in DRAFT_ALLOWLIST {
+        if file_name.contains(entry.matches) {
+            // Prefer the draft next to the model, then under model_root.
+            for base in [model_path.parent(), Some(model_root)] {
+                if let Some(base) = base {
+                    let candidate = base.join(entry.draft);
+                    if candidate.exists() {
+                        return Some((candidate, entry.use_mtp));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// L2.3: parse the `llama-server --version` output into a short version string.
+/// Sample: "version: 1.2.3 (or equivalently commit 4f5e6d7)" or "build: b4567".
+fn parse_runtime_version(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("version:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                // Keep up to the first space (drop trailing commit note).
+                return Some(v.split_whitespace().next().unwrap_or(v).to_string());
+            }
+        }
+    }
+    // Fallback: first token that looks like a semantic version.
+    stdout
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .find_map(|tok| {
+            let t = tok.trim();
+            if t.len() >= 3 && t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && t.contains('.')
+            {
+                Some(t.to_string())
+            } else {
+                None
+            }
+        })
+}
+
 impl RuntimeManager {
     pub fn new(model_root: PathBuf, runtime_root: PathBuf, db_path: PathBuf) -> Self {
         Self {
@@ -1076,7 +1149,28 @@ ws ::= [ \t\n]*"#
             command.arg("--flash-attn").arg("on");
         }
         if speculative_decoding {
-            command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");
+            // L2.4: prefer a real draft model from the allowlist; fall back to
+            // blind ngram only if no allowlist entry (with an existing draft GGUF)
+            // matches this model.
+            match resolve_draft_spec(&model_path, &self.model_root) {
+                Some((draft_path, use_mtp)) => {
+                    command.arg("--model-draft").arg(&draft_path);
+                    if use_mtp {
+                        command.arg("--mtp");
+                    }
+                    eprintln!(
+                        "[RuntimeManager] Speculative decoding via draft model: {}",
+                        draft_path.display()
+                    );
+                }
+                None => {
+                    command
+                        .arg("--spec-type")
+                        .arg("ngram-simple")
+                        .arg("--spec-draft-n-max")
+                        .arg("64");
+                }
+            }
         }
         if prompt_caching {
             use std::hash::{Hash, Hasher};
@@ -1272,6 +1366,20 @@ ws ::= [ \t\n]*"#
                 .join(", "),
             self.runtime_root.display()
         )))
+    }
+
+    /// L2.3: report the llama.cpp server binary version for diagnostics.
+    /// Returns the parsed version string, or an error if the binary is missing
+    /// or does not report a version.
+    pub fn runtime_version(&self) -> Result<String, AppError> {
+        let binary = self.resolve_server_binary()?;
+        let output = std::process::Command::new(&binary)
+            .arg("--version")
+            .output()
+            .map_err(|e| AppError::RuntimeError(format!("Failed to run {} --version: {e}", binary.display())))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_runtime_version(&stdout)
+            .ok_or_else(|| AppError::RuntimeError(format!("Could not parse version from `{} --version`", binary.display())))
     }
 
     /// Build candidate paths for macOS/Linux. Mirrors the layout used by
@@ -1569,5 +1677,31 @@ impl RuntimeManager {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_runtime_version;
+
+    #[test]
+    fn parses_version_from_prefix() {
+        assert_eq!(
+            parse_runtime_version("version: 1.2.3 (or equivalently commit abc123)"),
+            Some("1.2.3".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_version_fallback_token() {
+        assert_eq!(
+            parse_runtime_version("build: b4567 llama.cpp"),
+            Some("b4567".to_string())
+        );
+    }
+
+    #[test]
+    fn returns_none_when_unknown() {
+        assert_eq!(parse_runtime_version("no version here"), None);
     }
 }

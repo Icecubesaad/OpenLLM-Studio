@@ -100,6 +100,10 @@ export async function runtimeBench(
   return await invoke<BenchResult>('runtime_bench', { model, pp, tg });
 }
 
+export async function runtimeVersion(): Promise<string> {
+  return await invoke<string>('runtime_version');
+}
+
 export async function applyDiff(
   search: string,
   replace: string,

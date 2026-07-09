@@ -970,6 +970,14 @@ pub async fn runtime_bench(
     runtime_manager.run_bench(model, pp, tg).await
 }
 
+/// L2.3: report the llama.cpp server binary version for diagnostics.
+#[tauri::command]
+pub async fn runtime_version(
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+) -> Result<String, String> {
+    runtime_manager.runtime_version().map_err(|e| e.to_string())
+}
+
 /// Delete a model from the model store
 ///
 /// This command removes the model directory and all associated files.

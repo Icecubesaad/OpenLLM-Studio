@@ -429,6 +429,9 @@ export const mockHandlers: Record<
   mcp_test_connection: async () => undefined,
   mcp_call_tool: async () => '',
 
+  runtime_bench: async () => ({ prompt_tok_s: 0, model_tok_s: 0, raw: '' }),
+  runtime_version: async () => 'mock-0.0.0',
+
   git_checkpoint: async () => undefined,
   git_undo_checkpoint: async () => undefined,
 
