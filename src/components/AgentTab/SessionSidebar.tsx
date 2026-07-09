@@ -22,6 +22,9 @@ interface SessionSidebarProps {
   onRenameSession?: (sessionId: string, title: string) => Promise<void> | void;
   /** Delete a session (persisted). Optional — enables the context-menu Delete action. */
   onDeleteSession?: (sessionId: string) => Promise<void> | void;
+  /** True while projects/sessions are being fetched (avoids flashing the
+   *  empty "No project open" state before data resolves). */
+  isLoadingProjects?: boolean;
 }
 
 /** Maximum sessions shown per project before collapsing behind "View all". */
@@ -72,6 +75,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   onNewSessionInProject,
   onRenameSession,
   onDeleteSession,
+  isLoadingProjects,
 }: SessionSidebarProps) {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
@@ -222,6 +226,12 @@ export const SessionSidebar = memo(function SessionSidebar({
           </button>
         </div>
         {projects.length === 0 && !normalizedWorkspaceRoot ? (
+          isLoadingProjects ? (
+            <div className="px-2 py-8 text-center">
+              <div className="w-6 h-6 mx-auto mb-3 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+              <p className="text-[12px] text-[#6c6a64]">Loading projects…</p>
+            </div>
+          ) : (
           <div className="px-2 py-8 text-center">
             <div className="w-10 h-10 mx-auto mb-3 rounded-xl bg-[rgba(250,249,245,0.04)] flex items-center justify-center">
               <FolderIcon className="w-5 h-5 text-[#4a4844]" />
@@ -235,6 +245,7 @@ export const SessionSidebar = memo(function SessionSidebar({
               Open project
             </button>
           </div>
+          )
         ) : (
           <div className="space-y-1">
             {projects.map((project) => {

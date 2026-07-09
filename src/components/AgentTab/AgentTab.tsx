@@ -164,6 +164,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // don't spawn unlimited empty chats. One empty session per project is enough.
   const emptySessionIdsRef = useRef<Map<string, Set<string>>>(new Map());
   const loadingProjectsRef = useRef(false);
+  const [isLoadingProjects, setIsLoadingProjects] = useState(false);
   // Monotonic load ID so stale async session loads never overwrite newer state
   // during rapid workspace switches.
   const sessionLoadIdRef = useRef(0);
@@ -199,6 +200,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const loadProjectsAndSessions = useCallback(async () => {
     if (loadingProjectsRef.current) return;
     loadingProjectsRef.current = true;
+    setIsLoadingProjects(true);
     try {
       const dbProjects = await listProjects();
       const normalizedProjects = dedupeProjects(dbProjects);
@@ -226,6 +228,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       setProjects([]);
     } finally {
       loadingProjectsRef.current = false;
+      setIsLoadingProjects(false);
     }
   }, []);
 
@@ -895,6 +898,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           onNewSessionInProject={handleNewSessionInProject}
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
+          isLoadingProjects={isLoadingProjects}
         />
         <div className="flex-1 flex flex-col min-w-0">
           {mcpPageOpen ? (

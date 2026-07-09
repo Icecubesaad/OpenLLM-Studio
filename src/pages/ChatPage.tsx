@@ -231,6 +231,13 @@ export function ChatPage({ dbPath }: ChatPageProps) {
               }}
               onConversationPatched={patchConversation}
             />
+          ) : isLoadingConversations ? (
+            <div className="flex items-center justify-center h-full">
+              <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
+                <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+                <p className="text-sm">Loading conversations…</p>
+              </div>
+            </div>
           ) : currentConversationId && !currentConversation ? (
             <div className="flex items-center justify-center h-full">
               <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
