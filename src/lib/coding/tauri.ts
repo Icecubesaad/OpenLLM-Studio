@@ -504,8 +504,12 @@ export async function mcpCallTool(serverName: string, toolName: string, argument
   return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
 }
 
-export async function mcpGetConfig(): Promise<{ servers: McpConfigServer[] }> {
-  return await invoke('mcp_get_config');
+export async function mcpGetConfig(workspaceRoot?: string): Promise<{ servers: McpConfigServer[] }> {
+  return await invoke('mcp_get_config', { workspaceRoot });
+}
+
+export async function mcpGetProjectOverrides(workspaceRoot?: string): Promise<string[]> {
+  return await invoke<string[]>('mcp_get_project_overrides', { workspaceRoot });
 }
 
 export async function mcpSaveConfig(config: unknown): Promise<void> {

@@ -7,6 +7,7 @@ import {
   mcpTestConnection,
   mcpListTools,
   mcpGetConfig,
+  mcpGetProjectOverrides,
   mcpSaveConfig,
 } from '../../lib/coding/tauri';
 import type { McpServerStatus, McpDiscoveredTool, McpConfigServer } from '../../lib/coding/tauri';
@@ -28,6 +29,7 @@ export interface McpInstalledTabProps {
   onPrefillConsumed?: () => void;
   onShowToast?: (kind: 'info' | 'error', message: string) => void;
   onConfigChanged?: () => void;
+  workspaceRoot?: string;
 }
 
 type FormState =
@@ -40,10 +42,12 @@ export function McpInstalledTab({
   onPrefillConsumed,
   onShowToast,
   onConfigChanged,
+  workspaceRoot,
 }: McpInstalledTabProps) {
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [tools, setTools] = useState<McpDiscoveredTool[]>([]);
   const [configServers, setConfigServers] = useState<McpConfigServer[]>([]);
+  const [projectNames, setProjectNames] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<FormState>({ kind: 'closed' });
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -54,14 +58,16 @@ export function McpInstalledTab({
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const [status, cfg, discovered] = await Promise.all([
+      const [status, cfg, discovered, projectOverrides] = await Promise.all([
         mcpListServers(),
-        mcpGetConfig(),
+        mcpGetConfig(workspaceRoot),
         mcpListTools(),
+        mcpGetProjectOverrides(workspaceRoot),
       ]);
       setServers(status);
       setConfigServers((cfg?.servers || []) as McpConfigServer[]);
       setTools(discovered);
+      setProjectNames(new Set(projectOverrides));
     } catch (err) {
       setErrorMsg(String(err));
     } finally {
@@ -360,7 +366,17 @@ export function McpInstalledTab({
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-[12px] text-[#E0E0E0] truncate font-medium">{cfg.name}</div>
+                  <div className="text-[12px] text-[#E0E0E0] truncate font-medium flex items-center gap-1.5">
+                    {cfg.name}
+                    {projectNames.has(cfg.name) && (
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wide bg-[#2a3a4a] text-[#7ab8ff] border border-[#3a5a7a]"
+                        title="Defined in this project's .openllm/mcp.json (overrides user config)"
+                      >
+                        project
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[10px] text-[#777] font-mono truncate">
                     {cfg.transport} ·{' '}
                     {cfg.transport === 'stdio'

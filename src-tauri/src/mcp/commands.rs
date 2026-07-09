@@ -129,8 +129,18 @@ pub(crate) async fn mcp_call_tool_inner(
 }
 
 #[tauri::command]
-pub fn mcp_get_config() -> Result<crate::mcp::config::McpConfig, String> {
-    config::load_config()
+pub fn mcp_get_config(
+    workspace_root: Option<String>,
+) -> Result<crate::mcp::config::McpConfig, String> {
+    // M1: return the merged view (user config + per-project overlay).
+    config::load_merged_config(workspace_root.as_deref())
+}
+
+#[tauri::command]
+pub fn mcp_get_project_overrides(
+    workspace_root: Option<String>,
+) -> Result<Vec<String>, String> {
+    Ok(config::project_override_names(workspace_root.as_deref()))
 }
 
 #[tauri::command]

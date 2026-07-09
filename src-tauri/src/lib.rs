@@ -559,6 +559,7 @@ pub fn run() {
             mcp::commands::mcp_list_tools,
             mcp::commands::mcp_call_tool,
             mcp::commands::mcp_get_config,
+            mcp::commands::mcp_get_project_overrides,
             mcp::commands::mcp_save_config,
             skills_commands::list_global_skills,
             skills_commands::add_global_skill_to_project,

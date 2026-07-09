@@ -1,4 +1,4 @@
-use crate::mcp::config::{load_config, McpServerConfig};
+use crate::mcp::config::{load_config, load_merged_config, McpServerConfig};
 use crate::mcp::protocol::{JsonRpcNotification, McpToolDefinition, McpToolCallResult, McpToolsResult};
 use crate::mcp::transport::McpTransport;
 use serde::{Deserialize, Serialize};
@@ -134,7 +134,7 @@ impl McpManager {
     /// Start all configured servers that aren't already running.
     /// Returns both successes and failures so the UI can surface errors.
     pub async fn start_all(&self, workspace_root: Option<&str>) -> McpStartResult {
-        let config = match load_config() {
+        let config = match load_merged_config(workspace_root) {
             Ok(c) => c,
             Err(e) => {
                 return McpStartResult {
@@ -189,7 +189,7 @@ impl McpManager {
         name: &str,
         workspace_root: Option<&str>,
     ) -> Result<(), String> {
-        let config = load_config()?;
+        let config = load_merged_config(workspace_root)?;
         let server_cfg = config
             .servers
             .iter()
@@ -399,7 +399,7 @@ impl McpManager {
     /// Captured stderr is stored in the per-server log map so the UI can surface
     /// the failure reason. Does not leave a persistent instance running.
     pub async fn test_connection(&self, name: &str, workspace_root: Option<&str>) -> Result<(), String> {
-        let config = load_config()?;
+        let config = load_merged_config(workspace_root)?;
         let server_cfg = config
             .servers
             .iter()

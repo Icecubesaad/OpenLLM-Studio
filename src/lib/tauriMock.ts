@@ -421,6 +421,7 @@ export const mockHandlers: Record<
   mcp_list_servers: async () => [],
   mcp_list_tools: async () => [],
   mcp_get_config: async () => ({ servers: [] }),
+  mcp_get_project_overrides: async () => [],
   mcp_save_config: async () => undefined,
   mcp_start_all: async () => ({ started: [], failed: [] }),
   mcp_start_server: async () => undefined,
