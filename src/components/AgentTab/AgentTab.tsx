@@ -49,6 +49,27 @@ function dedupeProjects(projects: Project[]): Project[] {
   return result;
 }
 
+// Per-project pinned context files, persisted to localStorage so they survive
+// project switches AND app restarts (previously a single global array that
+// leaked across projects and was lost on reload).
+const PROJECT_CONTEXT_KEY = 'openllm.projectContextFiles.v1';
+type ProjectContextMap = Record<string, string[]>;
+function loadProjectContextMap(): ProjectContextMap {
+  try {
+    const raw = localStorage.getItem(PROJECT_CONTEXT_KEY);
+    return raw ? (JSON.parse(raw) as ProjectContextMap) : {};
+  } catch {
+    return {};
+  }
+}
+function saveProjectContextMap(map: ProjectContextMap) {
+  try {
+    localStorage.setItem(PROJECT_CONTEXT_KEY, JSON.stringify(map));
+  } catch {
+    /* storage unavailable — fall back to in-memory only */
+  }
+}
+
 export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }: AgentTabProps) {
   const workspaceRoot = normalizeRoot(rawWorkspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
@@ -79,6 +100,19 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // Populated from read_file / search_code tool events emitted by the chat panel.
   const contextFiles = useAppStore((s) => s.agentContextFiles);
   const setContextFiles = useAppStore((s) => s.setAgentContextFiles);
+  // Latest context files for use inside event callbacks (avoids stale closures).
+  const contextFilesRef = useRef<string[]>(contextFiles);
+  useEffect(() => { contextFilesRef.current = contextFiles; }, [contextFiles]);
+  // Persist context for a project (store + localStorage keyed by normalized root)
+  // so pins survive switches and restarts, and never leak into other projects.
+  const persistContextFor = useCallback((root: string | null, files: string[]) => {
+    const key = normalizeRoot(root);
+    if (!key) return;
+    const map = loadProjectContextMap();
+    map[key] = files;
+    saveProjectContextMap(map);
+    setContextFiles(files);
+  }, [setContextFiles]);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [hasActiveConversation, setHasActiveConversation] = useState(false);
   const [mcpPageOpen, setMcpPageOpen] = useState(false);
@@ -246,6 +280,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         const dbSessions = await listAgentSessions(workspaceRoot);
         if (loadId !== sessionLoadIdRef.current) return;
         if (dbSessions.length === 0) {
+          // Guard BEFORE inserting: a rapid project switch may have already
+          // superseded this load. Creating first then bailing on the guard
+          // would orphan a "New Chat" row in the project we just left.
+          if (loadId !== sessionLoadIdRef.current) return;
           const defaultDb = await createAgentSession('New Chat', modelToUse, workspaceRoot);
           if (loadId !== sessionLoadIdRef.current) return;
           const defaultSession: ChatSession = {
@@ -312,9 +350,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     try {
       const selected = await openFolderDialog();
       if (selected && typeof selected === 'string') {
-        // Context files are project-scoped; reset them so the previous
-        // project's pinned sources don't leak into the newly opened one.
-        setContextFiles([]);
+        // Load this project's previously-pinned context (persisted per-project),
+        // instead of leaking or clearing — each project keeps its own sources.
+        setContextFiles(loadProjectContextMap()[normalizeRoot(selected) ?? ''] ?? []);
         setWorkspaceRoot(selected);
         setActiveMainTab('agent');
         const projectName = selected.replace(/\\/g, '/').split('/').filter(Boolean).pop() || selected;
@@ -413,7 +451,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         setPlanRefreshKey((k) => k + 1);
       }
     } else if (event.type === 'contextFile') {
-      setContextFiles((prev) => prev.includes(event.path) ? prev : [...prev, event.path]);
+      if (!contextFilesRef.current.includes(event.path)) {
+        persistContextFor(workspaceRoot, [...contextFilesRef.current, event.path]);
+      }
     } else if (event.type === 'plan') {
       setPlanRefreshKey((k) => k + 1);
       if (inspectorView.type === 'environment') {
@@ -426,16 +466,16 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       }
     } else if (event.type === 'file') {
       setGitRefreshKey((k) => k + 1);
-      if (event.path) {
-        setContextFiles((prev) => prev.includes(event.path) ? prev : [...prev, event.path]);
+      if (event.path && !contextFilesRef.current.includes(event.path)) {
+        persistContextFor(workspaceRoot, [...contextFilesRef.current, event.path]);
       }
     }
   }, [inspectorView.type, setCommandHistory, setContextFiles]);
 
   // Allow the Sources panel to drop a file from the agent's tracked context.
   const handleRemoveContextFile = useCallback((path: string) => {
-    setContextFiles((prev) => prev.filter((p) => p !== path));
-  }, []);
+    persistContextFor(workspaceRoot, contextFilesRef.current.filter((p) => p !== path));
+  }, [workspaceRoot, persistContextFor]);
 
   // Open the native file picker and pin the chosen file into the agent's
   // context. These paths are injected into the prompt by AgentChatPanel so the
@@ -447,10 +487,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
     const selected = await openFileDialog();
     if (!selected) return;
-    setContextFiles((prev) =>
-      prev.includes(selected) ? prev : [...prev, selected],
-    );
-  }, [workspaceRoot, addToast, setContextFiles]);
+    if (!contextFilesRef.current.includes(selected)) {
+      persistContextFor(workspaceRoot, [...contextFilesRef.current, selected]);
+    }
+  }, [workspaceRoot, addToast, persistContextFor]);
 
   // Surface DB persistence failures as a toast (the panel no longer swallows them).
   const handleDbError = useCallback((message: string) => {
@@ -560,9 +600,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [sessions, activeSessionId, addToast]);
 
   const handleSelectProject = useCallback((root: string) => {
-    // Switching to a different project: context files are project-scoped, so
-    // drop the previous project's pinned sources to avoid leaking them.
-    setContextFiles([]);
+    // Switching to a different project: load that project's pinned sources
+    // (persisted per-project) rather than leaking or wiping them.
+    setContextFiles(loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []);
     const cached = projectSessions.get(root) ?? [];
     setSessions(cached);
     setActiveSessionId(cached[0]?.id ?? '');
@@ -571,10 +611,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles]);
 
   const handleNewSessionInProject = useCallback(async (root: string) => {
-    // Only reset project-scoped context files when switching to a *different*
-    // project; starting a new chat in the same project must keep its pins.
+    // When switching to a *different* project, load that project's pinned
+    // sources (persisted per-project); starting a new chat in the same project
+    // keeps its existing pins.
     if (normalizeRoot(root) !== workspaceRoot) {
-      setContextFiles([]);
+      setContextFiles(loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []);
     }
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
