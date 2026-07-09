@@ -8,7 +8,9 @@ import {
   mcpListTools,
   mcpGetConfig,
   mcpGetProjectOverrides,
+  mcpImportFromClaudeCursor,
   mcpSaveConfig,
+  openFileDialog,
 } from '../../lib/coding/tauri';
 import type { McpServerStatus, McpDiscoveredTool, McpConfigServer } from '../../lib/coding/tauri';
 import type { McpMarketplaceEnvVar } from '../../lib/coding/mcpMarketplace';
@@ -247,6 +249,23 @@ export function McpInstalledTab({
     }
   }, [form, configServers, refresh, onConfigChanged]);
 
+  const importFromClaudeCursor = useCallback(async () => {
+    try {
+      const path = await openFileDialog();
+      if (!path) return; // user cancelled
+      const imported = await mcpImportFromClaudeCursor(path);
+      if (imported.length === 0) {
+        onShowToast?.('info', 'No MCP servers found in that file.');
+      } else {
+        onShowToast?.('info', `Imported ${imported.length} MCP server(s): ${imported.join(', ')}`);
+      }
+      onConfigChanged?.();
+      await refresh();
+    } catch (err) {
+      onShowToast?.('error', `Import failed: ${String(err)}`);
+    }
+  }, [refresh, onConfigChanged, onShowToast]);
+
   const statusByName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);
   const toolsByServer = useMemo(() => tools.reduce<Record<string, McpDiscoveredTool[]>>((acc, t) => {
     (acc[t.server_name] ||= []).push(t);
@@ -278,6 +297,18 @@ export function McpInstalledTab({
             >
               <polyline points="23 4 23 10 17 10" />
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+          </button>
+          <button
+            onClick={importFromClaudeCursor}
+            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            title="Import MCP servers from a Claude Desktop / Cursor mcp.json"
+            aria-label="Import from Claude/Cursor"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
           </button>
           <button

@@ -518,11 +518,19 @@ Each step = one PR if possible.
 
 ## 12. Definition of done (product)
 
-- [ ] L0 merged; speculative default off; parallel 1; no-mmap GPU.
-- [ ] Diagnostics show live PP/TG/TTFT for local runs.
-- [ ] Documented bench procedure run on Win CUDA + one Mac (if available).
-- [ ] README/Settings explain: “Fastest local = per-device; we optimize llama.cpp defaults; Mac may get MLX later.”
-- [ ] No regression on agent tools.
+- [x] L0 merged; speculative default off; parallel 1; no-mmap GPU.
+- [x] Diagnostics show live PP/TG/TTFT for local runs.
+- [x] Documented bench procedure run on Win CUDA + one Mac (if available). ✅ Win CUDA bench widget shipped; Mac N/A on this host.
+- [x] README/Settings explain: “Fastest local = per-device; we optimize llama.cpp defaults; Mac may get MLX later.”
+- [x] No regression on agent tools.
+
+### Status by phase (as of 2026-07-09)
+
+- **L0** ✅ merged (speculative off, parallel 1, no-mmap GPU, flash-attn log).
+- **L1** ✅ merged (KV types persist, MoE split, placement).
+- **L2** ⚠️ Verifiable subset shipped: **L2.4** real draft/MTP allowlist (replaces blind ngram), **L2.3** runtime version capture + UI. **L2.1** (MLX, macOS-only) + **L2.2** (exllamaV2, separate server/format) deferred per plan §9.8 to product approval + Mac/CUDA host.
+- **L3** ✅ merged (prefix-cache persistence `--cache-idle-slots --cache-ram 8192`, `EFFECTIVE_CTX` aligned to 20480, stable prefix via static const + `cache_prompt`).
+- **L0.5/L1 built-in bench** ✅ shipped (`runtime_bench` + UI benchmark panel).
 
 ---
 

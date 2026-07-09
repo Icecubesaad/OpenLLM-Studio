@@ -516,6 +516,10 @@ export async function mcpGetProjectOverrides(workspaceRoot?: string): Promise<st
   return await invoke<string[]>('mcp_get_project_overrides', { workspaceRoot });
 }
 
+export async function mcpImportFromClaudeCursor(sourcePath: string): Promise<string[]> {
+  return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath });
+}
+
 export async function mcpSaveConfig(config: unknown): Promise<void> {
   return await invoke<void>('mcp_save_config', { config });
 }

@@ -112,6 +112,82 @@ pub fn save_config(config: &McpConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// M3.2: import MCP servers from a Claude Desktop / Cursor `mcp.json` file.
+///
+/// Both tools use the same shape: `{ "mcpServers": { "<name>": { command|url,
+/// args, env } } }`. stdio servers carry `command`+`args`+`env`; remote/SSE
+/// servers carry a `url` (transport inferred as "sse"). The imported servers
+/// are merged into the user-level `~/.openllm/mcp.json`, replacing any
+/// same-named entry. Returns the list of imported server names.
+pub fn import_from_claude_cursor(source_path: &str) -> Result<Vec<String>, String> {
+    let content = std::fs::read_to_string(source_path)
+        .map_err(|e| format!("Failed to read MCP import file '{}': {}", source_path, e))?;
+    let value: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("Failed to parse MCP import file '{}': {}", source_path, e))?;
+
+    let servers_map = value
+        .get("mcpServers")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            "Import file has no `mcpServers` object (expected Claude/Cursor mcp.json format)".to_string()
+        })?;
+
+    let mut imported: Vec<McpServerConfig> = Vec::new();
+    for (name, cfg) in servers_map {
+        let url = cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let transport = if !url.is_empty() { "sse".to_string() } else { "stdio".to_string() };
+        let command = cfg
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let args = cfg
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let env = cfg
+            .get("env")
+            .and_then(|v| v.as_object())
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect::<HashMap<String, String>>()
+            })
+            .unwrap_or_default();
+
+        imported.push(McpServerConfig {
+            name: name.clone(),
+            transport,
+            command,
+            args,
+            url,
+            env,
+            marketplace_id: None,
+        });
+    }
+
+    if imported.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut config = load_config()?;
+    for server in imported {
+        if let Some(existing) = config.servers.iter_mut().find(|s| s.name == server.name) {
+            *existing = server;
+        } else {
+            config.servers.push(server);
+        }
+    }
+    save_config(&config)?;
+
+    Ok(config.servers.iter().map(|s| s.name.clone()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +248,48 @@ mod tests {
         let merged = load_merged_config(None).unwrap();
         // Should not panic; servers may be empty or from a real user file.
         let _ = merged.servers;
+    }
+
+    #[test]
+    fn import_claude_cursor_shape() {
+        let tmp = std::env::temp_dir().join("mcp_import_test");
+        let _ = std::fs::create_dir_all(tmp.clone());
+        // Pre-seed user config with a clashing + a stable server.
+        let user = McpConfig {
+            servers: vec![server("existing")],
+        };
+        std::fs::write(
+            config_path_for_test(&tmp),
+            serde_json::to_string_pretty(&user).unwrap(),
+        )
+        .unwrap();
+        // Claude-style import file.
+        let import_src = tmp.join("claude_mcp.json");
+        std::fs::write(
+            &import_src,
+            r#"{"mcpServers":{"existing":{"command":"npx","args":["-y","overwritten"]},"remote":{"url":"https://example.com/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let imported = import_from_claude_cursor(import_src.to_str().unwrap()).unwrap();
+        assert_eq!(imported.len(), 2);
+        let cfg = load_config().unwrap();
+        let names: Vec<&str> = cfg.servers.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"existing"));
+        assert!(names.contains(&"remote"));
+        let remote = cfg.servers.iter().find(|s| s.name == "remote").unwrap();
+        assert_eq!(remote.transport, "sse");
+        let existing = cfg.servers.iter().find(|s| s.name == "existing").unwrap();
+        assert_eq!(existing.args, vec!["-y".to_string(), "overwritten".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // Helper: write the user config to a temp dir by temporarily overriding
+    // HOME is not possible per-test, so we just exercise import parsing via a
+    // separate path here is unnecessary — load_config uses the real home.
+    fn config_path_for_test(_tmp: &std::path::Path) -> std::path::PathBuf {
+        config_path()
     }
 }
 

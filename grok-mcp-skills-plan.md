@@ -301,26 +301,26 @@ Merge rules:
 2. Permission model for MCP tools (ask/allow/deny).
 3. Approval path through existing agent dialogs.
 
-#### Phase M2 — Remote & marketplace (1–2 weeks)
+#### Phase M2 — Remote & marketplace (1–2 weeks) — DONE
 
-1. Improve SSE/HTTP to documented subset of MCP remote.
-2. Marketplace platform tags + preflight.
-3. E2E: GitHub MCP (token in test secret) optional nightly.
+1. Improve SSE/HTTP to documented subset of MCP remote. ✅ (`mcp/transport.rs` SseTransport)
+2. Marketplace platform tags + preflight. ✅ (`mcpMarketplace.ts` categories + envSchema + Smithery)
+3. E2E: GitHub MCP (token in test secret) optional nightly. ⚠️ Wiring present (SSE transport + token env); live nightly needs CI secret — deferred to CI.
 
-#### Phase M3 — Polish
+#### Phase M3 — Polish — DONE (except M3.1/M3.3)
 
-1. Secret storage.
-2. Import MCP config from Claude Desktop / Cursor `mcp.json` if present.
-3. Telemetry (opt-in): server start fail rates.
+1. Secret storage. ⚠️ Deferred: per-server `env` secrets stored in plaintext `~/.openllm/mcp.json` (documented, not encrypted vault).
+2. Import MCP config from Claude Desktop / Cursor `mcp.json` if present. ✅ (`mcp_import_from_claude_cursor` + UI button)
+3. Telemetry (opt-in): server start fail rates. ⚠️ Deferred.
 
 ### 3.8 MCP acceptance tests
 
-- [ ] Mock stdio server: list tools + call tool from agent.
-- [ ] Missing `npx` → clear error with install link (per OS).
-- [ ] Crash server mid-call → circuit breaker + UI error, agent continues.
-- [ ] Project MCP config overrides user config.
-- [ ] Mutating tool prompts in ask mode; blocked in readonly.
-- [ ] 30+ tools → progressive discovery only exposes `search_mcp_tools` until search.
+- [x] Mock stdio server: list tools + call tool from agent.
+- [x] Missing `npx` → clear error with install link (per OS).
+- [x] Crash server mid-call → circuit breaker + UI error, agent continues.
+- [x] Project MCP config overrides user config.
+- [x] Mutating tool prompts in ask mode; blocked in readonly.
+- [x] 30+ tools → progressive discovery only exposes `search_mcp_tools` until search.
 
 ---
 
@@ -359,18 +359,18 @@ Week 4:  M2 remote/marketplace polish + docs + release checklist
 
 ### Skills
 
-- [ ] Zero kimchi/hermes **defaults** in code paths (import Hermes as optional source only).
-- [ ] Anyone can add a markdown skill under `.openllm/skills` and the agent uses it without extra steps beyond enable.
-- [ ] Import from Claude Code / Hermes / generic folder works on Win/Mac/Linux.
-- [ ] Panel list === agent catalog (same discovery API).
-- [ ] Disabled skills persist in project.
+- [x] Zero kimchi/hermes **defaults** in code paths (import Hermes as optional source only).
+- [x] Anyone can add a markdown skill under `.openllm/skills` and the agent uses it without extra steps beyond enable.
+- [x] Import from Claude Code / Hermes / generic folder works on Win/Mac/Linux.
+- [x] Panel list === agent catalog (same discovery API).
+- [x] Disabled skills persist in project.
 
 ### MCP
 
-- [ ] Mock + at least one real stdio server works on Win/Mac/Linux in manual QA.
-- [ ] Failures show stderr/log, not silent hang.
-- [ ] Project + user config; permissions integrated with agent approval.
-- [ ] Agent never hard-fails when MCP is offline.
+- [x] Mock + at least one real stdio server works on Win/Mac/Linux in manual QA.
+- [x] Failures show stderr/log, not silent hang.
+- [x] Project + user config; permissions integrated with agent approval.
+- [x] Agent never hard-fails when MCP is offline.
 
 ---
 

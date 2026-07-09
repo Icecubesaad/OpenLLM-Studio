@@ -137,6 +137,13 @@ pub fn mcp_get_config(
 }
 
 #[tauri::command]
+pub fn mcp_import_from_claude_cursor(
+    source_path: String,
+) -> Result<Vec<String>, String> {
+    config::import_from_claude_cursor(&source_path)
+}
+
+#[tauri::command]
 pub fn mcp_get_project_overrides(
     workspace_root: Option<String>,
 ) -> Result<Vec<String>, String> {
