@@ -4,12 +4,47 @@ import { filterToolsByModel } from './modelTiers';
  *  shown only the `search_mcp_tools` meta-tool instead of the full enumerated list. */
 export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 30;
 
-// Lightweight frontend cache for the MCP tools system message. The backend also
-// caches tools, but starting slow/idle MCP servers can still stall the first
-// call. We cache here too and never block a user request waiting for servers.
+// Shared MCP tools list cache — used by both getToolsForModel and
+// buildMcpToolsSystemMessage so a single agent turn never waits twice.
+let mcpToolsListCache: { tools: McpToolListEntry[]; fetchedAt: number } | null = null;
 let mcpMessageCache: { message: string; fetchedAt: number } | null = null;
 const MCP_MESSAGE_CACHE_TTL_MS = 30_000;
-const MCP_LIST_TIMEOUT_MS = 1_000;
+const MCP_LIST_TIMEOUT_MS = 400;
+
+export interface McpToolListEntry {
+  namespaced_name: string;
+  server_name: string;
+  tool_name: string;
+  description?: string;
+  input_schema?: unknown;
+}
+
+/** Invalidate MCP frontend caches (e.g. after start/stop servers). */
+export function clearMcpToolsCache(): void {
+  mcpToolsListCache = null;
+  mcpMessageCache = null;
+}
+
+async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
+  if (mcpToolsListCache && Date.now() - mcpToolsListCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+    return mcpToolsListCache.tools;
+  }
+  try {
+    const { mcpListTools } = await import('./tauri');
+    const tools = await Promise.race([
+      mcpListTools(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
+      ),
+    ]) as McpToolListEntry[];
+    mcpToolsListCache = { tools, fetchedAt: Date.now() };
+    return tools;
+  } catch {
+    // Keep a short negative cache so we don't re-block the next step.
+    mcpToolsListCache = { tools: [], fetchedAt: Date.now() };
+    return [];
+  }
+}
 
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
@@ -59,7 +94,7 @@ export const PROCESS_TOOLS: ToolDefinition[] = [
     name: 'read_process_output',
     description: 'Read new buffered output from a background process started with start_process. Returns any stdout/stderr produced since the last call, plus process status (running or exit code). Call this repeatedly to monitor a long-running process.',
     systemMessageDescription: {
-      prefix: 'To check on a background process, use read_process_output with the process id. Call this in a loop to poll for output.',
+      prefix: 'To check on a background process, use read_process_output with the process id. If the result shows [running], the process started fine — do NOT poll again.',
       exampleArgs: [['id', 'dev-server']],
     },
     parameters: {
@@ -785,7 +820,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'create_checkpoint',
     description:
-      'Create a git stash snapshot of the current working tree without modifying it. Returns a stash ref that can be used with undo_checkpoint to revert changes. Fails if the workspace is not a git repository.',
+      'Create a snapshot of the current working tree without modifying it. Uses a git stash when the workspace is a git repository, otherwise copies files to .openllm/checkpoints. Returns a stashRef that can be used with undo_checkpoint to revert changes.',
     systemMessageDescription: {
       prefix: 'Before making risky edits, call create_checkpoint with no arguments to snapshot the working tree.',
       exampleArgs: [],
@@ -795,7 +830,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'undo_checkpoint',
     description:
-      'Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint.',
+      'Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint. Works for both git stashes and filesystem snapshots.',
     systemMessageDescription: {
       prefix: 'To revert the working tree to a checkpoint, use undo_checkpoint with the stashRef from create_checkpoint.',
       exampleArgs: [['stashRef', 'abc1234']],
@@ -940,15 +975,21 @@ function toolToOpenAI(tool: ToolDefinition): unknown {
   };
 }
 
-function mcpToolToOpenAI(tool: { namespaced_name: string; description: string; input_schema: Record<string, unknown> }): unknown {
-  const params = tool.input_schema && typeof tool.input_schema === 'object' && Object.keys(tool.input_schema).length > 0
-    ? tool.input_schema
-    : { type: 'object', properties: {}, required: [] };
+function mcpToolToOpenAI(tool: {
+  namespaced_name: string;
+  description?: string;
+  input_schema?: unknown;
+}): unknown {
+  const schema = tool.input_schema;
+  const params =
+    schema && typeof schema === 'object' && Object.keys(schema as object).length > 0
+      ? schema
+      : { type: 'object', properties: {}, required: [] };
   return {
     type: 'function',
     function: {
       name: tool.namespaced_name,
-      description: tool.description,
+      description: tool.description || '',
       parameters: params,
     },
   };
@@ -975,13 +1016,7 @@ export async function getToolsForModel(
 
   let allTools: { function: { name: string } }[] = base;
   try {
-    const { mcpListTools } = await import('./tauri');
-    const mcpTools = await Promise.race([
-      mcpListTools(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
-      ),
-    ]) as any[];
+    const mcpTools = await fetchMcpToolsList();
     const mcpFormatted = mcpTools
       .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
       .map(mcpToolToOpenAI) as { function: { name: string } }[];
@@ -997,9 +1032,9 @@ export async function getToolsForModel(
   return filterToolsByModel(allTools, selectedModel);
 }
 
-function isLikelyMutating(t: { tool_name: string; description: string }): boolean {
+function isLikelyMutating(t: { tool_name: string; description?: string }): boolean {
   const n = t.tool_name.toLowerCase();
-  const d = t.description.toLowerCase();
+  const d = (t.description || '').toLowerCase();
   return /create|delete|update|write|send|post|put|patch|remove|add|set_|modify|mutate|run_|exec|call|invoke/.test(n)
     || /create|delete|update|write|send|post|put|patch|remove|mutate/.test(d);
 }
@@ -1048,14 +1083,7 @@ export async function buildMcpToolsSystemMessage(): Promise<string> {
   }
 
   try {
-    const { mcpListTools } = await import('./tauri');
-    const mcpTools = await Promise.race([
-      mcpListTools(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
-      ),
-    ]);
-
+    const mcpTools = await fetchMcpToolsList();
     const message = formatMcpToolsMessage(mcpTools);
     mcpMessageCache = { message, fetchedAt: Date.now() };
     return message;

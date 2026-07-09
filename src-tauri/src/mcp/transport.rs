@@ -57,13 +57,18 @@ impl McpTransport {
                         .map_err(|e| format!("Failed to serialize request: {}", e))?;
                     t.send_async(json).await
                 }
-                McpTransportInner::Sse(t) => t.send(request).await,
+                McpTransportInner::Sse(t) => t.send(request.clone()).await,
             }
         }).await;
 
         match result {
             Ok(response) => response,
-            Err(_) => Err(format!("MCP request timed out after {:?}", timeout)),
+            Err(_) => {
+                // The blocking stdio read may outlive the timeout; kill the
+                // transport so the request cannot stall the agent indefinitely.
+                self.shutdown().await;
+                Err(format!("MCP request timed out after {:?}", timeout))
+            }
         }
     }
 
@@ -226,6 +231,30 @@ impl StdioTransport {
             let _ = process.wait();
         }
     }
+
+    /// Returns true if the underlying child process is still running.
+    #[cfg(test)]
+    fn is_process_running(&mut self) -> bool {
+        if let Some(process) = self.process.as_mut() {
+            matches!(process.try_wait(), Ok(None))
+        } else {
+            false
+        }
+    }
+
+    /// Create a transport around an already-spawned child. Test-only.
+    #[cfg(test)]
+    fn from_child(mut process: Child) -> Result<Self, String> {
+        let stdin = process.stdin.take()
+            .ok_or_else(|| "child has no stdin".to_string())?;
+        let stdout = process.stdout.take()
+            .ok_or_else(|| "child has no stdout".to_string())?;
+        Ok(Self {
+            process: Some(process),
+            stdin: std::sync::Arc::new(Mutex::new(stdin)),
+            stdout: std::sync::Arc::new(Mutex::new(BufReader::new(stdout))),
+        })
+    }
 }
 
 // ─── SSE Transport ───
@@ -336,4 +365,67 @@ impl SseTransport {
     }
 
     async fn shutdown(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    /// A mock MCP server that never responds. Verifies that send_request times
+    /// out and kills the child instead of hanging.
+    #[tokio::test]
+    async fn mcp_transport_timeout() {
+        #[cfg(unix)]
+        let mut child = Command::new("sleep")
+            .arg("3600")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn mock server");
+        #[cfg(windows)]
+        let mut child = Command::new("cmd.exe")
+            .arg("/C")
+            .arg("timeout /t 3600 /nobreak > nul")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn mock server");
+
+        let stdio = StdioTransport::from_child(child)
+            .expect("wrap child");
+        let mut transport = McpTransport {
+            inner: McpTransportInner::Stdio(stdio),
+            request_timeout: Duration::from_millis(300),
+        };
+
+        let start = std::time::Instant::now();
+        let result = transport
+            .send_request("tools/list", None)
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(
+            result.is_err() && result.unwrap_err().contains("timed out"),
+            "expected timeout error"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "request should return quickly on timeout, got {:?}",
+            elapsed
+        );
+
+        // Give the kernel a moment to reap the process after kill.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        match &mut transport.inner {
+            McpTransportInner::Stdio(t) => {
+                assert!(
+                    !t.is_process_running(),
+                    "mock server should be killed after timeout"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
 }

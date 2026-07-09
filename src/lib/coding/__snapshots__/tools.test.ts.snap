@@ -656,7 +656,7 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Create a git stash snapshot of the current working tree without modifying it. Returns a stash ref that can be used with undo_checkpoint to revert changes. Fails if the workspace is not a git repository.",
+      "description": "Create a snapshot of the current working tree without modifying it. Uses a git stash when the workspace is a git repository, otherwise copies files to .openllm/checkpoints. Returns a stashRef that can be used with undo_checkpoint to revert changes.",
       "name": "create_checkpoint",
       "parameters": {
         "properties": {},
@@ -668,7 +668,7 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint.",
+      "description": "Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint. Works for both git stashes and filesystem snapshots.",
       "name": "undo_checkpoint",
       "parameters": {
         "properties": {
@@ -1065,11 +1065,11 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
   Parameters:
     - name (string, optional): Optional name of a new branch to create. If omitted, returns the list of existing branches.
 
-- create_checkpoint: Create a git stash snapshot of the current working tree without modifying it. Returns a stash ref that can be used with undo_checkpoint to revert changes. Fails if the workspace is not a git repository.
+- create_checkpoint: Create a snapshot of the current working tree without modifying it. Uses a git stash when the workspace is a git repository, otherwise copies files to .openllm/checkpoints. Returns a stashRef that can be used with undo_checkpoint to revert changes.
   Parameters:
 
 
-- undo_checkpoint: Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint.
+- undo_checkpoint: Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint. Works for both git stashes and filesystem snapshots.
   Parameters:
     - stashRef (string, required): The stash ref returned by create_checkpoint
 

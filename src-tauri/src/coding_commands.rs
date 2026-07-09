@@ -1,6 +1,7 @@
 use crate::policy::Policy;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use tauri::Emitter;
@@ -44,9 +45,22 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
         root.join(&input)
     };
 
-    let canonical = resolved
-        .canonicalize()
-        .map_err(|e| format!("Invalid path: {}", e))?;
+    // Canonicalize when possible (follows symlinks, detects escapes). When the
+    // target does not exist yet (common for reads of not-yet-created files, or
+    // relative filenames in a freshly opened workspace), fall back to a
+    // string-prefix scope check so the read is still permitted instead of
+    // being wrongly rejected as "outside workspace root".
+    let canonical = match resolved.canonicalize() {
+        Ok(c) => c,
+        Err(_) => {
+            let mut root_with_sep = root.clone();
+            root_with_sep.push("");
+            if resolved != root && !resolved.starts_with(&root_with_sep) {
+                return Err("Path is outside workspace root".to_string());
+            }
+            resolved
+        }
+    };
 
     // Use a strict prefix check (root followed by a separator) so that a
     // workspace root of `/foo/bar` is not considered a parent of `/foo/bar-baz`.
@@ -187,6 +201,24 @@ pub async fn open_folder_dialog(
         .map(|p| p.to_string());
 
     Ok(folder_path)
+}
+
+/// Open a file dialog and return the selected path (used by the agentic
+/// tab "Add context" action to pin files into the agent's prompt context).
+#[tauri::command]
+pub async fn open_file_dialog(
+    app_handle: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let file_path = app_handle
+        .dialog()
+        .file()
+        .set_title("Add file to context")
+        .blocking_pick_file()
+        .map(|p| p.to_string());
+
+    Ok(file_path)
 }
 
 /// Read a file's contents as text
@@ -692,9 +724,21 @@ pub async fn run_linter(
     path: String,
     workspace_root: String,
 ) -> Result<Vec<LintIssue>, String> {
-    let _ = require_workspace_scope(&workspace_root, &path)?;
-    let abs_path = PathBuf::from(&workspace_root).join(&path);
-    let ext = abs_path.extension()
+    run_linter_inner(&path, &workspace_root, Duration::from_secs(60), None).await
+}
+
+/// Inner linter runner with configurable timeout. Exposed for tests.
+async fn run_linter_inner(
+    path: &str,
+    workspace_root: &str,
+    timeout: Duration,
+    override_program: Option<&str>,
+) -> Result<Vec<LintIssue>, String> {
+    let policy = Policy::new(workspace_root)?;
+    let abs_path = policy.require_scope(path)?;
+    let cwd = policy.workspace_root().to_path_buf();
+    let ext = abs_path
+        .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
@@ -703,26 +747,27 @@ pub async fn run_linter(
 
     match ext.as_str() {
         "ts" | "tsx" | "js" | "jsx" => {
-            let mut cmd = std::process::Command::new("npx");
-            cmd.args(["tsc", "--noEmit", "--pretty", "false"])
-                .current_dir(&workspace_root);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let output = cmd.output()
-                .map_err(|e| format!("Failed to run tsc: {}", e))?;
+            let program = override_program.unwrap_or("npx");
+            let output = run_linter_command(
+                program,
+                &["tsc", "--noEmit", "--pretty", "false"],
+                &cwd,
+                timeout,
+            )
+            .await?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
             for line in stderr.lines() {
                 if let Some((file_info, msg)) = line.split_once(": error ") {
                     issues.push(LintIssue {
-                        path: path.clone(),
+                        path: path.to_string(),
                         line: extract_line_number(file_info),
                         message: msg.to_string(),
                         severity: "error".to_string(),
                     });
                 } else if let Some((file_info, msg)) = line.split_once(": warning ") {
                     issues.push(LintIssue {
-                        path: path.clone(),
+                        path: path.to_string(),
                         line: extract_line_number(file_info),
                         message: msg.to_string(),
                         severity: "warning".to_string(),
@@ -731,19 +776,23 @@ pub async fn run_linter(
             }
         }
         "py" => {
-            let mut cmd = std::process::Command::new("python");
-            cmd.args(["-m", "py_compile", abs_path.to_str().unwrap_or("")])
-                .current_dir(&workspace_root);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let output = cmd.output()
-                .map_err(|e| format!("Failed to run py_compile: {}", e))?;
+            let program = override_program.unwrap_or("python");
+            let file_arg = abs_path
+                .to_str()
+                .ok_or_else(|| "Invalid linter path".to_string())?;
+            let output = run_linter_command(
+                program,
+                &["-m", "py_compile", file_arg],
+                &cwd,
+                timeout,
+            )
+            .await?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
             for line in stderr.lines() {
                 if !line.is_empty() {
                     issues.push(LintIssue {
-                        path: path.clone(),
+                        path: path.to_string(),
                         line: None,
                         message: line.to_string(),
                         severity: "error".to_string(),
@@ -752,26 +801,27 @@ pub async fn run_linter(
             }
         }
         "rs" => {
-            let mut cmd = std::process::Command::new("cargo");
-            cmd.args(["check", "--message-format=short"])
-                .current_dir(&workspace_root);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let output = cmd.output()
-                .map_err(|e| format!("Failed to run cargo check: {}", e))?;
+            let program = override_program.unwrap_or("cargo");
+            let output = run_linter_command(
+                program,
+                &["check", "--message-format=short"],
+                &cwd,
+                timeout,
+            )
+            .await?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
             for line in stderr.lines() {
                 if line.contains(": error[") || line.contains(": error: ") {
                     issues.push(LintIssue {
-                        path: path.clone(),
+                        path: path.to_string(),
                         line: extract_line_number(line),
                         message: line.split(':').last().unwrap_or(line).trim().to_string(),
                         severity: "error".to_string(),
                     });
                 } else if line.contains(": warning[") || line.contains(": warning: ") {
                     issues.push(LintIssue {
-                        path: path.clone(),
+                        path: path.to_string(),
                         line: extract_line_number(line),
                         message: line.split(':').last().unwrap_or(line).trim().to_string(),
                         severity: "warning".to_string(),
@@ -783,6 +833,36 @@ pub async fn run_linter(
     }
 
     Ok(issues)
+}
+
+/// Spawn a linter command, wait for output, and enforce a timeout.
+///
+/// On timeout the child process is killed and a descriptive error is returned.
+async fn run_linter_command(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).current_dir(cwd);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {}: {}", program, e))?;
+
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(e)) => Err(format!("Failed to run {}: {}", program, e)),
+        Err(_) => Err(format!(
+            "{} timed out after {}s",
+            program,
+            timeout.as_secs_f64()
+        )),
+    }
 }
 
 fn extract_line_number(s: &str) -> Option<u32> {
@@ -801,6 +881,8 @@ pub struct Project {
 
 /// Ensure agent_sessions, agent_messages, and projects tables exist
 pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+    // Match migration 014: FK + role CHECK so the startup safety net never
+    // diverges from the canonical plugin migration schema.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS agent_sessions (
             id TEXT PRIMARY KEY,
@@ -816,13 +898,18 @@ pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS agent_messages (
             id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL,
-            role TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'tool')),
             content TEXT NOT NULL,
             tool_calls_json TEXT,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
         )",
         [],
     ).map_err(|e| format!("Create agent_messages error: {}", e))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
+        [],
+    ).map_err(|e| format!("Create agent_messages index error: {}", e))?;
     conn.execute(
         "CREATE TABLE IF NOT EXISTS projects (
             workspace_root TEXT PRIMARY KEY,
@@ -831,6 +918,19 @@ pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
         )",
         [],
     ).map_err(|e| format!("Create projects error: {}", e))?;
+    // Enforce FKs for this connection (SQLite defaults them off).
+    let _ = conn.execute("PRAGMA foreign_keys = ON", []);
+    Ok(())
+}
+
+/// Idempotent schema safety net. Called once at startup after the
+/// tauri-plugin-sql forward migrations. All statements are CREATE TABLE IF
+/// NOT EXISTS, so this is safe to run repeatedly and never diverges from the
+/// canonical plugin migrations.
+pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
+    ensure_agent_tables(conn)?;
+    crate::commands::ensure_optimization_settings_schema(conn)?;
+    let _ = crate::license_manager::ensure_license_tables(conn);
     Ok(())
 }
 
@@ -977,8 +1077,9 @@ pub async fn get_agent_messages(
     session_id: String,
 ) -> Result<Vec<AgentMessageRow>, String> {
     let conn = open_db_connection(db_path.as_path())?;
+    // Secondary sort by id stabilizes same-timestamp rows (multi-message steps).
     let mut stmt = conn.prepare(
-        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
     ).map_err(|e| format!("Query error: {}", e))?;
     let rows = stmt.query_map(rusqlite::params![session_id], |row| {
         Ok(AgentMessageRow {
@@ -1000,18 +1101,35 @@ pub async fn save_agent_message(
     role: String,
     content: String,
     tool_calls_json: Option<String>,
+    // Optional client-supplied message id. When provided, the row is upserted
+    // so hydrate/re-save cycles never create duplicate messages.
+    id: Option<String>,
+    // Optional client-supplied created_at (RFC3339). Preserves ordering when
+    // the frontend already assigned a timestamp.
+    created_at: Option<String>,
 ) -> Result<AgentMessageRow, String> {
     let conn = open_db_connection(db_path.as_path())?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
+    let id = id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let now = created_at
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
     conn.execute(
-        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+           session_id = excluded.session_id,
+           role = excluded.role,
+           content = excluded.content,
+           tool_calls_json = excluded.tool_calls_json",
         rusqlite::params![id, session_id, role, content, tool_calls_json, now],
     ).map_err(|e| format!("Insert error: {}", e))?;
     // Update session's updated_at
+    let touch = chrono::Utc::now().to_rfc3339();
     conn.execute(
         "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
-        rusqlite::params![now, session_id],
+        rusqlite::params![touch, session_id],
     ).map_err(|e| format!("Update error: {}", e))?;
     Ok(AgentMessageRow { id, session_id, role, content, tool_calls_json, created_at: now })
 }
@@ -1111,6 +1229,39 @@ pub async fn git_undo_checkpoint(
     Ok(())
 }
 
+/// Validate git command arguments to prevent workspace escape.
+///
+/// Rejects flags that change git's working directory (-C, --work-tree,
+/// --git-dir), parent-directory traversal (".."), and absolute paths that
+/// resolve outside the canonical workspace root.
+fn validate_git_args(args: &[String], workspace_root: &Path) -> Result<(), String> {
+    for arg in args {
+        // Reject explicit workspace-escape flags.
+        if arg.starts_with("-C") || arg.starts_with("--work-tree") || arg.starts_with("--git-dir") {
+            return Err("Git arguments may not change the working directory".to_string());
+        }
+
+        // Reject parent-directory traversal in any argument.
+        if arg.contains("..") {
+            return Err("Git argument contains parent-directory traversal".to_string());
+        }
+
+        // Reject absolute paths that resolve outside the workspace.
+        let arg_path = Path::new(arg);
+        if arg_path.is_absolute() {
+            let resolved = arg_path
+                .canonicalize()
+                .unwrap_or_else(|_| arg_path.to_path_buf());
+            let mut root_with_sep = workspace_root.to_path_buf();
+            root_with_sep.push("");
+            if resolved != *workspace_root && !resolved.starts_with(&root_with_sep) {
+                return Err("Git argument contains absolute path outside workspace".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run an arbitrary git command in the workspace and return its stdout.
 /// The caller is responsible for ensuring the command is read-only or safe;
 /// mutating commands should use dedicated commands like git_checkpoint.
@@ -1119,38 +1270,51 @@ pub async fn run_git_command(
     workspace_root: String,
     args: Vec<String>,
 ) -> Result<String, String> {
-    reject_parent_dir_in_root(&workspace_root)?;
-    let policy = Policy::new(&workspace_root)?;
+    run_git_command_inner(&workspace_root, &args, Duration::from_secs(60), None).await
+}
+
+/// Inner git command runner with configurable timeout. Exposed for tests.
+async fn run_git_command_inner(
+    workspace_root: &str,
+    args: &[String],
+    timeout: Duration,
+    override_git: Option<&str>,
+) -> Result<String, String> {
+    reject_parent_dir_in_root(workspace_root)?;
+    let policy = Policy::new(workspace_root)?;
     let cwd = policy.workspace_root().to_path_buf();
     if !cwd.is_dir() {
         return Err("Workspace root is not a directory".to_string());
     }
 
-    // Reject arguments that would move git's working directory outside the
-    // scoped workspace.
-    for arg in &args {
-        if arg.starts_with("-C") || arg.starts_with("--work-tree") || arg.starts_with("--git-dir") {
-            return Err("Git arguments may not change the working directory".to_string());
-        }
-    }
+    validate_git_args(args, &cwd)?;
 
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(&args)
+    let program = override_git.unwrap_or("git");
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
         .current_dir(&cwd)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd.output()
-        .map_err(|e| format!("Failed to run git command: {}", e))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("git {} failed: {}", args.join(" "), stderr));
+    let mut child = cmd
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Failed to spawn git: {}", e))?;
+
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("git {} failed: {}", args.join(" "), stderr));
+            }
+            Ok(stdout)
+        }
+        Ok(Err(e)) => Err(format!("Failed to run git: {}", e)),
+        Err(_) => Err(format!("git timed out after {}s", timeout.as_secs_f64())),
     }
-
-    Ok(stdout)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1160,6 +1324,16 @@ pub struct SearchResult {
     pub line_content: String,
     pub match_start: usize,
     pub match_end: usize,
+}
+
+/// Convert an absolute file path into a workspace-relative path with
+/// forward-slash separators. Falls back to the original path if it is not
+/// inside `root`.
+fn relative_path(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
 fn search_recursive(
@@ -1211,7 +1385,7 @@ fn search_recursive(
                 for (line_idx, line) in content.lines().enumerate() {
                     if let Some(pos) = line.find(query) {
                         results.push(SearchResult {
-                            path: path.to_string_lossy().to_string(),
+                            path: relative_path(&path, root),
                             line_number: line_idx + 1,
                             line_content: line.to_string(),
                             match_start: pos,
@@ -1650,6 +1824,280 @@ mod tests {
                 "expected git -C escape outside workspace to be rejected"
             );
         }
+    }
+
+    /// Regression tests for `run_git_command` timeout and workspace-escape
+    /// argument filtering.
+    mod git_command_safety {
+        use super::*;
+
+        #[tokio::test]
+        async fn rejects_dash_c_outside() {
+            let workspace = tempfile::tempdir().unwrap();
+            let workspace_root = workspace.path().canonicalize().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let outside_dir = outside.path().canonicalize().unwrap();
+
+            let result = run_git_command_inner(
+                workspace_root.to_str().unwrap(),
+                &[
+                    "-C".to_string(),
+                    outside_dir.to_str().unwrap().to_string(),
+                    "status".to_string(),
+                ],
+                Duration::from_secs(1),
+                None,
+            )
+            .await;
+
+            assert!(result.is_err(), "expected git -C escape to be rejected");
+            assert!(
+                result.unwrap_err().to_lowercase().contains("working directory"),
+                "expected working-directory error message"
+            );
+        }
+
+        #[tokio::test]
+        async fn rejects_git_dir() {
+            let workspace = tempfile::tempdir().unwrap();
+            let workspace_root = workspace.path().canonicalize().unwrap();
+
+            let result = run_git_command_inner(
+                workspace_root.to_str().unwrap(),
+                &["--git-dir=/tmp/evil".to_string(), "status".to_string()],
+                Duration::from_secs(1),
+                None,
+            )
+            .await;
+
+            assert!(result.is_err(), "expected git --git-dir to be rejected");
+            assert!(
+                result.unwrap_err().to_lowercase().contains("working directory"),
+                "expected working-directory error message"
+            );
+        }
+
+        #[tokio::test]
+        async fn rejects_parent_dir_in_arg() {
+            let workspace = tempfile::tempdir().unwrap();
+            let workspace_root = workspace.path().canonicalize().unwrap();
+
+            let result = run_git_command_inner(
+                workspace_root.to_str().unwrap(),
+                &["add".to_string(), "../evil.txt".to_string()],
+                Duration::from_secs(1),
+                None,
+            )
+            .await;
+
+            assert!(result.is_err(), "expected parent-dir traversal to be rejected");
+            assert!(
+                result.unwrap_err().to_lowercase().contains("traversal"),
+                "expected traversal error message"
+            );
+        }
+
+        #[tokio::test]
+        async fn rejects_absolute_outside_arg() {
+            let workspace = tempfile::tempdir().unwrap();
+            let workspace_root = workspace.path().canonicalize().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let outside_file = outside.path().join("evil.txt");
+
+            let result = run_git_command_inner(
+                workspace_root.to_str().unwrap(),
+                &["add".to_string(), outside_file.to_str().unwrap().to_string()],
+                Duration::from_secs(1),
+                None,
+            )
+            .await;
+
+            assert!(result.is_err(), "expected absolute outside path to be rejected");
+            assert!(
+                result.unwrap_err().to_lowercase().contains("outside workspace"),
+                "expected outside-workspace error message"
+            );
+        }
+
+        #[tokio::test]
+        async fn times_out_long_running_command() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+
+                let workspace = tempfile::tempdir().unwrap();
+                let workspace_root = workspace.path().canonicalize().unwrap();
+
+                // Mock git that sleeps forever so we can verify the timeout path.
+                let mock_git = workspace_root.join("git");
+                std::fs::write(&mock_git, "#!/bin/sh\nexec sleep 3600\n").unwrap();
+                let mut perms = std::fs::metadata(&mock_git).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&mock_git, perms).unwrap();
+
+                let start = std::time::Instant::now();
+                let result = run_git_command_inner(
+                    workspace_root.to_str().unwrap(),
+                    &["status".to_string()],
+                    Duration::from_millis(500),
+                    Some(mock_git.to_str().unwrap()),
+                )
+                .await;
+                let elapsed = start.elapsed();
+
+                assert!(result.is_err(), "expected git to time out");
+                assert!(
+                    result.unwrap_err().to_lowercase().contains("timed out"),
+                    "expected timeout error message"
+                );
+                assert!(
+                    elapsed < Duration::from_secs(3),
+                    "timeout took too long: {:?}",
+                    elapsed
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn linter_timeout() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let workspace = tempfile::tempdir().unwrap();
+            let workspace_root = workspace.path().canonicalize().unwrap();
+
+            let file_path = workspace_root.join("test.py");
+            std::fs::write(&file_path, "x = 1\n").unwrap();
+
+            // Mock linter that sleeps forever so we can verify the timeout path.
+            let mock_linter = workspace_root.join("sleepy_linter");
+            std::fs::write(&mock_linter, "#!/bin/sh\nexec sleep 3600\n").unwrap();
+            let mut perms = std::fs::metadata(&mock_linter).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&mock_linter, perms).unwrap();
+
+            let start = std::time::Instant::now();
+            let result = run_linter_inner(
+                "test.py",
+                workspace_root.to_str().unwrap(),
+                Duration::from_millis(500),
+                Some(mock_linter.to_str().unwrap()),
+            )
+            .await;
+            let elapsed = start.elapsed();
+
+            assert!(result.is_err(), "expected linter to time out");
+            assert!(
+                result.unwrap_err().to_lowercase().contains("timed out"),
+                "expected timeout error message"
+            );
+            assert!(
+                elapsed < Duration::from_secs(3),
+                "timeout took too long: {:?}",
+                elapsed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_linter_rejects_path_outside_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace_root = workspace.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("evil.py");
+        std::fs::write(&outside_file, "x = 1\n").unwrap();
+
+        let result = run_linter_inner(
+            outside_file.to_str().unwrap(),
+            workspace_root.to_str().unwrap(),
+            Duration::from_secs(1),
+            None,
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "expected outside path to be rejected"
+        );
+    }
+}
+
+mod search_code_relative {
+    use super::*;
+
+    #[tokio::test]
+    async fn search_code_returns_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src").join("main.rs"), "fn hello() {}\n").unwrap();
+        std::fs::write(root.join("lib.rs"), "fn hello() {}\n").unwrap();
+
+        let results = search_code(
+            "hello".to_string(),
+            root.to_str().unwrap().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(results.len(), 2, "expected two matches");
+        for r in results {
+            assert!(
+                !r.path.starts_with('/'),
+                "path must be relative, got {}",
+                r.path
+            );
+            assert!(
+                r.path == "src/main.rs" || r.path == "lib.rs",
+                "unexpected relative path {}",
+                r.path
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn search_code_does_not_leak_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.rs"), "fn secret() {}\n").unwrap();
+
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src").join("main.rs"), "fn visible() {}\n").unwrap();
+
+        let outside_matches = search_code(
+            "secret".to_string(),
+            root.to_str().unwrap().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            outside_matches.is_empty(),
+            "should not find files outside the workspace"
+        );
+
+        let visible = search_code(
+            "visible".to_string(),
+            root.to_str().unwrap().to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(visible.len(), 1);
+        assert!(
+            !visible[0].path.contains(outside.path().to_str().unwrap()),
+            "result must not include the outside workspace path"
+        );
+        assert!(
+            !visible[0].path.starts_with('/'),
+            "result must be a relative path, got {}",
+            visible[0].path
+        );
+        assert_eq!(visible[0].path, "src/main.rs");
     }
 }
 

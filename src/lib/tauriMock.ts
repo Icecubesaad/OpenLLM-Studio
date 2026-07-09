@@ -210,15 +210,25 @@ export const mockHandlers: Record<
     const role = String(args.role ?? 'user');
     const content = String(args.content ?? '');
     const toolCallsJson = args.toolCallsJson ? String(args.toolCallsJson) : null;
+    const id = args.id ? String(args.id) : uuid();
+    const createdAt = args.createdAt ? String(args.createdAt) : now();
+    const list = ensureMessages(sessionId);
+    const existingIdx = list.findIndex((m) => m.id === id);
     const message: AgentMessageRow = {
-      id: uuid(),
+      id,
       session_id: sessionId,
       role,
       content,
       tool_calls_json: toolCallsJson,
-      created_at: now(),
+      created_at: createdAt,
     };
-    ensureMessages(sessionId).push(message);
+    if (existingIdx >= 0) {
+      // Upsert: preserve original created_at when re-saving the same id
+      message.created_at = list[existingIdx].created_at;
+      list[existingIdx] = message;
+    } else {
+      list.push(message);
+    }
     saveStore(store);
     return message;
   },

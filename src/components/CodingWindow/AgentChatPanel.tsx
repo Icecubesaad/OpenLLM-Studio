@@ -12,7 +12,10 @@ import {
   renameAgentSession,
   deleteAgentSession,
 } from '../../lib/coding/tauri';
-import { loadPermissions, type TrustLevel } from '../../lib/coding/permissions';
+import { loadPermissions, READONLY_DENIED_TOOLS, type TrustLevel } from '../../lib/coding/permissions';
+import { buildApiChatHistory } from '../../lib/coding/chatHistory';
+import { EFFECTIVE_CTX, PLAN_PROMPT } from '../../lib/coding/agentConstants';
+import { getSystemPromptForModel } from '../../lib/coding/prompts';
 import { resolveProjectRules } from '../../lib/coding/rules';
 import { discoverSkills, formatSkillDefinitions } from '../../lib/coding/skills';
 import { useAppStore } from '../../store/appStore';
@@ -23,11 +26,23 @@ import { buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/c
 import { detectProjectContext, buildProjectContextPrompt, type ProjectContext } from '../../lib/coding/projectDetector';
 import { captureEnvironment, buildEnvBlock } from '../../lib/coding/environment';
 import { globSearch, lspDocumentSymbols, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
-import { getOrBuildCodebaseIndex, formatCodebaseMap, clearCodebaseIndexCache } from '../../lib/coding/codebaseIndex';
+import {
+  getOrBuildCodebaseIndex,
+  getCachedCodebaseIndex,
+  formatCodebaseMap,
+  clearCodebaseIndexCache,
+} from '../../lib/coding/codebaseIndex';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import { generatePlan, executePlan, type AgentPlan } from '../../lib/coding/planner';
-import type { PlanState, ApprovalRequestPayload } from '../../lib/coding/agentRunner';
+import type { PlanState, ApprovalRequestPayload, AgentToolEvent } from '../../lib/coding/agentRunner';
 import { loadMemory, updateMemory, formatMemoryBlock, type AgentMemory } from '../../lib/coding/memory';
+import {
+  getCachedOrLoad,
+  clearAgentPrepCache,
+  FAST_SKILL_PATTERNS,
+  MAX_PINNED_FILE_CHARS,
+  MAX_PINNED_FILES,
+} from '../../lib/coding/agentPrepCache';
 import {
   detectMentionTrigger,
   insertMention,
@@ -93,9 +108,15 @@ interface AgentChatPanelProps {
   /** Called when the agent starts or stops running. */
   onRunningChange?: (running: boolean) => void;
   /** Optional controlled active session id. When provided, session switching is handled externally. */
-  activeSessionId?: string;
+  activeSessionId?: string | null;
   /** Called when the panel wants to change the active session (controlled or uncontrolled). */
-  onActiveSessionChange?: (id: string) => void;
+  onActiveSessionChange?: (id: string | null) => void;
+  /** Controlled session list. When provided, the panel does not load/create sessions internally. */
+  sessions?: ChatSession[];
+  /** Called whenever the session list is mutated (create, rename, delete, message activity). */
+  onSessionsChange?: (sessions: ChatSession[]) => void;
+  /** When true, skip the internal DB load/create on mount. */
+  disableInternalSessionLoad?: boolean;
   /** Called when the conversation becomes active (has messages) or returns to empty. */
   onHasMessagesChange?: (hasMessages: boolean) => void;
   /** Called when the user toggles the right inspector panel from the chat header. */
@@ -115,21 +136,22 @@ interface AgentChatPanelProps {
   onPhaseChange?: (phase: AgentPhase) => void;
   /** Called whenever a live plan is generated or cleared. */
   onPlanUpdate?: (plan: PlanState | null) => void;
+  /** Skill ids the user has turned OFF; excluded from the agent's skill catalog. */
+  disabledSkillIds?: string[];
+  /** Absolute file paths pinned as agent context (shown in the Sources panel). */
+  contextFiles?: string[];
+  /** Called when a message fails to persist to the database (so the UI can surface it). */
+  onDbError?: (message: string) => void;
 }
 
 /** Events surfaced to the parent for inspector reactivity (UX plan §3). */
-export type AgentToolEvent =
-  | { type: 'command'; command: string; output: string }
-  | { type: 'edit'; path: string; editId?: string }
-  | { type: 'contextFile'; path: string };
+export type { AgentToolEvent } from '../../lib/coding/agentRunner';
 
-import {
-  PLAN_PROMPT,
-} from '../../lib/coding/agentConstants';
 import { parsePlanFromMarkdown } from '../AgentTab/PlanPanel';
-import { getSystemPromptForModel } from '../../lib/coding/prompts';
 import { PlanTodoCard } from './PlanTodoCard';
 import { Spinner, UnifiedToolCard, CommandRunCard } from './ToolCards';
+
+// Mid-file imports above are kept adjacent to UI helpers that use them.
 
 /** Convert a planner plan into a checklist the PlanTodoCard can render. */
 function formatPlanForDisplay(plan: AgentPlan): string {
@@ -172,16 +194,18 @@ function ContextToken({ activeMessages }: { activeMessages: AgentMessage[] }) {
     return Math.ceil(total / 4);
   }, [activeMessages]);
 
-  const budget = 200000;
+  // Match the agent loop compaction budget so the UI does not lie about headroom.
+  const budget = EFFECTIVE_CTX;
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
   const barColor = danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#5a9a6e]';
+  const budgetLabel = budget >= 1000 ? `${Math.round(budget / 1000)}K` : String(budget);
 
   return (
     <div>
       <div className="flex items-center justify-between text-[9px] text-[#6c6a64] font-mono mb-1">
-        <span>Context: ~{tokens.toLocaleString()} / 200K tokens</span>
+        <span>Context: ~{tokens.toLocaleString()} / {budgetLabel} tokens</span>
         <span className={danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : ''}>{pct}%</span>
       </div>
       <div className="w-full h-1 bg-[#1a1a18] rounded-full overflow-hidden">
@@ -220,7 +244,7 @@ function ContextStatusBar({
     return Math.ceil(total / 4);
   }, [messages]);
 
-  const budget = 200000;
+  const budget = EFFECTIVE_CTX;
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
@@ -719,12 +743,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   onRunningChange,
   activeSessionId: controlledActiveSessionId,
   onActiveSessionChange,
+  sessions: controlledSessions,
+  onSessionsChange,
+  disableInternalSessionLoad,
   onHasMessagesChange,
   approvalMode,
   onReady,
   onToolEvent,
   onPhaseChange,
   onPlanUpdate,
+  disabledSkillIds,
+  contextFiles,
+  onDbError,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const storeActiveFile = useAppStore((s) => s.activeFile);
@@ -771,11 +801,28 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const loadCustomAgents = useAppStore((s) => s.loadCustomAgents);
 
   // ─── Session management ───
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [localSessions, setLocalSessions] = useState<ChatSession[]>([]);
+  const isControlled = controlledSessions !== undefined;
+  const sessions = isControlled ? controlledSessions : localSessions;
+  // In controlled mode the parent owns the array reference, but that reference
+  // can be stale inside closures. Keep a mutable ref to the latest prop so
+  // functional state updates always operate on the current session list.
+  const controlledSessionsRef = useRef(controlledSessions);
+  controlledSessionsRef.current = controlledSessions;
+  const setSessions = useCallback((value: React.SetStateAction<ChatSession[]>) => {
+    if (isControlled) {
+      const next = typeof value === 'function'
+        ? (value as (prev: ChatSession[]) => ChatSession[])(controlledSessionsRef.current ?? [])
+        : value;
+      onSessionsChange?.(next);
+    } else {
+      setLocalSessions(value);
+    }
+  }, [isControlled, onSessionsChange]);
   const [visibleTabIds, setVisibleTabIds] = useState<string[]>([]);
   const [activeSessionIdInternal, setActiveSessionIdInternal] = useState<string>('');
   const isControlledActiveSession = controlledActiveSessionId !== undefined;
-  const activeSessionId = isControlledActiveSession ? controlledActiveSessionId : activeSessionIdInternal;
+  const activeSessionId = isControlledActiveSession ? (controlledActiveSessionId ?? '') : activeSessionIdInternal;
   const setActiveSessionId = useCallback((id: string) => {
     setActiveSessionIdInternal(id);
     onActiveSessionChange?.(id);
@@ -811,6 +858,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // controls the active session / model, don't clobber its selection.
   useEffect(() => {
     if (sessionsLoaded) return;
+    if (isControlled || disableInternalSessionLoad) {
+      setSessionsLoaded(true);
+      return;
+    }
     let cancelled = false;
     const controlledActive = isControlledActiveSession ? controlledActiveSessionId : undefined;
     const controlledModel = externalSelectedModel ?? undefined;
@@ -927,7 +978,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceRoot, sessionsLoaded, isControlledActiveSession, controlledActiveSessionId, externalSelectedModel, setActiveSessionId]);
+  }, [workspaceRoot, sessionsLoaded, isControlledActiveSession, controlledActiveSessionId, externalSelectedModel, setActiveSessionId, isControlled, disableInternalSessionLoad]);
 
   // ─── Per-session state ───
   const [input, setInput] = useState('');
@@ -938,6 +989,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [mentionIndex, setMentionIndex] = useState(0);
   const inputRefA3 = useRef<HTMLTextAreaElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  /** 'preparing' = context build before model; null once model tokens/tools start. */
+  const [prepStatus, setPrepStatus] = useState<'preparing' | null>(null);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModelInternal, setSelectedModelInternal] = useState('');
   const selectedModel = externalSelectedModel ?? selectedModelInternal;
@@ -983,14 +1036,35 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [autoAcceptEdits, setAutoAcceptEdits] = useState(false);
   const [sessionAutoApproveCommands, setSessionAutoApproveCommands] = useState(false);
 
-  // Sync plan mode and trust tier to all tool executors
+  // Keep auto-approve in sync with the composer approval mode so "Auto-approve"
+  // actually skips interactive prompts (not only trust-level defaults).
   useEffect(() => {
-    const _trustLevel: TrustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+    if (approvalMode === 'auto') {
+      setSessionAutoApproveCommands(true);
+    } else if (approvalMode === 'ask' || approvalMode === 'readonly') {
+      setSessionAutoApproveCommands(false);
+    }
+  }, [approvalMode]);
+
+  // Sync plan mode and trust tier to all tool executors when mode/approval changes.
+  useEffect(() => {
+    const _trustLevel: TrustLevel =
+      approvalMode === 'auto' ? 'high'
+        : approvalMode === 'readonly' ? 'low'
+          : approvalMode === 'ask' ? 'medium'
+            : agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
     for (const exec of Object.values(toolExecutorsRef.current)) {
       exec.setPlanMode(agentMode === 'plan');
       exec.setTrustLevel(_trustLevel);
+      if (approvalMode === 'readonly') {
+        loadPermissions(workspaceRoot, _trustLevel).then((perms) => {
+          const locked = { ...perms };
+          for (const tool of READONLY_DENIED_TOOLS) locked[tool] = 'deny';
+          exec.setPermissions(locked);
+        }).catch(() => {});
+      }
     }
-  }, [agentMode]);
+  }, [agentMode, approvalMode, workspaceRoot]);
 
   // Keep executePlan import alive; replace raw plan injection with step-by-step
   // execution once the executor callback can run agent turns.
@@ -1017,9 +1091,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
   const fetchedSessionIdsRef = useRef<Set<string>>(new Set());
 
-  // Load messages for the active session when an externally-controlled
-  // activeSessionId changes (or when we first learn about a session after
-  // the initial load). This keeps the chat in sync with the DB/source of truth.
+  // Load messages for the active session when the activeSessionId changes
+  // (or when we first learn about a session after the initial load). This
+  // keeps the chat in sync with the DB/source of truth, even when the parent
+  // controls the session list.
   useEffect(() => {
     if (!sessionsLoaded || !activeSessionId) return;
     if (!isControlledActiveSession) return;
@@ -1103,7 +1178,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
     })();
     return () => { cancelled = true; };
-  }, [activeSessionId, sessionsLoaded, isControlledActiveSession, resolveSessionId, sessions]);
+  }, [activeSessionId, sessionsLoaded, isControlledActiveSession, resolveSessionId, sessions, isControlled]);
 
   // Auto-send next queued message when streaming finishes
   useEffect(() => {
@@ -1132,12 +1207,32 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const stopRequestedRef = useRef(false);
   const isStreamingRef = useRef(false);
   const streamingContentRef = useRef('');
+  /** Tokens that arrived before isStreamingRef was true (should be rare after P0). */
+  const earlyTokenBufferRef = useRef('');
+  /** Throttle React paints for streaming text (ref still updates every token). */
+  const streamPaintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Tracks whether we've shown a placeholder card for an in-flight tool call
   // so raw JSON doesn't flash on screen before parseToolCallsFromResponse
   // can assemble the complete object.
   const pendingToolPlaceholderRef = useRef(false);
   // Phase 2: Prevent concurrent agent loops
   const runLockRef = useRef<Promise<unknown> | null>(null);
+
+  const flushStreamingPaint = useCallback(() => {
+    if (streamPaintTimerRef.current) {
+      clearTimeout(streamPaintTimerRef.current);
+      streamPaintTimerRef.current = null;
+    }
+    setStreamingContent(streamingContentRef.current);
+  }, []);
+
+  const scheduleStreamingPaint = useCallback(() => {
+    if (streamPaintTimerRef.current) return;
+    streamPaintTimerRef.current = setTimeout(() => {
+      streamPaintTimerRef.current = null;
+      setStreamingContent(streamingContentRef.current);
+    }, 40);
+  }, []);
 
   // Track which edits we've already processed via executor so we don't
   // double-apply when CodingWindow fires accept/reject callbacks.
@@ -1334,24 +1429,33 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // ─── Tool executors per session (keyed by session ID) ───
   const toolExecutorsRef = useRef<Record<string, ToolExecutor>>({});
 
+  const resolveTrustLevel = useCallback((): TrustLevel => {
+    // Composer approval mode always wins when provided.
+    if (approvalMode === 'auto') return 'high';
+    if (approvalMode === 'readonly') return 'low';
+    if (approvalMode === 'ask') return 'medium';
+    // Fall back to agent mode mapping when no explicit approval mode.
+    return agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+  }, [approvalMode, agentMode]);
+
   const getToolExecutor = useCallback((sessionId: string): ToolExecutor => {
+    const _trustLevel = resolveTrustLevel();
     if (!toolExecutorsRef.current[sessionId]) {
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
       executor.setSessionId(sessionId);
       executor.setCustomAgents(customAgents);
-      // Map approval mode to trust tier: ask/readonly → ask first, auto → high
-      // If approvalMode is explicitly provided, use it; otherwise map from agentMode
-      let _trustLevel: TrustLevel;
-      if (approvalMode) {
-        _trustLevel = approvalMode === 'auto' ? 'high' : approvalMode === 'readonly' ? 'low' : 'medium';
-      } else {
-        _trustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
-      }
       executor.setTrustLevel(_trustLevel);
       // Load persisted permission overrides from .openllm/permissions.json
       loadPermissions(workspaceRoot, _trustLevel).then((perms) => {
         if (perms && Object.keys(perms).length > 0) {
-          executor.setPermissions(perms);
+          // Readonly mode hard-denies mutations even if the project file is looser.
+          if (approvalMode === 'readonly') {
+            const locked = { ...perms };
+            for (const tool of READONLY_DENIED_TOOLS) locked[tool] = 'deny';
+            executor.setPermissions(locked);
+          } else {
+            executor.setPermissions(perms);
+          }
         }
       }).catch(() => { /* file may not exist yet */ });
       toolExecutorsRef.current[sessionId] = executor;
@@ -1360,9 +1464,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       toolExecutorsRef.current[sessionId].setCustomAgents(customAgents);
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
-      // Keep trust tier in sync when the agent mode changes
-      const _trustLevel: TrustLevel = agentMode === 'plan' ? 'low' : agentMode === 'build' ? 'medium' : 'high';
+      // Keep trust tier in sync when approval mode OR agent mode changes
       toolExecutorsRef.current[sessionId].setTrustLevel(_trustLevel);
+      if (approvalMode === 'readonly') {
+        const current = toolExecutorsRef.current[sessionId];
+        // Re-apply deny overlay without waiting for disk reload.
+        loadPermissions(workspaceRoot, _trustLevel).then((perms) => {
+          const locked = { ...perms };
+          for (const tool of READONLY_DENIED_TOOLS) locked[tool] = 'deny';
+          current.setPermissions(locked);
+        }).catch(() => {});
+      }
     }
     // Forward API key so subagent `task` tool works with cloud models
     const detectProvider = (modelId: string): string => {
@@ -1381,13 +1493,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Keep LSP diagnostics toggle in sync with the store
     toolExecutorsRef.current[sessionId].setLspEnabled(lspEnabled);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, agentMode]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, resolveTrustLevel, approvalMode, lspEnabled]);
 
   // Reset executors and file tree cache when workspace changes
   useEffect(() => {
     toolExecutorsRef.current = {};
     fileTreeCacheRef.current = null;
     clearCodebaseIndexCache();
+    clearAgentPrepCache();
   }, [workspaceRoot]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
@@ -1475,7 +1588,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       handleStopRef.current?.();
     },
     getAllEdits: () => toolExecutor.getPendingEdits(),
-  }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel]);
+  }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel, isReady]);
 
   // Flush any message that arrived before the panel was ready. This must live
   // after useImperativeHandle so it can call the latest handleSend closure.
@@ -1514,20 +1627,30 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const lastStreamParseTimeRef = useRef(0);
   const lastStreamParsedLengthRef = useRef(0);
 
-  // ─── Streaming listener (always active, uses ref to gate) ───
+  // ─── Streaming listener (always active; buffers early tokens if needed) ───
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     const setup = async () => {
       unlisten = await listen<{ content: string; seq?: number }>('agent-token', (event) => {
-        if (!isStreamingRef.current) return;
         const { content, seq } = event.payload;
         if (!content) return;
         if (seq !== undefined) {
           if (seq <= streamSeqRef.current) return;
           streamSeqRef.current = seq;
         }
+        // Accept tokens during prep or active stream; flush any early buffer once.
+        if (!isStreamingRef.current) {
+          isStreamingRef.current = true;
+          setIsStreaming(true);
+        }
+        if (earlyTokenBufferRef.current) {
+          streamingContentRef.current =
+            earlyTokenBufferRef.current + streamingContentRef.current;
+          earlyTokenBufferRef.current = '';
+        }
         streamingContentRef.current += content;
-        setStreamingContent(streamingContentRef.current);
+        setPrepStatus(null);
+        scheduleStreamingPaint();
 
         const fullText = streamingContentRef.current;
 
@@ -1662,7 +1785,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         name?: string | null;
         arguments_delta?: string | null;
       }>('chat-tool-delta', (event) => {
-        if (!isStreamingRef.current) return;
+        if (!isStreamingRef.current) {
+          isStreamingRef.current = true;
+          setIsStreaming(true);
+        }
+        setPrepStatus(null);
         const { index, id, name, arguments_delta } = event.payload;
         const slotId = id || `tool-stream-${index}`;
         setExecutingTools((prev) => {
@@ -1708,8 +1835,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       });
     };
     setup();
-    return () => { if (unlisten) unlisten(); };
-  }, []);
+    return () => {
+      if (unlisten) unlisten();
+      if (streamPaintTimerRef.current) {
+        clearTimeout(streamPaintTimerRef.current);
+        streamPaintTimerRef.current = null;
+      }
+    };
+  }, [scheduleStreamingPaint, onStreamingWrite]);
 
   // Tracks whether the user has ever manually scrolled up. Prevents the
   // jump-to-latest button from showing at the start of a conversation when
@@ -1797,16 +1930,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // ─── Session helpers ───
   const updateSessionMessages = useCallback((sessionId: string, updater: (prev: AgentMessage[]) => AgentMessage[]) => {
     setSessions((prev) =>
-      prev.map((s) => s.id === sessionId ? { ...s, messages: updater(s.messages), lastActiveAt: new Date().toISOString() } : s)
+      prev.map((s) =>
+        s.id === sessionId
+          ? { ...s, messages: updater(s.messages), lastActiveAt: new Date().toISOString() }
+          : s
+      )
     );
-  }, []);
+  }, [setSessions]);
 
   // Fire-and-forget DB persistence for a single message.
   // We pack any structured payloads (toolCalls, toolResults, pendingEdits,
   // editSummary) into the existing tool_calls_json column so reloads can
   // restore the chat exactly as it was — including which files were proposed
   // for edit, the per-tool result cards, and the diff summary chips.
+  // Client message id is always supplied so upserts are idempotent.
   const dbSaveMessage = useCallback(async (sessionId: string, msg: AgentMessage) => {
+    if (isControlled) return;
     try {
       const hasStructured =
         msg.toolCalls || msg.toolResults || msg.pendingEdits || msg.editSummary;
@@ -1818,9 +1957,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             editSummary: msg.editSummary,
           })
         : undefined;
-      await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson);
-    } catch { /* ignore DB write errors — state is the source of truth */ }
-  }, []);
+      await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson, {
+        id: msg.id,
+        createdAt: msg.createdAt,
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[AgentChatPanel] dbSaveMessage failed:', message);
+      onDbError?.(message);
+    }
+  }, [isControlled, onDbError]);
 
   const persistStoppedPartial = useCallback((sessionId: string) => {
     const partial = streamingContentRef.current.trim();
@@ -1904,7 +2050,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   }, [activeSessionId, selectedModel, resolveSessionId]);
 
   const deleteSession = useCallback(async (id: string) => {
-    if (!id.startsWith('temp-')) {
+    if (!id.startsWith('temp-') && !isControlled) {
       try { await deleteAgentSession(id); } catch { /* ignore DB errors */ }
     }
     setSessions((prev) => {
@@ -1937,16 +2083,24 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       return filtered;
     });
     delete toolExecutorsRef.current[id];
-  }, [activeSessionId, selectedModel, visibleTabIds]);
+  }, [activeSessionId, selectedModel, visibleTabIds, isControlled]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
     setSessions((prev) => prev.map((s) => s.id === id ? { ...s, title } : s));
+    if (isControlled) return;
     try {
       await renameAgentSession(id, title);
     } catch {
       // Best-effort: UI already updated, DB may retry next time
     }
-  }, []);
+  }, [isControlled]);
+
+  // Keep parent-facing tool/plan callbacks stable for the runner without
+  // re-creating the loop when the parent re-renders.
+  const onToolEventParentRef = useRef(onToolEvent);
+  onToolEventParentRef.current = onToolEvent;
+  const onPlanUpdateParentRef = useRef(onPlanUpdate);
+  onPlanUpdateParentRef.current = onPlanUpdate;
 
   // ─── Core agent loop ───
   const runAgentLoop = useCallback(async (
@@ -1967,7 +2121,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         openrouter: openRouterApiKey || undefined,
       },
       abortSignal: abortControllerRef.current?.signal,
-      autoApproveCommands: sessionAutoApproveCommands,
+      // Honor composer approval mode: auto skips all interactive prompts.
+      autoApproveCommands: sessionAutoApproveCommands || approvalMode === 'auto',
       executor,
       callbacks: {
         onMessage: (message) => {
@@ -1977,10 +2132,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         onStep: (step) => setAgentStep(step),
         onPhase: (phase) => setAgentPhase(phase),
         onStreaming: (streaming, content) => {
+          isStreamingRef.current = streaming;
           setIsStreaming(streaming);
-          if (streaming) setStreamingContent(content);
+          if (streaming) {
+            setPrepStatus(null);
+            // Prefer longer streamed text; avoid wiping panel listener content with ''.
+            if (content && content.length >= streamingContentRef.current.length) {
+              streamingContentRef.current = content;
+              scheduleStreamingPaint();
+            }
+          }
         },
-        onToolDelta: (tools) =>
+        onToolDelta: (tools) => {
+          setPrepStatus(null);
           setExecutingTools(
             tools.map((t) => ({
               id: t.id,
@@ -1988,7 +2152,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               args: t.args,
               status: t.status,
             })),
-          ),
+          );
+        },
+        // Primary inspector path: durable events from the runner (not the
+        // pending-only onToolDelta list).
+        onToolEvent: (event) => {
+          onToolEventParentRef.current?.(event);
+        },
+        onPlanChange: (plan) => {
+          onPlanUpdateParentRef.current?.(plan);
+        },
         onEditsUpdate: (edits) => onEditsUpdate(edits),
         onFileModified: (path) => onFileModified?.(path),
         onFileExplorerRefresh: () => onFileExplorerRefresh(),
@@ -1996,17 +2169,40 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         onNeedsApproval: enqueueApprovalRequest,
         onStop: () => persistStoppedPartial(sessionId),
       },
+      listenAgentToken: (onToken) => {
+        let cancelled = false;
+        let unlistenFn: (() => void) | undefined;
+        void listen<{ content: string; seq?: number }>('agent-token', (event) => {
+          if (cancelled) return;
+          const { content, seq } = event.payload;
+          if (!content) return;
+          if (seq !== undefined) {
+            if (seq <= streamSeqRef.current) return;
+            streamSeqRef.current = seq;
+          }
+          onToken(content);
+        }).then((fn) => {
+          if (cancelled) fn();
+          else unlistenFn = fn;
+        });
+        return () => {
+          cancelled = true;
+          unlistenFn?.();
+        };
+      },
     });
 
     await runner.run(initialMessages);
 
+    flushStreamingPaint();
     setAgentStep(0);
     setExecutingTools([]);
     stopRequestedRef.current = false;
     isStreamingRef.current = false;
     setIsStreaming(false);
+    setPrepStatus(null);
 
-  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified, sessionAutoApproveCommands, enqueueApprovalRequest]);
+  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified, sessionAutoApproveCommands, approvalMode, enqueueApprovalRequest, scheduleStreamingPaint, flushStreamingPaint]);
 
   // ─── A3: @-mention picker ───
   // Detect a trailing "@..." token in the input and fetch matching files,
@@ -2144,6 +2340,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Phase 2: Prevent concurrent agent loops via run lock
     if (runLockRef.current) return;
 
+    // P0: show streaming UI immediately so prep never looks like a dead hang.
+    isStreamingRef.current = true;
+    setIsStreaming(true);
+    setPrepStatus('preparing');
+    streamingContentRef.current = '';
+    earlyTokenBufferRef.current = '';
+    streamSeqRef.current = 0;
+    setStreamingContent('');
+    setExecutingTools([]);
+    pendingToolPlaceholderRef.current = false;
+
     // Reset session auto-approve on a new user request
     setSessionAutoApproveCommands(false);
 
@@ -2183,83 +2390,144 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     // Lazy create DB session for new chats
     if (targetSessionId.startsWith('temp-')) {
-      try {
-        const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
-        const newId = dbSession.id;
-        const oldTempId = targetSessionId;
-
-        // Track mapping so any in-flight references to the temp ID still resolve
-        sessionIdMapRef.current[oldTempId] = newId;
-        
-        // Do the ID swap, title, and message insertion in ONE state update
+      if (isControlled) {
+        // In controlled mode the parent owns persistence; just update state.
         setSessions(prev => {
-          // Remove any orphaned temp sessions (no messages, not the one being promoted)
-          const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== oldTempId));
-          let found = false;
-          const next = cleaned.map(s => {
-            if (s.id === oldTempId) {
-              found = true;
-              return { ...s, id: newId, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
-            }
-            return s;
-          });
-          if (!found) {
-            return [...cleaned, {
-              id: newId,
-              title: autoTitle,
-              messages: [userMessage],
-              modelName: selectedModel,
-              createdAt: new Date().toISOString(),
-              lastActiveAt: new Date().toISOString()
-            }];
+          const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== targetSessionId));
+          const exists = cleaned.some(s => s.id === targetSessionId);
+          if (exists) {
+            return cleaned.map(s =>
+              s.id === targetSessionId
+                ? { ...s, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() }
+                : s
+            );
           }
-          return next;
+          return [...cleaned, {
+            id: targetSessionId,
+            title: autoTitle,
+            messages: [userMessage],
+            modelName: selectedModel,
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString()
+          }];
         });
-        setVisibleTabIds(prev => prev.map(id => id === oldTempId ? newId : id));
-        setActiveSessionId(newId);
-        targetSessionId = newId;
+      } else {
+        try {
+          const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
+          const newId = dbSession.id;
+          const oldTempId = targetSessionId;
 
-        // Persist title to DB (fire-and-forget, UI is already updated)
-        renameAgentSession(newId, autoTitle).catch(() => {});
-        dbSaveMessage(newId, userMessage);
-      } catch (err) {
-        console.error('Failed to create db session', err);
-        return;
+          // Track mapping so any in-flight references to the temp ID still resolve
+          sessionIdMapRef.current[oldTempId] = newId;
+
+          // Do the ID swap, title, and message insertion in ONE state update
+          setSessions(prev => {
+            // Remove any orphaned temp sessions (no messages, not the one being promoted)
+            const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== oldTempId));
+            let found = false;
+            const next = cleaned.map(s => {
+              if (s.id === oldTempId) {
+                found = true;
+                return { ...s, id: newId, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
+              }
+              return s;
+            });
+            if (!found) {
+              return [...cleaned, {
+                id: newId,
+                title: autoTitle,
+                messages: [userMessage],
+                modelName: selectedModel,
+                createdAt: new Date().toISOString(),
+                lastActiveAt: new Date().toISOString()
+              }];
+            }
+            return next;
+          });
+          setVisibleTabIds(prev => prev.map(id => id === oldTempId ? newId : id));
+          setActiveSessionId(newId);
+          targetSessionId = newId;
+
+          // Persist title to DB (fire-and-forget, UI is already updated)
+          renameAgentSession(newId, autoTitle).catch(() => {});
+          dbSaveMessage(newId, userMessage);
+        } catch (err) {
+          console.error('Failed to create db session', err);
+          isStreamingRef.current = false;
+          setIsStreaming(false);
+          setPrepStatus(null);
+          return;
+        }
       }
     } else {
       // Auto-title existing sessions on their first message
       const session = sessions.find(s => s.id === targetSessionId);
       if (session && session.messages.length === 0 && session.title === 'New Chat') {
         setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, title: autoTitle } : s));
-        renameAgentSession(targetSessionId, autoTitle).catch(() => {});
+        if (!isControlled) renameAgentSession(targetSessionId, autoTitle).catch(() => {});
       }
       updateSessionMessages(targetSessionId, (prev) => [...prev, userMessage]);
       dbSaveMessage(targetSessionId, userMessage);
     }
 
-    // Detect project context for system prompt
-    let projectContext: ProjectContext | undefined;
-    let projectContextStr = '';
-    try {
-      projectContext = await detectProjectContext(workspaceRoot);
-      projectContextStr = buildProjectContextPrompt(projectContext);
-    } catch { /* ignore */ }
-
-    // Read file tree from eager cache (rebuilt on refresh, never stale).
-    let fileTreeStr = fileTreeCacheRef.current?.workspaceRoot === workspaceRoot
+    // ─── Parallel prep (P1): cache + Promise.all so we don't serial-wait ───
+    const fileTreeStr = fileTreeCacheRef.current?.workspaceRoot === workspaceRoot
       ? fileTreeCacheRef.current.tree
       : '';
 
-    // Load .openllm/memory.md project memory (§4.2)
-    let projectMemory: AgentMemory = { entries: [] };
-    let projectMemoryStr = '';
-    try {
-      projectMemory = await loadMemory(workspaceRoot);
-      projectMemoryStr = formatMemoryBlock(projectMemory);
-    } catch { /* memory file may not exist yet */ }
+    // Codebase index: warm cache only on the hot path; build in background if cold.
+    let codebaseMapStr = '';
+    const cachedIndex = getCachedCodebaseIndex(workspaceRoot);
+    if (cachedIndex) {
+      codebaseMapStr = formatCodebaseMap(cachedIndex);
+    } else {
+      void getOrBuildCodebaseIndex(workspaceRoot, {
+        globSearch,
+        lspDocumentSymbols,
+      }).catch(() => {});
+    }
 
-    // Load project rules from AGENTS.md / CLAUDE.md + global rules (§4.2)
-    const projectRules = await resolveProjectRules(workspaceRoot);
+    const pinnedFiles = (contextFiles && contextFiles.length > 0 ? contextFiles : [])
+      .slice(0, MAX_PINNED_FILES);
+
+    const [
+      projectContext,
+      projectMemory,
+      projectRules,
+      skills,
+      env,
+      mcpSystemMessage,
+      pinnedParts,
+    ] = await Promise.all([
+      getCachedOrLoad('projectContext', workspaceRoot, () => detectProjectContext(workspaceRoot))
+        .catch(() => undefined as ProjectContext | undefined),
+      getCachedOrLoad('memory', workspaceRoot, () => loadMemory(workspaceRoot))
+        .catch(() => ({ entries: [] } as AgentMemory)),
+      getCachedOrLoad('rules', workspaceRoot, () => resolveProjectRules(workspaceRoot)),
+      getCachedOrLoad('skills', workspaceRoot, () =>
+        discoverSkills({ workspaceRoot, patterns: FAST_SKILL_PATTERNS }),
+      ).catch(() => [] as Awaited<ReturnType<typeof discoverSkills>>),
+      getCachedOrLoad('env', workspaceRoot, () => captureEnvironment(workspaceRoot))
+        .catch(() => null),
+      buildMcpToolsSystemMessage(),
+      Promise.all(
+        pinnedFiles.map(async (filePath) => {
+          try {
+            let content = await readWorkspaceFile(filePath, workspaceRoot);
+            if (content.length > MAX_PINNED_FILE_CHARS) {
+              content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
+            }
+            return `<context_file path="${filePath}">\n${content}\n</context_file>`;
+          } catch {
+            return `<context_file path="${filePath}" error="unreadable" />`;
+          }
+        }),
+      ),
+    ]);
+
+    const projectContextStr = projectContext ? buildProjectContextPrompt(projectContext) : '';
+    const projectMemoryStr = formatMemoryBlock(projectMemory);
+
     const rulesSections: string[] = [];
     if (projectRules.workspaceRules.trim()) {
       rulesSections.push(`## Project Instructions\n${projectRules.workspaceRules.trim()}`);
@@ -2276,32 +2544,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       rulesBlock += '\n\nNote: project rules were truncated to fit the token budget.';
     }
 
-    // Discover workspace skills and register them with the current executor.
-    let skillCatalog = '';
-    try {
-      const skills = await discoverSkills({ workspaceRoot });
-      getToolExecutor(activeSessionId).setAvailableSkills(skills);
-      skillCatalog = formatSkillDefinitions(skills);
-    } catch { /* skills directory may not exist */ }
+    const contextFilesBlock = pinnedParts.length > 0
+      ? `<pinned_context_files>\n${pinnedParts.join('\n\n')}\n</pinned_context_files>`
+      : '';
 
-    // Build a lightweight codebase index and inject a compact map into the prompt.
-    let codebaseMapStr = '';
-    try {
-      const index = await getOrBuildCodebaseIndex(workspaceRoot, {
-        globSearch,
-        lspDocumentSymbols,
-      });
-      codebaseMapStr = formatCodebaseMap(index);
-    } catch { /* ignore index failures — exploration still works without it */ }
+    const enabledSkills = (disabledSkillIds && disabledSkillIds.length > 0)
+      ? skills.filter((s) => !disabledSkillIds.includes(s.id))
+      : skills;
+    getToolExecutor(activeSessionId).setAvailableSkills(enabledSkills);
+    const skillCatalog = formatSkillDefinitions(enabledSkills);
 
-    // §1.7 Environment injection (cwd, OS, date, git branch + dirty count)
-    let envBlock = '';
-    try {
-      const env = await captureEnvironment(workspaceRoot);
-      envBlock = '\n\n' + buildEnvBlock(env);
-    } catch { /* ignore */ }
+    const envBlock = env ? '\n\n' + buildEnvBlock(env) : '';
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemoryStr ? '\n\n' + projectMemoryStr : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}${skillCatalog ? '\n\n' + skillCatalog : ''}`;
+    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemoryStr ? '\n\n' + projectMemoryStr : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}${contextFilesBlock ? '\n\n' + contextFilesBlock : ''}${skillCatalog ? '\n\n' + skillCatalog : ''}`;
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.
@@ -2326,13 +2581,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // original separate-system-message behaviour completely unchanged.
     const isPlanMode = agentMode === 'plan';
     const basePrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(selectedModel);
-    const mcpSystemMessage = await buildMcpToolsSystemMessage();
 
-    const chatMessages: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string }[] = [
+    // Rebuild prior turns with full tool structure so multi-turn follow-ups
+    // keep tool results (not just cleaned assistant text).
+    const priorHistory = buildApiChatHistory(localMessages);
+
+    const chatMessages: {
+      role: 'user' | 'assistant' | 'system' | 'tool';
+      content: string;
+      tool_call_id?: string;
+      tool_calls?: ToolCallResult[];
+    }[] = [
       { role: 'system' as const, content: basePrompt },
       ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage(workspaceRoot) + mcpSystemMessage } as const]),
       { role: 'system' as const, content: workspaceInfo },
-      ...localMessages.map((m) => ({ role: m.role as 'user' | 'assistant' | 'system' | 'tool', content: m.content })),
+      ...priorHistory,
       { role: 'user' as const, content: currentInput + autoContextSuffix },
     ];
 
@@ -2342,7 +2605,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       : `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const startExec = toolExecutorsRef.current[targetSessionId];
     if (startExec) startExec.setRunId(runId);
-    // Reset phase state machine for the new run.
+    // Reset phase state machine for the new run; leave "preparing" until model/tools start.
     setAgentPhase(AgentPhase.explore);
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
@@ -2397,7 +2660,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         setPlanName(planTitle);
       }
     }
-  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions]);
+  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions, isControlled, contextFiles, disabledSkillIds, getToolExecutor]);
 
   // Keep the imperative ref pointed at the latest handleSend closure so
   // external callers (AgentComposer in AgentTab, CodingWindow, etc.) can
@@ -2437,7 +2700,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsStreaming(false);
+    setPrepStatus(null);
+    flushStreamingPaint();
     streamingContentRef.current = '';
+    earlyTokenBufferRef.current = '';
     setStreamingContent('');
     streamSeqRef.current = 0;
     setAgentStep(0);
@@ -2496,7 +2762,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setInput(nextMsg);
       setTimeout(() => { handleSendRef.current?.(); }, 200);
     }
-  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, queuedMessages]);
+  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, queuedMessages, flushStreamingPaint]);
 
   const handleAcceptEdit = useCallback(
     (id: string) => {
@@ -2788,7 +3054,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           </div>
         )}
 
-        {activeMessages.map((msg, index) => (
+        {activeMessages.map((msg) => (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
             {msg.role === 'user' ? (
               <div className="flex justify-end mb-2">
@@ -2830,7 +3096,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
                           output={tr.content}
                           onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
-                          defaultCollapsed={index < activeMessages.length - 1}
+                          defaultCollapsed={true}
                         />
                       ) : tr.toolName === 'todowrite' ? (
                         <PlanTodoCard
@@ -2848,7 +3114,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           resultContent={tr.content}
                           onOpenFile={handleOpenToolFile}
                           onSelect={handleOpenToolFile}
-                          defaultCollapsed={index < activeMessages.length - 1}
+                          defaultCollapsed={true}
                         />
                       )
                     )}
@@ -2877,26 +3143,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           </div>
         ))}
 
-        {/* Continue button — shown when agent stopped mid-task */}
-        {!isStreaming && !latestPlan && agentStep > 0 && activeMessages.length > 0 && (
-          <div className="flex justify-center pt-1 pb-2">
-            <button
-              onClick={() => {
-                const lastMsg = activeMessages[activeMessages.length - 1];
-                if (lastMsg?.role === 'assistant') {
-                  setInput('continue');
-                  setTimeout(() => handleSendRef.current?.(), 50);
-                }
-              }}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-[12px] text-[#B1ADA1] hover:text-white hover:border-[#C15F3C] transition-all font-medium"
-            >
-              <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 9l3 3m0 0l-3 3m3-3H8m13 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              Continue
-            </button>
-          </div>
-        )}
+
 
         {/* Plan display + Build from Plan button */}
         {latestPlan && !isStreaming && (
@@ -2930,7 +3177,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         {(agentStep > 0 || isStreaming) && (
           <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
             {isStreaming && <Spinner className="w-3 h-3 text-[#C15F3C]" />}
-            <span className="text-[10px] text-[#C15F3C] font-medium">{streamingContent ? 'Thinking' : PHASE_LABELS[agentPhase]}</span>
+            <span className="text-[10px] text-[#C15F3C] font-medium">
+              {prepStatus === 'preparing'
+                ? 'Preparing context…'
+                : streamingContent
+                  ? 'Thinking'
+                  : (PHASE_LABELS[agentPhase] || 'Thinking')}
+            </span>
             {agentStuck && (
               <span
                 className="text-[9px] font-semibold text-[#f59e0b] bg-[rgba(245,158,11,0.12)] border border-[rgba(245,158,11,0.35)] rounded px-1.5 py-0.5"
@@ -2955,43 +3208,44 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <ThinkingIndicator />
               </div>
             ) : null}
-            {/* Live executing tool cards — filtered and deduped via useMemo */}
-            {uniqueExecutingTools.length > 0 ? (
-              <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
-                {uniqueExecutingTools.map((tool) => (
-                    <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
-                      {tool.name === '__pending__' ? (
-                      <div className="flex items-center gap-2 px-3 py-2 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg">
-                        <Spinner className="w-3 h-3 text-[#C15F3C]" />
-                        <span className="text-[11px] text-[#8FA1B8]">Preparing tool call…</span>
-                      </div>
-                    ) : tool.name === 'run_command' ? (
-                      <CommandRunCard
-                        command={String(tool.args.command || '')}
-                        workspaceRoot={workspaceRoot}
-                        status={tool.status}
-                        output={tool.output}
-                        elapsedSecs={tool.elapsedSecs}
-                        isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
-                        onRun={() => resolveApproval(true)}
-                        onSkip={() => resolveApproval(false)}
-                        onAutoApproveSession={() => {
-                          setSessionAutoApproveCommands(true);
-                          resolveApproval(true);
-                        }}
-                        onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
-                      />
-                    ) : tool.name === 'todowrite' ? (
-                      <PlanTodoCard rawArgs={tool.args} status={tool.status} />
-                    ) : (
-                      <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} onSelect={handleOpenToolFile} />
-                    )}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
           </div>
         )}
+
+        {/* Live executing tool cards — always visible while tools are active so approved commands don't vanish while the runner is between model turns. */}
+        {uniqueExecutingTools.length > 0 && (
+          <div className="space-y-1 pl-1" data-testid="agent-executing-tools">
+            {uniqueExecutingTools.map((tool) => (
+                <div key={tool.id} data-testid={TEST_IDS.toolExecutionCard}>
+                  {tool.name === '__pending__' ? (
+                  <div className="flex items-center gap-2 px-3 py-2 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] rounded-lg">
+                    <Spinner className="w-3 h-3 text-[#C15F3C]" />
+                    <span className="text-[11px] text-[#8FA1B8]">Preparing tool call…</span>
+                  </div>
+                ) : tool.name === 'run_command' ? (
+                  <CommandRunCard
+                    command={String(tool.args.command || '')}
+                    workspaceRoot={workspaceRoot}
+                    status={tool.status}
+                    output={tool.output}
+                    elapsedSecs={tool.elapsedSecs}
+                    isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
+                    onRun={() => resolveApproval(true)}
+                    onSkip={() => resolveApproval(false)}
+                    onAutoApproveSession={() => {
+                      setSessionAutoApproveCommands(true);
+                      resolveApproval(true);
+                    }}
+                    onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
+                  />
+                ) : tool.name === 'todowrite' ? (
+                  <PlanTodoCard rawArgs={tool.args} status={tool.status} />
+                ) : (
+                  <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} onSelect={handleOpenToolFile} />
+                )}
+                </div>
+              ))}
+            </div>
+          )}
 
         {/* Pending approval card */}
         {pendingApproval && (

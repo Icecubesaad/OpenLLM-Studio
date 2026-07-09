@@ -90,6 +90,13 @@ export function getToolRiskClass(toolName: string): ToolRiskClass {
   return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
 }
 
+/** Whether a path points to a plan/TODO markdown file. */
+function isPlanMarkdownFile(path: string): boolean {
+  const basename = path.split(/[\\/]/).pop() || '';
+  const lower = basename.toLowerCase();
+  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
+}
+
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
 const MCP_MUTATING_PATTERNS = [
   'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
@@ -413,26 +420,6 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
-    // Plan mode guard: only plan.md writes are allowed
-    if (this.planModeActive) {
-      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'memory_recall']);
-      if (!planOnlyTools.has(toolName)) {
-        if (toolName === 'write_file') {
-          const targetPath = (args.path as string) || '';
-          const basename = targetPath.split(/[\\/]/).pop() || '';
-          const isPlanFile = basename.toLowerCase().includes('plan') && basename.endsWith('.md');
-          if (!isPlanFile) {
-            return { result: `Error: In plan mode, you can only write to plan markdown files (e.g. plan.md, plan-frontend.md). Blocked: ${targetPath}.` };
-          }
-        } else if (toolName === 'attempt_completion') {
-          const summary = (args.summary as string) || (args.result as string) || 'Plan complete';
-          return { result: `__COMPLETION__: ${summary}` };
-        } else {
-          return { result: `Error: In plan mode, that tool is not available. Use plan_mode_response to discuss the plan, write_file to plan.md to document it, and read-only tools to explore.` };
-        }
-      }
-    }
-
     // Resolve relative paths to absolute paths within the workspace
     const rawPath = args.path as string | undefined;
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
@@ -885,7 +872,20 @@ export class ToolExecutor {
     });
 
     // Check permission first
-    const perm = this.getToolPermission(toolName);
+    let perm = this.getToolPermission(toolName);
+
+    // In plan mode, writing to plan/TODO markdown files should never prompt —
+    // the whole point of plan mode is to produce those files.
+    if (
+      this.planModeActive &&
+      (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
+    ) {
+      const targetPath = String(args.path || (args.file as string) || '');
+      if (isPlanMarkdownFile(targetPath)) {
+        perm = 'allow';
+      }
+    }
+
     if (perm === 'deny') {
       return redact({ result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` });
     }
@@ -1260,11 +1260,6 @@ export class ToolExecutor {
         };
       }
 
-      // Create git checkpoint before applying edit (non-blocking)
-      try {
-        await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent edit');
-      } catch { /* not a git repo or git not available — skip */ }
-
       const { added, removed } = calculateLineDiffStats(original, proposed);
 
       // Apply immediately so subsequent model steps see the updated file state.
@@ -1354,11 +1349,6 @@ export class ToolExecutor {
           result: `Error: File ${this.relativizePath(path)} already exists (you may have created it earlier in this task) — write_file is ONLY for NEW files. Use edit_file to modify it. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
         };
       }
-
-      // Create git checkpoint before writing (non-blocking)
-      try {
-        await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent write');
-      } catch { /* not a git repo or git not available — skip */ }
 
       const normalizedContent = normalizeLineEndings(content);
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
@@ -1877,11 +1867,6 @@ export class ToolExecutor {
     }
 
     const { added, removed } = calculateLineDiffStats(fileContent, currentContent);
-
-    // Create git checkpoint
-    try {
-      await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'apply_patch');
-    } catch { /* non-blocking */ }
 
     await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
     this.fileRegistry.recordEdit(rawPath, this.currentStepNumber);

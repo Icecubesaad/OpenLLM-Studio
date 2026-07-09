@@ -85,18 +85,10 @@ vi.mock('./AgentComposer', () => ({
   AgentComposer: () => <div data-testid="agent-composer" />,
 }));
 
-let agentChatPanelProps: {
-  onToolEvent?: (event: { type: string; [key: string]: unknown }) => void;
-  onRunningChange?: (running: boolean) => void;
-  onPhaseChange?: (phase: string) => void;
-} = {};
+let agentChatPanelProps: Record<string, unknown> = {};
 
 vi.mock('../CodingWindow/AgentChatPanel', () => ({
-  AgentChatPanel: (props: {
-    onToolEvent?: (event: { type: string; [key: string]: unknown }) => void;
-    onRunningChange?: (running: boolean) => void;
-    onPhaseChange?: (phase: string) => void;
-  }) => {
+  AgentChatPanel: (props: Record<string, unknown>) => {
     agentChatPanelProps = props;
     return <div data-testid="agent-chat-panel" />;
   },
@@ -359,4 +351,48 @@ describe('AgentTab inspector width persistence', () => {
       expect(indicator.textContent).toBe('Planning');
     });
   });
+
+  it('renders AgentChatPanel in controlled session mode', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.disableInternalSessionLoad).toBe(true);
+      expect(Array.isArray(agentChatPanelProps.sessions)).toBe(true);
+      expect(agentChatPanelProps.onSessionsChange).toBeTypeOf('function');
+      expect(agentChatPanelProps.onActiveSessionChange).toBeTypeOf('function');
+    });
+  });
+
+  it('propagates session mutations via onSessionsChange and persists title renames', async () => {
+    const renameAgentSession = vi.mocked(
+      (await import('../../lib/coding/tauri')).renameAgentSession
+    );
+
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onSessionsChange).toBeTypeOf('function');
+    });
+
+    const session = {
+      id: 'session-1',
+      title: 'Renamed Chat',
+      messages: [],
+      modelName: 'qwen2.5-coder',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    act(() => {
+      (agentChatPanelProps.onSessionsChange as (sessions: unknown[]) => void)([session]);
+    });
+
+    await waitFor(() => {
+      expect(renameAgentSession).toHaveBeenCalledWith('session-1', 'Renamed Chat');
+    });
+
+    expect(agentChatPanelProps.sessions).toHaveLength(1);
+    expect((agentChatPanelProps.sessions as { title: string }[])[0].title).toBe('Renamed Chat');
+  });
+
 });

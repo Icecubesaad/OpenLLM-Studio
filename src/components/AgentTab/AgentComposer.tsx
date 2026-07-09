@@ -197,30 +197,18 @@ export function AgentComposer({
               rows={1}
               className="w-full bg-transparent text-[14px] text-[#faf9f5] placeholder-[#4a4844] resize-none outline-none border-none focus:ring-0 focus:outline-none min-h-[28px] max-h-[160px] leading-relaxed"
             />
-            {hasMessages && (
+            {hasMessages && !isRunning && (
               <div className="absolute right-2 bottom-2">
-                {isRunning ? (
-                  <button
-                    onClick={onStop}
-                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-all duration-150 focus:outline-none shadow-[0_0_12px_rgba(193,95,60,0.25)]"
-                    title="Stop agent"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
-                      <rect x="6" y="6" width="12" height="12" rx="2" />
-                    </svg>
-                  </button>
-                ) : (
-                  <button
-                    onClick={handleSend}
-                    disabled={!text.trim() || disabled || isRunning}
-                    title="Send message"
-                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
-                    </svg>
-                  </button>
-                )}
+                <button
+                  onClick={handleSend}
+                  disabled={!text.trim() || disabled || isRunning}
+                  title="Send message"
+                  className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
+                  </svg>
+                </button>
               </div>
             )}
           </div>

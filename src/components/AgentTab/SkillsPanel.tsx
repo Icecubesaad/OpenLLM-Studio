@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { listWorkspaceFiles, readWorkspaceFile } from '../../lib/coding/tauri';
+import { discoverSkills, type Skill as DiscoveredSkill } from '../../lib/coding/skills';
+import { listWorkspaceFiles } from '../../lib/coding/tauri';
 
 export interface Skill {
   id: string;
@@ -10,41 +11,49 @@ export interface Skill {
 
 interface SkillsPanelProps {
   workspaceRoot: string;
-  selectedIds: string[];
+  /** Skill ids the user has turned OFF. All other discovered skills are active. */
+  disabledIds: string[];
   onToggleSkill?: (id: string) => void;
 }
 
-const VENDOR_SKILLS_DIR = '/usr/local/share/kimchi/vendor/superpowers/skills';
-const PROJECT_SKILLS_DIR = '.kimchi/skills';
-
-export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: SkillsPanelProps) {
+export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: SkillsPanelProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [hasLegacySkills, setHasLegacySkills] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     setSkills([]);
+    setHasLegacySkills(false);
 
     async function load() {
       try {
-        const [vendorSkills, projectSkills] = await Promise.all([
-          loadVendorSkills(),
-          loadProjectSkills(workspaceRoot),
-        ]);
+        const discovered = await discoverSkills({ workspaceRoot });
         if (cancelled) return;
 
-        const byId = new Map<string, Skill>();
-        [...vendorSkills, ...projectSkills].forEach((skill) => {
-          byId.set(skill.id, skill);
-        });
-
-        const sorted = Array.from(byId.values()).sort((a, b) =>
-          a.name.localeCompare(b.name)
-        );
+        const sorted = discovered
+          .map((s: DiscoveredSkill) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description,
+            source: 'project' as const,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
         setSkills(sorted);
+
+        // S0 migration notice: if the user still has the old .kimchi/skills
+        // layout and nothing was discovered under .openllm/skills, surface it.
+        try {
+          const legacy = await listWorkspaceFiles('.kimchi/skills', workspaceRoot);
+          if (!cancelled) {
+            setHasLegacySkills(legacy.length > 0 && sorted.length === 0);
+          }
+        } catch {
+          if (!cancelled) setHasLegacySkills(false);
+        }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
@@ -97,16 +106,22 @@ export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: Skill
         <p className="text-[13px] text-[#6c6a64] mb-1.5">No skills found.</p>
         <p className="text-[11px] text-[#4a4844] max-w-[200px]">
           Add skill directories with a <span className="font-mono text-[#6c6a64]">SKILL.md</span> under{' '}
-          <span className="font-mono text-[#6c6a64]">.kimchi/skills</span>.
+          <span className="font-mono text-[#6c6a64]">.openllm/skills</span>.
         </p>
       </div>
     );
   }
 
-  const selectedSet = new Set(selectedIds);
+  const selectedSet = new Set(disabledIds);
 
   return (
     <div className="h-full overflow-y-auto p-2">
+      {hasLegacySkills && (
+        <div className="px-2 py-1.5 mb-1 text-[11px] text-[#E0A85F] bg-[rgba(224,168,95,0.08)] rounded-lg leading-[1.4]">
+          Found skills in the old <span className="font-mono">.kimchi/skills</span>. Move them to{' '}
+          <span className="font-mono">.openllm/skills</span> to use them.
+        </div>
+      )}
       <ul className="space-y-1">
         {skills.map((skill) => {
           const isSelected = selectedSet.has(skill.id);
@@ -117,8 +132,8 @@ export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: Skill
                 onClick={() => onToggleSkill?.(skill.id)}
                 className={`w-full flex items-start gap-2 px-2 py-2 rounded-lg text-left border transition-colors ${
                   isSelected
-                    ? 'bg-[rgba(122,192,144,0.06)] border-[rgba(122,192,144,0.18)] hover:bg-[rgba(122,192,144,0.10)]'
-                    : 'bg-[rgba(250,249,245,0.02)] border-[rgba(250,249,245,0.04)] hover:bg-[rgba(250,249,245,0.04)]'
+                    ? 'bg-[rgba(224,112,112,0.06)] border-[rgba(224,112,112,0.18)] hover:bg-[rgba(224,112,112,0.10)]'
+                    : 'bg-[rgba(122,192,144,0.06)] border-[rgba(122,192,144,0.18)] hover:bg-[rgba(122,192,144,0.10)]'
                 }`}
                 title={skill.description}
               >
@@ -126,11 +141,15 @@ export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: Skill
                   <div
                     className={`w-4 h-4 rounded flex items-center justify-center border ${
                       isSelected
-                        ? 'bg-[#7AC090] border-[#7AC090]'
-                        : 'border-[rgba(250,249,245,0.16)] bg-[rgba(250,249,245,0.03)]'
+                        ? 'bg-[#E07070] border-[#E07070]'
+                        : 'bg-[#7AC090] border-[#7AC090]'
                     }`}
                   >
-                    {isSelected && (
+                    {isSelected ? (
+                      <svg className="w-3 h-3 text-[#111110]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
+                      </svg>
+                    ) : (
                       <svg className="w-3 h-3 text-[#111110]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                       </svg>
@@ -139,7 +158,9 @@ export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: Skill
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
+                    <span className={`text-[12px] font-medium truncate ${
+                      isSelected ? 'text-[#e8e4dc] line-through decoration-[#E07070]' : 'text-[#e8e4dc]'
+                    }`}>
                       {skill.name}
                     </span>
                     <span
@@ -150,6 +171,11 @@ export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: Skill
                       }`}
                     >
                       {skill.source}
+                    </span>
+                    <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium uppercase ${
+                      isSelected ? 'bg-[rgba(224,112,112,0.12)] text-[#E07070]' : 'bg-[rgba(122,192,144,0.10)] text-[#7AC090]'
+                    }`}>
+                      {isSelected ? 'Off' : 'On'}
                     </span>
                   </div>
                   <p className="text-[11px] text-[#6c6a64] leading-[1.4] mt-0.5 line-clamp-2">
@@ -163,97 +189,6 @@ export function SkillsPanel({ workspaceRoot, selectedIds, onToggleSkill }: Skill
       </ul>
     </div>
   );
-}
-
-async function loadVendorSkills(): Promise<Skill[]> {
-  try {
-    const entries = await listWorkspaceFiles('.', VENDOR_SKILLS_DIR);
-    const skills: (Skill | null)[] = await Promise.all(
-      entries
-        .filter((entry) => entry.type === 'directory')
-        .map(async (entry): Promise<Skill | null> => {
-          try {
-            const content = await readWorkspaceFile(`${entry.name}/SKILL.md`, VENDOR_SKILLS_DIR);
-            const frontmatter = parseSkillFrontmatter(content);
-            if (!frontmatter.name) return null;
-            return {
-              id: frontmatter.name,
-              name: frontmatter.name,
-              description: frontmatter.description ?? '',
-              source: 'vendor',
-            };
-          } catch {
-            return null;
-          }
-        })
-    );
-    return skills.filter((s): s is Skill => s !== null);
-  } catch {
-    return [];
-  }
-}
-
-async function loadProjectSkills(workspaceRoot: string): Promise<Skill[]> {
-  try {
-    const entries = await listWorkspaceFiles(PROJECT_SKILLS_DIR, workspaceRoot);
-    const skills: (Skill | null)[] = await Promise.all(
-      entries
-        .filter((entry) => entry.type === 'directory')
-        .map(async (entry): Promise<Skill | null> => {
-          try {
-            const content = await readWorkspaceFile(
-              `${PROJECT_SKILLS_DIR}/${entry.name}/SKILL.md`,
-              workspaceRoot
-            );
-            const frontmatter = parseSkillFrontmatter(content);
-            if (!frontmatter.name) return null;
-            return {
-              id: frontmatter.name,
-              name: frontmatter.name,
-              description: frontmatter.description ?? '',
-              source: 'project',
-            };
-          } catch {
-            return null;
-          }
-        })
-    );
-    return skills.filter((s): s is Skill => s !== null);
-  } catch {
-    return [];
-  }
-}
-
-export function parseSkillFrontmatter(content: string): { name?: string; description?: string } {
-  const match = content.match(/^---\n([\s\S]*?)\n---/);
-  if (!match) return {};
-
-  const lines = match[1].split('\n');
-  const result: Record<string, string> = {};
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const separatorIndex = line.indexOf(':');
-    if (separatorIndex === -1) continue;
-
-    const key = line.slice(0, separatorIndex).trim();
-    let value = line.slice(separatorIndex + 1).trim();
-
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-
-    result[key] = value;
-  }
-
-  return {
-    name: result.name,
-    description: result.description,
-  };
 }
 
 export function SkillsIcon({ className = 'w-4 h-4' }: { className?: string }) {

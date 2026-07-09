@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
 
+function truncate(str: string, maxLen: number) {
+  if (str.length <= maxLen) return str;
+  return str.slice(0, maxLen - 1) + '…';
+}
+
 /** Inline spinner SVG for tool call cards */
 export function Spinner({ className = '' }: { className?: string }) {
   return (
@@ -37,7 +42,7 @@ export function UnifiedToolCard({
   resultContent,
   onOpenFile,
   onSelect: _onSelect,
-  defaultCollapsed,
+  defaultCollapsed = true,
 }: UnifiedToolCardProps) {
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
@@ -164,12 +169,28 @@ export function UnifiedToolCard({
           <FileIcon name={fileName} size={14} />
         )}
 
-        <span>
-          {toolName === 'search_code' ? 'Searched codebase' :
-           toolName === 'run_command' ? 'Ran a command' :
-           toolName === 'list_directory' || toolName === 'create_directory' ? 'Explored directory' :
-           toolName === 'read_file' ? 'Read a file' :
-           `${actionInfo.past} a file`}
+        <span className="max-w-[260px] truncate" title={fileName}>
+          {toolName === 'search_code'
+            ? (query ? `Searched "${truncate(query, 30)}"` : 'Searched codebase')
+            : toolName === 'run_command'
+            ? (command ? `Ran ${truncate(command, 35)}` : 'Ran a command')
+            : toolName === 'list_directory'
+            ? `Listed ${fileName || 'directory'}`
+            : toolName === 'create_directory'
+            ? `Created folder ${fileName || ''}`
+            : toolName === 'read_file'
+            ? `Read ${fileName || 'file'}`
+            : toolName === 'write_file'
+            ? `Created ${fileName || 'file'}`
+            : toolName === 'edit_file'
+            ? `Edited ${fileName || 'file'}`
+            : toolName === 'delete_path'
+            ? `Deleted ${fileName || 'file'}`
+            : toolName === 'rename_path'
+            ? `Renamed ${fileName || 'file'}`
+            : toolName === 'apply_patch'
+            ? `Patched ${fileName || 'file'}`
+            : `${actionInfo.past} ${fileName || 'file'}`}
         </span>
 
         <svg
@@ -261,14 +282,16 @@ export function CommandRunCard({
   const isDone = status === 'completed';
   const isInProgress = status === 'executing';
   const isPending = status === 'pending';
-  const [expanded, setExpanded] = useState(!defaultCollapsed && (isInProgress || isDone || isFailed));
+  const [expanded, setExpanded] = useState(!defaultCollapsed && (isPending || isInProgress || isDone || isFailed));
   const [showFullOutput, setShowFullOutput] = useState(false);
 
   useEffect(() => {
-    if (!defaultCollapsed && (isInProgress || isDone || isFailed)) {
+    // Keep approval/pending cards open so the Run/Skip controls stay visible;
+    // otherwise respect the caller's defaultCollapsed preference.
+    if (isPending) {
       setExpanded(true);
     }
-  }, [isInProgress, isDone, isFailed, defaultCollapsed]);
+  }, [isPending]);
 
   // Truncate output to last 100 lines by default to prevent browser freezes
   const MAX_DISPLAY_LINES = 100;

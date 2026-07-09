@@ -13,6 +13,7 @@ interface SessionSidebarProps {
   onOpenProject?: () => void;
   onNewProject?: () => void;
   onOpenPlugins?: () => void;
+  onBrowseSkills?: () => void;
   projects?: Project[];
   onSelectProject?: (workspaceRoot: string) => void;
   projectSessions?: Map<string, ChatSession[]>;
@@ -25,6 +26,16 @@ interface SessionSidebarProps {
 
 /** Maximum sessions shown per project before collapsing behind "View all". */
 const MAX_SESSIONS_PER_PROJECT = 5;
+
+function normalizeRoot(root: string | null): string | null {
+  if (!root) return null;
+  let normalized = root.replace(/\\/g, '/').replace(/\/+$/, '');
+  // Lowercase Windows drive letter to match backend normalization.
+  if (normalized.length >= 2 && normalized[1] === ':') {
+    normalized = normalized[0].toLowerCase() + normalized.slice(1);
+  }
+  return normalized || root;
+}
 
 function formatRelativeTime(date?: Date | string): string {
   if (!date) return '';
@@ -54,6 +65,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   onNewSession,
   onOpenProject,
   onOpenPlugins,
+  onBrowseSkills,
   projects = [],
   onSelectProject,
   projectSessions,
@@ -148,8 +160,9 @@ export const SessionSidebar = memo(function SessionSidebar({
     setContextMenu({ sessionId, x: e.clientX, y: e.clientY });
   }, [onRenameSession, onDeleteSession]);
 
-  const currentProjectName = workspaceRoot
-    ? workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workspaceRoot
+  const normalizedWorkspaceRoot = normalizeRoot(workspaceRoot);
+  const currentProjectName = normalizedWorkspaceRoot
+    ? normalizedWorkspaceRoot.split('/').filter(Boolean).pop() || normalizedWorkspaceRoot
     : null;
 
   // Filter sessions based on search query
@@ -171,6 +184,9 @@ export const SessionSidebar = memo(function SessionSidebar({
           data-testid="new-session-button"
         />
         <SidebarRow icon={<PluginIcon />} label="Skills & Tools" onClick={onOpenPlugins} />
+        {onBrowseSkills && (
+          <SidebarRow icon={<SkillsImportIcon />} label="Browse global skills" onClick={onBrowseSkills} />
+        )}
       </div>
 
       {/* Search bar — Hermes-inspired session search */}
@@ -205,7 +221,7 @@ export const SessionSidebar = memo(function SessionSidebar({
             <PlusIcon />
           </button>
         </div>
-        {projects.length === 0 && !workspaceRoot ? (
+        {projects.length === 0 && !normalizedWorkspaceRoot ? (
           <div className="px-2 py-8 text-center">
             <div className="w-10 h-10 mx-auto mb-3 rounded-xl bg-[rgba(250,249,245,0.04)] flex items-center justify-center">
               <FolderIcon className="w-5 h-5 text-[#4a4844]" />
@@ -222,14 +238,15 @@ export const SessionSidebar = memo(function SessionSidebar({
         ) : (
           <div className="space-y-1">
             {projects.map((project) => {
-              const isCurrent = project.workspace_root === workspaceRoot;
-              const projSessions = filterSessions(projectSessions?.get(project.workspace_root) || []);
-              const isCollapsed = collapsedProjects.has(project.workspace_root);
+              const normalizedProjectRoot = normalizeRoot(project.workspace_root) ?? project.workspace_root;
+              const isCurrent = normalizedProjectRoot === normalizedWorkspaceRoot;
+              const projSessions = filterSessions(projectSessions?.get(normalizedProjectRoot) || projectSessions?.get(project.workspace_root) || []);
+              const isCollapsed = collapsedProjects.has(normalizedProjectRoot);
               return (
-                <div key={project.workspace_root}>
+                <div key={normalizedProjectRoot}>
                   <div className="flex items-center gap-0.5 group">
                     <button
-                      onClick={() => toggleProject(project.workspace_root)}
+                      onClick={() => toggleProject(normalizedProjectRoot)}
                       className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors focus:outline-none"
                       title={isCollapsed ? 'Expand chats' : 'Collapse chats'}
                       aria-label={isCollapsed ? 'Expand chats' : 'Collapse chats'}
@@ -237,8 +254,8 @@ export const SessionSidebar = memo(function SessionSidebar({
                       <ChevronIcon collapsed={isCollapsed} />
                     </button>
                     <button
-                      onClick={() => onSelectProject?.(project.workspace_root)}
-                      data-testid={`project-${project.workspace_root}`}
+                      onClick={() => onSelectProject?.(normalizedProjectRoot)}
+                      data-testid={`project-${normalizedProjectRoot}`}
                       className={`flex-1 flex items-center gap-2 px-2 py-[6px] rounded-lg text-left transition-all duration-150 focus:outline-none min-w-0 ${
                         isCurrent
                           ? 'bg-[rgba(193,95,60,0.10)] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.15)]'
@@ -253,11 +270,11 @@ export const SessionSidebar = memo(function SessionSidebar({
                         {project.name}
                       </span>
                       <span className="ml-auto text-[10px] text-[#4a4844] font-mono opacity-0 group-hover:opacity-100 transition-opacity">
-                        {(projectSessions?.get(project.workspace_root) || []).length}
+                        {projSessions.length}
                       </span>
                     </button>
                     <button
-                      onClick={() => onNewSessionInProject?.(project.workspace_root)}
+                      onClick={() => onNewSessionInProject?.(normalizedProjectRoot)}
                       className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none opacity-0 group-hover:opacity-100"
                       title="New chat in this project"
                       aria-label="New chat in this project"
@@ -267,7 +284,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                   </div>
                   {!isCollapsed && projSessions.length > 0 && (
                     <SessionList
-                      root={project.workspace_root}
+                      root={normalizedProjectRoot}
                       sessions={projSessions}
                       activeSessionId={activeSessionId}
                       onSelectSession={onSelectSession}
@@ -277,24 +294,24 @@ export const SessionSidebar = memo(function SessionSidebar({
                       onRenameChange={setRenameValue}
                       onRenameCommit={commitRename}
                       onRenameCancel={() => setRenamingId(null)}
-                      isExpanded={expandedProjects.has(project.workspace_root)}
-                      onToggleExpanded={() => toggleExpandedProject(project.workspace_root)}
+                      isExpanded={expandedProjects.has(normalizedProjectRoot)}
+                      onToggleExpanded={() => toggleExpandedProject(normalizedProjectRoot)}
                       searching={!!searchQuery.trim()}
                     />
                   )}
                 </div>
               );
             })}
-            {workspaceRoot && !projects.some((p) => p.workspace_root === workspaceRoot) && (
-              <div key={workspaceRoot}>
+            {normalizedWorkspaceRoot && !projects.some((p) => normalizeRoot(p.workspace_root) === normalizedWorkspaceRoot) && (
+              <div key={normalizedWorkspaceRoot}>
                 <div className="flex items-center gap-0.5 group">
                   <button
-                    onClick={() => toggleProject(workspaceRoot)}
+                    onClick={() => toggleProject(normalizedWorkspaceRoot)}
                     className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors focus:outline-none"
-                    title={collapsedProjects.has(workspaceRoot) ? 'Expand chats' : 'Collapse chats'}
-                    aria-label={collapsedProjects.has(workspaceRoot) ? 'Expand chats' : 'Collapse chats'}
+                    title={collapsedProjects.has(normalizedWorkspaceRoot) ? 'Expand chats' : 'Collapse chats'}
+                    aria-label={collapsedProjects.has(normalizedWorkspaceRoot) ? 'Expand chats' : 'Collapse chats'}
                   >
-                    <ChevronIcon collapsed={collapsedProjects.has(workspaceRoot)} />
+                    <ChevronIcon collapsed={collapsedProjects.has(normalizedWorkspaceRoot)} />
                   </button>
                   <div className="flex-1 flex items-center gap-2 px-2 py-[6px] min-w-0">
                     <FolderIcon className="text-[#C15F3C]" />
@@ -303,7 +320,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                     </span>
                   </div>
                   <button
-                    onClick={() => onNewSessionInProject?.(workspaceRoot)}
+                    onClick={() => onNewSessionInProject?.(normalizedWorkspaceRoot)}
                     className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none opacity-0 group-hover:opacity-100"
                     title="New chat in this project"
                     aria-label="New chat in this project"
@@ -311,9 +328,9 @@ export const SessionSidebar = memo(function SessionSidebar({
                     <SmallPlusIcon />
                   </button>
                 </div>
-                {!collapsedProjects.has(workspaceRoot) && filterSessions(sessions).length > 0 && (
+                {!collapsedProjects.has(normalizedWorkspaceRoot) && filterSessions(sessions).length > 0 && (
                   <SessionList
-                    root={workspaceRoot}
+                    root={normalizedWorkspaceRoot}
                     sessions={filterSessions(sessions)}
                     activeSessionId={activeSessionId}
                     onSelectSession={onSelectSession}
@@ -323,8 +340,8 @@ export const SessionSidebar = memo(function SessionSidebar({
                     onRenameChange={setRenameValue}
                     onRenameCommit={commitRename}
                     onRenameCancel={() => setRenamingId(null)}
-                    isExpanded={expandedProjects.has(workspaceRoot)}
-                    onToggleExpanded={() => toggleExpandedProject(workspaceRoot)}
+                    isExpanded={expandedProjects.has(normalizedWorkspaceRoot)}
+                    onToggleExpanded={() => toggleExpandedProject(normalizedWorkspaceRoot)}
                     searching={!!searchQuery.trim()}
                   />
                 )}
@@ -569,6 +586,15 @@ function PluginIcon() {
   return (
     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
+    </svg>
+  );
+}
+
+function SkillsImportIcon() {
+  return (
+    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
     </svg>
   );
 }

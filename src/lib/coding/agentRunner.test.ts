@@ -1065,6 +1065,106 @@ describe('AgentRunner', () => {
     expect(mockExecutor.runApprovedCommand).not.toHaveBeenCalled();
   });
 
+  it('emits a durable command tool event when run_command completes', async () => {
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-cmd',
+            type: 'function',
+            function: {
+              name: 'run_command',
+              arguments: JSON.stringify({ command: 'npm test' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done after command' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      });
+
+    const events: Array<{ type: string; command: string; output: string }> = [];
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: {
+        onToolEvent: (event) => {
+          if (event.type === 'command') {
+            events.push(event as { type: string; command: string; output: string });
+          }
+        },
+      },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'run tests' }]);
+    expect(result.completed).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'command', command: 'npm test' });
+  });
+
+  it('emits a durable contextFile tool event when read_file completes', async () => {
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-read',
+            type: 'function',
+            function: {
+              name: 'read_file',
+              arguments: JSON.stringify({ path: 'src/index.ts' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done after read' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      });
+
+    const events: Array<{ type: string; path: string }> = [];
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: {
+        onToolEvent: (event) => {
+          if (event.type === 'contextFile') {
+            events.push(event as { type: string; path: string });
+          }
+        },
+      },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'read a file' }]);
+    expect(result.completed).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'contextFile', path: 'src/index.ts' });
+  });
+
   describe('buildToolFailureRecoveryPrompt', () => {
     it('includes the tool name and error preview', () => {
       const prompt = buildToolFailureRecoveryPrompt('read_file', 'Error: file not found');

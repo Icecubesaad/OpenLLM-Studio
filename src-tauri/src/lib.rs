@@ -24,6 +24,7 @@ pub mod optimization;
 pub mod permissions;
 pub mod policy;
 pub mod search_commands;
+pub mod skills_commands;
 pub mod team_client;
 pub mod team_host;
 pub mod usage_tracker;
@@ -250,8 +251,7 @@ pub fn run() {
             if let Ok(conn) = rusqlite::Connection::open(&db_path) {
                 let _ = conn.pragma_update(None, "journal_mode", "WAL");
                 let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
-                let _ = crate::coding_commands::ensure_agent_tables(&conn);
-                let _ = crate::license_manager::ensure_license_tables(&conn);
+                let _ = crate::coding_commands::ensure_all_schema(&conn);
             }
             
             let model_root = app_data_dir.join("models");
@@ -506,6 +506,7 @@ pub fn run() {
             commands::download_binary,
             commands::is_binary_installed,
             coding_commands::open_folder_dialog,
+            coding_commands::open_file_dialog,
             coding_commands::read_workspace_file,
             coding_commands::write_workspace_file,
             coding_commands::list_workspace_files,
@@ -557,6 +558,8 @@ pub fn run() {
             mcp::commands::mcp_call_tool,
             mcp::commands::mcp_get_config,
             mcp::commands::mcp_save_config,
+            skills_commands::list_global_skills,
+            skills_commands::add_global_skill_to_project,
             lsp::commands::lsp_start_server,
             lsp::commands::lsp_stop_server,
             lsp::commands::lsp_go_to_definition,

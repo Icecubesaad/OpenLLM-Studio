@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readWorkspaceFile } from '../../lib/coding/tauri';
+import { Streamdown } from 'streamdown';
 import type { PlanState, PlanStepState } from '../../lib/coding/agentRunner';
 
 export interface PlanPanelProps {
@@ -82,11 +83,11 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan, onToggleStep }:
   const doneCount = displayPlan.steps.filter((s) => s.done).length;
 
   return (
-    <div className="h-full overflow-y-auto p-3 space-y-1">
+    <div className="h-full overflow-y-auto p-3 space-y-3">
       {displayPlan.goal && (
         <div className="text-[13px] font-semibold text-[#e8e4dc] mt-2 mb-1">{displayPlan.goal}</div>
       )}
-      <div className="text-[10px] text-[#4a4844] mb-2">
+      <div className="text-[10px] text-[#4a4844]">
         {doneCount} of {displayPlan.steps.length} completed
       </div>
       {displayPlan.steps.map((step, index) => (
@@ -96,6 +97,20 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan, onToggleStep }:
           onToggle={onToggleStep ? () => onToggleStep(index) : undefined}
         />
       ))}
+
+      {/* When the plan came from a real markdown file (plan.md / task.md), render
+          the full document body with Streamdown so richer formatting, code
+          blocks, and notes are visible in the right sidebar. */}
+      {!plan && fileContent && fileContent.trim().length > 0 && (
+        <div className="mt-3 pt-3 border-t border-[rgba(250,249,245,0.06)]">
+          <div className="text-[10px] uppercase tracking-[0.08em] text-[#6c6a64] mb-2">
+            Plan document
+          </div>
+          <Streamdown className="prose prose-sm prose-invert max-w-none text-[12px] leading-[1.6] text-[#B1ADA1] [&_h1]:text-[14px] [&_h1]:font-semibold [&_h2]:text-[13px] [&_h2]:font-semibold [&_h3]:text-[12px] [&_h3]:font-semibold [&_a]:text-[#E28B68] [&_code]:rounded [&_code]:bg-[#1A2536]/50 [&_code]:px-1 [&_code]:py-0.5 [&_ul]:my-1 [&_ol]:my-1">
+            {fileContent}
+          </Streamdown>
+        </div>
+      )}
     </div>
   );
 }

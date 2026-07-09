@@ -127,7 +127,7 @@ impl McpManager {
 
     /// Start all configured servers that aren't already running.
     /// Returns both successes and failures so the UI can surface errors.
-    pub async fn start_all(&self) -> McpStartResult {
+    pub async fn start_all(&self, workspace_root: Option<&str>) -> McpStartResult {
         let config = match load_config() {
             Ok(c) => c,
             Err(e) => {
@@ -150,7 +150,7 @@ impl McpManager {
                 continue; // already running
             }
 
-            match Self::start_single_inner(&server_cfg).await {
+            match Self::start_single_inner(&server_cfg, workspace_root).await {
                 Ok(instance) => {
                     let name = server_cfg.name.clone();
                     instances.insert(name.clone(), instance);
@@ -173,12 +173,16 @@ impl McpManager {
     }
 
     /// Start a single server by name.
-    pub async fn start_one(&self, name: &str) -> Result<(), String> {
-        self.ensure_server_started(name).await
+    pub async fn start_one(&self, name: &str, workspace_root: Option<&str>) -> Result<(), String> {
+        self.ensure_server_started(name, workspace_root).await
     }
 
     /// Ensure a single configured server is started, lazily connecting if needed.
-    pub async fn ensure_server_started(&self, name: &str) -> Result<(), String> {
+    pub async fn ensure_server_started(
+        &self,
+        name: &str,
+        workspace_root: Option<&str>,
+    ) -> Result<(), String> {
         let config = load_config()?;
         let server_cfg = config
             .servers
@@ -194,7 +198,7 @@ impl McpManager {
             }
         }
 
-        let instance = Self::start_single_inner(&server_cfg).await?;
+        let instance = Self::start_single_inner(&server_cfg, workspace_root).await?;
         {
             let mut instances = self.servers.write().await;
             instances.insert(name.to_string(), instance);
@@ -203,9 +207,75 @@ impl McpManager {
         Ok(())
     }
 
+    /// Rewrite a server config so the filesystem MCP's allowed-dir argument is
+    /// valid. The `@modelcontextprotocol/server-filesystem` server refuses to
+    /// start when its final arg is a placeholder like `/path/to/allowed/dir` or
+    /// any path that does not exist on disk ("None of the specified directories
+    /// are accessible"). When we detect that, substitute the real workspace root
+    /// so the agent can actually read/write files. Returns the (possibly) fixed
+    /// config. When `workspace_root` is `None` we leave the config untouched.
+    fn fix_filesystem_allowed_dir(config: &McpServerConfig, workspace_root: Option<&str>) -> McpServerConfig {
+        let is_filesystem = config.name == "filesystem"
+            || config.command.contains("server-filesystem")
+            || config
+                .args
+                .iter()
+                .any(|a| a.contains("server-filesystem"));
+        if !is_filesystem {
+            return config.clone();
+        }
+
+        let root = match workspace_root {
+            Some(r) if !r.is_empty() => r.to_string(),
+            _ => return config.clone(),
+        };
+
+        let needs_fix = config.args.iter().any(|arg| {
+            // The literal placeholder shipped in old configs.
+            arg == "/path/to/allowed/dir"
+                // Or any absolute/relative path arg that does not exist on disk.
+                || (arg.contains('/') || arg.contains('\\'))
+                    && std::path::Path::new(arg).exists() == false
+        });
+        if !needs_fix {
+            return config.clone();
+        }
+
+        let mut fixed = config.clone();
+        // Replace the first offending arg with the workspace root; drop any other
+        // non-existent path args so the server has at least one valid directory.
+        let mut replaced = false;
+        fixed.args = fixed
+            .args
+            .into_iter()
+            .filter_map(|arg| {
+                let bad = arg == "/path/to/allowed/dir"
+                    || ((arg.contains('/') || arg.contains('\\'))
+                        && std::path::Path::new(&arg).exists() == false);
+                if bad && !replaced {
+                    replaced = true;
+                    Some(root.clone())
+                } else if bad {
+                    None
+                } else {
+                    Some(arg)
+                }
+            })
+            .collect();
+        // Guarantee at least one allowed directory.
+        if !fixed.args.iter().any(|a| std::path::Path::new(a).exists()) {
+            fixed.args.push(root.clone());
+        }
+        fixed
+    }
+
     /// Initialize a server and discover its tools.
-    async fn start_single_inner(config: &McpServerConfig) -> Result<McpServerInstance, String> {
-        let mut transport = McpTransport::connect(config)?;
+    async fn start_single_inner(
+        config: &McpServerConfig,
+        workspace_root: Option<&str>,
+    ) -> Result<McpServerInstance, String> {
+        let config = Self::fix_filesystem_allowed_dir(config, workspace_root);
+        let mut transport = McpTransport::connect(&config)?;
 
         // Handshake: initialize
         let init_params = serde_json::json!({
@@ -328,7 +398,7 @@ impl McpManager {
                         circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
                     };
                     for server_cfg in &config.servers {
-                        let _ = manager_for_bg.ensure_server_started(&server_cfg.name).await;
+                        let _ = manager_for_bg.ensure_server_started(&server_cfg.name, None).await;
                     }
                     // Invalidate the cache so the next list picks up newly-started servers.
                     manager_for_bg.invalidate_tools_cache().await;
@@ -367,7 +437,7 @@ impl McpManager {
     pub async fn call_tool(&self, server_name: &str, tool_name: &str, arguments: serde_json::Value) -> Result<String, String> {
         // Lazily start the target server before invoking the tool.
         if self.lazy_start {
-            self.ensure_server_started(server_name).await?;
+            self.ensure_server_started(server_name, None).await?;
         }
 
         // Fail fast if the circuit breaker is open for this server.
@@ -458,5 +528,64 @@ mod mcp_manager_tests {
         let _transport = InMemoryTransport {
             _responses: std::collections::VecDeque::new(),
         };
+    }
+
+    #[test]
+    fn test_fix_filesystem_allowed_dir_substitutes_placeholder() {
+        let cfg = McpServerConfig {
+            name: "filesystem".to_string(),
+            transport: "stdio".to_string(),
+            command: "npx".to_string(),
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-filesystem".to_string(),
+                "/path/to/allowed/dir".to_string(),
+            ],
+            url: String::new(),
+            env: std::collections::HashMap::new(),
+            marketplace_id: Some("filesystem".to_string()),
+        };
+        let fixed = McpManager::fix_filesystem_allowed_dir(&cfg, Some("/home/user/project"));
+        assert_eq!(fixed.args.last().unwrap(), "/home/user/project");
+        assert!(!fixed.args.iter().any(|a| a == "/path/to/allowed/dir"));
+    }
+
+    #[test]
+    fn test_fix_filesystem_allowed_dir_keeps_valid_path() {
+        let cfg = McpServerConfig {
+            name: "filesystem".to_string(),
+            transport: "stdio".to_string(),
+            command: "npx".to_string(),
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-filesystem".to_string(),
+                env!("CARGO_MANIFEST_DIR").to_string(),
+            ],
+            url: String::new(),
+            env: std::collections::HashMap::new(),
+            marketplace_id: Some("filesystem".to_string()),
+        };
+        let fixed = McpManager::fix_filesystem_allowed_dir(&cfg, Some("/home/user/project"));
+        // The manifest dir exists on disk, so args should be untouched.
+        assert_eq!(fixed.args, cfg.args);
+    }
+
+    #[test]
+    fn test_fix_filesystem_allowed_dir_noop_for_non_filesystem() {
+        let cfg = McpServerConfig {
+            name: "memory".to_string(),
+            transport: "stdio".to_string(),
+            command: "npx".to_string(),
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-memory".to_string(),
+                "/path/to/allowed/dir".to_string(),
+            ],
+            url: String::new(),
+            env: std::collections::HashMap::new(),
+            marketplace_id: None,
+        };
+        let fixed = McpManager::fix_filesystem_allowed_dir(&cfg, Some("/home/user/project"));
+        assert_eq!(fixed.args, cfg.args);
     }
 }

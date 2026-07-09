@@ -15,6 +15,17 @@ export async function openFolderDialog(): Promise<string | null> {
   return selected;
 }
 
+export async function openFileDialog(): Promise<string | null> {
+  const selected = await invoke<string | null>('open_file_dialog');
+  if (!selected) {
+    return null;
+  }
+  if (selected.startsWith('\\\\?\\')) {
+    return selected.slice(4);
+  }
+  return selected;
+}
+
 export async function readWorkspaceFile(
   path: string,
   workspaceRoot: string
@@ -35,6 +46,29 @@ export async function listWorkspaceFiles(
   workspaceRoot: string
 ): Promise<FileNode[]> {
   return await invoke<FileNode[]>('list_workspace_files', { dir, workspaceRoot });
+}
+
+export interface GlobalSkill {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+}
+
+/** List the user's globally-installed Hermes skills (outside the workspace). */
+export async function listGlobalSkills(): Promise<GlobalSkill[]> {
+  return await invoke<GlobalSkill[]>('list_global_skills');
+}
+
+/** Copy a global skill into the current project's .openllm/skills/<name>. */
+export async function addGlobalSkillToProject(
+  skillId: string,
+  workspaceRoot: string
+): Promise<string> {
+  return await invoke<string>('add_global_skill_to_project', {
+    skillId,
+    workspaceRoot,
+  });
 }
 
 export async function applyDiff(
@@ -152,8 +186,28 @@ export async function getAgentMessages(sessionId: string): Promise<AgentMessageR
   return await invoke<AgentMessageRow[]>('get_agent_messages', { sessionId });
 }
 
-export async function saveAgentMessage(sessionId: string, role: string, content: string, toolCallsJson?: string): Promise<AgentMessageRow> {
-  return await invoke<AgentMessageRow>('save_agent_message', { sessionId, role, content, toolCallsJson: toolCallsJson ?? null });
+export interface SaveAgentMessageOptions {
+  /** Client-supplied message id — enables idempotent upserts (no hydrate duplicates). */
+  id?: string;
+  /** Client-supplied created_at (RFC3339) to preserve ordering. */
+  createdAt?: string;
+}
+
+export async function saveAgentMessage(
+  sessionId: string,
+  role: string,
+  content: string,
+  toolCallsJson?: string,
+  options?: SaveAgentMessageOptions,
+): Promise<AgentMessageRow> {
+  return await invoke<AgentMessageRow>('save_agent_message', {
+    sessionId,
+    role,
+    content,
+    toolCallsJson: toolCallsJson ?? null,
+    id: options?.id ?? null,
+    createdAt: options?.createdAt ?? null,
+  });
 }
 
 export async function renameAgentSession(sessionId: string, title: string): Promise<void> {

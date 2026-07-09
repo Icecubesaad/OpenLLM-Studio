@@ -29,6 +29,7 @@ import {
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
   STUCK_RECOVERY_PROMPT,
+  EFFECTIVE_CTX,
   applyOutputLimit,
 } from './agentConstants';
 import { getSystemPromptForModel } from './prompts';
@@ -51,6 +52,17 @@ export interface PlanState {
   goal?: string;
   steps: PlanStepState[];
 }
+
+/** Events surfaced to consumers when a tool completes. These are emitted
+ *  directly from the execution path so they are durable even when the run
+ *  finishes before UI effects can observe transient state. */
+export type AgentToolEvent =
+  | { type: 'command'; command: string; output: string }
+  | { type: 'edit'; path: string; editId?: string }
+  | { type: 'contextFile'; path: string }
+  | { type: 'file'; operation: 'create' | 'delete' | 'rename' | 'create_directory'; path: string }
+  | { type: 'plan'; path: string }
+  | { type: 'git'; operation: string; result: string };
 
 /** Parse a markdown checklist into a PlanState. Supports `- [ ]`, `* [ ]`, and `1. [ ]` items. */
 export function parsePlanMarkdown(content: string): PlanState | null {
@@ -174,6 +186,8 @@ export interface AgentRunnerCallbacks {
   onStreaming?: (streaming: boolean, content: string) => void;
   /** Live tool-call list changed (for UI cards). */
   onToolDelta?: (tools: ToolCall[]) => void;
+  /** Durable tool-completion event for inspector/sidebar reactivity. */
+  onToolEvent?: (event: AgentToolEvent) => void;
   /** Pending edits changed. */
   onEditsUpdate?: (edits: PendingEdit[]) => void;
   /** Plan state changed. */
@@ -217,6 +231,15 @@ export interface AgentRunnerOptions {
   /** Optional external ToolExecutor to use instead of creating one. */
   executor?: ToolExecutor;
   callbacks?: AgentRunnerCallbacks;
+  /**
+   * Optional hook to receive streamed agent tokens from the backend.
+   * The backend emits `agent-token` events during a model call; the host
+   * (e.g. the Tauri frontend) subscribes and forwards each token here so the
+   * UI can render the reply live instead of only after the full response.
+   * Receives a callback returning each token; returns an unsubscribe fn.
+   * Defaults to a no-op so Node/tests are unaffected.
+   */
+  listenAgentToken?: (onToken: (token: string) => void) => () => void;
   /** Optional session identifier, forwarded to approval callbacks so the UI can correlate requests. */
   sessionId?: string;
 }
@@ -348,6 +371,78 @@ export class AgentRunner {
       callbacks.onPlanChange?.(this.currentPlan);
     };
 
+    const emitToolEvent = (event: AgentToolEvent): void => {
+      callbacks.onToolEvent?.(event);
+    };
+
+    const isPlanFile = (path: string): boolean => {
+      const lower = path.toLowerCase();
+      return /(?:^|\/)plan[^/]*\.md$/i.test(path) || /(?:^|\/)todo(?:\.md)?$/i.test(lower);
+    };
+
+    const emitToolEventForCall = (
+      toolName: string,
+      toolArgs: Record<string, unknown>,
+      toolResult: string,
+      edit?: PendingEdit,
+    ): void => {
+      const path = String(toolArgs.path || toolArgs.file || '');
+      const command = String(toolArgs.command || '');
+
+      if (toolName === 'run_command' || toolName === 'run_tests' || toolName === 'start_process' || toolName === 'kill_process') {
+        const output = command && toolResult.startsWith('Command:')
+          ? toolResult.slice(toolResult.indexOf('\n') + 1)
+          : toolResult;
+        emitToolEvent({ type: 'command', command: command || toolName, output });
+        return;
+      }
+
+      if (toolName.startsWith('git_')) {
+        emitToolEvent({ type: 'git', operation: toolName, result: toolResult });
+        return;
+      }
+
+      if (toolName === 'read_file' || toolName === 'search_code' || toolName === 'search_codebase' ||
+          toolName === 'glob' || toolName === 'grep' || toolName === 'list_directory' ||
+          toolName === 'find_symbol' || toolName === 'get_callers' || toolName === 'get_callees' ||
+          toolName === 'get_implementations' || toolName === 'blast_radius' || toolName === 'lsp' ||
+          toolName === 'webfetch' || toolName === 'websearch') {
+        const contextPath = path || command || String(toolArgs.query || '');
+        if (contextPath) {
+          emitToolEvent({ type: 'contextFile', path: contextPath });
+        }
+        return;
+      }
+
+      if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch' || toolName === 'batch_patch') {
+        if (path) {
+          emitToolEvent({ type: 'edit', path, editId: edit?.id });
+          if (isPlanFile(path)) {
+            emitToolEvent({ type: 'plan', path });
+            emitPlanChange();
+          }
+        }
+        return;
+      }
+
+      if (toolName === 'create_directory' || toolName === 'delete_path' || toolName === 'rename_path') {
+        const op = toolName === 'create_directory' ? 'create_directory' : toolName === 'delete_path' ? 'delete' : 'rename';
+        const targetPath = path || String(toolArgs.old_path || '');
+        if (targetPath) {
+          emitToolEvent({ type: 'file', operation: op, path: targetPath });
+          if (isPlanFile(targetPath)) {
+            emitToolEvent({ type: 'plan', path: targetPath });
+            emitPlanChange();
+          }
+        }
+        return;
+      }
+
+      if (toolName === 'todowrite') {
+        emitPlanChange();
+      }
+    };
+
     // Reset and try to parse a plan from the initial conversation. In plan
     // mode the model may also produce a plan in its first assistant response.
     this.currentPlan = null;
@@ -367,6 +462,10 @@ export class AgentRunner {
     emitPhase(currentPhase);
 
     const grammarAlwaysOn = false;
+    // Show streaming UI immediately so MCP tool listing never looks like a hang.
+    emitStreaming(true, '');
+    callbacks.onStep?.(0);
+
     const tools = await getToolsForModel(modelName, agentMode);
 
     try {
@@ -391,7 +490,6 @@ export class AgentRunner {
           break;
         }
 
-        const EFFECTIVE_CTX = 32768;
         const currentCtxTokens = Math.ceil(
           chatMessages.reduce(
             (s, m) =>
@@ -416,7 +514,7 @@ export class AgentRunner {
           sendMessage(trimmedMessage);
         }
 
-        const STALL_AFTER_EDIT_THRESHOLD = 10;
+        const STALL_AFTER_EDIT_THRESHOLD = 15;
         const NO_EDIT_CEILING = 30;
         if (
           (successfulEdits > 0 && stepsWithoutEdit >= STALL_AFTER_EDIT_THRESHOLD) ||
@@ -486,16 +584,34 @@ export class AgentRunner {
             const prov = this.detectProvider(modelName);
             const provParam =
               modelName.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
-            result = await codingAgentChat(
-              modelName,
-              chatMessages,
-              tools,
-              apiKey,
-              provParam,
-              grammarAlwaysOn,
-              signal,
-            );
-            agentLog(`Step ${step} | Content: ${result.content?.slice(0, 500)}`).catch(() => {});
+
+            // Stream tokens live (cloud + local) if the host wired a listener.
+            // The backend emits `agent-token` events; we accumulate and surface
+            // them via emitStreaming so the UI renders incrementally.
+            let streamed = '';
+            const unlisten = this.options.listenAgentToken
+              ? this.options.listenAgentToken((token: string) => {
+                  if (this.stopRequested) return;
+                  streamed += token;
+                  emitStreaming(true, streamed);
+                })
+              : undefined;
+            try {
+              result = await codingAgentChat(
+                modelName,
+                chatMessages,
+                tools,
+                apiKey,
+                provParam,
+                grammarAlwaysOn,
+                signal,
+              );
+            } finally {
+              unlisten?.();
+            }
+            // Prefer the authoritative final content; fall back to streamed text.
+            if (result && !result.content && streamed) result = { ...result, content: streamed };
+            agentLog(`Step ${step} | Content: ${result?.content?.slice(0, 500)}`).catch(() => {});
             break;
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') break;
@@ -589,7 +705,7 @@ export class AgentRunner {
             id: call.id || `tool-${Date.now()}`,
             tool: call.function.name,
             args: this.safeParseArgs(call.function.arguments),
-            status: 'pending',
+            status: 'executing' as const,
           })),
         );
 
@@ -597,11 +713,20 @@ export class AgentRunner {
           'read_file',
           'list_directory',
           'search_code',
+          'search_codebase',
+          'find_symbol',
+          'get_callers',
+          'get_callees',
+          'get_implementations',
+          'blast_radius',
           'glob',
           'grep',
           'lsp',
           'webfetch',
           'websearch',
+          'read_process_output',
+          'list_processes',
+          'memory_recall',
         ]);
         const WRITE_TOOLS = new Set(['edit_file', 'write_file', 'create_directory']);
         const PROGRESS_TOOLS = new Set([
@@ -875,6 +1000,14 @@ export class AgentRunner {
                 editedFilesThisRun.add(approvedFilePath);
               }
             }
+            if (cmd.startsWith('__TOOL__')) {
+              const approvedTool = cmd.slice('__TOOL__'.length);
+              emitToolEventForCall(approvedTool, args, resultContent, approvedPendingEdit);
+            } else if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+              emitToolEventForCall(call.function.name, args, resultContent);
+            } else {
+              emitToolEventForCall(call.function.name, args, resultContent);
+            }
             return { toolCallId: call.id, content: resultContent, pendingEdit: approvedPendingEdit };
           }
 
@@ -892,15 +1025,17 @@ export class AgentRunner {
           );
           if (needsRefresh) callbacks.onFileExplorerRefresh?.();
 
-          const resultPreview = toolResult.startsWith('Error')
+          const toolFailed = /^\s*(error|\[[^\]]*error)/i.test(toolResult);
+          const resultPreview = toolFailed
             ? `ERROR: ${toolResult.slice(0, 200)}`
             : `OK: ${toolResult.slice(0, 120)}`;
           agentLog(`Step ${step} | ${call.function.name} result → ${resultPreview}${toolResult.length > 200 ? '...' : ''}`).catch(
             () => {},
           );
-          if (!toolResult.trimStart().startsWith('Error') && !toolResult.startsWith('Skipped:')) {
+          if (!toolFailed && !toolResult.startsWith('Skipped:')) {
             this.advancePlanForTool(call.function.name, args);
           }
+          emitToolEventForCall(call.function.name, args, toolResult, pendingEdit);
           return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
         };
 
@@ -946,6 +1081,23 @@ export class AgentRunner {
           break;
         }
 
+        // Mark tools completed/failed so UI watchers and cards update correctly
+        // before the list is cleared.
+        callbacks.onToolDelta?.(
+          toolCalls.map((call) => {
+            const resultMsg = toolResultMessages.find((r) => r.tool_call_id === call.id);
+            const failed = resultMsg
+              ? /^\s*(error|\[[^\]]*error)/i.test(resultMsg.content)
+              : false;
+            return {
+              id: call.id || `tool-${Date.now()}`,
+              tool: call.function.name,
+              args: this.safeParseArgs(call.function.arguments),
+              status: (failed ? 'failed' : 'completed') as 'failed' | 'completed',
+              result: resultMsg?.content,
+            };
+          }),
+        );
         callbacks.onToolDelta?.([]);
 
         const resultMap = new Map(toolResultMessages.map((r) => [r.tool_call_id, r]));
@@ -1230,7 +1382,17 @@ export class AgentRunner {
           });
         }
 
-        if (!hadEditThisStep) stepsWithoutEdit++;
+        const calledTools = toolCalls.map((c) => c.function.name);
+        const hasOnlyNeutralTools =
+          calledTools.length > 0 && calledTools.every((name) => READ_ONLY_TOOLS.has(name));
+
+        if (hadEditThisStep) {
+          stepsWithoutEdit = 0;
+        } else if (hasOnlyNeutralTools) {
+          // Neutral step: do not increment stepsWithoutEdit.
+        } else {
+          stepsWithoutEdit++;
+        }
         executor.endStep();
       }
     } catch (err) {

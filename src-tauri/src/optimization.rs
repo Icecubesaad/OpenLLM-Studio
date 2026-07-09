@@ -26,7 +26,7 @@ impl OptimizationCalculator {
                 },
                 num_thread: hardware.cpu_cores as i32,
                 use_flash_attention: true,
-                use_speculative_decoding: true,
+                use_speculative_decoding: false,
                 use_prompt_caching: true,
             }
         } else {
@@ -53,7 +53,10 @@ impl OptimizationCalculator {
         let num_gpu = Self::calculate_gpu_layers(&hardware.gpu_backend);
         let num_thread = hardware.cpu_cores as i32;
         let flash_attention = true; // Default to on — 2-4x prompt processing speedup
-        let speculative_decoding = true; // Default to on — 20-50% faster generation
+        // Speculative decoding (ngram) stays OFF by default: on many modern
+        // MoE models ngram drafting fails to beat the baseline and can lower
+        // mean tok/s. Users can opt in per-model in Settings → Runtime.
+        let speculative_decoding = false;
         let prompt_caching = true; // Default to on — eliminates system prompt re-processing
 
         OptimizationSettings {

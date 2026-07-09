@@ -291,6 +291,57 @@ function renderPanel(props: Partial<Parameters<typeof AgentChatPanel>[0]> = {}) 
   return render(<AgentChatPanel {...defaultProps} {...props} />);
 }
 
+describe('AgentChatPanel controlled sessions', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+  });
+
+  it('does not load or create DB sessions when controlled', async () => {
+    renderPanel({
+      disableInternalSessionLoad: true,
+      sessions: [],
+      activeSessionId: null,
+      selectedModel: 'qwen2.5-coder',
+    });
+
+    // Give any effects a tick to fire.
+    await act(async () => Promise.resolve());
+
+    expect(mockCodingTauri.listAgentSessions).not.toHaveBeenCalled();
+    expect(mockCodingTauri.createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it('propagates a newly created session via onSessionsChange when controlled', async () => {
+    const user = userEvent.setup();
+    const onSessionsChange = vi.fn();
+
+    renderPanel({
+      disableInternalSessionLoad: true,
+      sessions: [],
+      activeSessionId: null,
+      selectedModel: 'qwen2.5-coder',
+      onSessionsChange,
+    });
+
+    const newBtn = await screen.findByTestId('agent-new-session-btn');
+    await user.click(newBtn);
+
+    await waitFor(() => {
+      expect(onSessionsChange).toHaveBeenCalled();
+    });
+
+    const lastCall = onSessionsChange.mock.calls.at(-1)![0];
+    expect(lastCall).toHaveLength(1);
+    expect(lastCall[0].title).toBe('New Chat');
+  });
+});
+
 describe('AgentChatPanel build-mode command approval flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -134,7 +134,7 @@ fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
         .join("models")
 }
 
-fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
 
@@ -443,20 +443,8 @@ pub async fn get_conversations(db_path: String) -> Result<Vec<Conversation>, Str
     
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
-    // Verify the conversations table exists
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
-        [],
-        |row| row.get(0)
-    ).unwrap_or(false);
-    
-    if !table_exists {
-        println!("[CMD] conversations table does not exist, creating schema...");
-        conn.execute_batch(include_str!("../migrations/001_initial_schema.sql"))
-            .map_err(|e| format!("Failed to create schema: {}", e))?;
-    }
-    
+
+    // Schema is guaranteed by ensure_all_schema() at startup.
     db::get_conversations(&conn)
         .map_err(|e| e.to_string())
 }

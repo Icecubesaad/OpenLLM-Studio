@@ -5,6 +5,7 @@ import { SkillsPanel, SkillsIcon } from './SkillsPanel';
 import { RulesPanel, RulesIcon } from './RulesPanel';
 import { MemoryPanel, MemoryIcon } from './MemoryPanel';
 import { PlanPanel } from './PlanPanel';
+import { DatabasePanel } from './DatabasePanel';
 import { readWorkspaceFile, runGitCommand } from '../../lib/coding/tauri';
 import type { InspectorView, PendingEdit, CommandHistoryItem } from '../../lib/coding/types';
 import type { PlanState } from '../../lib/coding/agentRunner';
@@ -23,6 +24,7 @@ interface AgentInspectorProps {
   branchName?: string;
   contextFiles?: string[];
   onRemoveContextFile?: (path: string) => void;
+  onAddContextFile?: () => void;
   onViewChange?: (view: InspectorView) => void;
   onClose?: () => void;
   onAcceptEdit?: (id: string) => void;
@@ -36,6 +38,12 @@ interface AgentInspectorProps {
   onClearCommandBadge?: () => void;
   onOpenGitDiff?: (path: string) => void;
   gitRefreshKey?: number;
+  /** Controlled set of skill ids the user has turned OFF. */
+  disabledSkillIds?: string[];
+  /** Called when the user toggles a skill (only when disabledSkillIds is provided). */
+  onDisabledSkillsChange?: (ids: string[]) => void;
+  /** Currently active agent session id (used by the Database inspector). */
+  activeSessionId?: string | null;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -62,6 +70,8 @@ function viewTitle(view: InspectorView): string {
       return `Diff: ${view.path}`;
     case 'command':
       return 'Command';
+    case 'database':
+      return 'Database';
     default:
       return 'Inspector';
   }
@@ -70,10 +80,19 @@ function viewTitle(view: InspectorView): string {
 const EMPTY_PENDING_EDITS: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, branchName, contextFiles, onRemoveContextFile, onViewChange, onClose, onAcceptEdit, onRejectEdit, onRefreshEdits, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit, onRejectEdit, onRefreshEdits, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const [internalView, setInternalView] = useState<InspectorView>(defaultView ?? { type: 'environment' });
-  const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(new Set());
+  const [internalDisabledSkillIds, setInternalDisabledSkillIds] = useState<Set<string>>(new Set());
+  // When the parent lifts ownership (AgentTab), use the controlled set;
+  // otherwise keep local state so the panel still works standalone.
+  const disabledSkillIds = disabledSkillIdsProp
+    ? new Set(disabledSkillIdsProp)
+    : internalDisabledSkillIds;
+  const setDisabledSkillIds = disabledSkillIdsProp
+    ? (updater: (prev: Set<string>) => Set<string>) =>
+        onDisabledSkillsChange?.(Array.from(updater(disabledSkillIds)))
+    : setInternalDisabledSkillIds;
   const view = controlledView ?? internalView;
 
   useImperativeHandle(ref, () => ({
@@ -256,8 +275,10 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           {view.type === 'environment' && (
             <button
               type="button"
-              className="p-1 rounded-md text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
-              title="Add context"
+              onClick={onAddContextFile}
+              disabled={!onAddContextFile}
+              className="p-1 rounded-md text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Add context file"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -291,7 +312,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             currentView={view}
             commandHistory={commandHistory}
             commandBadgeCount={commandBadgeCount}
-            selectedSkillCount={selectedSkillIds.size}
+            selectedSkillCount={disabledSkillIds.size}
             onClearCommandBadge={onClearCommandBadge}
             onViewChange={handleViewChange}
           />
@@ -315,7 +336,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
 
         {view.type === 'sources' && (
           <div className="h-full overflow-hidden">
-            <SourcesPanel workspaceRoot={workspaceRoot} contextFiles={contextFiles ?? []} onRemoveContextFile={onRemoveContextFile} />
+            <SourcesPanel workspaceRoot={workspaceRoot} contextFiles={contextFiles ?? []} onRemoveContextFile={onRemoveContextFile} onAddContextFile={onAddContextFile} />
           </div>
         )}
 
@@ -323,9 +344,9 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           <div className="h-full overflow-hidden">
             <SkillsPanel
               workspaceRoot={workspaceRoot}
-              selectedIds={Array.from(selectedSkillIds)}
+              disabledIds={Array.from(disabledSkillIds)}
               onToggleSkill={(id) => {
-                setSelectedSkillIds((prev) => {
+                setDisabledSkillIds((prev) => {
                   const next = new Set(prev);
                   if (next.has(id)) {
                     next.delete(id);
@@ -337,6 +358,13 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
               }}
             />
           </div>
+        )}
+
+        {view.type === 'database' && (
+          <DatabasePanel
+            workspaceRoot={workspaceRoot}
+            activeSessionId={activeSessionId}
+          />
         )}
 
         {view.type === 'rules' && (
@@ -580,6 +608,18 @@ function EnvironmentPanel({
 
       <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
 
+      {/* Database section — live persisted-data inspector */}
+      <div className="p-2">
+        <SectionHeader label="Database" />
+        <InspectorRow
+          icon={<SourcesIcon />}
+          label="View stored sessions"
+          onClick={() => onViewChange({ type: 'database' })}
+        />
+      </div>
+
+      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
+
       {/* Rules section */}
       <div className="p-2">
         <SectionHeader label="Rules" />
@@ -613,10 +653,12 @@ function SourcesPanel({
   workspaceRoot: _workspaceRoot,
   contextFiles,
   onRemoveContextFile,
+  onAddContextFile,
 }: {
   workspaceRoot: string;
   contextFiles: string[];
   onRemoveContextFile?: (path: string) => void;
+  onAddContextFile?: () => void;
 }) {
   if (contextFiles.length === 0) {
     return (
@@ -624,10 +666,19 @@ function SourcesPanel({
         <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
           <SourcesIcon className="w-5 h-5 text-[#4a4844]" />
         </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">No files read yet.</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[200px]">
-          Files loaded into the agent's context will appear here during an active session.
+        <p className="text-[13px] text-[#6c6a64] mb-1.5">No context files yet.</p>
+        <p className="text-[11px] text-[#4a4844] max-w-[200px] mb-3">
+          Pin files into the agent's prompt so it reasons about them up front.
         </p>
+        {onAddContextFile && (
+          <button
+            type="button"
+            onClick={onAddContextFile}
+            className="px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[12px] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] transition-colors"
+          >
+            Add context file
+          </button>
+        )}
       </div>
     );
   }

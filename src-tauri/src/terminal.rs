@@ -2066,8 +2066,10 @@ mod tests {
         .expect("background process should start");
 
         // Wait for the process to finish, draining output as it runs.
+        // The read that observes completion also reaps the registry entry,
+        // so capture that output instead of reading again.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let mut completed = false;
+        let mut final_output = String::new();
         while std::time::Instant::now() < deadline {
             let output = super::terminal_read_process_output_inner(
                 "bounded-cleanup-test".to_string(),
@@ -2076,20 +2078,17 @@ mod tests {
             .await
             .unwrap_or_default();
             if output.contains("[exit_code:") || output.contains("[completed]") {
-                completed = true;
+                final_output = output;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        assert!(completed, "process should have completed");
+        assert!(
+            !final_output.is_empty(),
+            "process should have completed and produced final output"
+        );
 
-        // Read the final output; completed entries are reaped on this read.
-        let output = super::terminal_read_process_output_inner(
-            "bounded-cleanup-test".to_string(),
-            &manager,
-        )
-        .await
-        .expect("final read should succeed");
+        let output = final_output;
 
         let stdout_len = extract_stdout_len(&output);
         assert!(

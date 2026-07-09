@@ -105,7 +105,8 @@ export type InspectorView =
   | { type: 'diff'; editId: string; path: string }
   | { type: 'diff'; path: string; oldText: string; newText: string }
   | { type: 'diff'; path: string; oldPath?: string }
-  | { type: 'command'; selectedCommandId?: string };
+  | { type: 'command'; selectedCommandId?: string }
+  | { type: 'database' };
 
 export function getLanguageFromPath(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase() || '';

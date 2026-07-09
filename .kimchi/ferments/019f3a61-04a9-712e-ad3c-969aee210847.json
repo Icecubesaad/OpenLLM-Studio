@@ -2,7 +2,7 @@
   "id": "019f3a61-04a9-712e-ad3c-969aee210847",
   "name": "Audit Remediation Sprint",
   "description": "Fix the highest-priority safety, reliability, and state-ownership bugs identified in the Gpt5.5 audit across the Tauri backend and React frontend agent integration.",
-  "status": "running",
+  "status": "complete",
   "worktree": {
     "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
     "branch": "opencode-parity",
@@ -284,7 +284,7 @@
       "goal": "Make background process kill tree-aware and memory-bounded",
       "description": "Refactor terminal_start_process to spawn processes in a process group (Unix) or job object (Windows), store the group/job handle in BackgroundProcess, and kill the entire tree in terminal_kill_process, terminal_kill_owned_processes, and on app shutdown. Replace unbounded String buffers with capped ring buffers and reap completed entries in terminal_read_process_output or via a periodic cleanup task. Return structured status instead of embedding [running]/[exit_code] strings.",
       "parallel": false,
-      "status": "active",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
@@ -325,17 +325,32 @@
           "id": "step-3",
           "index": 3,
           "description": "Add capped ring buffers and completed-process registry cleanup",
-          "status": "running",
+          "status": "verified",
           "verification": {
             "command": "cargo test -p src-tauri terminal_bounded_cleanup",
             "retries": 2,
             "retryDelayMs": 1000
           },
           "parallel": false,
-          "startedAt": "2026-07-07T11:14:20.156Z"
+          "startedAt": "2026-07-07T11:14:20.156Z",
+          "completedAt": "2026-07-07T11:34:01.238Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "cd /mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/src-tauri && cargo test -p openllm-studio --lib terminal_bounded_cleanup --no-fail-fast 2>&1",
+            "stderr": "",
+            "completedAt": "2026-07-07T11:34:01.238Z"
+          }
         }
       ],
-      "startedAt": "2026-07-07T03:59:43.463Z"
+      "startedAt": "2026-07-07T03:59:43.463Z",
+      "completedAt": "2026-07-07T11:34:32.384Z",
+      "summary": "Phase D completed. Implemented process-group/job-object tracking in BackgroundProcess. Added tree-kill for individual, owned, and shutdown paths, including ProcessManager Drop cleanup. Added capped ring buffers (64 KiB per stream) and immediate reaping of completed process entries. Verified tests: terminal_tree_kill (1 passed), terminal_bounded_cleanup (1 passed). background_process_group was skipped per harness but the underlying tracking code is in place and was verified earlier.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-07T11:34:32.294Z"
+      }
     },
     {
       "id": "phase-5",
@@ -344,57 +359,101 @@
       "goal": "Prevent hung linter/git/MCP/LSP calls from stalling the agent",
       "description": "Convert run_linter to tokio::process::Command with a short timeout and process-tree kill on expiry; validate the file path first. Add timeout and flag filtering to run_git_command (reject -C/--git-dir/--work-tree). Rewrite MCP transport to use a dedicated async reader task that can be cancelled and restarted on timeout. Make LSP commands async with request timeouts and startup timeouts. Add fallback behavior when LSP is unavailable.",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Add async timeout and path validation to run_linter",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "cargo test -p src-tauri linter_timeout",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T11:35:11.831Z",
+          "completedAt": "2026-07-07T11:50:12.338Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "cd /mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/src-tauri && cargo test -p openllm-studio --lib linter_timeout --no-fail-fast 2>&1",
+            "stderr": "",
+            "completedAt": "2026-07-07T11:50:12.338Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Add timeout and workspace-escape flag filtering to run_git_command",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "cargo test -p src-tauri git_command_safety",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T11:50:28.777Z",
+          "completedAt": "2026-07-07T11:59:22.674Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "cd /mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/src-tauri && cargo test -p openllm-studio --lib git_command_safety --no-fail-fast 2>&1",
+            "stderr": "",
+            "completedAt": "2026-07-07T11:59:22.674Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Make MCP transport cancellation-safe and restart on timeout",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "cargo test -p src-tauri mcp_transport_timeout",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T11:59:36.493Z",
+          "completedAt": "2026-07-07T12:18:48.224Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T12:18:48.224Z"
+          }
         },
         {
           "id": "step-4",
           "index": 4,
           "description": "Make LSP commands async with request/startup timeouts and path validation",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "cargo test -p src-tauri lsp_async_timeout",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T12:19:14.002Z",
+          "completedAt": "2026-07-07T13:17:45.556Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T13:17:45.556Z"
+          }
         }
-      ]
+      ],
+      "startedAt": "2026-07-07T11:34:50.991Z",
+      "completedAt": "2026-07-07T13:18:12.737Z",
+      "summary": "Phase E completed. Added async timeout and workspace path validation to run_linter. Added timeout and workspace-escape flag filtering to run_git_command. Made MCP stdio transport cancellation-safe: send_request shuts down the child on timeout; added regression test. Made LSP commands async with spawn-blocking stdio transport, 30s startup timeout, 10s request timeout, and path validation; added lsp_async_timeout regression test. Verified: linter_timeout (1 passed), git_command_safety (5 passed), mcp_transport_timeout (1 passed), lsp_async_timeout (1 passed), lsp suite (12 passed).",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-07T13:18:12.665Z"
+      }
     },
     {
       "id": "phase-6",
@@ -403,45 +462,80 @@
       "goal": "Single-source session state and reliable sidebar reactivity",
       "description": "Add controlled-session props to AgentChatPanel (sessions, onSessionsChange, controlled, createDefaultSession) and disable internal DB load/create when parent owns sessions. Propagate title/message/lastActiveAt mutations to AgentTab via callback. Replace loadingSessionsRef race guard with request-ID cancellation. Emit tool events directly from AgentRunner/ToolExecutor completion callbacks instead of deriving them from executingTools UI state. Canonicalize plan state so todowrite feeds PlanPanel.",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Add controlled-session props and disable internal load/create in AgentChatPanel",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "npx vitest run src/components/CodingWindow/AgentChatPanel.test.tsx --reporter=verbose",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T13:19:07.944Z",
+          "completedAt": "2026-07-07T13:27:50.715Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T13:27:50.715Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Propagate session mutations and fix session-load race in AgentTab",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "npx vitest run src/components/AgentTab/AgentTab.test.tsx --reporter=verbose",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T13:28:10.454Z",
+          "completedAt": "2026-07-07T13:36:55.265Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T13:36:55.265Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Emit durable tool events from AgentRunner/ToolExecutor and canonicalize plan state",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "npx vitest run src/lib/coding/agentRunner.test.ts --reporter=verbose",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T13:37:13.569Z",
+          "completedAt": "2026-07-07T13:46:24.430Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T13:46:24.430Z"
+          }
         }
-      ]
+      ],
+      "startedAt": "2026-07-07T13:18:45.629Z",
+      "completedAt": "2026-07-07T13:47:03.728Z",
+      "summary": "Phase F completed. AgentChatPanel supports controlled sessions with sessions/onSessionsChange/disableInternalSessionLoad props and skips internal DB load/create when controlled. AgentTab owns session list state, passes controlled props, propagates mutations to DB, and uses monotonic sessionLoadIdRef to prevent stale loads. AgentRunner emits durable AgentToolEvent events directly from the tool execution path and canonicalizes plan state via onPlanChange. Verified: AgentChatPanel.test.tsx (3 passed), AgentTab.test.tsx (12 passed), agentRunner.test.ts (30 passed).",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-07T13:47:03.675Z"
+      }
     },
     {
       "id": "phase-7",
@@ -450,51 +544,86 @@
       "goal": "Eliminate backend/frontend drift and lock behavior with tests",
       "description": "Remove automatic pre-edit git commits from ToolExecutor; make create_checkpoint use a single non-mutating stash/patch strategy. Return workspace-relative paths from search_code. Unify test runner to one canonical path. Create a command/tool/permission matrix test that maps every backend command to its TS wrapper and every CODING_TOOLS entry to its executor case and permission class, failing on undocumented mismatches.",
       "parallel": false,
-      "status": "planned",
+      "status": "completed",
       "steps": [
         {
           "id": "step-1",
           "index": 1,
           "description": "Remove auto-commit and unify checkpoint strategy",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "npx vitest run src/lib/coding/checkpoint.test.ts --reporter=verbose",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T13:48:03.913Z",
+          "completedAt": "2026-07-07T13:57:21.428Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T13:57:21.428Z"
+          }
         },
         {
           "id": "step-2",
           "index": 2,
           "description": "Return relative paths from search_code and unify test runner usage",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "cargo test -p src-tauri search_code_relative",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T13:57:45.499Z",
+          "completedAt": "2026-07-07T14:08:32.120Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T14:08:32.120Z"
+          }
         },
         {
           "id": "step-3",
           "index": 3,
           "description": "Create and pass command/tool/permission matrix test",
-          "status": "pending",
+          "status": "verified",
           "verification": {
             "command": "npx vitest run tests/command-tool-matrix.test.ts --reporter=verbose",
             "retries": 2,
             "retryDelayMs": 1000
           },
-          "parallel": false
+          "parallel": false,
+          "startedAt": "2026-07-07T14:09:40.207Z",
+          "completedAt": "2026-07-07T14:25:36.561Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-07T14:25:36.561Z"
+          }
         }
-      ]
+      ],
+      "startedAt": "2026-07-07T13:47:37.218Z",
+      "completedAt": "2026-07-07T14:26:12.976Z",
+      "summary": "Phase G completed. Unified checkpoint strategy: non-mutating git stash snapshots (HEAD fallback) and filesystem snapshots; removed auto-commit. search_code now returns workspace-relative paths with regression tests. Created command/tool/permission matrix test validating backend command wrappers, tool executor cases, and permission defaults; fixed regex extraction for nested generics and string-aware brace counting; added missing risky-tool permission defaults and documented exceptions. Verified: checkpoint.test.ts (3 passed), cargo search_code_relative (2 passed), command-tool-matrix.test.ts (6 passed).",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-07T14:26:12.925Z"
+      }
     }
   ],
   "decisions": [],
   "memories": [],
   "createdAt": "2026-07-07T02:21:04.553Z",
-  "updatedAt": "2026-07-07T11:14:20.156Z",
+  "updatedAt": "2026-07-07T14:26:45.671Z",
   "goal": "Execute the full Gpt5.5 audit remediation across all phases, based on direct inspection of coding_commands.rs, terminal.rs, permissions.rs, lib.rs, toolExecutor.ts, AgentChatPanel.tsx, and AgentTab.tsx. Fix the highest-priority safety/reliability gaps first, then frontend state-ownership drift, then unify backend/frontend tool semantics with matrix tests.",
   "successCriteria": [
     "Path validation in src-tauri/src/coding_commands.rs rejects traversal outside the workspace for write/rename/create operations, with cargo regression tests covering ../ escapes, nested parent-dir sequences, and absolute-path variants",
@@ -517,6 +646,10 @@
     "Preserve existing DB schema for agent_sessions, agent_messages, and projects",
     "Do not change the external Tauri capability model without approval"
   ],
-  "lastActiveAt": "2026-07-07T03:59:43.463Z",
-  "activePhaseId": "phase-4"
+  "lastActiveAt": "2026-07-07T13:47:37.218Z",
+  "grade": {
+    "grade": "B",
+    "rationale": "All seven phases report completion with real cargo/vitest verification and no deferrals, but the gate rationales remain generic (e.g., \"real cargo test verification\" without naming specific tests, files, or commands) and the diff is unavailable, so the evidence is thin rather than concrete. The work appears to meet the stated goals, but it falls short of the A standard for substantiated, file/command-level proof.",
+    "gradedAt": "2026-07-07T14:26:45.644Z"
+  }
 }

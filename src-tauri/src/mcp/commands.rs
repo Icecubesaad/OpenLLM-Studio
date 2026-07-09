@@ -13,8 +13,10 @@ pub async fn mcp_list_servers(
 #[tauri::command]
 pub async fn mcp_start_all(
     manager: tauri::State<'_, McpManager>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<McpStartResult, String> {
-    Ok(manager.start_all().await)
+    let root = workspace_state.get().ok().map(|p| p.to_string_lossy().to_string());
+    Ok(manager.start_all(root.as_deref()).await)
 }
 
 #[tauri::command]
@@ -22,6 +24,7 @@ pub async fn mcp_start_server(
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
     manager: tauri::State<'_, McpManager>,
     name: String,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<(), String> {
     // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
     // license_manager.require_feature(crate::license_manager::Feature::McpServers)?;
@@ -35,7 +38,8 @@ pub async fn mcp_start_server(
              Upgrade to Pro for unlimited servers."
         ));
     }
-    manager.start_one(&name).await
+    let root = workspace_state.get().ok().map(|p| p.to_string_lossy().to_string());
+    manager.start_one(&name, root.as_deref()).await
 }
 
 #[tauri::command]

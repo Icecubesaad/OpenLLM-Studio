@@ -12,6 +12,12 @@ vi.mock('../../lib/coding/tauri', async () => {
     runGitCommand: vi.fn(),
     readWorkspaceFile: vi.fn(),
     listWorkspaceFiles: vi.fn().mockResolvedValue([]),
+    listAgentSessions: vi.fn().mockResolvedValue([
+      { id: 's1', title: 'Stored Session', model_name: 'llama3.2', workspace_root: '/w', created_at: '', updated_at: '' },
+    ]),
+    getAgentMessages: vi.fn().mockResolvedValue([
+      { id: 'm1', session_id: 's1', role: 'user', content: 'persisted message', tool_calls_json: null, created_at: '' },
+    ]),
   };
 });
 
@@ -500,5 +506,24 @@ describe('AgentInspector', () => {
 
     expect(onAcceptEdit).toHaveBeenCalledTimes(1);
     expect(onAcceptEdit).toHaveBeenCalledWith('edit-a');
+  });
+
+  it('renders the Database panel and lists stored sessions', async () => {
+    const onViewChange = vi.fn();
+
+    render(
+      <AgentInspector
+        workspaceRoot="/workspace"
+        defaultView={{ type: 'database' }}
+        activeSessionId="s1"
+        onViewChange={onViewChange}
+      />
+    );
+
+    // The Database panel loads + lists the persisted session title and count.
+    await waitFor(() => {
+      expect(screen.getByText('Stored Session')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/1 session stored/)).toBeInTheDocument();
   });
 });

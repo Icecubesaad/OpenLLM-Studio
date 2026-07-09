@@ -474,6 +474,21 @@ mod tests {
     }
 
     #[test]
+    fn test_ensure_all_schema_creates_tables() -> Result<(), AppError> {
+        let mut conn = setup_test_db()?;
+        // Agent + settings tables are created by the orchestrator.
+        crate::coding_commands::ensure_all_schema(&conn)
+            .map_err(|e| AppError::DatabaseError(e))?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('agent_sessions','agent_messages','optimization_settings')",
+            [],
+            |row| row.get(0),
+        ).map_err(|e| AppError::DatabaseError(e.to_string()))?;
+        assert_eq!(count, 3);
+        Ok(())
+    }
+
+    #[test]
     fn test_create_conversation() -> Result<(), AppError> {
         let conn = setup_test_db()?;
         

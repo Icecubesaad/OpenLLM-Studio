@@ -18,6 +18,12 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   edit_file: 'allow',
   write_file: 'allow',
   search_code: 'allow',
+  search_codebase: 'allow',
+  find_symbol: 'allow',
+  get_callers: 'allow',
+  get_callees: 'allow',
+  get_implementations: 'allow',
+  blast_radius: 'allow',
   run_command: 'ask',
   create_directory: 'allow',
   delete_path: 'ask',
@@ -27,9 +33,11 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   run_tests: 'ask',
   attempt_completion: 'allow',
   apply_patch: 'ask',
+  batch_patch: 'ask',
   todowrite: 'allow',
   webfetch: 'ask',
   websearch: 'ask',
+  search_mcp_tools: 'allow',
   task: 'ask',
   lsp: 'ask',
   start_process: 'allow',
@@ -37,7 +45,41 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   kill_process: 'allow',
   list_processes: 'allow',
   skill: 'allow',
+  git_status: 'allow',
+  git_diff: 'allow',
+  git_branch: 'ask',
+  git_commit: 'ask',
+  create_checkpoint: 'ask',
+  undo_checkpoint: 'ask',
+  memory_store: 'ask',
+  memory_recall: 'allow',
+  memory_forget: 'ask',
 };
+
+/** Tools that mutate the workspace or run side effects — denied in true read-only mode. */
+export const READONLY_DENIED_TOOLS: string[] = [
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'batch_patch',
+  'create_directory',
+  'delete_path',
+  'rename_path',
+  'run_command',
+  'run_tests',
+  'start_process',
+  'kill_process',
+  'git_commit',
+  'git_branch',
+  'create_checkpoint',
+  'undo_checkpoint',
+  'memory_store',
+  'memory_forget',
+  'webfetch',
+  'websearch',
+  'task',
+  'lsp',
+];
 
 // Verify every CODING_TOOLS entry has a DEFAULT_PERMISSIONS entry
 {
@@ -104,16 +146,28 @@ export function getPermissionsForTrustLevel(
           tool.startsWith('read_') ||
           tool === 'list_directory' ||
           tool === 'search_code' ||
+          tool === 'search_codebase' ||
+          tool === 'find_symbol' ||
+          tool === 'get_callers' ||
+          tool === 'get_callees' ||
+          tool === 'get_implementations' ||
+          tool === 'blast_radius' ||
           tool === 'glob' ||
           tool === 'grep' ||
+          tool === 'git_status' ||
+          tool === 'git_diff' ||
+          tool === 'memory_recall' ||
+          tool === 'search_mcp_tools' ||
           tool === 'attempt_completion' ||
-          tool === 'skill'
+          tool === 'skill' ||
+          tool === 'todowrite'
         ) {
           map[tool] = allowAll(tool, false);
         } else if (
           tool === 'write_file' ||
           tool === 'edit_file' ||
           tool === 'apply_patch' ||
+          tool === 'batch_patch' ||
           tool === 'create_directory' ||
           tool === 'rename_path'
         ) {
@@ -137,36 +191,29 @@ export function getPermissionsForTrustLevel(
       }
       case 'low':
       default: {
+        // True read-only: allow exploration tools only; deny all mutations.
         if (
           tool.startsWith('read_') ||
           tool === 'list_directory' ||
           tool === 'search_code' ||
+          tool === 'search_codebase' ||
+          tool === 'find_symbol' ||
+          tool === 'get_callers' ||
+          tool === 'get_callees' ||
+          tool === 'get_implementations' ||
+          tool === 'blast_radius' ||
           tool === 'glob' ||
           tool === 'grep' ||
+          tool === 'git_status' ||
+          tool === 'git_diff' ||
+          tool === 'memory_recall' ||
+          tool === 'search_mcp_tools' ||
+          tool === 'list_processes' ||
           tool === 'attempt_completion' ||
-          tool === 'skill'
+          tool === 'skill' ||
+          tool === 'todowrite'
         ) {
           map[tool] = allowAll(tool, false);
-        } else if (
-          tool === 'write_file' ||
-          tool === 'edit_file' ||
-          tool === 'apply_patch' ||
-          tool === 'create_directory' ||
-          tool === 'rename_path' ||
-          tool === 'git_branch'
-        ) {
-          map[tool] = ask(tool);
-        } else if (
-          tool === 'run_command' ||
-          tool === 'git_commit' ||
-          tool === 'run_tests' ||
-          tool === 'delete_path' ||
-          tool === 'webfetch' ||
-          tool === 'websearch' ||
-          tool === 'task' ||
-          tool === 'lsp'
-        ) {
-          map[tool] = deny(tool);
         } else {
           map[tool] = deny(tool);
         }

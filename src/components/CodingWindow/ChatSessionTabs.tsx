@@ -262,6 +262,7 @@ export function ChatSessionTabs({
 
       {/* New session button */}
       <button
+        data-testid="agent-new-session-btn"
         onClick={onCreateSession}
         className="p-1.5 text-[#a09d96] hover:text-white hover:bg-[#252320] rounded transition-all ml-1 flex-shrink-0"
         title="New Chat (Ctrl+Shift+N)"
