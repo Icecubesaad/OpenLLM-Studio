@@ -304,6 +304,24 @@ export class AgentRunner {
 
     this.stopRequested = false;
     this.isRunning = true;
+
+    // Wire the external abort signal into the loop so a Stop button press
+    // terminates generation promptly (not just between turns). Without this,
+    // local-model turns keep streaming until the step completes because the
+    // Rust side returns a graceful partial instead of an error.
+    const abortSignal = this.options.abortSignal;
+    let onAbort: (() => void) | undefined;
+    if (abortSignal) {
+      onAbort = () => {
+        this.stopRequested = true;
+      };
+      if (abortSignal.aborted) {
+        this.stopRequested = true;
+      } else {
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
     const { modelName, workspaceRoot, agentMode, callbacks } = this.options;
     const isPlanMode = agentMode === 'plan';
 

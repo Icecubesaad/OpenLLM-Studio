@@ -114,13 +114,38 @@ pub fn require_workspace_scope(path: &str, workspace_root: &Path) -> Result<Path
 
     let normalized = normalize_path(&resolved);
 
-    let mut root_with_sep = workspace_root.to_path_buf();
+    // Rust `canonicalize()` (used by `Policy::new`) returns an extended-length
+    // `\\?\`-prefixed verbatim path on Windows, whereas callers typically pass
+    // plain paths (e.g. `C:\Users\...`). Strip that prefix and normalize case
+    // on Windows so the scope comparison is robust to either form. Without
+    // this, valid in-workspace paths under e.g. OneDrive were wrongly rejected
+    // as "outside workspace root".
+    let root_norm = strip_verbatim(workspace_root);
+    let mut root_with_sep = root_norm.to_path_buf();
     root_with_sep.push("");
-    if normalized != *workspace_root && !normalized.starts_with(&root_with_sep) {
+    let normalized_norm = strip_verbatim(&normalized);
+    if normalized_norm != root_norm && !normalized_norm.starts_with(&root_with_sep) {
         return Err("Path is outside workspace root".to_string());
     }
 
     Ok(normalized)
+}
+
+/// Strip the Windows extended-length (`\\?\`) prefix and normalize case on
+/// Windows, so paths canonicalized by Rust compare correctly against paths
+/// supplied by callers (which usually lack the prefix).
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    let trimmed = s
+        .strip_prefix(r"\\?\")
+        .or_else(|| s.strip_prefix("//?/"))
+        .unwrap_or(&s);
+    let lower = if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    };
+    PathBuf::from(lower)
 }
 
 /// Normalize a path by removing `.` components and applying `..` components.
@@ -240,6 +265,36 @@ mod tests {
 
         let result = require_workspace_scope("src/main.rs", &root).unwrap();
         assert_eq!(result, root.join("src").join("main.rs"));
+    }
+
+    #[test]
+    fn backend_policy_scope_accepts_verbatim_prefixed_root() {
+        // On Windows, Rust's canonicalize() yields an extended-length
+        // `\\?\`-prefixed path, while callers pass plain paths. Scope checks
+        // must tolerate the mismatch (regression: OneDrive workspaces were
+        // wrongly rejected as "outside workspace root").
+        let dir = tempfile::tempdir().unwrap();
+        let canonical_root = dir.path().canonicalize().unwrap();
+        let verbatim = format!("\\\\?\\{}", canonical_root.to_string_lossy());
+        let verbatim_root = PathBuf::from(verbatim);
+
+        let result = require_workspace_scope("src/main.rs", &verbatim_root).unwrap();
+        assert!(result.ends_with("src/main.rs"), "resolved path: {:?}", result);
+    }
+
+    #[test]
+    fn backend_policy_scope_accepts_verbatim_prefixed_absolute_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical_root = dir.path().canonicalize().unwrap();
+        let verbatim_root = PathBuf::from(format!("\\\\?\\{}", canonical_root.to_string_lossy()));
+        let abs_in = canonical_root.join("config").join("index.js");
+
+        let result = require_workspace_scope(
+            abs_in.to_str().unwrap(),
+            &verbatim_root,
+        )
+        .unwrap();
+        assert!(result.ends_with("config/index.js"), "resolved path: {:?}", result);
     }
 
     #[test]
