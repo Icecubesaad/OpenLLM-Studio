@@ -1089,8 +1089,16 @@ ws ::= [ \t\n]*"#
             num_ctx.hash(&mut hasher);
             let hash = hasher.finish();
             let cache_path = cache_dir.join(format!("prompt_cache_{:016x}.bin", hash));
-            command.arg("--prompt-cache").arg(&cache_path).arg("--prompt-cache-all");
-            eprintln!("[RuntimeManager] prompt cache: {}", cache_path.display());
+            // L3.2: persist idle slots' KV into the prompt cache so the
+            // stable system-prefix stays warm across agent steps (no server
+            // restart between steps). Requires cache-ram; README: cache-idle-slots.
+            command
+                .arg("--prompt-cache")
+                .arg(&cache_path)
+                .arg("--prompt-cache-all")
+                .arg("--cache-idle-slots")
+                .arg("--cache-ram")
+                .arg("8192");
         }
 
         // L0.2: single parallel slot — coding agent is one user; reserving KV

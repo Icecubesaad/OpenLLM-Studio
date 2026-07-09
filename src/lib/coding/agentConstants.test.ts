@@ -23,12 +23,15 @@ describe('SYSTEM_PROMPT edit tool guidance', () => {
 });
 
 describe('EFFECTIVE_CTX', () => {
-  it('is at least the 32K Rust floor', () => {
-    expect(EFFECTIVE_CTX).toBeGreaterThanOrEqual(32768);
+  it('is at least the Rust spawn floor', () => {
+    expect(EFFECTIVE_CTX).toBeGreaterThanOrEqual(20480);
   });
 
-  it('matches the documented agent context-window floor', () => {
-    expect(EFFECTIVE_CTX).toBe(32768);
+  it('matches the actual agent context-window floor (-c)', () => {
+    // MUST match OptimizationCalculator::calculate num_ctx (optimization.rs
+    // test_full_calculation = 20480) so compaction fires before the
+    // server silently truncates (L3.5).
+    expect(EFFECTIVE_CTX).toBe(20480);
   });
 });
 

@@ -9,11 +9,14 @@ export const MAX_PLAN_STEPS = 20;
 
 /**
  * Effective context-window budget used for token-based compaction in the agent
- * loop. This matches the Rust floor of num_ctx = max(user_setting, 32768) in
- * coding_commands.rs. When model metadata with a reliable contextWindow is not
- * available, we use the 32K floor directly.
+ * loop. MUST match the Rust floor the local runtime actually spawns with:
+ * `OptimizationCalculator::calculate` returns num_ctx = 20480 on a typical
+ * dedicated-GPU setup (see optimization.rs `test_full_calculation`), and the
+ * server is launched with `-c <that value>`. If this constant is higher
+ * than the real `-c`, compaction never triggers in time and the server silently
+ * truncates context (L3.5: align EFFECTIVE_CTX with actual `-c`).
  */
-export const EFFECTIVE_CTX = 32768;
+export const EFFECTIVE_CTX = 20480;
 
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
 
