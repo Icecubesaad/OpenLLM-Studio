@@ -312,6 +312,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     try {
       const selected = await openFolderDialog();
       if (selected && typeof selected === 'string') {
+        // Context files are project-scoped; reset them so the previous
+        // project's pinned sources don't leak into the newly opened one.
+        setContextFiles([]);
         setWorkspaceRoot(selected);
         setActiveMainTab('agent');
         const projectName = selected.replace(/\\/g, '/').split('/').filter(Boolean).pop() || selected;
@@ -322,7 +325,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     } catch (err) {
       console.error('[AgentTab] Failed to open directory:', err);
     }
-  }, [setWorkspaceRoot]);
+  }, [setWorkspaceRoot, setContextFiles]);
 
   // Stable callback so the memoized SessionSidebar doesn't re-render on every
   // AgentTab render (an inline arrow here was breaking React.memo and forcing
@@ -557,14 +560,22 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [sessions, activeSessionId, addToast]);
 
   const handleSelectProject = useCallback((root: string) => {
+    // Switching to a different project: context files are project-scoped, so
+    // drop the previous project's pinned sources to avoid leaking them.
+    setContextFiles([]);
     const cached = projectSessions.get(root) ?? [];
     setSessions(cached);
     setActiveSessionId(cached[0]?.id ?? '');
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
-  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId]);
+  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles]);
 
   const handleNewSessionInProject = useCallback(async (root: string) => {
+    // Only reset project-scoped context files when switching to a *different*
+    // project; starting a new chat in the same project must keep its pins.
+    if (normalizeRoot(root) !== workspaceRoot) {
+      setContextFiles([]);
+    }
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
 
