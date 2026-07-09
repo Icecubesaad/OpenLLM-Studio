@@ -195,14 +195,38 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, []);
 
+  // Move the given project to the top of the sidebar list locally (without a
+  // full backend round-trip) so the "most recent project" ordering updates
+  // smoothly instead of the whole list re-sorting + refetching on every switch.
+  const touchProject = useCallback((root: string) => {
+    setProjects((prev) => {
+      if (prev.length === 0) return prev;
+      const idx = prev.findIndex((p) => normalizeRoot(p.workspace_root) === root);
+      if (idx <= 0) return prev; // already on top or not present
+      const next = prev.slice();
+      const [moved] = next.splice(idx, 1);
+      next.unshift(moved);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     if (workspaceRoot) {
       const projectName = workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'Unknown Project';
-      upsertProject(workspaceRoot, projectName).then(loadProjectsAndSessions).catch(loadProjectsAndSessions);
-    } else {
-      loadProjectsAndSessions();
+      // Persist last-opened (fire-and-forget). Update the local list order in
+      // place; do NOT trigger the full reload below, which re-sorts + refetches
+      // every project's sessions and causes visible list jitter on each switch.
+      upsertProject(workspaceRoot, projectName).catch(() => {});
+      touchProject(workspaceRoot);
     }
-  }, [workspaceRoot, loadProjectsAndSessions]);
+  }, [workspaceRoot, touchProject]);
+
+  // Initial load only — populate the project/session sidebar once on mount.
+  // Subsequent ordering changes are handled in-place by touchProject so the
+  // list doesn't re-sort/jitter on every workspace switch.
+  useEffect(() => {
+    loadProjectsAndSessions();
+  }, [loadProjectsAndSessions]);
 
   // Load sessions when workspace changes. A monotonic loadId cancels stale
   // results so rapid project switches never leave the UI with the wrong list.
@@ -291,7 +315,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         setWorkspaceRoot(selected);
         setActiveMainTab('agent');
         const projectName = selected.replace(/\\/g, '/').split('/').filter(Boolean).pop() || selected;
-        await upsertProject(selected, projectName);
+        await upsertProject(normalizeRoot(selected) ?? selected, projectName);
         const updatedProjects = await listProjects();
         setProjects(dedupeProjects(updatedProjects));
       }
@@ -552,7 +576,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
 
     const projectName = root.replace(/\\/g, '/').split('/').filter(Boolean).pop() || root;
-    await upsertProject(root, projectName);
+    await upsertProject(normalizeRoot(root) ?? root, projectName);
     const updatedProjects = await listProjects();
     setProjects(dedupeProjects(updatedProjects));
     try {

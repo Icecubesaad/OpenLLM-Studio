@@ -53,7 +53,16 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
     let canonical = match resolved.canonicalize() {
         Ok(c) => c,
         Err(_) => {
-            let mut root_with_sep = root.clone();
+            // Strip the Windows extended-length prefix before the prefix check
+            // so a plain joined path (e.g. C:\ws\sub) compares correctly against
+            // the canonicalized (\\?\C:\ws) root. Without this, valid in-workspace
+            // paths that don't exist yet were wrongly rejected under OneDrive.
+            let root_str = root.to_string_lossy();
+            let root_plain = root_str
+                .strip_prefix(r"\\?\")
+                .or_else(|| root_str.strip_prefix("//?/"))
+                .unwrap_or(&root_str);
+            let mut root_with_sep = PathBuf::from(root_plain);
             root_with_sep.push("");
             if resolved != root && !resolved.starts_with(&root_with_sep) {
                 return Err("Path is outside workspace root".to_string());
