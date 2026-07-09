@@ -150,6 +150,15 @@ export interface OptimizationSettings {
   tavily_api_key?: string | null;
   tinyfish_api_key?: string | null;
   firecrawl_api_key?: string | null;
+  // L1.2: user-selectable KV cache precision ("auto" | "f16" | "q8_0" | "q4_0")
+  cache_type_k: string;
+  cache_type_v: string;
+  // L1.1: --fit automatic VRAM placement (experimental)
+  use_fit: boolean;
+  // L1.3: --n-cpu-moe (keep MoE experts on CPU); null = default
+  n_cpu_moe?: number | null;
+  // L1.5: -ub micro-batch size; null = binary default
+  ubatch_size?: number | null;
 }
 
 export interface InferenceMetrics {

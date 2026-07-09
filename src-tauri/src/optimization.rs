@@ -28,6 +28,13 @@ impl OptimizationCalculator {
                 use_flash_attention: true,
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
+                use_no_mmap: true,  // dedicated GPU: avoid mmap page-fault jitter
+                parallel_slots: 1,
+                cache_type_k: "auto".to_string(),
+                cache_type_v: "auto".to_string(),
+                use_fit: false,
+                n_cpu_moe: None,
+                ubatch_size: None,
             }
         } else {
             // Integrated/shared-memory GPU or CPU-only → force CPU inference.
@@ -41,6 +48,13 @@ impl OptimizationCalculator {
                 use_flash_attention: false,
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
+                use_no_mmap: false, // CPU: mmap can speed cold load
+                parallel_slots: 1,
+                cache_type_k: "auto".to_string(),
+                cache_type_v: "auto".to_string(),
+                use_fit: false,
+                n_cpu_moe: None,
+                ubatch_size: None,
             }
         }
     }
@@ -75,6 +89,11 @@ impl OptimizationCalculator {
             tavily_api_key: None,
             tinyfish_api_key: None,
             firecrawl_api_key: None,
+            cache_type_k: "auto".to_string(),
+            cache_type_v: "auto".to_string(),
+            use_fit: false,
+            n_cpu_moe: None,
+            ubatch_size: None,
         }
     }
 
@@ -310,7 +329,7 @@ mod tests {
         assert_eq!(settings.num_gpu, -1);
         assert_eq!(settings.num_batch, 2048); // 12GB VRAM → 2048
         assert_eq!(settings.flash_attention, true);
-        assert_eq!(settings.speculative_decoding, true);
+        assert_eq!(settings.speculative_decoding, false);
         assert_eq!(settings.prompt_caching, true);
         assert_eq!(settings.num_thread, 16);
         assert_eq!(settings.recommended_quantization, "Q5_K_M or Q8_0");
@@ -414,7 +433,7 @@ mod tests {
         let params = OptimizationCalculator::compute_spawn_params(&hw);
         assert_eq!(params.num_gpu, -1); // all layers on GPU
         assert!(params.use_flash_attention);
-        assert!(params.use_speculative_decoding);
+        assert!(!params.use_speculative_decoding); // L0.1: opt-in, not default-on
         assert!(params.use_prompt_caching);
     }
 

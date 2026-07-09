@@ -1,6 +1,6 @@
 use crate::mcp::config::McpServerConfig;
 use crate::mcp::protocol::{JsonRpcRequest, JsonRpcResponse};
-use std::io::BufReader;
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -87,6 +87,21 @@ impl McpTransport {
             McpTransportInner::Sse(t) => t.shutdown().await,
         }
     }
+
+    /// M0: snapshot of captured stderr from the stdio child (no-op for SSE).
+    pub fn take_stderr_log(&self) -> Vec<String> {
+        match &self.inner {
+            McpTransportInner::Stdio(t) => t.take_stderr_log(),
+            McpTransportInner::Sse(_) => Vec::new(),
+        }
+    }
+
+    /// M0: clear captured stderr from the stdio child (no-op for SSE).
+    pub fn clear_stderr_log(&self) {
+        if let McpTransportInner::Stdio(t) = &self.inner {
+            t.clear_stderr_log();
+        }
+    }
 }
 
 // ─── Stdio Transport ───
@@ -95,6 +110,8 @@ pub struct StdioTransport {
     process: Option<Child>,
     stdin: std::sync::Arc<Mutex<ChildStdin>>,
     stdout: std::sync::Arc<Mutex<BufReader<std::process::ChildStdout>>>,
+    // M0: per-server stderr ring buffer (newest lines appended, capped).
+    stderr_log: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
 impl StdioTransport {
@@ -144,12 +161,47 @@ impl StdioTransport {
             .ok_or_else(|| "Failed to capture stdin of MCP process".to_string())?;
         let stdout = process.stdout.take()
             .ok_or_else(|| "Failed to capture stdout of MCP process".to_string())?;
+        let stderr = process.stderr.take()
+            .ok_or_else(|| "Failed to capture stderr of MCP process".to_string())?;
+
+        // M0: drain stderr into a bounded ring buffer on a dedicated thread so
+        // the transport read loop stays responsive.
+        let stderr_log: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log_for_thread = stderr_log.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut buf) = log_for_thread.lock() {
+                    buf.push(line);
+                    const CAP: usize = 200;
+                    if buf.len() > CAP {
+                        let overflow = buf.len() - CAP;
+                        buf.drain(0..overflow);
+                    }
+                }
+            }
+        });
 
         Ok(Self {
             process: Some(process),
             stdin: std::sync::Arc::new(Mutex::new(stdin)),
             stdout: std::sync::Arc::new(Mutex::new(BufReader::new(stdout))),
+            stderr_log,
         })
+    }
+
+    /// Take a snapshot of captured stderr lines (M0 per-server diagnostics).
+    pub fn take_stderr_log(&self) -> Vec<String> {
+        self.stderr_log.lock().map(|b| b.clone()).unwrap_or_default()
+    }
+
+    /// Clear captured stderr lines (call after surfacing them so the UI doesn't
+    /// accumulate stale diagnostics across restarts).
+    pub fn clear_stderr_log(&self) {
+        if let Ok(mut buf) = self.stderr_log.lock() {
+            buf.clear();
+        }
     }
 
     fn try_spawn_command(config: &McpServerConfig, use_shell: bool) -> std::io::Result<Child> {
@@ -166,7 +218,10 @@ impl StdioTransport {
 
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            // M0: capture stderr into a per-server log buffer instead of
+            // inheriting it (inherited output is invisible to the UI and
+            // impossible to surface for diagnostics).
+            .stderr(Stdio::piped());
 
         for (key, val) in &config.env {
             cmd.env(key, val);
@@ -196,21 +251,40 @@ impl StdioTransport {
                     .map_err(|e| format!("Failed to flush MCP server stdin: {}", e))?;
             }
 
-            // Read response
+            // Read response — robust framing (M0 hardening):
+            //  - skip blank / non-JSON lines (noisy servers)
+            //  - support both newline-delimited JSON and Content-Length framing
             let mut stdout = stdout_arc.lock().map_err(|e| format!("Lock error: {}", e))?;
             let mut line = String::new();
-            use std::io::BufRead;
-            stdout.read_line(&mut line)
-                .map_err(|e| format!("Failed to read MCP server response: {}", e))?;
-
-            if line.is_empty() {
-                return Err("MCP server closed connection".to_string());
+            loop {
+                line.clear();
+                if stdout.read_line(&mut line).map_err(|e| format!("Failed to read MCP server response: {e}"))? == 0 {
+                    return Err("MCP server closed connection".to_string());
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                // Content-Length framed body follows the header line.
+                if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                    let len: usize = match rest.trim().parse() {
+                        Ok(n) => n,
+                        Err(_) => continue, // malformed header; keep scanning
+                    };
+                    let mut body = vec![0u8; len];
+                    if stdout.read_exact(&mut body).is_err() {
+                        return Err("MCP server closed connection while reading framed body".to_string());
+                    }
+                    let response: JsonRpcResponse = serde_json::from_slice(&body)
+                        .map_err(|e| format!("Failed to parse framed MCP response: {}", e))?;
+                    return Ok(response);
+                }
+                // Newline-delimited JSON: parse; skip noise lines that aren't valid JSON-RPC.
+                match serde_json::from_str::<JsonRpcResponse>(trimmed) {
+                    Ok(response) => return Ok(response),
+                    Err(_) => continue, // log-worthy noise — ignore and keep reading
+                }
             }
-
-            let response: JsonRpcResponse = serde_json::from_str(&line)
-                .map_err(|e| format!("Failed to parse MCP server response '{}': {}", line.trim(), e))?;
-
-            Ok(response)
         }).await.map_err(|e| format!("spawn_blocking error: {}", e))?
     }
 

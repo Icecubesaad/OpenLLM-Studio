@@ -71,6 +71,35 @@ export async function addGlobalSkillToProject(
   });
 }
 
+/** S1 #12: one-shot non-destructive migration of legacy ~/.kimchi/skills. */
+export async function migrateLegacySkills(): Promise<number> {
+  return await invoke<number>('migrate_legacy_skills');
+}
+
+/** S1 #11: import a skill folder (Claude/Hermes/generic) into global skills. */
+export async function importSkillFromPath(sourcePath: string): Promise<string> {
+  return await invoke<string>('import_skill_from_path', { sourcePath });
+}
+
+/** Result of a `llama-bench` run (plan §9). */
+export interface BenchResult {
+  model: string;
+  pp: number;
+  tg: number;
+  prompt_tok_s: number | null;
+  model_tok_s: number | null;
+  raw: string;
+}
+
+/** Built-in inference bench: run llama-bench for the given model. */
+export async function runtimeBench(
+  model: string,
+  pp: number,
+  tg: number
+): Promise<BenchResult> {
+  return await invoke<BenchResult>('runtime_bench', { model, pp, tg });
+}
+
 export async function applyDiff(
   search: string,
   replace: string,
@@ -437,6 +466,16 @@ export interface McpRegistryEntry {
   env_schema?: { key: string; label: string; required: boolean; secret: boolean; placeholder?: string; help_url?: string }[];
 }
 
+export interface McpServerStatus {
+  name: string;
+  transport: string;
+  running: boolean;
+  tool_count: number;
+  error: string | null;
+  // M0: most recent captured stderr (joined)
+  last_log: string | null;
+}
+
 export async function mcpListServers(): Promise<McpServerStatus[]> {
   return await invoke<McpServerStatus[]>('mcp_list_servers');
 }
@@ -451,6 +490,10 @@ export async function mcpStartServer(name: string): Promise<void> {
 
 export async function mcpStopServer(name: string): Promise<void> {
   return await invoke<void>('mcp_stop_server', { name });
+}
+
+export async function mcpTestConnection(name: string, workspaceRoot?: string): Promise<void> {
+  return await invoke<void>('mcp_test_connection', { name, workspaceRoot });
 }
 
 export async function mcpListTools(): Promise<McpDiscoveredTool[]> {

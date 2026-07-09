@@ -1,5 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
-import { listGlobalSkills, addGlobalSkillToProject, type GlobalSkill } from '../../lib/coding/tauri';
+import {
+  listGlobalSkills,
+  addGlobalSkillToProject,
+  importSkillFromPath,
+  migrateLegacySkills,
+  openFolderDialog,
+  type GlobalSkill,
+} from '../../lib/coding/tauri';
 
 export interface SkillsBrowseDialogProps {
   workspaceRoot: string;
@@ -71,6 +78,32 @@ export function SkillsBrowseDialog({
     }
   };
 
+  const handleImport = async () => {
+    try {
+      const dir = await openFolderDialog();
+      if (!dir) return;
+      const id = await importSkillFromPath(dir);
+      showToast('info', `Imported "${id}" into global skills`);
+      load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      showToast('error', msg);
+    }
+  };
+
+  const handleMigrate = async () => {
+    try {
+      const n = await migrateLegacySkills();
+      showToast('info', n > 0 ? `Migrated ${n} legacy skill(s)` : 'No legacy skills to migrate');
+      load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      showToast('error', msg);
+    }
+  };
+
   return (
     <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/50">
       <div className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#111110] shadow-2xl overflow-hidden">
@@ -92,6 +125,22 @@ export function SkillsBrowseDialog({
                 + New skill
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleImport}
+              className="click-scale ml-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
+              title="Import a skill folder (Claude, Hermes, or generic)"
+            >
+              Import folder
+            </button>
+            <button
+              type="button"
+              onClick={handleMigrate}
+              className="click-scale ml-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
+              title="Migrate legacy ~/.kimchi/skills into OpenLLM skills"
+            >
+              Migrate legacy
+            </button>
           </div>
           <button
             type="button"

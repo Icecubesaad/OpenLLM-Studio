@@ -957,6 +957,19 @@ pub async fn stop_chat_generation(
         .map_err(|e| e.to_string())
 }
 
+/// Built-in inference bench (plan §9). Runs `llama-bench` against a GGUF model
+/// and returns prompt/generation throughput. Requires the `llama-bench` tool
+/// next to the llama-server binary.
+#[tauri::command]
+pub async fn runtime_bench(
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    model: String,
+    pp: u32,
+    tg: u32,
+) -> Result<crate::local_runtime::BenchResult, String> {
+    runtime_manager.run_bench(model, pp, tg).await
+}
+
 /// Delete a model from the model store
 ///
 /// This command removes the model directory and all associated files.
@@ -1792,6 +1805,7 @@ pub async fn ollama_chat(
         flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
         speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
         prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+        ..Default::default()
     };
     
     let result = runtime_manager

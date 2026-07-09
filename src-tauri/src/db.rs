@@ -655,7 +655,7 @@ mod tests {
 /// * `Result<OptimizationSettings, AppError>` - Settings or database error
 pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::OptimizationSettings, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 1), COALESCE(prompt_caching, 1), model_download_path, COALESCE(web_search_provider, 'brave'), COALESCE(tavily_api_key, ''), COALESCE(tinyfish_api_key, ''), COALESCE(firecrawl_api_key, '')
+        "SELECT num_ctx, num_gpu, num_batch, num_thread, flash_attention, selected_gpu_name, COALESCE(gpu_mode, 'balanced'), COALESCE(speculative_decoding, 0), COALESCE(prompt_caching, 1), model_download_path, COALESCE(web_search_provider, 'brave'), COALESCE(tavily_api_key, ''), COALESCE(tinyfish_api_key, ''), COALESCE(firecrawl_api_key, ''), COALESCE(cache_type_k, 'auto'), COALESCE(cache_type_v, 'auto'), COALESCE(use_fit, 0), n_cpu_moe, ubatch_size
          FROM optimization_settings 
          WHERE id = 1"
     )?;
@@ -677,6 +677,11 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
             tavily_api_key: row.get(11).map(|s: String| if s.is_empty() { None } else { Some(s) })?,
             tinyfish_api_key: row.get(12).map(|s: String| if s.is_empty() { None } else { Some(s) })?,
             firecrawl_api_key: row.get(13).map(|s: String| if s.is_empty() { None } else { Some(s) })?,
+            cache_type_k: row.get(14)?,
+            cache_type_v: row.get(15)?,
+            use_fit: row.get(16)?,
+            n_cpu_moe: row.get(17)?,
+            ubatch_size: row.get(18)?,
         })
     });
 
@@ -690,7 +695,7 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
                 num_batch: 512,
                 num_thread: 8,
                 flash_attention: true,
-                speculative_decoding: true,
+                speculative_decoding: false,
                 prompt_caching: true,
                 recommended_quantization: String::new(),
                 selected_gpu_name: None,
@@ -700,6 +705,11 @@ pub fn get_optimization_settings(conn: &Connection) -> Result<crate::models::Opt
                 tavily_api_key: None,
                 tinyfish_api_key: None,
                 firecrawl_api_key: None,
+                cache_type_k: "auto".to_string(),
+                cache_type_v: "auto".to_string(),
+                use_fit: false,
+                n_cpu_moe: None,
+                ubatch_size: None,
             })
         }
     }
@@ -724,10 +734,10 @@ pub fn save_optimization_settings(
 
     conn.execute(
         "INSERT OR REPLACE INTO optimization_settings 
-         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, model_download_path, web_search_provider, tavily_api_key, tinyfish_api_key, firecrawl_api_key, created_at, updated_at) 
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?15), 
-                 ?16)",
+         (id, num_ctx, num_gpu, num_batch, num_thread, flash_attention, speculative_decoding, prompt_caching, selected_gpu_name, gpu_mode, model_download_path, web_search_provider, tavily_api_key, tinyfish_api_key, firecrawl_api_key, cache_type_k, cache_type_v, use_fit, n_cpu_moe, ubatch_size, created_at, updated_at) 
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                 COALESCE((SELECT created_at FROM optimization_settings WHERE id = 1), ?20), 
+                 ?21)",
         rusqlite::params![
             settings.num_ctx,
             settings.num_gpu,
@@ -743,6 +753,11 @@ pub fn save_optimization_settings(
             settings.tavily_api_key.as_deref().unwrap_or(""),
             settings.tinyfish_api_key.as_deref().unwrap_or(""),
             settings.firecrawl_api_key.as_deref().unwrap_or(""),
+            &settings.cache_type_k,
+            &settings.cache_type_v,
+            settings.use_fit,
+            settings.n_cpu_moe,
+            settings.ubatch_size,
             &now,
             &now
         ],

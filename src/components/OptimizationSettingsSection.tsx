@@ -1,4 +1,6 @@
 import type { OptimizationSettings, HardwareInfo } from '../lib/types';
+import { useState } from 'react';
+import { runtimeBench, type BenchResult } from '../lib/coding/tauri';
 
 interface OptimizationSettingsSectionProps {
   settings: OptimizationSettings | null;
@@ -21,8 +23,30 @@ export function OptimizationSettingsSection({
     return null;
   }
 
-  const handleChange = (key: keyof OptimizationSettings, value: number | boolean | string) => {
+  const handleChange = (key: keyof OptimizationSettings, value: number | boolean | string | null) => {
     onChange({ ...settings, [key]: value });
+  };
+
+  const [benchModel, setBenchModel] = useState('');
+  const [benchPp, setBenchPp] = useState(512);
+  const [benchTg, setBenchTg] = useState(128);
+  const [benchResult, setBenchResult] = useState<BenchResult | null>(null);
+  const [benchError, setBenchError] = useState<string | null>(null);
+  const [benchBusy, setBenchBusy] = useState(false);
+
+  const runBench = async () => {
+    if (benchBusy || !benchModel.trim()) return;
+    setBenchBusy(true);
+    setBenchError(null);
+    setBenchResult(null);
+    try {
+      const res = await runtimeBench(benchModel.trim(), benchPp, benchTg);
+      setBenchResult(res);
+    } catch (err) {
+      setBenchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBenchBusy(false);
+    }
   };
 
   const estimateGpuCacheUsage = () => {
@@ -154,21 +178,71 @@ export function OptimizationSettingsSection({
 
         <div className="flex items-center justify-between py-4 border-t border-[#2A2A2A]">
           <div>
-            <label className="text-sm text-[#B1ADA1] block">Prompt Caching</label>
-            <p className="text-xs text-[#B1ADA1] mt-1">Eliminates system prompt re-processing every turn</p>
+            <label className="text-sm text-[#B1ADA1] block">Auto VRAM Fit</label>
+            <p className="text-xs text-[#B1ADA1] mt-1">Experimental — auto layer placement (--fit)</p>
           </div>
           <button
-            onClick={() => handleChange('prompt_caching', !settings.prompt_caching)}
+            onClick={() => handleChange('use_fit', !settings.use_fit)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-              settings.prompt_caching ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
+              settings.use_fit ? 'bg-[#C15F3C]' : 'bg-[#2A2A2A]'
             }`}
           >
             <span
               className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm ${
-                settings.prompt_caching ? 'translate-x-6' : 'translate-x-1'
+                settings.use_fit ? 'translate-x-6' : 'translate-x-1'
               }`}
             />
           </button>
+        </div>
+
+        {/* KV cache type */}
+        <div className="pt-4 border-t border-[#2A2A2A]">
+          <div className="flex justify-between items-center mb-3">
+            <label className="text-sm text-[#B1ADA1]">KV Cache Type</label>
+            <div className="flex gap-2">
+              <select
+                value={settings.cache_type_k}
+                onChange={(e) => handleChange('cache_type_k', e.target.value)}
+                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+              >
+                <option value="auto">K: auto</option>
+                <option value="f16">f16</option>
+                <option value="q8_0">q8_0</option>
+                <option value="q4_0">q4_0</option>
+              </select>
+              <select
+                value={settings.cache_type_v}
+                onChange={(e) => handleChange('cache_type_v', e.target.value)}
+                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+              >
+                <option value="auto">V: auto</option>
+                <option value="f16">f16</option>
+                <option value="q8_0">q8_0</option>
+                <option value="q4_0">q4_0</option>
+              </select>
+            </div>
+          </div>
+          <p className="text-xs text-[#B1ADA1] mt-2">
+            Lower precision frees VRAM for more layers. "auto" picks by context length.
+          </p>
+        </div>
+
+        {/* MoE CPU experts */}
+        <div className="pt-4 border-t border-[#2A2A2A]">
+          <div className="flex justify-between items-center mb-3">
+            <label className="text-sm text-[#B1ADA1]">MoE CPU Experts (--n-cpu-moe)</label>
+            <input
+              type="number"
+              min="0"
+              placeholder="auto"
+              value={settings.n_cpu_moe ?? ''}
+              onChange={(e) => handleChange('n_cpu_moe', e.target.value === '' ? null : parseInt(e.target.value))}
+              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+            />
+          </div>
+          <p className="text-xs text-[#B1ADA1] mt-2">
+            Keep Mixture-of-Experts on CPU for large MoE models. Empty = default placement.
+          </p>
         </div>
 
         {/* Batch Size */}
@@ -271,6 +345,61 @@ export function OptimizationSettingsSection({
             </span>
           </div>
         )}
+
+        {/* Built-in bench (plan §9) */}
+        <div className="pt-4 border-t border-[#2A2A2A]">
+          <label className="text-sm text-[#B1ADA1] block mb-3">Inference Benchmark</label>
+          <input
+            type="text"
+            value={benchModel}
+            placeholder="Path to model GGUF (e.g. C:/models/llama.gguf)"
+            onChange={(e) => setBenchModel(e.target.value)}
+            className="w-full bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-2 border border-[#333333] focus:outline-none focus:border-[#C15F3C] mb-2"
+          />
+          <div className="flex items-center gap-2 mb-3">
+            <label className="text-xs text-[#B1ADA1]">pp</label>
+            <input
+              type="number"
+              min="1"
+              value={benchPp}
+              onChange={(e) => setBenchPp(parseInt(e.target.value) || 0)}
+              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+            />
+            <label className="text-xs text-[#B1ADA1]">tg</label>
+            <input
+              type="number"
+              min="1"
+              value={benchTg}
+              onChange={(e) => setBenchTg(parseInt(e.target.value) || 0)}
+              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+            />
+            <button
+              onClick={runBench}
+              disabled={benchBusy || !benchModel.trim()}
+              className="ml-auto px-3 py-1.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-xs font-medium rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {benchBusy ? 'Running…' : 'Run bench'}
+            </button>
+          </div>
+          {benchError && (
+            <div className="mb-2 px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono whitespace-pre-wrap">
+              {benchError}
+            </div>
+          )}
+          {benchResult && (
+            <div className="px-3 py-2 rounded-md bg-[#1F1F1F] border border-[#333333] text-[11px] text-[#B1ADA1] font-mono">
+              <div>Prompt: {benchResult.prompt_tok_s != null ? `${benchResult.prompt_tok_s.toFixed(1)} tok/s` : 'n/a'}</div>
+              <div>Generate: {benchResult.model_tok_s != null ? `${benchResult.model_tok_s.toFixed(1)} tok/s` : 'n/a'}</div>
+              <details className="mt-1">
+                <summary className="cursor-pointer text-[#8E8A80]">raw output</summary>
+                <pre className="mt-1 whitespace-pre-wrap text-[10px] text-[#8E8A80]">{benchResult.raw}</pre>
+              </details>
+            </div>
+          )}
+          <p className="text-xs text-[#B1ADA1] mt-2">
+            Runs llama-bench (next to llama-server). Measure before/after tuning to verify speedups.
+          </p>
+        </div>
 
         <div className="flex gap-3 pt-4 border-t border-[#2A2A2A]">
           <button

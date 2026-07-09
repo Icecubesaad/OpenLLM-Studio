@@ -14,6 +14,9 @@ pub struct McpServerStatus {
     pub running: bool,
     pub tool_count: usize,
     pub error: Option<String>,
+    // M0: most recent captured stderr (joined), surfaced in the UI.
+    #[serde(default)]
+    pub last_log: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +68,8 @@ pub struct McpManager {
     tools_cache: Arc<RwLock<Option<(Vec<McpDiscoveredTool>, Instant)>>>,
     lazy_start: bool,
     circuit_breaker: Arc<RwLock<HashMap<String, CircuitState>>>,
+    // M0: per-server captured stderr logs, surfaced to the UI for diagnostics.
+    logs: Arc<RwLock<HashMap<String, std::sync::Arc<std::sync::Mutex<Vec<String>>>>>>,
 }
 
 impl McpManager {
@@ -74,6 +79,7 @@ impl McpManager {
             tools_cache: Arc::new(RwLock::new(None)),
             lazy_start: true,
             circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
+            logs: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -150,7 +156,7 @@ impl McpManager {
                 continue; // already running
             }
 
-            match Self::start_single_inner(&server_cfg, workspace_root).await {
+            match self.start_single_inner(&server_cfg, workspace_root).await {
                 Ok(instance) => {
                     let name = server_cfg.name.clone();
                     instances.insert(name.clone(), instance);
@@ -198,7 +204,7 @@ impl McpManager {
             }
         }
 
-        let instance = Self::start_single_inner(&server_cfg, workspace_root).await?;
+        let instance = self.start_single_inner(&server_cfg, workspace_root).await?;
         {
             let mut instances = self.servers.write().await;
             instances.insert(name.to_string(), instance);
@@ -271,6 +277,7 @@ impl McpManager {
 
     /// Initialize a server and discover its tools.
     async fn start_single_inner(
+        &self,
         config: &McpServerConfig,
         workspace_root: Option<&str>,
     ) -> Result<McpServerInstance, String> {
@@ -308,6 +315,13 @@ impl McpManager {
         let tools_result: McpToolsResult = serde_json::from_value(
             tools_resp.result.unwrap_or(serde_json::Value::Null)
         ).map_err(|e| format!("Failed to parse tools/list result: {}", e))?;
+
+        // M0: capture the server's stderr into the per-server log map.
+        let log_buf = std::sync::Arc::new(std::sync::Mutex::new(transport.take_stderr_log()));
+        {
+            let mut logs = self.logs.write().await;
+            logs.insert(config.name.clone(), log_buf);
+        }
 
         Ok(McpServerInstance {
             config: config.clone(),
@@ -348,6 +362,14 @@ impl McpManager {
         let mut statuses = Vec::new();
 
         for server_cfg in &config.servers {
+            // M0: pull the most recent captured stderr for this server.
+            let last_log = {
+                let logs = self.logs.read().await;
+                logs.get(&server_cfg.name)
+                    .and_then(|buf| buf.lock().ok())
+                    .map(|lines| lines.join("\n"))
+                    .unwrap_or_default()
+            };
             if let Some(instance) = instances.get(&server_cfg.name) {
                 statuses.push(McpServerStatus {
                     name: server_cfg.name.clone(),
@@ -355,6 +377,7 @@ impl McpManager {
                     running: true,
                     tool_count: instance.tools.len(),
                     error: instance.error.clone(),
+                    last_log: last_log.clone(),
                 });
             } else {
                 statuses.push(McpServerStatus {
@@ -363,11 +386,60 @@ impl McpManager {
                     running: false,
                     tool_count: 0,
                     error: None,
+                    last_log,
                 });
             }
         }
 
         Ok(statuses)
+    }
+
+    /// M0: probe a configured server — spawn, handshake (initialize + tools/list),
+    /// then tear down. Returns Ok(()) on a healthy server or Err(diagnostic).
+    /// Captured stderr is stored in the per-server log map so the UI can surface
+    /// the failure reason. Does not leave a persistent instance running.
+    pub async fn test_connection(&self, name: &str, workspace_root: Option<&str>) -> Result<(), String> {
+        let config = load_config()?;
+        let server_cfg = config
+            .servers
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("MCP server '{}' not found in config", name))?;
+
+        // Fix the filesystem allowed dir BEFORE entering the async probe so we
+        // don't reference `Self` inside the closure (which has no `Self`).
+        let fixed = Self::fix_filesystem_allowed_dir(server_cfg, workspace_root);
+
+        let result = async {
+            let mut transport = McpTransport::connect(&fixed)?;
+            let init_params = serde_json::json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "openllm-studio", "version": "2.0.0" }
+            });
+            let init_resp = transport.send_request("initialize", Some(init_params)).await?;
+            if let Some(err) = init_resp.error {
+                return Err(format!("MCP initialize error: {} (code {})", err.message, err.code));
+            }
+            transport
+                .send_raw(serde_json::to_string(&JsonRpcNotification::initialized()).unwrap())
+                .await;
+            let tools_resp = transport.send_request("tools/list", None).await?;
+            if let Some(err) = tools_resp.error {
+                return Err(format!("MCP tools/list error: {} (code {})", err.message, err.code));
+            }
+            transport.shutdown().await;
+            Ok(())
+        }
+        .await;
+
+        // Persist the probe's stderr so the UI can show why a test failed.
+        let log_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let mut logs = self.logs.write().await;
+            logs.insert(name.to_string(), log_buf);
+        }
+        result
     }
 
     /// List all discovered tools from all running servers.
@@ -396,6 +468,7 @@ impl McpManager {
                         tools_cache: tools_cache_clone,
                         lazy_start: false,
                         circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
+                        logs: Arc::new(RwLock::new(HashMap::new())),
                     };
                     for server_cfg in &config.servers {
                         let _ = manager_for_bg.ensure_server_started(&server_cfg.name, None).await;

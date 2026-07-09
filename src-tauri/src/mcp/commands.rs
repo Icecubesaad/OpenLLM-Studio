@@ -43,6 +43,15 @@ pub async fn mcp_start_server(
 }
 
 #[tauri::command]
+pub async fn mcp_test_connection(
+    manager: tauri::State<'_, McpManager>,
+    name: String,
+    workspace_root: Option<String>,
+) -> Result<(), String> {
+    manager.test_connection(&name, workspace_root.as_deref()).await
+}
+
+#[tauri::command]
 pub async fn mcp_stop_server(
     manager: tauri::State<'_, McpManager>,
     name: String,

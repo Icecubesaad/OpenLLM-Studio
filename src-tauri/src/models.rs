@@ -256,6 +256,24 @@ pub struct OptimizationSettings {
     pub tinyfish_api_key: Option<String>,
     #[serde(default)]
     pub firecrawl_api_key: Option<String>,
+    // L1.2: user-selectable KV cache precision. "auto" → adaptive ctx-based default.
+    #[serde(default = "default_kv_auto")]
+    pub cache_type_k: String,
+    #[serde(default = "default_kv_auto")]
+    pub cache_type_v: String,
+    // L1.1: --fit automatic VRAM layer placement (experimental, opt-in).
+    #[serde(default)]
+    pub use_fit: bool,
+    // L1.3: --n-cpu-moe — keep MoE experts on CPU. None = default placement.
+    #[serde(default)]
+    pub n_cpu_moe: Option<i32>,
+    // L1.5: -ub micro-batch size. None = binary default.
+    #[serde(default)]
+    pub ubatch_size: Option<i32>,
+}
+
+fn default_kv_auto() -> String {
+    "auto".to_string()
 }
 
 /// Canonical runtime spawn parameters derived from hardware detection.
@@ -270,6 +288,20 @@ pub struct RuntimeSpawnParams {
     pub use_flash_attention: bool,
     pub use_speculative_decoding: bool,
     pub use_prompt_caching: bool,
+    // L0.3: disable mmap on dedicated GPU to reduce TG jitter from page faults
+    pub use_no_mmap: bool,
+    // L0.2: single parallel slot — coding agent is one user, no KV reserved for concurrency
+    pub parallel_slots: i32,
+    // L1.2: user-selectable KV cache precision ("auto" | "f16" | "q8_0" | "q4_0").
+    // "auto" = use the adaptive ctx-based default in spawn_runtime_process.
+    pub cache_type_k: String,
+    pub cache_type_v: String,
+    // L1.1: --fit automatic VRAM layer placement (experimental, opt-in).
+    pub use_fit: bool,
+    // L1.3: --n-cpu-moe — keep MoE experts on CPU (Option = unset).
+    pub n_cpu_moe: Option<i32>,
+    // L1.5: -ub micro-batch size (Option = unset → binary default).
+    pub ubatch_size: Option<i32>,
 }
 
 /// Chat options for Ollama API requests
@@ -293,6 +325,20 @@ pub struct ChatOptions {
     pub speculative_decoding: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_caching: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_no_mmap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_slots: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_type_k: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_type_v: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_fit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_cpu_moe: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ubatch_size: Option<i32>,
 }
 
 

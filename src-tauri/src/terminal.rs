@@ -727,7 +727,7 @@ mod windows_process_tree {
     pub struct JobHandle(*mut c_void);
 
     impl JobHandle {
-        fn is_valid(&self) -> bool {
+        pub(crate) fn is_valid(&self) -> bool {
             !self.0.is_null()
         }
     }

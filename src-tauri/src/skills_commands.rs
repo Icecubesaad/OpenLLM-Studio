@@ -212,3 +212,79 @@ pub fn add_global_skill_to_project(
     let dest_str = dest.to_string_lossy().to_string();
     Ok(dest_str)
 }
+
+/// Recursively copy a directory tree, failing on IO errors (non-destructive:
+/// never deletes in the destination). Used by both import and migrate.
+fn copy_dir_all(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dest.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// S1 #12: One-shot non-destructive migration of legacy `~/.kimchi/skills`
+/// into the global OpenLLM skills root. Idempotent — existing destination
+/// skill dirs are left untouched. Returns the count of skills migrated.
+#[tauri::command]
+pub fn migrate_legacy_skills() -> Result<usize, String> {
+    let legacy = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".kimchi")
+        .join("skills");
+    if !legacy.is_dir() {
+        return Ok(0);
+    }
+    let root = global_skills_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create skills root: {e}"))?;
+
+    let mut migrated = 0usize;
+    for entry in std::fs::read_dir(&legacy).map_err(|e| format!("Failed to read legacy skills: {e}"))? {
+        let entry = entry.map_err(|e| format!("Read error: {e}"))?;
+        let path = entry.path();
+        if !path.is_dir() || !is_skill_dir(&path) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let dest = root.join(&name);
+        if dest.exists() {
+            continue; // non-destructive: don't clobber
+        }
+        copy_dir_all(&path, &dest).map_err(|e| format!("Failed to migrate '{name}': {e}"))?;
+        migrated += 1;
+    }
+    Ok(migrated)
+}
+
+/// S1 #11: Import a skill folder (from Claude/Hermes/generic sources) into the
+/// global OpenLLM skills root. The source must contain a SKILL.md. Returns the
+/// installed global skill id.
+#[tauri::command]
+pub fn import_skill_from_path(source_path: String) -> Result<String, String> {
+    let src = PathBuf::from(&source_path);
+    if !src.is_dir() {
+        return Err(format!("Not a directory: {source_path}"));
+    }
+    if !is_skill_dir(&src) {
+        return Err(format!("No SKILL.md found in: {source_path}"));
+    }
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .ok_or_else(|| "Invalid skill name".to_string())?;
+    let root = global_skills_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create skills root: {e}"))?;
+    let dest = root.join(&name);
+    if dest.exists() {
+        return Err(format!("Skill '{name}' already exists in OpenLLM skills"));
+    }
+    copy_dir_all(&src, &dest).map_err(|e| format!("Failed to import '{name}': {e}"))?;
+    Ok(name)
+}

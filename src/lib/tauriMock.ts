@@ -425,6 +425,7 @@ export const mockHandlers: Record<
   mcp_start_all: async () => ({ started: [], failed: [] }),
   mcp_start_server: async () => undefined,
   mcp_stop_server: async () => undefined,
+  mcp_test_connection: async () => undefined,
   mcp_call_tool: async () => '',
 
   git_checkpoint: async () => undefined,

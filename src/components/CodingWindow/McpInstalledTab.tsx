@@ -4,6 +4,7 @@ import {
   mcpStartAll,
   mcpStartServer,
   mcpStopServer,
+  mcpTestConnection,
   mcpListTools,
   mcpGetConfig,
   mcpSaveConfig,
@@ -145,6 +146,24 @@ export function McpInstalledTab({
       setErrorMsg(msg);
       onShowToast?.('error', msg);
     } finally {
+      setBusyServer(null);
+    }
+  }, [refresh, onShowToast]);
+
+  const testOne = useCallback(async (name: string) => {
+    setBusyServer(name);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await mcpTestConnection(name);
+      setInfoMsg(`Connection OK: ${name}`);
+      onShowToast?.('info', `Connection OK: ${name}`);
+    } catch (err) {
+      const msg = String(err);
+      setErrorMsg(`Test failed (${name}): ${msg}`);
+      onShowToast?.('error', `Test failed (${name})`);
+    } finally {
+      await refresh();
       setBusyServer(null);
     }
   }, [refresh, onShowToast]);
@@ -350,6 +369,18 @@ export function McpInstalledTab({
                   </div>
                 </div>
                 <button
+                  onClick={() => testOne(cfg.name)}
+                  disabled={busyServer === cfg.name}
+                  className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                  title="Test connection"
+                  aria-label={`Test ${cfg.name}`}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                    <polyline points="22 4 12 14.01 9 11.01" />
+                  </svg>
+                </button>
+                <button
                   onClick={() => beginEdit(idx)}
                   className="click-scale p-1 rounded text-[#777] hover:text-white transition-colors"
                   title="Edit"
@@ -400,6 +431,16 @@ export function McpInstalledTab({
                 <div className="mt-1 ml-3.5 text-[10px] text-[#e57373] font-mono break-all">
                   {errorText}
                 </div>
+              )}
+              {status?.last_log && status.last_log.trim().length > 0 && (
+                <details className="mt-1 ml-3.5 group">
+                  <summary className="cursor-pointer text-[10px] text-[#777] hover:text-[#a09d96] select-none">
+                    Server log
+                  </summary>
+                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-[#16150f] border border-[#2A2A2A] p-2 text-[10px] text-[#c9a86a] font-mono whitespace-pre-wrap break-all">
+{status.last_log}
+                  </pre>
+                </details>
               )}
               {running && serverTools.length > 0 && (
                 <div className="mt-1.5 ml-3.5 flex flex-wrap gap-1">
