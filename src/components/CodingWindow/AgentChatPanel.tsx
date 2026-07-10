@@ -823,6 +823,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   }, []);
   const activeSession = sessions.find((s) => s.id === resolveSessionId(activeSessionId)) || sessions.find((s) => s.id === activeSessionId) || null;
   const activeMessages = activeSession?.messages ?? [];
+  const [isLoadingSession, setIsLoadingSession] = useState(false);
 
   useEffect(() => {
     onHasMessagesChange?.(activeMessages.length > 0);
@@ -1086,10 +1087,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const resolvedId = resolveSessionId(activeSessionId);
     const session = sessions.find((s) => s.id === resolvedId);
     if (resolvedId.startsWith('temp-')) return;
-    if (session && session.messages.length > 0) return;
+    if (session && session.messages.length > 0) {
+      // Already have messages in memory — just ensure we land at the bottom.
+      requestAnimationFrame(() => jumpToLatest());
+      return;
+    }
     if (fetchedSessionIdsRef.current.has(resolvedId)) return;
 
     let cancelled = false;
+    setIsLoadingSession(true);
     (async () => {
       fetchedSessionIdsRef.current.add(resolvedId);
       try {
@@ -1144,6 +1150,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             ];
           }
         });
+        // Scroll to the bottom once the hydrated messages have painted. Use a
+        // double rAF so layout (code blocks, images) has settled and scrollHeight
+        // is accurate — otherwise we land near the top of a tall conversation.
+        requestAnimationFrame(() => requestAnimationFrame(() => jumpToLatest()));
       } catch {
         // Ignore DB read errors; state remains empty for this session.
         setSessions((prev) => {
@@ -1160,6 +1170,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             ...prev,
           ];
         });
+      } finally {
+        if (!cancelled) setIsLoadingSession(false);
       }
     })();
     return () => { cancelled = true; };
@@ -3073,11 +3085,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
       {/* Messages */}
       <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0" style={{ overflowAnchor: 'auto' }}>
-        {activeMessages.length === 0 && !isStreaming && (
+        {isLoadingSession ? (
+          <div className="flex-1 flex items-center justify-center min-h-[200px]">
+            <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
+              <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+              <p className="text-sm">Loading conversation…</p>
+            </div>
+          </div>
+        ) : activeMessages.length === 0 && !isStreaming ? (
           <div className="flex-1 flex items-center justify-center min-h-[200px]">
             <span className="text-[13px] text-[#6c6a64]">Start a conversation</span>
           </div>
-        )}
+        ) : null}
 
         {activeMessages.map((msg) => (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
