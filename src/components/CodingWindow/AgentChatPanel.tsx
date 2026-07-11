@@ -2,6 +2,12 @@ import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, u
 import { listen } from '@tauri-apps/api/event';
 import { Streamdown } from 'streamdown';
 import { stopChatGeneration } from '../../lib/tauri';
+import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
+import {
+  resolveAttachmentName,
+  stripAttachmentMarker,
+} from '../../lib/coding/types';
+import { AttachmentCard } from '../MessageBubble';
 import {
   readWorkspaceFile,
   listWorkspaceFiles,
@@ -127,12 +133,16 @@ export interface AgentChatPanelHandle {
   rejectEdit: (id: string) => Promise<void>;
   acceptAllEdits: () => Promise<void>;
   rejectAllEdits: () => Promise<void>;
-  sendMessage: (message: string) => void;
+  sendMessage: (message: string, attachment?: ChatAttachment) => void;
   stop: () => void;
   /** Run the verify-fix loop after a batch of edits. */
   runVerifyFixLoop: () => Promise<{ success: boolean; finalSummary: string }>;
   /** Return the current list of pending edits from the active tool executor. */
   getAllEdits: () => PendingEdit[];
+  /** Force a re-fetch of the active session's messages from the DB. Used when
+   * switching into this tab (which stays mounted) so stale in-memory state is
+   * replaced with the latest persisted conversation. */
+  refresh: () => void;
 }
 
 interface AgentChatPanelProps {
@@ -664,6 +674,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [activeSessionIdInternal, setActiveSessionIdInternal] = useState<string>('');
   const isControlledActiveSession = controlledActiveSessionId !== undefined;
   const activeSessionId = isControlledActiveSession ? (controlledActiveSessionId ?? '') : activeSessionIdInternal;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const setActiveSessionId = useCallback((id: string) => {
     setActiveSessionIdInternal(id);
     onActiveSessionChange?.(id);
@@ -680,6 +692,29 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const activeSession = sessions.find((s) => s.id === resolveSessionId(activeSessionId)) || sessions.find((s) => s.id === activeSessionId) || null;
   const activeMessages = activeSession?.messages ?? [];
   const [isLoadingSession, setIsLoadingSession] = useState(false);
+
+  // Records the message ids that already existed when a session became the
+  // active one ("backlog"). These are pre-existing history — they must NOT
+  // replay the rise-in animation when the chat (re)mounts, which previously
+  // caused a little jitter/wave on every session load or switch. Only messages
+  // that arrive *live* (user send / assistant stream) are absent from this set,
+  // so they still animate in naturally.
+  const settledIdsRef = useRef<Record<string, Set<string>>>({});
+  // Seed the backlog synchronously during render (before commit) so a session
+  // that already has its messages in `sessions` when it activates never mounts
+  // them with the animation class. Guarded per-activation so live appends that
+  // occur later aren't swept in.
+  const seededSessionRef = useRef<string | null>(null);
+  const activeResolvedId = resolveSessionId(activeSessionId);
+  if (seededSessionRef.current !== activeResolvedId) {
+    const sess = sessions.find((s) => s.id === activeResolvedId);
+    if (sess) {
+      const set = settledIdsRef.current[activeResolvedId] ?? new Set<string>();
+      for (const m of sess.messages) set.add(m.id);
+      settledIdsRef.current[activeResolvedId] = set;
+    }
+    seededSessionRef.current = activeResolvedId;
+  }
   // Mirror the internal session-load flag up to the parent so a unified
   // loading state can be shown across the agentic tab (e.g. during switches).
   const reportSessionLoad = useCallback((loading: boolean) => {
@@ -735,20 +770,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         const dbSessions = await listAgentSessions(workspaceRoot);
         if (cancelled) return;
         if (dbSessions.length === 0) {
-          // Create a default session in the DB
-          const defaultDb = await createAgentSession('New Chat', sessionModel(), workspaceRoot);
+          // No persisted chats yet — use an in-memory temp composer. A real
+          // DB session is only created on the first send (lazy materialize).
+          const tempId = `temp-${Date.now()}`;
+          const model = sessionModel();
           if (cancelled) return;
           setSessions([{
-            id: defaultDb.id,
-            title: defaultDb.title,
+            id: tempId,
+            title: 'New Chat',
             messages: [],
-            modelName: sessionModel(defaultDb.model_name),
-            createdAt: defaultDb.created_at,
-            lastActiveAt: defaultDb.updated_at,
+            modelName: model,
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
           }]);
-          if (!controlledActive) setActiveSessionId(defaultDb.id);
-          setVisibleTabIds([defaultDb.id]);
-          if (controlledModel === undefined) setSelectedModel(sessionModel(defaultDb.model_name));
+          if (!controlledActive) setActiveSessionId(tempId);
+          setVisibleTabIds([tempId]);
+          if (controlledModel === undefined) setSelectedModel(model);
           setSessionsLoaded(true);
           return;
         }
@@ -780,11 +817,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   }
                 } catch { /* ignore malformed json */ }
               }
+              const attachmentName =
+                m.attachment_name ?? resolveAttachmentName({ content: m.content });
               return {
                 id: m.id,
                 role: m.role as 'user' | 'assistant' | 'tool',
                 content: m.content,
                 createdAt: m.created_at,
+                attachmentName,
                 ...extra,
               };
             }),
@@ -794,14 +834,25 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           });
         }
         if (!cancelled) {
-          const initialModel = sessionModel(loaded[0].modelName);
-          setSessions(loaded.map((s) =>
+          // Always open on a fresh temp composer; history stays in the sidebar.
+          const tempId = `temp-${Date.now()}`;
+          const initialModel = sessionModel(loaded[0]?.modelName);
+          const tempSession: ChatSession = {
+            id: tempId,
+            title: 'New Chat',
+            messages: [],
+            modelName: initialModel,
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          };
+          const withTemp = [tempSession, ...loaded.map((s) =>
             s.id === loaded[0].id ? { ...s, modelName: initialModel } : s
-          ));
+          )];
+          setSessions(withTemp);
           const targetId = controlledActive && loaded.some((s) => s.id === controlledActive)
             ? controlledActive
-            : loaded[0].id;
-          if (!controlledActive) setActiveSessionId(loaded[0].id);
+            : tempId;
+          if (!controlledActive) setActiveSessionId(tempId);
           setVisibleTabIds([targetId]);
           if (controlledModel === undefined) setSelectedModel(initialModel);
           setSessionsLoaded(true);
@@ -836,6 +887,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [mentionResults, setMentionResults] = useState<MentionSuggestion[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const inputRefA3 = useRef<HTMLTextAreaElement>(null);
+  // Attachment (paperclip) state — ported from ChatInput.tsx to the agentic tab.
+  const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
+  // Holds an attachment passed in via the imperative sendMessage so the
+  // deferred handleSend reads it even if React hasn't re-rendered the
+  // handleSend closure yet.
+  const pendingAttachmentRef = useRef<ChatAttachment | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   /** 'preparing' = context build before model; null once model tokens/tools start. */
   const [prepStatus, setPrepStatus] = useState<'preparing' | null>(null);
@@ -857,7 +917,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   useEffect(() => {
     onReady?.(isReady);
   }, [isReady, onReady]);
-  const pendingExternalMessageRef = useRef<string | null>(null);
+  const pendingExternalMessageRef = useRef<{ message: string; attachment?: ChatAttachment } | null>(null);
 
   const [agentModeInternal, setAgentModeInternal] = useState<AgentMode>('build');
   const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
@@ -1018,6 +1078,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const loadingOlderRef = useRef(false);
   const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
   const sessionLoadErrorRef = useRef<string | null>(null);
+  // Bumped by refresh() so the load effect below re-runs even when we're
+  // switching back into a session we've already hydrated in memory (the
+  // fetchedSessionIdsRef guard would otherwise skip the re-fetch).
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   // Load messages for the active session when the activeSessionId changes
   // (or when we first learn about a session after the initial load). This
@@ -1092,6 +1156,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             role: m.role as 'user' | 'assistant' | 'tool',
             content: m.content,
             createdAt: m.created_at,
+            attachmentName:
+              m.attachment_name ?? resolveAttachmentName({ content: m.content }),
             ...extra,
           };
         });
@@ -1120,6 +1186,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         oldestIdRef.current = hydrated[0].id;
         paginationSessionIdRef.current = resolvedId;
         fetchedSessionIdsRef.current.add(resolvedId);
+        // These hydrated messages are pre-existing history — record them as
+        // settled so they mount without the rise-in animation (no jitter).
+        const settled = settledIdsRef.current[resolvedId] ?? new Set<string>();
+        for (const m of hydrated) settled.add(m.id);
+        settledIdsRef.current[resolvedId] = settled;
         setSessions((prev) => {
           const exists = prev.some((s) => s.id === resolvedId);
           if (exists) {
@@ -1163,7 +1234,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
     })();
     return () => { cancelled = true; };
-  }, [activeSessionId, sessionsLoaded, isControlledActiveSession, resolveSessionId, sessions, isControlled]);
+  }, [activeSessionId, sessionsLoaded, isControlledActiveSession, resolveSessionId, sessions, isControlled, refreshNonce]);
 
   // Load an older page of messages (preceding oldestIdRef) and prepend it,
   // preserving the user's scroll position so the view doesn't jump.
@@ -1204,6 +1275,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           role: m.role as 'user' | 'assistant' | 'tool',
           content: m.content,
           createdAt: m.created_at,
+          attachmentName:
+            m.attachment_name ?? resolveAttachmentName({ content: m.content }),
           ...extra,
         };
       });
@@ -1612,13 +1685,26 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       );
       return { success: result.success, finalSummary: result.finalSummary };
     },
-    sendMessage: (message: string) => {
-      if (!message.trim()) return;
+    sendMessage: (message: string, attachment?: ChatAttachment) => {
+      if (!message.trim() && !attachment) return;
+      // Seed an attachment passed in from an external composer (e.g. the
+      // agentic tab's AgentComposer) so the send flow treats it like a
+      // paperclip selection made in this panel. Stash it in a ref so the
+      // deferred handleSend (below) reads the fresh value even if React
+      // hasn't re-rendered the handleSend closure yet — otherwise the
+      // attachment (and the PDF text) is silently dropped on the agentic tab.
+      if (attachment) {
+        setAttachment(attachment);
+        pendingAttachmentRef.current = attachment;
+      }
       // If the panel isn't ready yet (sessions still loading, no model, etc.)
       // queue the message and send it as soon as ready. This prevents the
-      // inline composer from silently dropping early clicks.
+      // inline composer from silently dropping early clicks (and attachments).
       if (!isReady) {
-        pendingExternalMessageRef.current = message.trim();
+        pendingExternalMessageRef.current = {
+          message: message.trim(),
+          attachment: attachment ?? undefined,
+        };
         return;
       }
       setInput(message);
@@ -1639,18 +1725,30 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       handleStopRef.current?.();
     },
     getAllEdits: () => toolExecutor.getPendingEdits(),
+    refresh: () => {
+      // Forget that we've already hydrated the active session so the load
+      // effect re-fetches the latest from the DB. If no session is active yet,
+      // just bump the nonce (the effect no-ops until one is set).
+      const resolvedId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      if (resolvedId) fetchedSessionIdsRef.current.delete(resolvedId);
+      setRefreshNonce((n) => n + 1);
+    },
   }), [toolExecutor, onAcceptEdit, onRejectEdit, onEditsUpdate, onFileModified, onFileExplorerRefreshProp, activeSessionId, selectedModel, isReady]);
 
   // Flush any message that arrived before the panel was ready. This must live
   // after useImperativeHandle so it can call the latest handleSend closure.
   useEffect(() => {
     if (isReady && pendingExternalMessageRef.current) {
-      const msg = pendingExternalMessageRef.current;
+      const pending = pendingExternalMessageRef.current;
       pendingExternalMessageRef.current = null;
-      setInput(msg);
+      if (pending.attachment) {
+        setAttachment(pending.attachment);
+        pendingAttachmentRef.current = pending.attachment;
+      }
+      setInput(pending.message);
       setTimeout(() => {
         if (handleSendRef.current) {
-          handleSendRef.current(msg);
+          handleSendRef.current(pending.message);
         } else {
           const btn = document.querySelector('[data-testid="agent-send-btn"]') as HTMLButtonElement | null;
           btn?.click();
@@ -1682,8 +1780,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     const setup = async () => {
-      unlisten = await listen<{ content: string; seq?: number }>('agent-token', (event) => {
-        const { content, seq } = event.payload;
+      unlisten = await listen<{ content: string; seq?: number; stream_id?: string }>('agent-token', (event) => {
+        const { content, seq, stream_id } = event.payload;
+        if (stream_id && stream_id !== activeSessionIdRef.current) return;
         if (!content) return;
         if (seq !== undefined) {
           if (seq <= streamSeqRef.current) return;
@@ -1835,13 +1934,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         id?: string | null;
         name?: string | null;
         arguments_delta?: string | null;
+        stream_id?: string;
       }>('chat-tool-delta', (event) => {
+        const { index, id, name, arguments_delta, stream_id } = event.payload;
+        if (stream_id && stream_id !== activeSessionIdRef.current) return;
         if (!isStreamingRef.current) {
           isStreamingRef.current = true;
           setIsStreaming(true);
         }
         setPrepStatus(null);
-        const { index, id, name, arguments_delta } = event.payload;
         const slotId = id || `tool-stream-${index}`;
         setExecutingTools((prev) => {
           const existing = prev.find((t) => t.id === id || t.streamIndex === index || (!id && t.id === `tool-stream-${index}`));
@@ -2016,6 +2117,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson, {
         id: msg.id,
         createdAt: msg.createdAt,
+        attachmentName: msg.attachmentName ?? null,
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -2360,9 +2462,43 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     [workspaceRoot]
   );
 
+  // ─── Attachment (paperclip) handler ───
+  // Parses a selected document via the Rust backend and stages it as an
+  // attachment; the parsed text is later injected as a system message in
+  // handleSend (mirrors ChatInput / AgentComposer).
+  const handleAttach = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttaching(true);
+    setAttachError(null);
+    try {
+      const att = await readAttachmentFile(file);
+      setAttachment(att);
+      pendingAttachmentRef.current = att;
+      if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
+        setAttachError(`Cannot extract text from ${file.name} — the model will be told it is unreadable.`);
+      } else if (att.text.startsWith('[Attachment "') && (att.text.includes('failed to read') || att.text.includes('no extractable text'))) {
+        setAttachError(`Limited read of ${file.name} — a note will still be sent to the model.`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAttachError(`Error reading ${file.name}: ${msg}`);
+    } finally {
+      setAttaching(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }, []);
+
   // ─── Send handler ───
   const handleSend = useCallback(async (overrideMessage?: string) => {
     handleSendRef.current = handleSend; // keep ref in sync for Build from Plan
+
+    // Resolve the effective attachment. An external composer (agentic top-tab)
+    // delivers it via sendMessage -> pendingAttachmentRef, which may not have
+    // been committed to state yet when this deferred call runs. Prefer the ref
+    // so the file content (e.g. a PDF) is never dropped.
+    const effectiveAttachment = pendingAttachmentRef.current ?? attachment;
+    pendingAttachmentRef.current = null;
 
     // Clear plan state FIRST — before any guard checks — so the plan card
     // never reappears regardless of whether the message gets queued or sent.
@@ -2371,7 +2507,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     const messageToSend = overrideMessage ?? input;
 
-    if (!activeSession || !activeSessionId || !messageToSend.trim() || !!pendingApproval || !selectedModel) return;
+    if (!activeSession || !activeSessionId || (!messageToSend.trim() && !effectiveAttachment) || !!pendingApproval || !selectedModel) return;
 
     // ─── Slash commands (e.g. /lsp, /help) ───
     // Intercept at the top so slash input never reaches the model. Feedback is
@@ -2456,7 +2592,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
       role: 'user',
-      content: messageToSend,
+      content: effectiveAttachment ? `[Attached: ${effectiveAttachment.name}]\n\n${messageToSend}` : messageToSend,
+      attachmentName: effectiveAttachment?.name,
       createdAt: new Date().toISOString(),
     };
     // Remember correction-like user messages for future context.
@@ -2470,6 +2607,20 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     if (pendingPlanContent) {
       currentInput = currentInput + `\n\n<approved_plan>\n${pendingPlanContent}\n</approved_plan>`;
       setPendingPlanContent(null);
+    }
+    // Inject a staged file attachment as a dedicated system message (mirrors
+    // ChatInterface's approach) so the agent receives the parsed file content
+    // in context. The user bubble keeps the `[Attached: NAME]` marker.
+    let attachedSystemBlock: string | null = null;
+    if (effectiveAttachment) {
+      const body = effectiveAttachment.text;
+      // Notes from the parser already explain unreadable formats; don't wrap
+      // them as if they were full file contents.
+      attachedSystemBlock = body.startsWith('[Attachment "')
+        ? `The user attached a file named "${effectiveAttachment.name}".\n${body}`
+        : `The user has attached a file: "${effectiveAttachment.name}". Here is its full content:\n\n\`\`\`\n${body}\n\`\`\``;
+      setAttachment(null);
+      pendingAttachmentRef.current = null;
     }
     setInput('');
     {
@@ -2485,84 +2636,64 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // just the raw first message — compacted to a short, trimmed phrase).
     const autoTitle = compactTitleFallback(currentInput);
 
-    // Lazy create DB session for new chats
+    // Lazy create DB session for draft composers (temp-* ids). Real row is only
+    // written on first send — same path for controlled (AgentTab) and editor.
     if (targetSessionId.startsWith('temp-')) {
-      if (isControlled) {
-        // In controlled mode the parent owns persistence; just update state.
+      try {
+        const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
+        const newId = dbSession.id;
+        const oldTempId = targetSessionId;
+
+        // Track mapping so any in-flight references to the temp ID still resolve
+        sessionIdMapRef.current[oldTempId] = newId;
+
+        // Do the ID swap, title, and message insertion in ONE state update
         setSessions(prev => {
-          const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== targetSessionId));
-          const exists = cleaned.some(s => s.id === targetSessionId);
-          if (exists) {
-            return cleaned.map(s =>
-              s.id === targetSessionId
-                ? { ...s, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() }
-                : s
-            );
-          }
-          return [...cleaned, {
-            id: targetSessionId,
-            title: autoTitle,
-            messages: [userMessage],
-            modelName: selectedModel,
-            createdAt: new Date().toISOString(),
-            lastActiveAt: new Date().toISOString()
-          }];
-        });
-      } else {
-        try {
-          const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
-          const newId = dbSession.id;
-          const oldTempId = targetSessionId;
-
-          // Track mapping so any in-flight references to the temp ID still resolve
-          sessionIdMapRef.current[oldTempId] = newId;
-
-          // Do the ID swap, title, and message insertion in ONE state update
-          setSessions(prev => {
-            // Remove any orphaned temp sessions (no messages, not the one being promoted)
-            const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== oldTempId));
-            let found = false;
-            const next = cleaned.map(s => {
-              if (s.id === oldTempId) {
-                found = true;
-                return { ...s, id: newId, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
-              }
-              return s;
-            });
-            if (!found) {
-              return [...cleaned, {
-                id: newId,
-                title: autoTitle,
-                messages: [userMessage],
-                modelName: selectedModel,
-                createdAt: new Date().toISOString(),
-                lastActiveAt: new Date().toISOString()
-              }];
+          // Remove any orphaned temp sessions (no messages, not the one being promoted)
+          const cleaned = prev.filter(s => !(s.id.startsWith('temp-') && s.messages.length === 0 && s.id !== oldTempId));
+          let found = false;
+          const next = cleaned.map(s => {
+            if (s.id === oldTempId) {
+              found = true;
+              return { ...s, id: newId, title: autoTitle, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
             }
-            return next;
+            return s;
           });
-          setVisibleTabIds(prev => prev.map(id => id === oldTempId ? newId : id));
-          setActiveSessionId(newId);
-          targetSessionId = newId;
+          if (!found) {
+            return [...cleaned, {
+              id: newId,
+              title: autoTitle,
+              messages: [userMessage],
+              modelName: selectedModel,
+              createdAt: new Date().toISOString(),
+              lastActiveAt: new Date().toISOString()
+            }];
+          }
+          return next;
+        });
+        setVisibleTabIds(prev => prev.map(id => id === oldTempId ? newId : id));
+        setActiveSessionId(newId);
+        targetSessionId = newId;
 
-          // Persist title to DB (fire-and-forget, UI is already updated)
-          renameAgentSession(newId, autoTitle).catch(() => {});
-          // Refine the title into a compacted meaning via the hidden `title` agent.
-          regenerateCompactTitle({
-            sessionId: newId,
-            firstMessage: currentInput,
-            modelName: selectedModel,
-            apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || undefined },
-            applyTitle: (id, title) => setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s)),
-          });
-          dbSaveMessage(newId, userMessage);
-        } catch (err) {
-          console.error('Failed to create db session', err);
-          isStreamingRef.current = false;
-          setIsStreaming(false);
-          setPrepStatus(null);
-          return;
-        }
+        // Persist title to DB (fire-and-forget, UI is already updated)
+        renameAgentSession(newId, autoTitle).catch(() => {});
+        // Refine the title into a compacted meaning via the hidden `title` agent.
+        regenerateCompactTitle({
+          sessionId: newId,
+          firstMessage: currentInput,
+          modelName: selectedModel,
+          apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || undefined },
+          applyTitle: (id, title) => setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s)),
+        });
+        // In controlled mode AgentTab persists via onSessionsChange; still
+        // save here so attachment_name is not dropped if the parent path lags.
+        dbSaveMessage(newId, userMessage);
+      } catch (err) {
+        console.error('Failed to create db session', err);
+        isStreamingRef.current = false;
+        setIsStreaming(false);
+        setPrepStatus(null);
+        return;
       }
     } else {
       // Auto-title existing sessions on their first message
@@ -2708,6 +2839,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       { role: 'system' as const, content: basePrompt },
       ...(isPlanMode ? [] : [{ role: 'system' as const, content: buildToolsSystemMessage(workspaceRoot) + mcpSystemMessage } as const]),
       { role: 'system' as const, content: workspaceInfo },
+      ...(attachedSystemBlock ? [{ role: 'system' as const, content: attachedSystemBlock } as const] : []),
       ...priorHistory,
       { role: 'user' as const, content: currentInput + autoContextSuffix },
     ];
@@ -2773,7 +2905,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         planNameRef.current = planTitle;
       }
     }
-  }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions, isControlled, contextFiles, disabledSkillIds, getToolExecutor]);
+  }, [activeSession, activeSessionId, activeMessages, input, attachment, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions, isControlled, contextFiles, disabledSkillIds, getToolExecutor]);
 
   // Keep the imperative ref pointed at the latest handleSend closure so
   // external callers (AgentComposer in AgentTab, CodingWindow, etc.) can
@@ -3076,17 +3208,40 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             </div>
           </div>
         ) : activeMessages.length === 0 && !isStreaming ? (
-          <div className="flex-1 flex items-center justify-center min-h-[200px]">
-            <span className="text-[13px] text-[#6c6a64]">Start a conversation</span>
+          <div className="flex-1 flex flex-col items-center justify-center min-h-[200px] px-6">
+            <h2 className="font-display text-[clamp(36px,5vw,52px)] text-center text-[#e8e4dc] leading-[0.95] tracking-[-0.035em] mb-3 select-none" style={{ fontWeight: 400 }}>
+              OPENLLM
+              <br />
+              <span className="text-[#C15F3C]">STUDIO</span>
+            </h2>
+            <p className="text-center text-[13px] text-[#6c6a64] max-w-[360px] leading-relaxed">
+              Type a task to start. This draft is not saved until you send a message.
+            </p>
           </div>
         ) : null}
 
-        {activeMessages.map((msg) => (
-          <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
+        {activeMessages.map((msg) => {
+          // Live messages (sent/streamed after the session is active) animate
+          // in; pre-existing backlog stays static so loading a chat doesn't
+          // jitter as every bubble replays the rise-in animation at once.
+          const isSettled = settledIdsRef.current[activeResolvedId]?.has(msg.id);
+          const attachmentLabel = resolveAttachmentName(msg);
+          const userBody = stripAttachmentMarker(msg.content) || (attachmentLabel ? '' : msg.content);
+          return (
+          <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className={isSettled ? '' : 'animate-rise-in'}>
             {msg.role === 'user' ? (
               <div className="flex justify-end mb-0.5">
-                <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words shadow-[0_8px_22px_-8px_rgba(193,95,60,0.55)]">
-                  {msg.content}
+                <div className="flex flex-col items-end max-w-[85%]">
+                  {attachmentLabel && (
+                    <div className="mb-1.5">
+                      <AttachmentCard name={attachmentLabel} />
+                    </div>
+                  )}
+                  {userBody ? (
+                    <div className="max-w-full rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words shadow-[0_8px_22px_-8px_rgba(193,95,60,0.55)]">
+                      {userBody}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ) : msg.role === 'tool' ? (
@@ -3168,9 +3323,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 </div>
               </div>
             )}
-          </div>
-        ))}
 
+          </div>
+        );
+        })}
 
 
         {/* Plan display removed per user request */}
@@ -3448,6 +3604,40 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               ))}
             </div>
           )}
+          {attachment && (
+            <div className="mb-2 relative group inline-block px-1">
+              <div className="bg-[#1f1e1b] rounded-lg p-2 pr-8 flex items-center gap-3 max-w-[280px] border border-[rgba(250,249,245,0.06)]">
+                {(() => {
+                  const ext = attachment.name.split('.').pop()?.toLowerCase() ?? '';
+                  const label = ext.toUpperCase().slice(0, 4) || 'FILE';
+                  return (
+                    <div className="w-9 h-9 rounded-md bg-[#2a2a2a] flex flex-col items-center justify-center flex-shrink-0">
+                      <span className="text-[9px] font-bold text-[#e8e4dc] leading-none">{label}</span>
+                    </div>
+                  );
+                })()}
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[12px] text-[#e8e4dc] truncate font-medium">
+                    {attachment.name}
+                  </span>
+                  <span className="text-[10px] text-[#8a8a85]">Attached document</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachment(null)}
+                className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#444] hover:bg-[#555] text-white flex items-center justify-center text-xs leading-none transition-colors"
+                title="Remove attachment"
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {attachError && (
+            <div className="mb-2 px-1 text-[11px] text-[#E07070]">
+              {attachError}
+            </div>
+          )}
           <div className="flex flex-col bg-[#1a1918] border border-[rgba(250,249,245,0.06)] rounded-2xl transition-all duration-200 focus-within:border-[rgba(250,249,245,0.15)] shadow-sm">
             <div className="flex items-end gap-2 p-3 pb-2 relative">
               <div className="flex-1 relative">
@@ -3518,7 +3708,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   <button
                     data-testid={TEST_IDS.sendBtn}
                     onClick={() => handleSend()}
-                    disabled={!input.trim() || allModelIds.length === 0}
+                    disabled={(!input.trim() && !attachment) || allModelIds.length === 0}
                     className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)] ml-2 mb-0.5 flex-shrink-0"
                     title={isStreaming ? 'Queue message' : 'Send'}
                   >
@@ -3596,6 +3786,32 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   Auto-apply
                 </button>
                 <div className="w-[1px] h-3 bg-[rgba(250,249,245,0.1)] mx-0.5" />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={ATTACHMENT_ACCEPT}
+                  onChange={handleAttach}
+                  className="hidden"
+                  tabIndex={-1}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={attaching}
+                  className={`w-7 h-7 flex items-center justify-center rounded-md transition-all duration-150 focus:outline-none flex-shrink-0 ${attaching ? 'opacity-40 pointer-events-none' : 'text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)]'}`}
+                  title={attaching ? 'Reading file…' : 'Attach file'}
+                >
+                  {attaching ? (
+                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                    </svg>
+                  ) : (
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M21.44 11.05l-9.19 9.19a5.002 5.002 0 01-7.07-7.07l9.19-9.19a3.333 3.333 0 014.71 4.71l-9.2 9.19a1.667 1.667 0 01-2.36-2.36l8.49-8.48" />
+                    </svg>
+                  )}
+                </button>
                 <div className="relative" ref={modelDropdownRef}>
                   <button
                     type="button"

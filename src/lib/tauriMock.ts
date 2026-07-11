@@ -221,6 +221,7 @@ export const mockHandlers: Record<
       content,
       tool_calls_json: toolCallsJson,
       created_at: createdAt,
+      attachment_name: args.attachmentName != null ? String(args.attachmentName) : null,
     };
     if (existingIdx >= 0) {
       // Upsert: preserve original created_at when re-saving the same id

@@ -560,6 +560,7 @@ pub async fn coding_agent_chat(
     api_key: Option<String>,
     provider: Option<String>,
     _force_grammar: Option<bool>,
+    stream_id: Option<String>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
     // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
     // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
@@ -597,6 +598,8 @@ pub async fn coding_agent_chat(
 
     let result = if is_openrouter {
         let key = api_key.ok_or_else(|| "OpenRouter API key is required for cloud models. Set it in Settings > AI Providers.".to_string())?;
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_openrouter_chat_completion(
                 &model_name,
@@ -604,19 +607,28 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
@@ -624,6 +636,8 @@ pub async fn coding_agent_chat(
             .map_err(|e| format!("Chat failed: {}", e))?
     } else if is_openai {
         let key = api_key.ok_or_else(|| "OpenAI API key is required. Set it in Settings > AI Providers.".to_string())?;
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_openai_chat_completion(
                 &model_name,
@@ -631,19 +645,28 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
@@ -651,6 +674,8 @@ pub async fn coding_agent_chat(
             .map_err(|e| format!("Chat failed: {}", e))?
     } else if is_claude {
         let key = api_key.ok_or_else(|| "Claude API key is required. Set it in Settings > AI Providers.".to_string())?;
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_claude_chat_completion(
                 &model_name,
@@ -658,25 +683,36 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
             .await
             .map_err(|e| format!("Chat failed: {}", e))?
     } else {
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_chat_completion(
                 &model_name,
@@ -684,19 +720,28 @@ pub async fn coding_agent_chat(
                 Some(&options),
                 tools.as_ref(),
                 false,
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
@@ -944,6 +989,12 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
         [],
     ).map_err(|e| format!("Create agent_messages index error: {}", e))?;
+    // Attachments: add the column if it wasn't present (idempotent; safe if
+    // the forward migration hasn't run yet on an existing DB).
+    let _ = conn.execute(
+        "ALTER TABLE agent_messages ADD COLUMN attachment_name TEXT",
+        [],
+    );
     conn.execute(
         "CREATE TABLE IF NOT EXISTS projects (
             workspace_root TEXT PRIMARY KEY,
@@ -1117,6 +1168,7 @@ pub struct AgentMessageRow {
     pub content: String,
     pub tool_calls_json: Option<String>,
     pub created_at: String,
+    pub attachment_name: Option<String>,
 }
 
 pub fn create_agent_session_db(
@@ -1193,7 +1245,7 @@ pub async fn get_agent_messages(
     let rows: Vec<AgentMessageRow> = if let Some(before) = before_id {
         let mut stmt = conn
             .prepare(
-                "SELECT id, session_id, role, content, tool_calls_json, created_at \
+                "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name \
                  FROM agent_messages \
                  WHERE session_id = ?1 AND id < ?2 \
                  ORDER BY created_at DESC, id DESC LIMIT ?3",
@@ -1209,6 +1261,7 @@ pub async fn get_agent_messages(
                     content: row.get(3)?,
                     tool_calls_json: row.get(4)?,
                     created_at: row.get(5)?,
+                    attachment_name: row.get(6)?,
                 })
             })
             .map_err(|e| format!("Query error: {}", e))?;
@@ -1219,11 +1272,11 @@ pub async fn get_agent_messages(
         collected
     } else {
         let sql = if limit.is_some() {
-            "SELECT id, session_id, role, content, tool_calls_json, created_at \
+            "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name \
              FROM agent_messages WHERE session_id = ?1 \
              ORDER BY created_at ASC, id ASC LIMIT ?2"
         } else {
-            "SELECT id, session_id, role, content, tool_calls_json, created_at \
+            "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name \
              FROM agent_messages WHERE session_id = ?1 \
              ORDER BY created_at ASC, id ASC"
         };
@@ -1236,6 +1289,7 @@ pub async fn get_agent_messages(
                 content: row.get(3)?,
                 tool_calls_json: row.get(4)?,
                 created_at: row.get(5)?,
+                attachment_name: row.get(6)?,
             })
         };
         let mapped = if let Some(limit) = limit {
@@ -1258,6 +1312,8 @@ pub async fn save_agent_message(
     role: String,
     content: String,
     tool_calls_json: Option<String>,
+    // Optional name of a file the user attached to this message (chat parity).
+    attachment_name: Option<String>,
     // Optional client-supplied message id. When provided, the row is upserted
     // so hydrate/re-save cycles never create duplicate messages.
     id: Option<String>,
@@ -1273,14 +1329,15 @@ pub async fn save_agent_message(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
     conn.execute(
-        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at, attachment_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET
            session_id = excluded.session_id,
            role = excluded.role,
            content = excluded.content,
-           tool_calls_json = excluded.tool_calls_json",
-        rusqlite::params![id, session_id, role, content, tool_calls_json, now],
+           tool_calls_json = excluded.tool_calls_json,
+           attachment_name = excluded.attachment_name",
+        rusqlite::params![id, session_id, role, content, tool_calls_json, now, attachment_name],
     ).map_err(|e| format!("Insert error: {}", e))?;
     // Update session's updated_at
     let touch = chrono::Utc::now().to_rfc3339();
@@ -1288,7 +1345,7 @@ pub async fn save_agent_message(
         "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
         rusqlite::params![touch, session_id],
     ).map_err(|e| format!("Update error: {}", e))?;
-    Ok(AgentMessageRow { id, session_id, role, content, tool_calls_json, created_at: now })
+    Ok(AgentMessageRow { id, session_id, role, content, tool_calls_json, created_at: now, attachment_name })
 }
 
 #[tauri::command]

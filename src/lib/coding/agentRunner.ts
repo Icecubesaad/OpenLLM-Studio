@@ -623,6 +623,7 @@ export class AgentRunner {
                 provParam,
                 grammarAlwaysOn,
                 signal,
+                this.options.sessionId,
               );
             } finally {
               unlisten?.();

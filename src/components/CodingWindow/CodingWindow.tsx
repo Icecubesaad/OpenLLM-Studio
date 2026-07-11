@@ -163,6 +163,22 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     }
   }, [workspaceRoot]);
 
+  // When switching INTO the editor tab, re-fetch the latest agent chat and
+  // file tree. Both tabs stay mounted (hidden via display:none), so they don't
+  // reload on switch by themselves — the store bumps editorRefreshNonce on the
+  // way in. Skip the very first run (initial mount) since the panel already
+  // loads then.
+  const editorRefreshNonce = useAppStore((s) => s.editorRefreshNonce);
+  const editorRefreshFirstRun = useRef(true);
+  useEffect(() => {
+    if (editorRefreshFirstRun.current) {
+      editorRefreshFirstRun.current = false;
+      return;
+    }
+    agentPanelRef.current?.refresh();
+    fileExplorerRef.current?.refresh();
+  }, [editorRefreshNonce]);
+
 
 
   const normalizePath = (p: string) => p.replace(/\\/g, '/');

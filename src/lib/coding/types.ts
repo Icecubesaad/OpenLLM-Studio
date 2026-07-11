@@ -68,7 +68,28 @@ export interface AgentMessage {
   toolResults?: ToolResultItem[];
   pendingEdits?: PendingEdit[];
   editSummary?: { path: string; added: number; removed: number };
+  /** Name of a user-attached file (PDF, txt, …) for this message, if any. */
+  attachmentName?: string;
   createdAt: string;
+}
+
+/** Leading marker written into user message content when a file is attached. */
+export const ATTACHED_FILE_MARKER = /^\[Attached:\s*([^\]]+)\]\s*\n*/;
+
+/** Resolve which file was attached to a message (DB column or content marker). */
+export function resolveAttachmentName(msg: {
+  attachmentName?: string | null;
+  content?: string;
+}): string | undefined {
+  const fromField = msg.attachmentName?.trim();
+  if (fromField) return fromField;
+  const m = msg.content?.match(ATTACHED_FILE_MARKER);
+  return m?.[1]?.trim() || undefined;
+}
+
+/** Body text without the `[Attached: name]` prefix. */
+export function stripAttachmentMarker(content: string): string {
+  return content.replace(ATTACHED_FILE_MARKER, '').trim();
 }
 
 export interface ChatSession {

@@ -252,9 +252,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const mutexSessionId = sessionId ?? 'default';
       response = await callWithMutex(async () => {
         if (apiKey) {
-          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal);
+          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, mutexSessionId);
         }
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal);
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, mutexSessionId);
       }, mutexSessionId);
     } catch (err) {
       await executor.rollbackStep();

@@ -1,5 +1,5 @@
-import { useState, useCallback } from 'react';
-import { createWorkspaceDirectory, writeWorkspaceFile } from '../../lib/coding/tauri';
+import { useState, useCallback, useEffect } from 'react';
+import { writeWorkspaceFile } from '../../lib/coding/tauri';
 
 export interface NewSkillDialogProps {
   workspaceRoot: string;
@@ -38,9 +38,22 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
     setBusy(false);
   }, []);
 
-  if (!open) return null;
+  // Reset form each time the dialog opens so previous draft/error state is gone.
+  useEffect(() => {
+    if (open) {
+      setId('');
+      setName('');
+      setDescription('');
+      setError(null);
+      setBusy(false);
+    }
+  }, [open]);
 
   const handleCreate = async () => {
+    if (!workspaceRoot?.trim()) {
+      setError('Open a project first — skills are written under the project’s .openllm/skills folder.');
+      return;
+    }
     const skillId = slugify(id || name);
     if (!skillId) {
       setError('Enter a skill id or name (letters/numbers).');
@@ -49,10 +62,10 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
     setBusy(true);
     setError(null);
     try {
-      const dir = `.openllm/skills/${skillId}`;
-      await createWorkspaceDirectory(dir, workspaceRoot);
+      // writeWorkspaceFile creates parent dirs (.openllm/skills/<id>/) itself.
+      const skillPath = `.openllm/skills/${skillId}/SKILL.md`;
       await writeWorkspaceFile(
-        `${dir}/SKILL.md`,
+        skillPath,
         buildSkillTemplate(name, description),
         workspaceRoot,
       );
@@ -60,18 +73,28 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
       reset();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg || 'Failed to create skill');
       setBusy(false);
     }
   };
 
+  if (!open) return null;
+
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/50">
-      <div className="w-[480px] max-w-[92vw] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#111110] shadow-2xl overflow-hidden">
+    <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/50">
+      <div
+        className="w-[480px] max-w-[92vw] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#111110] shadow-2xl overflow-hidden"
+        role="dialog"
+        aria-labelledby="new-skill-title"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between px-4 h-[46px] border-b border-[rgba(250,249,245,0.06)] flex-shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="text-[13px] font-medium text-[#faf9f5]">New skill</span>
-            <span className="text-[10px] text-[#6c6a64]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span id="new-skill-title" className="text-[13px] font-medium text-[#faf9f5]">
+              New skill
+            </span>
+            <span className="text-[10px] text-[#6c6a64] truncate">
               writes to <span className="font-mono">.openllm/skills/&lt;id&gt;/SKILL.md</span>
             </span>
           </div>
@@ -92,6 +115,11 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+          {!workspaceRoot?.trim() && (
+            <div className="px-3 py-2 rounded-md bg-[#3a2a1a] border border-[#7a5030] text-[11px] text-[#ffd4a8]">
+              No project is open. Open a project first, then create a skill.
+            </div>
+          )}
           <label className="block">
             <span className="text-[11px] text-[#6c6a64]">Skill id (slug)</span>
             <input
@@ -99,6 +127,7 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
               value={id}
               onChange={(e) => setId(e.target.value)}
               placeholder="e.g. api-conventions"
+              autoFocus
               className="mt-1 w-full px-2 py-1.5 rounded-lg bg-[#1a1a19] border border-[rgba(250,249,245,0.08)] text-[12px] text-[#e8e4dc] outline-none focus:border-[#C15F3C]"
             />
           </label>
@@ -123,7 +152,7 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
             />
           </label>
           {error && (
-            <div className="px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono">
+            <div className="px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono break-words">
               {error}
             </div>
           )}
@@ -142,8 +171,8 @@ export function NewSkillDialog({ workspaceRoot, open, onClose, onCreated }: NewS
           </button>
           <button
             type="button"
-            onClick={handleCreate}
-            disabled={busy}
+            onClick={() => void handleCreate()}
+            disabled={busy || !workspaceRoot?.trim()}
             className="click-scale px-3 py-1.5 rounded-lg text-[12px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 disabled:opacity-50"
           >
             {busy ? 'Creating…' : 'Create skill'}

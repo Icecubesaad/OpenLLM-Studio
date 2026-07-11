@@ -4,6 +4,7 @@ import type { AgentMessage } from '../../lib/coding/types';
 import { runGitCommand } from '../../lib/coding/tauri';
 import { expandMentions } from '../../lib/coding/mentions';
 import { getContextBudget } from '../../lib/coding/contextBudget';
+import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import { ContextDial, formatTokens } from './ContextDial';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
@@ -11,7 +12,7 @@ export type AgentMode = 'plan' | 'build' | 'auto';
 interface AgentComposerProps {
   agentMode: AgentMode;
   onModeChange: (mode: AgentMode) => void;
-  onSend: (message: string) => void;
+  onSend: (message: string, attachment?: ChatAttachment) => void;
   onStop?: () => void;
   disabled?: boolean;
   isRunning?: boolean;
@@ -73,6 +74,34 @@ export function AgentComposer({
   const approvalDropdownRef = useRef<HTMLDivElement>(null);
   const modeDropdownRef = useRef<HTMLDivElement>(null);
   const branchDropdownRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+
+  const handleAttach = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttaching(true);
+    setAttachError(null);
+    try {
+      const att = await readAttachmentFile(file);
+      setAttachment(att);
+      // Surface a soft warning when the backend returned an unreadable-note
+      // instead of real content, so the user knows what the model will see.
+      if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
+        setAttachError(`Cannot extract text from ${file.name} — the model will be told it is unreadable.`);
+      } else if (att.text.startsWith('[Attachment "') && att.text.includes('failed to read')) {
+        setAttachError(`Could not fully read ${file.name} — a note will still be sent to the model.`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAttachError(`Error reading ${file.name}: ${msg}`);
+    } finally {
+      setAttaching(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }, []);
 
   // Live context-usage estimate for the dial. Rough 1 token ≈ 4 chars; mirrors
   // the estimate used elsewhere so the dial agrees with the compaction budget.
@@ -185,12 +214,13 @@ export function AgentComposer({
 
   const handleSend = async () => {
     const trimmed = text.trim();
-    if (!trimmed || disabled) return;
+    if (!trimmed && !attachment) return;
     const expanded = workspaceRoot
       ? await expandMentions(trimmed, workspaceRoot)
       : trimmed;
-    onSend(expanded);
+    onSend(expanded, attachment ?? undefined);
     setText('');
+    setAttachment(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -223,7 +253,7 @@ export function AgentComposer({
               <div className="absolute right-2 bottom-2">
                 <button
                   onClick={handleSend}
-                  disabled={!text.trim() || disabled || isRunning}
+                  disabled={(!text.trim() && !attachment) || disabled || isRunning}
                   title="Send message"
                   className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
                 >
@@ -231,6 +261,32 @@ export function AgentComposer({
                     <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
                   </svg>
                 </button>
+              </div>
+            )}
+
+            {(attachment || attachError) && (
+              <div className="mt-2 flex items-center gap-2 flex-wrap">
+                {attachment && (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[rgba(193,95,60,0.10)] text-[#e8e4dc] text-[11px] border border-[rgba(193,95,60,0.25)]">
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                    </svg>
+                    {attachment.name}
+                    <button
+                      type="button"
+                      onClick={() => setAttachment(null)}
+                      className="text-[#a09d96] hover:text-white transition-colors"
+                      title="Remove attachment"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </span>
+                )}
+                {attachError && (
+                  <span className="text-[11px] text-[#E07070]">{attachError}</span>
+                )}
               </div>
             )}
           </div>
@@ -414,15 +470,34 @@ export function AgentComposer({
                   </span>
                 </div>
 
-                {/* Attach button placeholder */}
+                {/* Attach file — paperclip opens the OS file picker and feeds
+                    the parsed document into the next message (matching the
+                    chat screen's attachment flow). */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={ATTACHMENT_ACCEPT}
+                  onChange={handleAttach}
+                  className="hidden"
+                  tabIndex={-1}
+                />
                 <button
                   type="button"
-                  className="w-7 h-7 flex items-center justify-center rounded-lg text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none"
-                  title="Attach file"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={attaching}
+                  className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors focus:outline-none ${attaching ? 'opacity-40 pointer-events-none' : 'text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)]'}`}
+                  title={attaching ? 'Reading file…' : 'Attach file'}
                 >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
-                  </svg>
+                  {attaching ? (
+                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                    </svg>
+                  ) : (
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                    </svg>
+                  )}
                 </button>
 
                 {isRunning ? (
@@ -439,7 +514,7 @@ export function AgentComposer({
                   !hasMessages && (
                     <button
                       onClick={handleSend}
-                      disabled={!text.trim() || disabled || isRunning}
+                      disabled={(!text.trim() && !attachment) || disabled || isRunning}
                       title="Send message"
                       className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
                     >

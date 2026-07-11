@@ -105,10 +105,20 @@ function App() {
                 <ModelLibraryPage />
               </Suspense>
             )}
-            {currentPage === 'chat' && (
+            {currentPage === 'chat' ? (
               <Suspense fallback={<PageLoader />}>
                 <ChatPage dbPath={dbPath} />
               </Suspense>
+            ) : (
+              // Keep ChatPage mounted (hidden) so the active conversation survives
+              // navigating to another section and back. State lives in the global
+              // store, so this preserves the open chat without a DB re-read.
+              // It still needs its own Suspense boundary because ChatPage is lazy.
+              <div style={{ display: 'none' }} className="h-full">
+                <Suspense fallback={null}>
+                  <ChatPage dbPath={dbPath} />
+                </Suspense>
+              </div>
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
             <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full">

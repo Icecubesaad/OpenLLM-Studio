@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { listen } from '@tauri-apps/api/event';
-import { sendChatMessage, stopChatGeneration } from '../lib/tauri';
+import { sendChatMessage, stopChatGeneration, createConversation, updateConversation } from '../lib/tauri';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
 import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
 import type { ModelOption } from '../lib/modelOptions';
+import { NEW_CHAT_ID } from '../pages/ChatPage';
 
 const STATUS_LABEL = 'Generating…';
 
@@ -18,8 +19,11 @@ interface ChatInterfaceProps {
   availableModels: string[];
   modelOptions?: ModelOption[];
   isLoadingMessages?: boolean;
-  onRefreshMessages: () => Promise<void> | void;
+  onRefreshMessages: (conversationId?: string) => Promise<void> | void;
   onConversationPatched: (updates: Partial<Conversation>) => Promise<void>;
+  /** Optional draft model for the transient composer (before a DB row exists). */
+  draftModelName?: string;
+  onDraftModelChange?: (model: string) => void;
 }
 
 export function ChatInterface({
@@ -31,6 +35,8 @@ export function ChatInterface({
   isLoadingMessages = false,
   onRefreshMessages,
   onConversationPatched,
+  draftModelName,
+  onDraftModelChange,
 }: ChatInterfaceProps) {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
@@ -38,17 +44,56 @@ export function ChatInterface({
   const [lastSubmittedMessage, setLastSubmittedMessage] = useState<string>('');
   const [currentMetrics, setCurrentMetrics] = useState<InferenceMetrics | null>(null);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
+  // Local optimistic messages for the transient "new" composer (and the brief
+  // window after materialize before the parent wires the real conversation id).
+  const [localMessages, setLocalMessages] = useState<Message[]>([]);
   const lastSeqRef = useRef<number>(0);
   const streamingContentRef = useRef('');
   const isStoppingRef = useRef(false);
+  const isStreamingRef = useRef(false);
+  // The conversation id that the *current* outgoing request is scoped to. Starts
+  // as the composer's id and is updated to the real DB id once a new chat is
+  // materialized, so streaming tokens (emitted with the real id) still match.
+  const activeSendIdRef = useRef<string>(conversation.id);
+  // Live ref to the currently-rendered conversation id, so the event listeners
+  // (which are subscribed ONCE on mount, below) can match by ref instead of by a
+  // value captured at subscription time.
+  const conversationIdRef = useRef<string>(conversation.id);
+  conversationIdRef.current = conversation.id;
+
+  // Only sync the send-id from props when we are NOT mid-stream. Overwriting
+  // activeSendIdRef on every render used to reset it back to "new" after the
+  // first-send materialize, which dropped every streamed token.
+  useEffect(() => {
+    if (!isStreamingRef.current) {
+      activeSendIdRef.current = conversation.id;
+    }
+  }, [conversation.id]);
+
   const addMessage = useAppStore((state) => state.addMessage);
   const openRouterKey = useAppStore((state) => state.openRouterApiKey);
   const openAiKey = useAppStore((state) => state.openAiApiKey);
   const claudeKey = useAppStore((state) => state.claudeApiKey);
 
-  // Use messages from props (which come from Zustand store via useMessages hook)
-  const messages = messagesFromProps;
+  const selectedModel =
+    conversation.id === NEW_CHAT_ID
+      ? (draftModelName || conversation.model_name || availableModels[0] || '')
+      : conversation.model_name;
 
+  // Prefer parent-provided messages once we are on a real conversation; fall
+  // back to local optimistic rows for the transient composer.
+  const messages =
+    conversation.id === NEW_CHAT_ID || messagesFromProps.length === 0
+      ? (localMessages.length > 0 ? localMessages : messagesFromProps)
+      : messagesFromProps;
+
+  // Drop local optimistic copies once the parent is serving real messages for
+  // the active conversation (after select + refresh).
+  useEffect(() => {
+    if (conversation.id !== NEW_CHAT_ID && messagesFromProps.length > 0) {
+      setLocalMessages([]);
+    }
+  }, [conversation.id, messagesFromProps.length]);
 
   useEffect(() => {
     const unlistenRef: { current: (() => void) | null } = { current: null };
@@ -57,7 +102,8 @@ export function ChatInterface({
     const setupListeners = async () => {
       const tokenUnlisten = await listen<{ conversation_id?: string; content: string; seq?: number }>('chat-token', (event) => {
         if (!mounted) return;
-        if (event.payload.conversation_id && event.payload.conversation_id !== conversation.id) return;
+        const expectedId = activeSendIdRef.current;
+        if (event.payload.conversation_id && event.payload.conversation_id !== expectedId) return;
 
         const { content, seq } = event.payload;
         if (!content) return;
@@ -66,14 +112,17 @@ export function ChatInterface({
           if (seq <= lastSeqRef.current) return;
           lastSeqRef.current = seq;
         }
-        
+
         streamingContentRef.current += content;
         setStreamingContent(streamingContentRef.current);
       });
 
       const metricsUnlisten = await listen<{ conversation_id: string; metrics: InferenceMetrics }>('chat-metrics', (event) => {
         if (!mounted) return;
-        if (event.payload.conversation_id !== conversation.id) return;
+        // Accept metrics for either the rendered conversation or the in-flight send id
+        // (they diverge briefly during first-send materialize).
+        const id = event.payload.conversation_id;
+        if (id !== conversationIdRef.current && id !== activeSendIdRef.current) return;
         setCurrentMetrics(event.payload.metrics);
       });
 
@@ -91,7 +140,7 @@ export function ChatInterface({
       mounted = false;
       unlistenRef.current?.();
     };
-  }, [conversation.id]);
+  }, []);
 
   const startStatusCycle = useCallback(() => {
     setStatusLabel(STATUS_LABEL);
@@ -100,15 +149,22 @@ export function ChatInterface({
   const handleSend = async (content: string, attachment?: { name: string; text: string }) => {
     if (!content.trim() || isStreaming) return;
 
+    const modelNameForSend = selectedModel || availableModels[0] || '';
+    if (!modelNameForSend) {
+      setError('No model selected. Download a model from the Model Library first.');
+      return;
+    }
+
     console.log('[ChatInterface] handleSend called', {
       conversationId: conversation.id,
-      modelName: conversation.model_name,
+      modelName: modelNameForSend,
       messageCount: messages.length,
       hasAttachment: !!attachment,
     });
 
     setError(null);
     isStoppingRef.current = false;
+    isStreamingRef.current = true;
     setLastSubmittedMessage(content);
     setIsStreaming(true);
     setCurrentMetrics(null);
@@ -117,76 +173,146 @@ export function ChatInterface({
     streamingContentRef.current = '';
     lastSeqRef.current = 0;
 
-    // Optimistic UI: show the user message immediately (with attachment label only).
-    // We use the same content that will be stored in the DB so when refreshMessages
-    // replaces it, there's no content flicker (React will reuse the DOM for identical content).
+    // Lazily materialize the transient "new chat" composer into a real DB
+    // conversation on the first send.
+    let conversationId = conversation.id;
+    let modelName = modelNameForSend;
+    let didMaterialize = false;
+    try {
+      if (conversationId === NEW_CHAT_ID) {
+        const created = await createConversation(dbPath, modelName, 'New Chat');
+        conversationId = created.id;
+        modelName = created.model_name || modelName;
+        didMaterialize = true;
+        // Tokens arrive with this real id — lock the listener onto it and do not
+        // let prop-driven re-renders overwrite it while streaming.
+        activeSendIdRef.current = conversationId;
+        conversationIdRef.current = conversationId;
+        // Switch the global selection immediately. Stream listeners are mounted
+        // once (empty deps) and match via refs, so this is safe mid-send and
+        // lets the sidebar + useMessages wire up to the real id.
+        useAppStore.getState().selectConversation(conversationId);
+      }
+    } catch (err) {
+      const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
+      setError(toFriendlyChatError(errString || 'Failed to create conversation'));
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setStatusLabel(null);
+      return;
+    }
+
+    const resolvedConversationId = conversationId;
+
     const displayContent = attachment
       ? `[Attached: ${attachment.name}]\n\n${content}`
       : content;
     const optimisticId = uuidv4();
     const optimisticMessage: Message = {
       id: optimisticId,
-      conversation_id: conversation.id,
+      conversation_id: resolvedConversationId,
       role: 'user',
       content: displayContent,
       created_at: new Date().toISOString(),
       attachmentName: attachment?.name,
     };
-    addMessage(conversation.id, optimisticMessage);
+    // Store under the real id (sidebar/history) and also keep a local copy so
+    // the empty-state composer flips to the message list immediately.
+    addMessage(resolvedConversationId, optimisticMessage);
+    setLocalMessages((prev) => [...prev, optimisticMessage]);
 
-    // Build the prompt that actually gets sent to the model. The user never sees
-    // the raw extracted text — only the attachment card and a label in the message.
-    // File content is injected as a system message so the model sees it but the
-    // user message stored to DB stays clean (just the [Attached: filename] label).
     const outgoingMessages = [
       ...messages.map((message) => ({ role: message.role, content: message.content })),
       ...(attachment
-        ? [{ role: 'system', content: `The user has attached a file: "${attachment.name}". Here is its full content:\n\n\`\`\`\n${attachment.text}\n\`\`\`` }]
+        ? [{
+            role: 'system',
+            content: attachment.text.startsWith('[Attachment "')
+              ? `The user attached a file named "${attachment.name}".\n${attachment.text}`
+              : `The user has attached a file: "${attachment.name}". Here is its full content:\n\n\`\`\`\n${attachment.text}\n\`\`\``,
+          }]
         : []),
       { role: 'user', content: displayContent },
     ];
 
     try {
-      // Update title BEFORE sending if this is a new conversation
-      const shouldUpdateTitle = conversation.title === 'New Chat' || conversation.title.startsWith('New Chat');
+      const shouldUpdateTitle =
+        didMaterialize ||
+        conversation.title === 'New Chat' ||
+        conversation.title.startsWith('New Chat');
       if (shouldUpdateTitle) {
         const newTitle = content.slice(0, 50) + (content.length > 50 ? '...' : '');
-        await onConversationPatched({ title: newTitle });
+        try {
+          // Always update via the real conversation id — parent patchConversation
+          // no-ops while still on the NEW_CHAT_ID sentinel.
+          await updateConversation(dbPath, resolvedConversationId, modelName, newTitle);
+        } catch (titleErr) {
+          console.warn('[ChatInterface] Title update failed (non-fatal):', titleErr);
+        }
       }
 
       console.log('[ChatInterface] Sending to backend', {
         dbPath,
-        conversationId: conversation.id,
-        modelName: conversation.model_name,
+        conversationId: resolvedConversationId,
+        modelName,
         outgoingMessageCount: outgoingMessages.length,
       });
 
-      const currentModelOpt = modelOptions?.find(m => m.id === conversation.model_name);
+      const currentModelOpt = modelOptions?.find((m) => m.id === modelName);
       const provider = currentModelOpt?.provider;
 
-      await sendChatMessage(
-        dbPath,
-        conversation.id,
-        conversation.model_name,
-        outgoingMessages,
-        {
-          num_predict: 16384,
-        },
-        {
-          openRouterKey,
-          openAiKey,
-          claudeKey,
-        },
-        provider
-      );
+      try {
+        await sendChatMessage(
+          dbPath,
+          resolvedConversationId,
+          modelName,
+          outgoingMessages,
+          {
+            num_predict: 16384,
+          },
+          {
+            openRouterKey,
+            openAiKey,
+            claudeKey,
+          },
+          provider
+        );
+      } catch (err) {
+        const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
+        const errorMessage = errString || 'Failed to send message';
+        console.error('[ChatInterface] Send failed:', errorMessage, err);
+        setError(toFriendlyChatError(errorMessage));
+      }
 
-      // Refresh from DB to get the persisted messages, then clear streaming.
-      // Keep streaming visible until the store has the fully-saved assistant message.
-      await onRefreshMessages();
+      // Hand off stream → final message without a blank frame or double-render:
+      // promote the streamed text into the message list first, then clear the
+      // streaming bubble in the same tick. Refreshing first then clearing
+      // streaming caused a layout thrash (and with scrollIntoView, full-page jitter).
+      const finalStream = streamingContentRef.current;
+      if (finalStream.trim()) {
+        const assistantMessage: Message = {
+          id: uuidv4(),
+          conversation_id: resolvedConversationId,
+          role: 'assistant',
+          content: finalStream,
+          created_at: new Date().toISOString(),
+        };
+        addMessage(resolvedConversationId, assistantMessage);
+        setLocalMessages((prev) => {
+          if (prev.some((m) => m.role === 'assistant' && m.content === finalStream)) return prev;
+          return [...prev, assistantMessage];
+        });
+      }
       setStreamingContent('');
       streamingContentRef.current = '';
       setIsStreaming(false);
+      isStreamingRef.current = false;
       setStatusLabel(null);
+
+      // Background reconcile with DB (ids may change; content is the same so
+      // the list shouldn't jump). Don't block the UI on this.
+      void Promise.resolve(onRefreshMessages(resolvedConversationId)).catch((err) => {
+        console.error('[ChatInterface] Refresh after send failed:', err);
+      });
     } catch (err) {
       const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
       const errorMessage = errString || 'Failed to send message';
@@ -197,6 +323,7 @@ export function ChatInterface({
       streamingContentRef.current = '';
     } finally {
       setIsStreaming(false);
+      isStreamingRef.current = false;
       isStoppingRef.current = false;
     }
   };
@@ -215,6 +342,7 @@ export function ChatInterface({
       setError(toFriendlyChatError(errorMessage));
       setStatusLabel(null);
       setIsStreaming(false);
+      isStreamingRef.current = false;
       isStoppingRef.current = false;
       setStreamingContent('');
       streamingContentRef.current = '';
@@ -231,10 +359,14 @@ export function ChatInterface({
   };
 
   const handleModelChange = (model: string) => {
+    if (conversation.id === NEW_CHAT_ID) {
+      onDraftModelChange?.(model);
+      return;
+    }
     void onConversationPatched({ model_name: model });
   };
 
-  if (availableModels.length === 0) {
+  if (availableModels.length === 0 && !(modelOptions && modelOptions.length > 0)) {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
         <div className="text-center">
@@ -273,7 +405,7 @@ export function ChatInterface({
               onStop={() => void stopChatGeneration()}
               disabled={!('__TAURI_INTERNALS__' in window) || isStreaming}
               isGenerating={isStreaming}
-              selectedModel={conversation.model_name}
+              selectedModel={selectedModel}
               availableModels={availableModels}
               modelOptions={modelOptions}
               onModelChange={handleModelChange}
@@ -316,7 +448,7 @@ export function ChatInterface({
         onStop={handleStop}
         disabled={false}
         placeholder="Message"
-        selectedModel={conversation.model_name}
+        selectedModel={selectedModel}
         availableModels={availableModels}
         modelOptions={modelOptions}
         onModelChange={handleModelChange}
@@ -335,6 +467,16 @@ function toFriendlyChatError(message: string): string {
 
   if (normalized.includes('not installed')) {
     return 'This model is not installed yet. Download it from the Model Library and try again.';
+  }
+
+  // Keep actionable spawn failures instead of collapsing them into a vague message.
+  if (
+    normalized.includes('exited during startup') ||
+    normalized.includes('failed to start llama-server') ||
+    normalized.includes('invalid argument') ||
+    normalized.includes('could not find a usable llama')
+  ) {
+    return message;
   }
 
   if (normalized.includes('runtime') || normalized.includes('rejected the chat request')) {

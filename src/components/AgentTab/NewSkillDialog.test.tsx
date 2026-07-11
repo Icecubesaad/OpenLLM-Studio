@@ -9,18 +9,14 @@ vi.mock('../../lib/coding/tauri', async () => {
   );
   return {
     ...actual,
-    createWorkspaceDirectory: vi.fn(),
     writeWorkspaceFile: vi.fn(),
   };
 });
 
-const createWorkspaceDirectory = vi.mocked(tauri.createWorkspaceDirectory);
 const writeWorkspaceFile = vi.mocked(tauri.writeWorkspaceFile);
 
 beforeEach(() => {
-  createWorkspaceDirectory.mockReset();
   writeWorkspaceFile.mockReset();
-  createWorkspaceDirectory.mockResolvedValue(undefined);
   writeWorkspaceFile.mockResolvedValue(undefined);
 });
 
@@ -71,16 +67,12 @@ describe('NewSkillDialog', () => {
     });
 
     await waitFor(() => {
-      expect(createWorkspaceDirectory).toHaveBeenCalledWith(
-        '.openllm/skills/api-conventions',
+      expect(writeWorkspaceFile).toHaveBeenCalledWith(
+        '.openllm/skills/api-conventions/SKILL.md',
+        expect.stringContaining('name: API Conventions'),
         '/workspace',
       );
     });
-    expect(writeWorkspaceFile).toHaveBeenCalledWith(
-      '.openllm/skills/api-conventions/SKILL.md',
-      expect.stringContaining('name: API Conventions'),
-      '/workspace',
-    );
     expect(writeWorkspaceFile.mock.calls[0][1]).toContain(
       'description: How to write HTTP handlers.',
     );
@@ -99,8 +91,9 @@ describe('NewSkillDialog', () => {
       screen.getByRole('button', { name: /create skill/i }).click();
     });
     await waitFor(() => {
-      expect(createWorkspaceDirectory).toHaveBeenCalledWith(
-        '.openllm/skills/api-conventions',
+      expect(writeWorkspaceFile).toHaveBeenCalledWith(
+        '.openllm/skills/api-conventions/SKILL.md',
+        expect.any(String),
         '/workspace',
       );
     });

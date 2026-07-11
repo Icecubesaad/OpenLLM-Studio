@@ -103,6 +103,13 @@ interface AppState {
   // Main workspace tab: 'editor' for the IDE, 'agent' for the agent chat workspace.
   activeMainTab: 'editor' | 'agent';
 
+  // Refresh nonces — bumped when the user switches INTO a tab so that tab's
+  // data sources (agent chat, editor file tree, inspector) re-fetch the latest
+  // state from the backend. Both tabs stay mounted (hidden), so nothing
+  // re-fetches automatically on switch without this.
+  agentRefreshNonce: number;
+  editorRefreshNonce: number;
+
   // Coding agent: post-edit LSP/linter diagnostics toggle.
   // When false, toolExecutor skips runLinter after write_file/edit_file/
   // apply_patch/batch_patch so the model doesn't see lint output.
@@ -232,6 +239,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   projects: [],
 
   activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'editor',
+  agentRefreshNonce: 0,
+  editorRefreshNonce: 0,
 
   lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
 
@@ -256,7 +265,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   // Actions
   setActiveMainTab: (tab) => {
     localStorage.setItem('openllm-active-main-tab', tab);
-    set({ activeMainTab: tab });
+    // Bump the refresh nonce for the tab we're switching INTO so it re-fetches
+    // the latest chat/sessions/inspector from the backend. Both tabs stay
+    // mounted (hidden), so nothing reloads on switch without this nudge.
+    set((state) => ({
+      activeMainTab: tab,
+      agentRefreshNonce: tab === 'agent' ? state.agentRefreshNonce + 1 : state.agentRefreshNonce,
+      editorRefreshNonce: tab === 'editor' ? state.editorRefreshNonce + 1 : state.editorRefreshNonce,
+    }));
   },
 
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),

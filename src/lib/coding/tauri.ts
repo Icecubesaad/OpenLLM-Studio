@@ -127,6 +127,7 @@ export async function codingAgentChat(
   provider?: string | null,
   forceGrammar?: boolean,
   signal?: AbortSignal,
+  streamId?: string,
 ): Promise<ChatCompletionResult> {
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
@@ -135,6 +136,7 @@ export async function codingAgentChat(
     apiKey: apiKey ?? null,
     provider: provider ?? null,
     forceGrammar: forceGrammar ?? false,
+    streamId: streamId ?? null,
   });
   if (!signal) return invokePromise;
   return new Promise<ChatCompletionResult>((resolve, reject) => {
@@ -193,6 +195,7 @@ export interface AgentMessageRow {
   content: string;
   tool_calls_json: string | null;
   created_at: string;
+  attachment_name: string | null;
 }
 
 export async function createAgentSession(title: string, modelName: string, workspaceRoot: string): Promise<AgentSession> {
@@ -238,13 +241,14 @@ export async function saveAgentMessage(
   role: string,
   content: string,
   toolCallsJson?: string,
-  options?: SaveAgentMessageOptions,
+  options?: SaveAgentMessageOptions & { attachmentName?: string | null },
 ): Promise<AgentMessageRow> {
   return await invoke<AgentMessageRow>('save_agent_message', {
     sessionId,
     role,
     content,
     toolCallsJson: toolCallsJson ?? null,
+    attachmentName: options?.attachmentName ?? null,
     id: options?.id ?? null,
     createdAt: options?.createdAt ?? null,
   });

@@ -92,10 +92,27 @@ export function MessageList({
   statusLabel = null,
   metrics = null,
 }: MessageListProps) {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  // Track whether the user has scrolled away from the bottom. While they are
+  // near the bottom we keep pinning; if they scroll up, stop fighting them.
+  const handleScroll = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 80;
+  };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = containerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+
+    // scrollIntoView scrolls *all* ancestors (title bar / page) and with
+    // behavior:"smooth" it stacks animations on every token + on completion —
+    // that is the whole-screen "jitter" after a response finishes.
+    // Pin only this container, instantly.
+    el.scrollTop = el.scrollHeight;
   }, [messages, streamingContent, isLoading]);
 
   if (messages.length === 0 && !streamingContent && !isLoading) {
@@ -116,12 +133,20 @@ export function MessageList({
 
   return (
     <div
+      ref={containerRef}
       data-testid="message-list"
+      onScroll={handleScroll}
       className="flex-1 overflow-y-auto px-4 py-7 bg-transparent"
     >
       <div className="max-w-3xl mx-auto">
-        {messages.map((message) => (
-          <MessageBubble key={message.id} message={message} />
+        {messages.map((message, idx) => (
+          // Prefer content-stable keys: after stream ends the DB refresh swaps
+          // optimistic UUIDs for real ids. Keying only on id remounts every
+          // bubble (markdown re-parse) and looks like a layout jitter.
+          <MessageBubble
+            key={`${message.role}-${idx}-${message.content.length}:${message.content.slice(0, 48)}`}
+            message={message}
+          />
         ))}
 
         {isLoading && !streamingContent && <TypingIndicator statusLabel={statusLabel} />}
@@ -131,8 +156,6 @@ export function MessageList({
             <MetricsBar metrics={metrics} />
           </div>
         )}
-
-        <div ref={bottomRef} />
       </div>
     </div>
   );

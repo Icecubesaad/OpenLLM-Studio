@@ -12,7 +12,7 @@ import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { PendingEdit, ChatSession, CommandHistoryItem } from '../../lib/coding/types';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import type { PlanState } from '../../lib/coding/agentRunner';
-import { listAgentSessions, createAgentSession, listProjects, upsertProject, renameAgentSession, deleteAgentSession, deleteProject, saveAgentMessage } from '../../lib/coding/tauri';
+import { listAgentSessions, listProjects, upsertProject, renameAgentSession, deleteAgentSession, deleteProject, saveAgentMessage } from '../../lib/coding/tauri';
 import type { Project } from '../../lib/coding/tauri';
 import { McpPage } from '../CodingWindow/McpPage';
 import { SkillsBrowseDialog } from './SkillsBrowseDialog';
@@ -21,6 +21,7 @@ import {
   loadSkillsConfig,
   saveSkillsConfig,
 } from '../../lib/coding/skillsConfig';
+import { clearAgentPrepCache } from '../../lib/coding/agentPrepCache';
 
 interface AgentTabProps {
   workspaceRoot: string | null;
@@ -289,27 +290,22 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       try {
         const dbSessions = await listAgentSessions(workspaceRoot);
         if (loadId !== sessionLoadIdRef.current) return;
+        // Always open on an in-memory temp composer for this project. Real
+        // sessions are only created when the user sends a message (lazy).
+        const makeTemp = (): ChatSession => ({
+          id: `temp-${Date.now()}`,
+          title: 'New Chat',
+          messages: [],
+          modelName: modelToUse,
+          createdAt: new Date().toISOString(),
+          lastActiveAt: new Date().toISOString(),
+        });
         if (dbSessions.length === 0) {
-          // Guard BEFORE inserting: a rapid project switch may have already
-          // superseded this load. Creating first then bailing on the guard
-          // would orphan a "New Chat" row in the project we just left.
           if (loadId !== sessionLoadIdRef.current) return;
-          const defaultDb = await createAgentSession('New Chat', modelToUse, workspaceRoot);
-          if (loadId !== sessionLoadIdRef.current) return;
-          const defaultSession: ChatSession = {
-            id: defaultDb.id,
-            title: defaultDb.title,
-            messages: [],
-            modelName: defaultDb.model_name || modelToUse,
-            createdAt: defaultDb.created_at,
-            lastActiveAt: defaultDb.updated_at,
-          };
-          setSessions([defaultSession]);
-          setActiveSessionId(defaultDb.id);
-          emptySessionIdsRef.current.set(workspaceRoot, new Set([defaultDb.id]));
-          if (defaultDb.model_name !== modelToUse) {
-            setSelectedModel(modelToUse);
-          }
+          const temp = makeTemp();
+          setSessions([temp]);
+          setActiveSessionId(temp.id);
+          emptySessionIdsRef.current.set(workspaceRoot, new Set([temp.id]));
           return;
         }
         const loaded: ChatSession[] = dbSessions.map((s) => ({
@@ -321,12 +317,16 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           lastActiveAt: s.updated_at,
         }));
         loaded.sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime());
-        setSessions(loaded);
-        setActiveSessionId((prev) => loaded.some((s) => s.id === prev) ? prev : loaded[0]?.id || '');
+        if (loadId !== sessionLoadIdRef.current) return;
+        const temp = makeTemp();
+        // Temp composer first (active); history follows for the sidebar.
+        setSessions([temp, ...loaded]);
+        setActiveSessionId(temp.id);
+        emptySessionIdsRef.current.set(workspaceRoot, new Set([temp.id]));
       } catch {
         if (loadId !== sessionLoadIdRef.current) return;
         const fallback: ChatSession = {
-          id: `session-${Date.now()}`,
+          id: `temp-${Date.now()}`,
           title: 'New Chat',
           messages: [],
           modelName: modelToUse,
@@ -335,6 +335,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         };
         setSessions([fallback]);
         setActiveSessionId(fallback.id);
+        emptySessionIdsRef.current.set(workspaceRoot, new Set([fallback.id]));
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -345,13 +346,18 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // up reliably in the left sidebar when the user switches projects.
   useEffect(() => {
     if (!workspaceRoot) return;
+    const persisted = sessions.filter((s) => !s.id.startsWith('temp-'));
     setProjectSessions((prev) => {
       const existing = prev.get(workspaceRoot);
-      if (existing && existing.length === sessions.length && existing.every((s, i) => s.id === sessions[i]?.id)) {
+      if (
+        existing &&
+        existing.length === persisted.length &&
+        existing.every((s, i) => s.id === persisted[i]?.id)
+      ) {
         return prev;
       }
       const next = new Map(prev);
-      next.set(workspaceRoot, sessions);
+      next.set(workspaceRoot, persisted);
       return next;
     });
   }, [workspaceRoot, sessions]);
@@ -386,7 +392,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // SkillsPanel re-discovers it. Without this, a skill authored in the same
   // workspace is written to disk but never shows up in the UI.
   const [skillRefreshKey, setSkillRefreshKey] = useState(0);
-  const bumpSkillRefresh = useCallback(() => setSkillRefreshKey((k) => k + 1), []);
+  const bumpSkillRefresh = useCallback(() => {
+    setSkillRefreshKey((k) => k + 1);
+    // Drop the cached skills list so the next agent turn re-discovers the
+    // newly created/added skill immediately (prep cache has a 30s TTL).
+    if (workspaceRoot) clearAgentPrepCache(workspaceRoot);
+  }, [workspaceRoot]);
 
   // Persist disabled-skill ids to .openllm/skills.json whenever they change.
   const persistDisabledSkillIds = useCallback(
@@ -512,78 +523,86 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     addToast(`Database save failed: ${message}`, 'error');
   }, [addToast]);
 
-  const handleNewSession = useCallback(async () => {
+  const handleNewSession = useCallback(() => {
     if (!workspaceRoot) {
       addToast('Open a project first', 'error');
       return;
     }
 
-    // Reuse the existing empty session for this project instead of creating another.
-    const existingEmpty = Array.from(emptySessionIdsRef.current.get(workspaceRoot) ?? [])
-      .find((id) => sessions.some((s) => s.id === id));
+    // Reuse an existing empty/temp draft for this project (no DB write).
+    const existingEmpty = sessions.find(
+      (s) =>
+        s.messages.length === 0 &&
+        (s.id.startsWith('temp-') || emptySessionIdsRef.current.get(workspaceRoot)?.has(s.id)),
+    );
     if (existingEmpty) {
-      setActiveSessionId(existingEmpty);
+      setActiveSessionId(existingEmpty.id);
+      setHasActiveConversation(false);
       return;
     }
 
-    try {
-      const dbSession = await createAgentSession('New Chat', selectedModel, workspaceRoot);
-      const newSession: ChatSession = {
-        id: dbSession.id,
-        title: dbSession.title,
-        messages: [],
-        modelName: dbSession.model_name,
-        createdAt: dbSession.created_at,
-        lastActiveAt: dbSession.updated_at,
-      };
-      setSessions((prev) => [newSession, ...prev]);
-      setActiveSessionId(newSession.id);
-      const projectSet = emptySessionIdsRef.current.get(workspaceRoot) ?? new Set<string>();
-      projectSet.add(newSession.id);
-      emptySessionIdsRef.current.set(workspaceRoot, projectSet);
-      addToast('New chat created', 'success');
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      addToast(`New chat failed: ${message}`, 'error');
-      const temp: ChatSession = {
-        id: `temp-${Date.now()}`,
-        title: 'New Chat',
-        messages: [],
-        modelName: selectedModel,
-        createdAt: new Date().toISOString(),
-        lastActiveAt: new Date().toISOString(),
-      };
-      setSessions((prev) => [temp, ...prev]);
-      setActiveSessionId(temp.id);
-      const projectSet = emptySessionIdsRef.current.get(workspaceRoot) ?? new Set<string>();
-      projectSet.add(temp.id);
-      emptySessionIdsRef.current.set(workspaceRoot, projectSet);
-    }
+    const temp: ChatSession = {
+      id: `temp-${Date.now()}`,
+      title: 'New Chat',
+      messages: [],
+      modelName: selectedModel,
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    setSessions((prev) => [temp, ...prev.filter((s) => !(s.id.startsWith('temp-') && s.messages.length === 0))]);
+    setActiveSessionId(temp.id);
+    setHasActiveConversation(false);
+    const projectSet = emptySessionIdsRef.current.get(workspaceRoot) ?? new Set<string>();
+    projectSet.add(temp.id);
+    emptySessionIdsRef.current.set(workspaceRoot, projectSet);
   }, [workspaceRoot, selectedModel, addToast, sessions]);
 
   const handleSelectProject = useCallback((root: string) => {
     // Switching to a different project: show the loading state immediately and
     // load that project's pinned sources (persisted per-project) rather than
-    // leaking or wiping them.
+    // leaking or wiping them. Always land on a fresh temp composer for the
+    // project; real chats load in the background via the workspaceRoot effect.
     setChatLoading(true);
+    setHasActiveConversation(false);
     setContextFiles(loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []);
-    const cached = projectSessions.get(root) ?? [];
-    setSessions(cached);
-    setActiveSessionId(cached[0]?.id ?? '');
+    const cached = (projectSessions.get(root) ?? []).filter((s) => !s.id.startsWith('temp-'));
+    const temp: ChatSession = {
+      id: `temp-${Date.now()}`,
+      title: 'New Chat',
+      messages: [],
+      modelName: selectedModel,
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    setSessions([temp, ...cached]);
+    setActiveSessionId(temp.id);
+    emptySessionIdsRef.current.set(root, new Set([temp.id]));
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
-  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles]);
+  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles, selectedModel]);
 
   const handleSelectSession = useCallback((id: string | null, root?: string) => {
     // If the chat belongs to a different project than the one currently open,
     // switch into that project first (preserving its pinned context + chat list).
     if (root && normalizeRoot(root) !== workspaceRoot) {
       handleSelectProject(root);
-      setActiveSessionId(id ?? '');
+      // After project switch lands on a temp composer; jump to the requested chat.
+      if (id) {
+        setTimeout(() => {
+          setActiveSessionId(id);
+          setHasActiveConversation(true);
+        }, 0);
+      }
       return;
     }
     setChatLoading(true);
     setActiveSessionId(id ?? '');
+    // Selecting a real history chat should leave the welcome hero.
+    if (id && !id.startsWith('temp-')) {
+      setHasActiveConversation(true);
+    } else {
+      setHasActiveConversation(false);
+    }
   }, [workspaceRoot, handleSelectProject]);
 
   // Persist a session rename to the DB and update every local session list
@@ -699,11 +718,14 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
+    setHasActiveConversation(false);
 
-    // If this project already has an unused empty session, just switch to it.
-    const existingEmpty = Array.from(emptySessionIdsRef.current.get(root) ?? [])
-      .find((id) => (projectSessions.get(root) ?? sessions).some((s) => s.id === id));
+    const listForRoot = projectSessions.get(root) ?? sessions;
+    const existingEmpty = listForRoot.find(
+      (s) => s.messages.length === 0 && s.id.startsWith('temp-'),
+    );
     if (existingEmpty) {
+      setActiveSessionId(existingEmpty.id);
       return;
     }
 
@@ -711,37 +733,28 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     await upsertProject(normalizeRoot(root) ?? root, projectName);
     const updatedProjects = await listProjects();
     setProjects(dedupeProjects(updatedProjects));
-    try {
-      const dbSession = await createAgentSession('New Chat', selectedModel, root);
-      const newSession: ChatSession = {
-        id: dbSession.id,
-        title: dbSession.title,
-        messages: [],
-        modelName: dbSession.model_name,
-        createdAt: dbSession.created_at,
-        lastActiveAt: dbSession.updated_at,
-      };
-      // Immediately seed local lists so the new chat is selectable without
-      // waiting for the workspace-change effect to re-list from DB.
-      setSessions((prev) => [newSession, ...prev.filter((s) => s.id !== newSession.id)]);
-      setProjectSessions((prev) => {
-        const next = new Map(prev);
-        const existing = next.get(root) ?? [];
-        next.set(root, [newSession, ...existing.filter((s) => s.id !== newSession.id)]);
-        return next;
-      });
-      setActiveSessionId(newSession.id);
-      const projectSet = emptySessionIdsRef.current.get(root) ?? new Set<string>();
-      projectSet.add(newSession.id);
-      emptySessionIdsRef.current.set(root, projectSet);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      addToast(`New chat failed: ${message}`, 'error');
-    }
-  }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions, addToast]);
 
-  const handleSend = useCallback((message: string) => {
-    agentPanelRef.current?.sendMessage?.(message);
+    // Draft only — no DB session until first message is sent in this project.
+    const temp: ChatSession = {
+      id: `temp-${Date.now()}`,
+      title: 'New Chat',
+      messages: [],
+      modelName: selectedModel,
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    setSessions((prev) => [
+      temp,
+      ...prev.filter((s) => !(s.id.startsWith('temp-') && s.messages.length === 0)),
+    ]);
+    setActiveSessionId(temp.id);
+    const projectSet = emptySessionIdsRef.current.get(root) ?? new Set<string>();
+    projectSet.add(temp.id);
+    emptySessionIdsRef.current.set(root, projectSet);
+  }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions]);
+
+  const handleSend = useCallback((message: string, attachment?: { name: string; text: string }) => {
+    agentPanelRef.current?.sendMessage?.(message, attachment);
     if (workspaceRoot && activeSessionId) {
       emptySessionIdsRef.current.get(workspaceRoot)?.delete(activeSessionId);
     }
@@ -805,7 +818,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           });
         if (visibleEqual) return prev;
         const next = new Map(prev);
-        next.set(workspaceRoot, nextSessions);
+        // Never cache draft composers (temp-*) in the cross-project list.
+        next.set(
+          workspaceRoot,
+          nextSessions.filter((s) => !s.id.startsWith('temp-')),
+        );
         return next;
       });
     }
@@ -832,6 +849,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         saveAgentMessage(next.id, msg.role, msg.content, toolCallsJson, {
           id: msg.id,
           createdAt: msg.createdAt,
+          attachmentName: msg.attachmentName ?? null,
         }).catch((err) => {
           // Allow a later retry if the write failed.
           persistedMessageIdsRef.current.delete(msg.id);
@@ -869,8 +887,30 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [inspectorView.type]);
 
+  // When switching INTO the agent tab, re-fetch the latest chat + right
+  // sidebar (inspector). Both tabs stay mounted (hidden), so they don't reload
+  // on switch by themselves — the store bumps agentRefreshNonce on the way in.
+  // Skip the very first run (initial mount) since the panel already loads then.
+  const agentRefreshNonce = useAppStore((s) => s.agentRefreshNonce);
+  const agentRefreshFirstRun = useRef(true);
+  useEffect(() => {
+    if (agentRefreshFirstRun.current) {
+      agentRefreshFirstRun.current = false;
+      return;
+    }
+    if (!workspaceRoot) return;
+    agentPanelRef.current?.refresh();
+    // Refresh the right sidebar inspector sections.
+    setGitRefreshKey((k) => k + 1);
+    setPlanRefreshKey((k) => k + 1);
+    setSkillRefreshKey((k) => k + 1);
+    // Re-sync pending edits from the live tool executor.
+    const edits = agentPanelRef.current?.getAllEdits?.();
+    if (edits) setPendingEdits(edits);
+  }, [agentRefreshNonce, workspaceRoot]);
+
   /* ────────────────────────────────────────────────────────
-     No workspace — Show sidebar + empty state with project open
+    No workspace — Show sidebar + empty state with project open
      ──────────────────────────────────────────────────────── */
   if (!workspaceRoot) {
     return (
@@ -965,8 +1005,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <SessionSidebar
           workspaceRoot={workspaceRoot}
-          sessions={sessions}
-          activeSessionId={activeSessionId}
+          sessions={sessions.filter((s) => !s.id.startsWith('temp-'))}
+          activeSessionId={activeSessionId.startsWith('temp-') ? null : activeSessionId}
           onSelectSession={handleSelectSession}
           onNewSession={handleNewSession}
           onOpenProject={handleOpenProject}
@@ -1205,7 +1245,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         workspaceRoot={workspaceRoot ?? ''}
         open={skillBrowseOpen}
         onClose={() => setSkillBrowseOpen(false)}
-        onNewSkill={() => setNewSkillOpen(true)}
+        onNewSkill={() => {
+          // Stack New Skill above browse (higher z-index). Keep browse open
+          // underneath so "Done" still returns to the catalog.
+          setNewSkillOpen(true);
+        }}
         onAdded={bumpSkillRefresh}
       />
 
@@ -1213,7 +1257,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         workspaceRoot={workspaceRoot ?? ''}
         open={newSkillOpen}
         onClose={() => setNewSkillOpen(false)}
-        onCreated={bumpSkillRefresh}
+        onCreated={(skillId) => {
+          bumpSkillRefresh();
+          // Leave browse open so the user sees the project skills panel refresh
+          // path; catalog list is global so we only refresh project discovery.
+          void skillId;
+        }}
       />
     </div>
   );

@@ -28,13 +28,6 @@ const SKIP_DIRS = new Set([
   '.idea',
 ]);
 
-function isTauri(): boolean {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  return typeof (window as Window & { __TAURI__?: unknown }).__TAURI__ !== 'undefined';
-}
-
 import {
   isNode,
   join as pathJoin,
@@ -42,6 +35,22 @@ import {
   relative as pathRelative,
   isAbsolute as pathIsAbsolute,
 } from './path';
+
+/** Detect Tauri shell without importing @tauri-apps (keeps unit tests mock-free). */
+function isTauri(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as Window & {
+    isTauri?: boolean;
+    __TAURI_INTERNALS__?: unknown;
+    __TAURI__?: unknown;
+  };
+  // Tauri v2 sets `window.isTauri`; older/global builds may expose __TAURI_*.
+  return (
+    w.isTauri === true ||
+    typeof w.__TAURI_INTERNALS__ !== 'undefined' ||
+    typeof w.__TAURI__ !== 'undefined'
+  );
+}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

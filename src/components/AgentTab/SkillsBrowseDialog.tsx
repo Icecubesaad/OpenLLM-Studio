@@ -177,9 +177,10 @@ export function SkillsBrowseDialog({
             <div className="flex flex-col items-center justify-center h-40 px-6 text-center">
               <FilesIcon className="w-8 h-8 text-[#4a4844] mb-3" />
               <p className="text-[13px] text-[#6c6a64] mb-1">No global skills found</p>
-              <p className="text-[11px] text-[#4a4844] max-w-[280px]">
-                Global skills live in your Hermes skills directory
-                (<span className="font-mono">%LOCALAPPDATA%/hermes/skills</span>).
+              <p className="text-[11px] text-[#4a4844] max-w-[300px] leading-relaxed">
+                Use <span className="text-[#C15F3C] font-medium">+ New skill</span> to author one in this project
+                (<span className="font-mono"> (.openllm/skills)</span>, or Import folder / Migrate legacy from your
+                global OpenLLM skills directory.
               </p>
             </div>
           )}
