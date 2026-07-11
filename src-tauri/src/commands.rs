@@ -143,6 +143,16 @@ pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(
     let mut has_speculative_decoding = false;
     let mut has_prompt_caching = false;
     let mut has_model_download_path = false;
+    let mut has_brave_api_key = false;
+    let mut has_cache_type_k = false;
+    let mut has_cache_type_v = false;
+    let mut has_use_fit = false;
+    let mut has_n_cpu_moe = false;
+    let mut has_ubatch_size = false;
+    let mut has_web_search_provider = false;
+    let mut has_tavily_api_key = false;
+    let mut has_tinyfish_api_key = false;
+    let mut has_firecrawl_api_key = false;
     let mut pragma_stmt = conn
         .prepare("PRAGMA table_info(optimization_settings)")
         .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
@@ -159,6 +169,16 @@ pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(
             "speculative_decoding" => has_speculative_decoding = true,
             "prompt_caching" => has_prompt_caching = true,
             "model_download_path" => has_model_download_path = true,
+            "brave_api_key" => has_brave_api_key = true,
+            "cache_type_k" => has_cache_type_k = true,
+            "cache_type_v" => has_cache_type_v = true,
+            "use_fit" => has_use_fit = true,
+            "n_cpu_moe" => has_n_cpu_moe = true,
+            "ubatch_size" => has_ubatch_size = true,
+            "web_search_provider" => has_web_search_provider = true,
+            "tavily_api_key" => has_tavily_api_key = true,
+            "tinyfish_api_key" => has_tinyfish_api_key = true,
+            "firecrawl_api_key" => has_firecrawl_api_key = true,
             _ => {}
         }
     }
@@ -181,6 +201,24 @@ pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(
     if !has_model_download_path {
         conn.execute_batch(include_str!("../migrations/011_model_download_path.sql"))
             .map_err(|e| format!("Failed to add model_download_path column: {}", e))?;
+    }
+
+    // These columns are required by the SELECT in db::get_optimization_settings.
+    // Missing columns make conn.prepare() throw "no such column" and break the
+    // entire settings read — so ensure each exists before any read.
+    if !has_brave_api_key {
+        conn.execute_batch(include_str!("../migrations/008_brave_api_key.sql"))
+            .map_err(|e| format!("Failed to add brave_api_key column: {}", e))?;
+    }
+
+    if !has_cache_type_k || !has_cache_type_v || !has_use_fit || !has_n_cpu_moe || !has_ubatch_size {
+        conn.execute_batch(include_str!("../migrations/010_l1_kv_fit_moe.sql"))
+            .map_err(|e| format!("Failed to add L1 kv/fit/moe columns: {}", e))?;
+    }
+
+    if !has_web_search_provider || !has_tavily_api_key || !has_tinyfish_api_key || !has_firecrawl_api_key {
+        conn.execute_batch(include_str!("../migrations/013_web_search_providers.sql"))
+            .map_err(|e| format!("Failed to add web search provider columns: {}", e))?;
     }
 
     Ok(())
@@ -1550,8 +1588,11 @@ pub async fn get_optimization_settings(
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
-    ensure_optimization_settings_schema(&conn)?;
-    
+    // Schema-ensure is best-effort: on a DB whose schema already drifted, an
+    // ALTER collision must NOT abort the read. Other call sites already swallow
+    // this; doing the same here guarantees the settings panel always loads.
+    let _ = ensure_optimization_settings_schema(&conn);
+
     db::get_optimization_settings(&conn)
         .map_err(|e| e.to_string())
 }

@@ -14,7 +14,8 @@ import {
 } from '../../lib/coding/tauri';
 import { loadPermissions, READONLY_DENIED_TOOLS, type TrustLevel } from '../../lib/coding/permissions';
 import { buildApiChatHistory } from '../../lib/coding/chatHistory';
-import { EFFECTIVE_CTX, PLAN_PROMPT } from '../../lib/coding/agentConstants';
+import { PLAN_PROMPT } from '../../lib/coding/agentConstants';
+import { getContextBudget } from '../../lib/coding/contextBudget';
 import { getSystemPromptForModel } from '../../lib/coding/prompts';
 import { resolveProjectRules } from '../../lib/coding/rules';
 import { discoverSkills, formatSkillDefinitions } from '../../lib/coding/skills';
@@ -53,6 +54,7 @@ import {
 } from '../../lib/coding/mentions';
 import { runVerifyFixLoop } from '../../lib/coding/verifyFixLoop';
 import { AgentRunner } from '../../lib/coding/agentRunner';
+import { runSubagent } from '../../lib/coding/subagents';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
@@ -62,6 +64,63 @@ import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
+
+/**
+ * Instant, deterministic fallback title from the first user message.
+ * Compacts the raw text to a short readable phrase (no trailing "...", no raw
+ * paste of a long first message) so the sidebar stays clean even before the
+ * async LLM title refiner runs.
+ */
+function compactTitleFallback(input: string): string {
+  const trimmed = input.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return 'New Chat';
+  // Drop a leading "please"/"can you" so the title leads with the task.
+  const cleaned = trimmed.replace(/^(please|can you|could you|i want (you )?to|i need (you )?to)\s+/i, '');
+  const firstSentence = cleaned.split(/(?<=[.!?])\s/)[0] || cleaned;
+  const words = firstSentence.split(' ');
+  const short = words.slice(0, 8).join(' ');
+  return short.length < firstSentence.length ? short + '…' : short;
+}
+
+const MAX_TITLE_WORDS = 6;
+
+/**
+ * Asynchronously refine a session title into a compact meaning of the first
+ * user message via the hidden `title` subagent. Persists the result to the DB
+ * and updates local session state. Best-effort: any failure is swallowed so a
+ * missing/invalid API key never blocks the chat.
+ */
+function regenerateCompactTitle(opts: {
+  sessionId: string;
+  firstMessage: string;
+  modelName: string;
+  apiKeys: { openai?: string; claude?: string; openrouter?: string };
+  applyTitle: (id: string, title: string) => void;
+}) {
+  const { sessionId, firstMessage, modelName, apiKeys, applyTitle } = opts;
+  void runSubagent({
+    agentName: 'title',
+    description: 'Generate session title',
+    workspaceRoot: '',
+    modelName,
+    apiKey: (apiKeys.openrouter || apiKeys.claude || apiKeys.openai) ?? undefined,
+    modelOverride: modelName,
+    // The title agent derives its title from the user's first message; feed it
+    // via contextSeed (injected into the system prompt) since runSubagent has no
+    // explicit user-message parameter.
+    contextSeed: `The user's first message for this session was:\n${firstMessage}`,
+  })
+    .then((res) => {
+      const raw = (res.result || '').trim().replace(/^["']|["']$/g, '');
+      const words = raw.split(/\s+/).filter(Boolean);
+      const title = words.slice(0, MAX_TITLE_WORDS).join(' ').trim();
+      if (title && title.length <= 60) {
+        applyTitle(sessionId, title);
+        renameAgentSession(sessionId, title).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
 
 export interface AgentChatPanelHandle {
   acceptEdit: (id: string) => Promise<void>;
@@ -121,6 +180,8 @@ interface AgentChatPanelProps {
   onHasMessagesChange?: (hasMessages: boolean) => void;
   /** Called when the user toggles the right inspector panel from the chat header. */
   onToggleRightPanel?: () => void;
+  /** Called when a chat card wants to open a specific view in the right sidebar inspector. */
+  onOpenInspectorView?: (view: import('../../lib/coding/types').InspectorView) => void;
   /** User-controlled approval mode: 'ask' (default), 'auto' (skip dialogs), 'readonly' (block writes). */
   approvalMode?: 'ask' | 'auto' | 'readonly';
   /** Called when the panel is ready to send (sessions loaded, active session and model selected). */
@@ -142,6 +203,9 @@ interface AgentChatPanelProps {
   contextFiles?: string[];
   /** Called when a message fails to persist to the database (so the UI can surface it). */
   onDbError?: (message: string) => void;
+  /** Called when a database session/message load begins or ends, so the parent
+   *  can show a unified loading state during chat switches. */
+  onSessionLoadChange?: (loading: boolean) => void;
 }
 
 /** Events surfaced to the parent for inspector reactivity (UX plan §3). */
@@ -149,6 +213,7 @@ export type { AgentToolEvent } from '../../lib/coding/agentRunner';
 
 import { parsePlanFromMarkdown } from '../AgentTab/PlanPanel';
 import { PlanTodoCard } from './PlanTodoCard';
+import { PlanMarkdownCard } from './PlanMarkdownCard';
 import { Spinner, UnifiedToolCard, CommandRunCard } from './ToolCards';
 
 // Mid-file imports above are kept adjacent to UI helpers that use them.
@@ -167,65 +232,15 @@ const MIN_PARSE_INTERVAL = 50; // ms — skip parse if less time has elapsed
 const MIN_PARSE_DELTA = 30; // chars — skip parse if fewer new chars added
 
 /** N6: live token counter + A4: auto-context chips. Sits above the chat input. */
-/** Context bar showing real token usage, always visible in the message area. */
-function ContextBar({ token: TokenEl }: { token: React.ReactNode }) {
-  return (
-    <div className="mt-2">
-      {TokenEl}
-    </div>
-  );
-}
-
-function ContextToken({ activeMessages }: { activeMessages: AgentMessage[] }) {
-  const tokens = useMemo(() => {
-    let total = 0;
-    for (const m of activeMessages) {
-      total += (m.content?.length || 0);
-      if (m.toolResults) {
-        for (const tr of m.toolResults) {
-          total += (tr.content?.length || 0);
-          total += JSON.stringify(tr.args || {}).length;
-        }
-      }
-      if (m.toolCalls) {
-        total += JSON.stringify(m.toolCalls).length;
-      }
-    }
-    return Math.ceil(total / 4);
-  }, [activeMessages]);
-
-  // Match the agent loop compaction budget so the UI does not lie about headroom.
-  const budget = EFFECTIVE_CTX;
-  const pct = Math.min(100, Math.round((tokens / budget) * 100));
-  const danger = pct >= 85;
-  const warn = pct >= 70 && !danger;
-  const barColor = danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#5a9a6e]';
-  const budgetLabel = budget >= 1000 ? `${Math.round(budget / 1000)}K` : String(budget);
-
-  return (
-    <div>
-      <div className="flex items-center justify-between text-[9px] text-[#6c6a64] font-mono mb-1">
-        <span>Context: ~{tokens.toLocaleString()} / {budgetLabel} tokens</span>
-        <span className={danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : ''}>{pct}%</span>
-      </div>
-      <div className="w-full h-1 bg-[#1a1a18] rounded-full overflow-hidden">
-        <div
-          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-    </div>
-  );
-}
 
 function ContextStatusBar({
   messages,
-  activeFilePath,
-  activeSelection,
+  modelId,
 }: {
   messages: AgentMessage[];
   activeFilePath?: string | null;
   activeSelection?: string | null;
+  modelId?: string;
 }) {
   const tokens = useMemo(() => {
     let total = 0;
@@ -244,27 +259,24 @@ function ContextStatusBar({
     return Math.ceil(total / 4);
   }, [messages]);
 
-  const budget = EFFECTIVE_CTX;
+  const budget = getContextBudget(modelId ?? '');
   const pct = Math.min(100, Math.round((tokens / budget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
   const tokenColor = danger ? 'text-[#E07070]' : warn ? 'text-[#D4A843]' : 'text-[#6c6a64]';
-  const selBytes = activeSelection ? activeSelection.length : 0;
 
   return (
-    <div className="flex items-center gap-2 flex-wrap text-[10px]">
-      {activeFilePath && (
-        <span className="px-1.5 py-0.5 rounded bg-[#1A2028]/60 border border-[#2A303A]/60 text-[#B1ADA1] flex items-center gap-1">
-          <span className="text-[#C15F3C]">@</span>
-          <span className="truncate max-w-[90px]">{activeFilePath.split(/[\\/]/).pop()}</span>
-        </span>
-      )}
-      {selBytes > 0 && (
-        <span className="px-1.5 py-0.5 rounded bg-[#1A2028]/60 border border-[#2A303A]/60 text-[#B1ADA1]">
-          sel {selBytes}b
-        </span>
-      )}
-      <span className={`ml-auto font-mono ${tokenColor}`} title="Estimated context tokens">
+    <div className="w-full mt-1 mb-2 px-1 flex items-center gap-2">
+      <div 
+        className="h-[2px] flex-1 bg-[rgba(250,249,245,0.05)] rounded-full overflow-hidden" 
+        title={`${tokens.toLocaleString()} / ${budget.toLocaleString()} tokens`}
+      >
+        <div 
+          className={`h-full ${danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#C15F3C]'}`} 
+          style={{ width: `${pct}%` }} 
+        />
+      </div>
+      <span className={`text-[9px] font-mono shrink-0 ${tokenColor}`}>
         {tokens.toLocaleString()} / {budget.toLocaleString()}
       </span>
     </div>
@@ -296,13 +308,6 @@ function ThinkingIndicator() {
   );
 }
 
-interface ParsedToolCall {
-  tool: string;
-  fileName: string;
-  action: string;
-  description: string;
-}
-
 /** Stable key for deduplicating tool calls while streaming.
  *  write_file content grows token-by-token, so JSON.stringify changes every
  *  time and causes duplicate "Creating..." cards. We key by path/command/query
@@ -323,138 +328,9 @@ function getToolDedupKey(call: { tool: string; args: Record<string, unknown> }):
   return `${tool}:${JSON.stringify(args)}`;
 }
 
-/** Extract tool call info from a raw tool_call JSON block */
-function parseToolCallInfo(raw: string): ParsedToolCall | null {
-  const buildInfo = (toolName: string, args: Record<string, string>): ParsedToolCall => {
-    const path: string = args.path || args.file || args.old_path || '';
-    const fileName = path ? (path.split(/[\\/]/).pop() || path) : '';
-    const desc: string = args.description || '';
-
-    const actionMap: Record<string, string> = {
-      write_file: 'Creating',
-      edit_file: 'Editing',
-      read_file: 'Reading',
-      search_code: 'Searching',
-      list_directory: 'Listing',
-      run_command: 'Running',
-      create_directory: 'Creating folder',
-      delete_path: 'Deleting',
-      rename_path: 'Renaming',
-    };
-
-    let displayName = fileName;
-    if (toolName === 'run_command') {
-      displayName = args.command || 'command';
-    } else if (toolName === 'search_code') {
-      displayName = args.query || 'code';
-    } else if (toolName === 'create_directory') {
-      displayName = path || args.name || 'folder';
-    } else if (!displayName) {
-      displayName = toolName;
-    }
-
-    return {
-      tool: toolName,
-      fileName: displayName,
-      action: actionMap[toolName] || 'Working',
-      description: desc || (toolName === 'run_command' ? args.command || '' : ''),
-    };
-  };
-
-  try {
-    const parsed = JSON.parse(raw.trim());
-    if (!parsed) return null;
-
-    const toolName: string = (parsed.name || parsed.tool || '') as string;
-    const args = (parsed.arguments || parsed.args || parsed.parameters || {}) as Record<string, string>;
-    return buildInfo(toolName, args);
-  } catch {
-    const toolName = raw.match(/["'](?:name|tool)["']\s*:\s*["']([^"']+)/)?.[1]
-      || raw.match(/\b(read_file|write_file|edit_file|create_directory|list_directory|search_code|run_command|delete_path|rename_path)\b/)?.[1]
-      || '';
-    if (!toolName) return null;
-    const args: Record<string, string> = {};
-    for (const key of ['path', 'file', 'old_path', 'new_path', 'command', 'query', 'description']) {
-      const match = raw.match(new RegExp(`["']${key}["']\\s*:\\s*["']([^"']*)`));
-      if (match) args[key] = match[1];
-    }
-    return buildInfo(toolName, args);
-  }
-}
-
-interface ContentSegment {
-  type: 'text' | 'tool_call' | 'partial_tool_call';
-  content: string;
-  toolCall?: ParsedToolCall;
-}
-
 /** Split raw streaming / message text into text segments and tool-call card segments.
  *  Covers: XML tags, fenced blocks, AND bare JSON objects that local models emit. */
-function splitContentSegments(text: string): ContentSegment[] {
-  const segments: ContentSegment[] = [];
-  const fencedRegex = /(?:<tool_call>([\s\S]*?)<\/tool_call>|\`\`\`(?:tool_call|json)\n([\s\S]*?)\n\`\`\`)/g;
-  // Match ANY tool name, not just KNOWN_TOOLS, to prevent typos from leaking raw JSON
-  const bareStartRegex = /\{\s*"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_-]+)"/;
-  const toolRanges: Array<{ start: number; end: number; raw: string; complete: boolean }> = [];
-  let fencedMatch: RegExpExecArray | null;
-  while ((fencedMatch = fencedRegex.exec(text)) !== null) {
-    const raw = fencedMatch[1] || fencedMatch[2];
-    toolRanges.push({ start: fencedMatch.index, end: fencedRegex.lastIndex, raw, complete: true });
-  }
-  let searchFrom = 0;
-  while (true) {
-    const slice = text.slice(searchFrom);
-    const match = slice.match(bareStartRegex);
-    if (!match || match.index === undefined) break;
-    const start = searchFrom + match.index;
-    const overlaps = toolRanges.some(r => start >= r.start && start < r.end);
-    if (overlaps) { searchFrom = start + 1; continue; }
-    const end = findBalancedEnd(text, start);
-    if (end !== -1) {
-      toolRanges.push({ start, end, raw: text.slice(start, end), complete: true });
-      searchFrom = end;
-    } else {
-      toolRanges.push({ start, end: text.length, raw: text.slice(start), complete: false });
-      searchFrom = text.length;
-    }
-  }
-  toolRanges.sort((a, b) => a.start - b.start);
-  let lastIndex = 0;
-  for (const range of toolRanges) {
-    if (range.start > lastIndex) {
-      const before = text.slice(lastIndex, range.start).trim();
-      if (before) segments.push({ type: 'text', content: before });
-    }
-    const info = parseToolCallInfo(range.raw);
-    segments.push({
-      type: range.complete ? 'tool_call' : 'partial_tool_call',
-      content: range.raw,
-      toolCall: info || { tool: 'unknown', fileName: range.complete ? 'Tool Call' : 'Processing...', action: 'Running', description: '' },
-    });
-    lastIndex = range.end;
-  }
-  if (lastIndex < text.length) {
-    const remaining = text.slice(lastIndex).trimStart();
-    if (remaining) {
-      // Predictive hiding: if the remaining text looks like the very beginning
-      // of a bare JSON tool call, hide it as a partial call to prevent UI flicker.
-      // This matches prefixes like '{', '{"name"', '{\n  "name": "wr'
-      const isPredictiveTool = /^\{\s*(?:"[a-zA-Z0-9_]*"?(?:\s*:\s*)?(?:"[a-zA-Z0-9_]*"?)?)?$/.test(remaining);
-      if (isPredictiveTool) {
-        segments.push({
-          type: 'partial_tool_call',
-          content: remaining,
-          toolCall: { tool: 'unknown', fileName: 'Processing...', action: 'Running', description: '' }
-        });
-      } else {
-        segments.push({ type: 'text', content: remaining });
-      }
-    }
-  }
-  return segments;
-}
-
-
+/** A fenced code block in chat with a hover-revealed copy button. */
 
 /** Strip bare tool-call JSON blocks from plain text.  Uses brace-balancing
  *  (not regex) so it correctly handles nested objects / braces inside file
@@ -496,37 +372,6 @@ function stripToolCallsFromText(text: string): string {
 /** Renders streaming/message content — text as markdown, tool_call segments
  *  as UnifiedToolCard. Since the model outputs tool calls as text JSON
  *  (not structured tool_calls), this is the primary way tool cards appear. */
-function SmartContent({ text }: { text: string }) {
-  const segments = useMemo(() => splitContentSegments(text), [text]);
-
-  if (segments.length === 0) return null;
-
-  return (
-    <div className="space-y-2">
-      {segments.map((seg, i) => {
-        if (seg.type === 'text') {
-          const cleaned = stripToolCallsFromText(seg.content);
-          if (!cleaned) return null;
-          return (
-            <div key={i} className="text-[#A3B3C9] text-[13px] leading-relaxed">
-              <MarkdownContent content={cleaned} />
-            </div>
-          );
-        }
-        // tool_call or partial_tool_call → DON'T render cards here
-        // These are just the model's OUTPUT, not actual execution results.
-        // Tool execution cards are shown separately via executingTools state.
-        // Showing them here causes the "CREATED but not actually created" bug
-        // because the card appears with a green checkmark before the tool runs.
-        if ((seg.type === 'tool_call' || seg.type === 'partial_tool_call') && seg.toolCall) {
-          return null; // Skip - actual execution is shown via executingTools
-        }
-        return null;
-      })}
-    </div>
-  );
-}
-
 /** A fenced code block in chat with a hover-revealed copy button. */
 function ChatCodeBlock({ language, children }: { language?: string; children: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
@@ -554,48 +399,57 @@ function ChatCodeBlock({ language, children }: { language?: string; children: Re
   };
 
   return (
-    <div className="group relative my-2">
-      <pre className="bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-lg p-3 overflow-x-auto select-text">
-        <code ref={codeRef} className={`text-[#e8e4dc] select-text ${language ? `language-${language}` : ''}`}>
+    <div className="group relative my-3 flex flex-col rounded-lg border border-[rgba(250,249,245,0.10)] bg-[#141413] overflow-hidden shadow-sm">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.06)]">
+        <span className="text-[11px] font-mono text-[#a09d96]">{language || 'code'}</span>
+        <button
+          onClick={handleCopy}
+          title={copied ? 'Copied!' : 'Copy code'}
+          className="click-scale flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-medium rounded text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-all"
+        >
+          {copied ? (
+            <>
+              <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+              </svg>
+              Copied
+            </>
+          ) : (
+            <>
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+              Copy
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto select-text">
+        <code ref={codeRef} className={`text-[#e8e4dc] select-text text-[12px] ${language ? `language-${language}` : ''}`}>
           {children}
         </code>
       </pre>
-      <button
-        onClick={handleCopy}
-        title={copied ? 'Copied!' : 'Copy code'}
-        className="click-scale absolute top-2 right-2 flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#1f1e1b]/90 hover:bg-[#252320] border border-[rgba(250,249,245,0.10)] rounded text-[#B1ADA1] hover:text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
-      >
-        {copied ? (
-          <>
-            <svg className="w-3 h-3 text-[#7AC090]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-            </svg>
-            Copied
-          </>
-        ) : (
-          <>
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-            </svg>
-            Copy
-          </>
-        )}
-      </button>
     </div>
   );
 }
 
-function MarkdownContent({ content }: { content: string }) {
+export function MarkdownContent({ content }: { content: string }) {
   return (
-    <div className="prose-invert break-words select-text [&_code]:text-[#A3B3C9] [&_code]:bg-[#1A2536]/50 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:before:content-[''] [&_code]:after:content-[''] [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-1 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[13px] [&_strong]:text-[#D0DFFF] [&_a]:text-[#4F86E5] [&_blockquote]:border-l-2 [&_blockquote]:border-[#4F86E5] [&_blockquote]:pl-3 [&_blockquote]:text-[#72849A] [&_table]:text-[12px] [&_th]:bg-[#1A2536] [&_th]:px-2 [&_th]:py-1 [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[#1A2536] [&_th]:border [&_th]:border-[#1A2536]">
+    <div className="prose-invert break-words select-text text-[#e8e4dc] text-[13px] leading-[1.55] [&_:not(pre)>code]:text-[#c9c2ad] [&_:not(pre)>code]:text-[12px] [&_:not(pre)>code]:bg-[rgba(250,249,245,0.03)] [&_:not(pre)>code]:border [&_:not(pre)>code]:border-[rgba(250,249,245,0.04)] [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:rounded [&_:not(pre)>code]:before:content-[''] [&_:not(pre)>code]:after:content-[''] [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-0.5 [&_li]:pl-0.5 [&_h1]:text-[14px] [&_h1]:font-semibold [&_h1]:mt-3 [&_h1]:mb-1 [&_h2]:text-[13px] [&_h2]:font-semibold [&_h2]:mt-2.5 [&_h2]:mb-1 [&_h3]:text-[13px] [&_h3]:font-medium [&_h3]:mt-2 [&_h3]:mb-0.5 [&_strong]:text-[#faf9f5] [&_strong]:font-semibold [&_a]:text-[#4F86E5] [&_a]:hover:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[rgba(250,249,245,0.2)] [&_blockquote]:pl-3 [&_blockquote]:text-[#a09d96] [&_blockquote]:italic [&_table]:text-[12px] [&_table]:w-full [&_table]:my-1.5 [&_th]:bg-[rgba(250,249,245,0.04)] [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold [&_td]:px-2 [&_td]:py-1 [&_td]:border [&_td]:border-[rgba(250,249,245,0.08)] [&_th]:border [&_th]:border-[rgba(250,249,245,0.08)]">
       <Streamdown
         components={{
           // Intercept <pre> tags (which wrap block-level code in react-markdown)
           // and render our ChatCodeBlock.
           pre({ children, ...props }: any) {
-            // Check if the children of <pre> is a <code> element
+            let codeElement: React.ReactElement | null = null;
             if (React.isValidElement(children) && children.type === 'code') {
-              const codeProps = children.props as any;
+              codeElement = children;
+            } else if (Array.isArray(children)) {
+              codeElement = children.find(child => React.isValidElement(child) && child.type === 'code') || null;
+            }
+            
+            if (codeElement) {
+              const codeProps = codeElement.props as any;
               const match = /language-(\w+)/.exec(codeProps.className || '');
               return <ChatCodeBlock language={match?.[1]}>{codeProps.children}</ChatCodeBlock>;
             }
@@ -740,6 +594,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   disabledSkillIds,
   contextFiles,
   onDbError,
+  onSessionLoadChange,
+  onOpenInspectorView,
 }: AgentChatPanelProps, ref) {
   // Data-testid constants for E2E testing
   const storeActiveFile = useAppStore((s) => s.activeFile);
@@ -824,6 +680,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const activeSession = sessions.find((s) => s.id === resolveSessionId(activeSessionId)) || sessions.find((s) => s.id === activeSessionId) || null;
   const activeMessages = activeSession?.messages ?? [];
   const [isLoadingSession, setIsLoadingSession] = useState(false);
+  // Mirror the internal session-load flag up to the parent so a unified
+  // loading state can be shown across the agentic tab (e.g. during switches).
+  const reportSessionLoad = useCallback((loading: boolean) => {
+    setIsLoadingSession(loading);
+    onSessionLoadChange?.(loading);
+  }, [onSessionLoadChange]);
 
   useEffect(() => {
     onHasMessagesChange?.(activeMessages.length > 0);
@@ -998,6 +860,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const pendingExternalMessageRef = useRef<string | null>(null);
 
   const [agentModeInternal, setAgentModeInternal] = useState<AgentMode>('build');
+  const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const modeDropdownRef = useRef<HTMLDivElement>(null);
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
+
+  const selectedModelDisplayName = useMemo(() => {
+    if (!selectedModel) return 'Select a model';
+    if (categorizedModels.local.includes(selectedModel)) return selectedModel;
+    for (const provider of ['openrouter', 'openai', 'claude'] as const) {
+      const found = categorizedModels[provider].find((m) => m.id === selectedModel);
+      if (found) return found.name;
+    }
+    return selectedModel;
+  }, [selectedModel, categorizedModels]);
+
   const agentMode = externalAgentMode ?? agentModeInternal;
   const setAgentMode = useCallback((mode: AgentMode) => {
     onAgentModeChange?.(mode);
@@ -1014,8 +891,30 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     onPhaseChange?.(agentPhase);
   }, [agentPhase, onPhaseChange]);
 
+  useEffect(() => {
+    if (!modeDropdownOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (modeDropdownRef.current && !modeDropdownRef.current.contains(e.target as Node)) {
+        setModeDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [modeDropdownOpen]);
+
+  useEffect(() => {
+    if (!modelDropdownOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
+        setModelDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [modelDropdownOpen]);
+
   const [latestPlan, setLatestPlan] = useState<string | null>(null);
-  const [planName, setPlanName] = useState<string | null>(null);
+  const planNameRef = useRef<string | null>(null);
   const [pendingPlanContent, setPendingPlanContent] = useState<string | null>(null);
   const [planSendPending, setPlanSendPending] = useState(false);
   const [autoConfirmed, setAutoConfirmed] = useState(false);
@@ -1058,24 +957,67 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     void executePlan;
   }, []);
 
-  // Clear plan state when switching sessions
+  // Clear or reload plan state when switching sessions
   useEffect(() => {
-    setLatestPlan(null);
-    setPlanName(null);
+    let mounted = true;
     currentPlanRef.current = null;
     // Reset scroll state so the "jump to latest" pill doesn't appear immediately
     // in a fresh chat just because the user had scrolled up in a previous session.
     hasManuallyScrolledRef.current = false;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
-  }, [activeSessionId]);
+    
+    // Attempt to load workspace plan.md so it persists across session switches
+    (async () => {
+      try {
+        const content = await readWorkspaceFile('plan.md', workspaceRoot);
+        if (mounted && content) {
+          const titleMatch = content.match(/^# (.+)$/m);
+          const planTitle = titleMatch ? titleMatch[1].trim() : 'Untitled Plan';
+          const parsedPlan = generatePlan(planTitle, content);
+          currentPlanRef.current = parsedPlan;
+          setLatestPlan(formatPlanForDisplay(parsedPlan));
+          planNameRef.current = planTitle;
+        } else if (mounted) {
+          setLatestPlan(null);
+          planNameRef.current = null;
+        }
+      } catch {
+        if (mounted) {
+          setLatestPlan(null);
+          planNameRef.current = null;
+        }
+      }
+    })();
+
+    return () => { mounted = false; };
+  }, [activeSessionId, workspaceRoot]);
 
   // Emit parsed live plan to the parent inspector whenever a plan is generated.
+  // Guarded by lastEmittedPlanRef so we only fire on an actual change — depending
+  // on the callback identity would re-fire every render if the parent passes an
+  // inline arrow, which loops infinitely (the parent's handler sets state).
+  const lastEmittedPlanRef = useRef<string | null>(null);
   useEffect(() => {
+    const serialized = latestPlan ?? null;
+    if (lastEmittedPlanRef.current === serialized) return;
+    lastEmittedPlanRef.current = serialized;
     onPlanUpdate?.(latestPlan ? parsePlanFromMarkdown(latestPlan) : null);
   }, [latestPlan, onPlanUpdate]);
 
   const fetchedSessionIdsRef = useRef<Set<string>>(new Set());
+  // Monotonic token so a stale (cancelled) fetch can never leave the
+  // loading spinner stuck: only the latest effect run may clear it.
+  const loadTokenRef = useRef(0);
+  // Pagination bookkeeping for the active session.
+  const PAGE_SIZE = 10;
+  const hasMoreRef = useRef(false);
+  const oldestIdRef = useRef<string | null>(null);
+  // Which session the current hasMore/oldestId bookkeeping belongs to.
+  const paginationSessionIdRef = useRef<string | null>(null);
+  const loadingOlderRef = useRef(false);
+  const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
+  const sessionLoadErrorRef = useRef<string | null>(null);
 
   // Load messages for the active session when the activeSessionId changes
   // (or when we first learn about a session after the initial load). This
@@ -1088,18 +1030,43 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const session = sessions.find((s) => s.id === resolvedId);
     if (resolvedId.startsWith('temp-')) return;
     if (session && session.messages.length > 0) {
-      // Already have messages in memory — just ensure we land at the bottom.
-      requestAnimationFrame(() => jumpToLatest());
+      // Already have messages in memory — ensure we land at the bottom of the
+      // conversation (not the top). Double rAF so layout for code blocks /
+      // images has settled and scrollHeight is accurate. Also report load
+      // complete so the parent's unified loading state clears immediately
+      // (in-memory switches are instant — no DB fetch occurs here).
+      // Only reset pagination bookkeeping if this is a different session than
+      // the one we last paginated — otherwise a re-run triggered by a message
+      // prepend/append would wipe in-flight pagination state.
+      if (paginationSessionIdRef.current !== resolvedId) {
+        hasMoreRef.current = false;
+        oldestIdRef.current = null;
+        paginationSessionIdRef.current = resolvedId;
+      }
+      reportSessionLoad(false);
+      requestAnimationFrame(() => requestAnimationFrame(() => jumpToLatest()));
       return;
     }
-    if (fetchedSessionIdsRef.current.has(resolvedId)) return;
+    if (fetchedSessionIdsRef.current.has(resolvedId)) {
+      // Already hydrated this session from the DB in a prior run. Clear any
+      // lingering loading flag (belt-and-suspenders against a stuck spinner)
+      // and bail — a re-fetch is unnecessary.
+      reportSessionLoad(false);
+      return;
+    }
 
+    const token = ++loadTokenRef.current;
+    hasMoreRef.current = false;
+    oldestIdRef.current = null;
+    setSessionLoadError(null);
+    sessionLoadErrorRef.current = null;
     let cancelled = false;
-    setIsLoadingSession(true);
+    reportSessionLoad(true);
     (async () => {
-      fetchedSessionIdsRef.current.add(resolvedId);
       try {
-        const dbMessages = await getAgentMessages(resolvedId);
+        // Fetch only the most recent page so a long history doesn't block
+        // the switch or balloon memory. Older messages load on scroll-up.
+        const dbMessages = await getAgentMessages(resolvedId, { limit: PAGE_SIZE });
         if (cancelled) return;
         const hydrated: AgentMessage[] = dbMessages.map((m) => {
           let extra: Partial<AgentMessage> = {};
@@ -1128,13 +1095,38 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             ...extra,
           };
         });
+        if (hydrated.length === 0) {
+          // Empty session — remember it so we don't refetch, but keep the
+          // loading flag cleared.
+          fetchedSessionIdsRef.current.add(resolvedId);
+          setSessions((prev) => {
+            if (prev.some((s) => s.id === resolvedId)) return prev;
+            return [
+              {
+                id: resolvedId,
+                title: 'New Chat',
+                messages: [],
+                modelName: selectedModel,
+                createdAt: new Date().toISOString(),
+                lastActiveAt: new Date().toISOString(),
+              },
+              ...prev,
+            ];
+          });
+          return;
+        }
+        // A full page implies there may be older messages to load on scroll-up.
+        hasMoreRef.current = hydrated.length >= PAGE_SIZE;
+        oldestIdRef.current = hydrated[0].id;
+        paginationSessionIdRef.current = resolvedId;
+        fetchedSessionIdsRef.current.add(resolvedId);
         setSessions((prev) => {
           const exists = prev.some((s) => s.id === resolvedId);
           if (exists) {
             return prev.map((s) =>
               s.id === resolvedId
                 ? { ...s, messages: hydrated, lastActiveAt: new Date().toISOString() }
-                : s
+                : s,
             );
           } else {
             return [
@@ -1151,31 +1143,93 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           }
         });
         // Scroll to the bottom once the hydrated messages have painted. Use a
-        // double rAF so layout (code blocks, images) has settled and scrollHeight
-        // is accurate — otherwise we land near the top of a tall conversation.
-        requestAnimationFrame(() => requestAnimationFrame(() => jumpToLatest()));
-      } catch {
-        // Ignore DB read errors; state remains empty for this session.
-        setSessions((prev) => {
-          if (prev.some((s) => s.id === resolvedId)) return prev;
-          return [
-            {
-              id: resolvedId,
-              title: 'New Chat',
-              messages: [],
-              modelName: selectedModel,
-              createdAt: new Date().toISOString(),
-              lastActiveAt: new Date().toISOString(),
-            },
-            ...prev,
-          ];
-        });
+        // triple rAF: one for React commit, then two for layout (code blocks,
+        // images) to settle so scrollHeight is accurate — otherwise we land
+        // near the top of a tall conversation.
+        requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => jumpToLatest())));
+      } catch (e) {
+        // Surface the real error with a retry affordance instead of
+        // silently leaving the chat empty (and the spinner stuck).
+        const message = e instanceof Error ? e.message : String(e);
+        console.error('[AgentChatPanel] loadMessages failed:', message);
+        if (cancelled) return;
+        sessionLoadErrorRef.current = message;
+        setSessionLoadError(message);
+        onDbError?.(`Failed to load conversation: ${message}`);
       } finally {
-        if (!cancelled) setIsLoadingSession(false);
+        // Only the most recent effect run may clear the flag — a stale,
+        // cancelled fetch must never strand (or prematurely clear) it.
+        if (token === loadTokenRef.current) reportSessionLoad(false);
       }
     })();
     return () => { cancelled = true; };
   }, [activeSessionId, sessionsLoaded, isControlledActiveSession, resolveSessionId, sessions, isControlled]);
+
+  // Load an older page of messages (preceding oldestIdRef) and prepend it,
+  // preserving the user's scroll position so the view doesn't jump.
+  const loadOlderMessages = useCallback(async () => {
+    if (loadingOlderRef.current || !hasMoreRef.current || !oldestIdRef.current) return;
+    const resolvedId = resolveSessionId(activeSessionId);
+    if (!resolvedId || resolvedId.startsWith('temp-')) return;
+    loadingOlderRef.current = true;
+    const container = messagesContainerRef.current;
+    const prevScrollHeight = container?.scrollHeight ?? 0;
+    const prevScrollTop = container?.scrollTop ?? 0;
+    try {
+      const older = await getAgentMessages(resolvedId, {
+        limit: PAGE_SIZE,
+        beforeId: oldestIdRef.current,
+      });
+      if (older.length === 0) {
+        hasMoreRef.current = false;
+        return;
+      }
+      const hydrated: AgentMessage[] = older.map((m) => {
+        let extra: Partial<AgentMessage> = {};
+        if (m.tool_calls_json) {
+          try {
+            const parsed = JSON.parse(m.tool_calls_json);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              extra = {
+                toolCalls: parsed.toolCalls,
+                toolResults: parsed.toolResults,
+                pendingEdits: parsed.pendingEdits,
+                editSummary: parsed.editSummary,
+              };
+            }
+          } catch { /* ignore malformed json */ }
+        }
+        return {
+          id: m.id,
+          role: m.role as 'user' | 'assistant' | 'tool',
+          content: m.content,
+          createdAt: m.created_at,
+          ...extra,
+        };
+      });
+      hasMoreRef.current = older.length >= PAGE_SIZE;
+      oldestIdRef.current = hydrated[0].id;
+      paginationSessionIdRef.current = resolvedId;
+      setSessions((prev) => prev.map((s) =>
+        s.id === resolvedId
+          ? { ...s, messages: [...hydrated, ...s.messages] }
+          : s,
+      ));
+      // After React paints the prepended rows, restore the viewport so the
+      // user stays anchored on the message they were reading.
+      requestAnimationFrame(() => {
+        if (!messagesContainerRef.current) return;
+        const delta = messagesContainerRef.current.scrollHeight - prevScrollHeight;
+        messagesContainerRef.current.scrollTop = prevScrollTop + delta;
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('[AgentChatPanel] loadOlderMessages failed:', message);
+      hasMoreRef.current = false;
+    } finally {
+      loadingOlderRef.current = false;
+    }
+  }, [activeSessionId, resolveSessionId, setSessions, selectedModel]);
 
   // Auto-send next queued message when streaming finishes
   useEffect(() => {
@@ -1880,10 +1934,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setIsAtBottom(atBottom);
       userScrollTimeRef.current = Date.now();
       if (!atBottom) hasManuallyScrolledRef.current = true;
+      // Near the top of a long history → load the previous page of older
+      // messages (if any remain), preserving the current scroll anchor.
+      if (container.scrollTop < 80 && hasMoreRef.current && !loadingOlderRef.current && !sessionLoadErrorRef.current) {
+        void loadOlderMessages();
+      }
     };
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => container.removeEventListener('scroll', onScroll);
-  }, [sessionsLoaded]);
+  }, [sessionsLoaded, loadOlderMessages]);
 
   const jumpToLatest = useCallback(() => {
     isAtBottomRef.current = true;
@@ -2308,7 +2367,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Clear plan state FIRST — before any guard checks — so the plan card
     // never reappears regardless of whether the message gets queued or sent.
     setLatestPlan(null);
-    setPlanName(null);
+    planNameRef.current = null;
 
     const messageToSend = overrideMessage ?? input;
 
@@ -2422,8 +2481,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     stopRequestedRef.current = false;
     abortControllerRef.current = new AbortController();
 
-    // Auto-title from first user message
-    const autoTitle = currentInput.length > 40 ? currentInput.slice(0, 40) + '...' : currentInput;
+    // Instant fallback title from the first user message (kept readable but not
+    // just the raw first message — compacted to a short, trimmed phrase).
+    const autoTitle = compactTitleFallback(currentInput);
 
     // Lazy create DB session for new chats
     if (targetSessionId.startsWith('temp-')) {
@@ -2487,6 +2547,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
           // Persist title to DB (fire-and-forget, UI is already updated)
           renameAgentSession(newId, autoTitle).catch(() => {});
+          // Refine the title into a compacted meaning via the hidden `title` agent.
+          regenerateCompactTitle({
+            sessionId: newId,
+            firstMessage: currentInput,
+            modelName: selectedModel,
+            apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || undefined },
+            applyTitle: (id, title) => setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s)),
+          });
           dbSaveMessage(newId, userMessage);
         } catch (err) {
           console.error('Failed to create db session', err);
@@ -2502,6 +2570,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (session && session.messages.length === 0 && session.title === 'New Chat') {
         setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, title: autoTitle } : s));
         if (!isControlled) renameAgentSession(targetSessionId, autoTitle).catch(() => {});
+        // Refine the title into a compacted meaning via the hidden `title` agent.
+        regenerateCompactTitle({
+          sessionId: targetSessionId,
+          firstMessage: currentInput,
+          modelName: selectedModel,
+          apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || undefined },
+          applyTitle: (id, title) => setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s)),
+        });
       }
       updateSessionMessages(targetSessionId, (prev) => [...prev, userMessage]);
       dbSaveMessage(targetSessionId, userMessage);
@@ -2694,7 +2770,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         currentPlanRef.current = parsedPlan;
         // Render the structured plan for the UI checklist.
         setLatestPlan(formatPlanForDisplay(parsedPlan));
-        setPlanName(planTitle);
+        planNameRef.current = planTitle;
       }
     }
   }, [activeSession, activeSessionId, activeMessages, input, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions, isControlled, contextFiles, disabledSkillIds, getToolExecutor]);
@@ -2707,17 +2783,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   useEffect(() => {
     handleSendRef.current = handleSend;
   }, [handleSend]);
-
-  const handleBuildFromPlan = useCallback(() => {
-    if (!latestPlan || !currentPlanRef.current) return;
-    const planContent = latestPlan;
-    setLatestPlan(null);
-    setPlanName(null);
-    setAgentMode('build');
-    setPendingPlanContent(planContent);
-    setPlanSendPending(true);
-    setInput(`IMPLEMENT the following approved plan step-by-step. DO NOT rewrite the plan to a file. Just write the code.`);
-  }, [latestPlan]);
 
   // Fire the send after agentMode switch and input are committed
   useEffect(() => {
@@ -2762,7 +2827,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
     // Clear plan state so the plan card doesn't reappear after stop
     setLatestPlan(null);
-    setPlanName(null);
+    planNameRef.current = null;
     if (approvalQueueRef.current.length > 0) {
       for (const entry of approvalQueueRef.current) {
         entry.resolve(false);
@@ -2927,114 +2992,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         </div>
       ) : (
       <>
-      {/* Model selector + mode toggle — hidden in minimal Agent tab mode because AgentComposer owns these controls */}
-      {!minimal && (
-      <div className="px-4 pt-4 pb-3 border-b border-[rgba(250,249,245,0.05)] shrink-0">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <p className="font-display text-base tracking-display text-[#faf9f5]">Agent</p>
-            <span className={`h-1.5 w-1.5 rounded-full ${isStreaming ? 'bg-[#C15F3C] animate-pulse' : 'bg-[#5a9a6e]'}`} />
-          </div>
-          <p className="text-[10px] text-[#6c6a64] font-mono uppercase tracking-widest">
-            {isStreaming ? (
-              <span className="text-[#C15F3C]">
-                Step {agentStep}
-                {agentStep > 0 && <span className="text-[#6c6a64]"> / MAX</span>}
-              </span>
-            ) : agentMode === 'auto' ? 'Auto' : agentMode === 'plan' ? 'Plan' : 'Build'}
-          </p>
-        </div>
-        <div className="flex items-center gap-1 bg-[#1a1a18] rounded-lg p-0.5 border border-[rgba(250,249,245,0.05)] mb-3">
-            <button
-              onClick={() => { setAgentMode('plan'); setLatestPlan(null); setPlanName(null); }}
-              className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
-                agentMode === 'plan'
-                  ? 'bg-[#C15F3C] text-white'
-                  : 'text-[#6c6a64] hover:text-[#e8e4dc]'
-              }`}
-            >
-              Plan
-            </button>
-            <button
-              onClick={async () => {
-                setAgentMode('build');
-                try {
-                  const planContent = await readWorkspaceFile('plan.md', workspaceRoot);
-                  if (planContent) {
-                    setPendingPlanContent(planContent);
-                  }
-                } catch {
-                  // no plan.md exists — proceed without injection
-                }
-              }}
-              className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
-                agentMode === 'build'
-                  ? 'bg-[#C15F3C] text-white'
-                  : 'text-[#6c6a64] hover:text-[#e8e4dc]'
-              }`}
-            >
-              Build
-            </button>
-            <button
-              data-testid={TEST_IDS.autoModeToggle}
-              onClick={() => {
-                if (agentMode === 'auto') return;
-                if (!autoConfirmed) {
-                  const ok = window.confirm('Auto mode lets the AI modify files and run commands without asking for permission. Are you sure?');
-                  if (!ok) return;
-                  setAutoConfirmed(true);
-                }
-                setAgentMode('auto');
-              }}
-              className={`flex-1 px-2 py-1 text-[10px] font-medium uppercase tracking-widest rounded-md transition-all ${
-                agentMode === 'auto'
-                  ? 'bg-[#B33A3A] text-white'
-                  : 'text-[#6c6a64] hover:text-[#e8e4dc]'
-              }`}
-            >
-              Auto
-            </button>
-        </div>
-        <select
-          data-testid={TEST_IDS.modelSelector}
-          value={selectedModel}
-          onChange={(e) => setSelectedModel(e.target.value)}
-          className="w-full bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] text-white text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-[#C15F3C] transition-colors"
-        >
-          {categorizedModels.local.length > 0 && (
-            <optgroup label="Local Models">
-              {categorizedModels.local.map((model) => (
-                <option key={model} value={model}>{model}</option>
-              ))}
-            </optgroup>
-          )}
-          {categorizedModels.openrouter.length > 0 && (
-            <optgroup label="OpenRouter">
-              {categorizedModels.openrouter.map((model) => (
-                <option key={model.id} value={model.id}>{model.name}</option>
-              ))}
-            </optgroup>
-          )}
-          {categorizedModels.openai.length > 0 && (
-            <optgroup label="OpenAI">
-              {categorizedModels.openai.map((model) => (
-                <option key={model.id} value={model.id}>{model.name}</option>
-              ))}
-            </optgroup>
-          )}
-          {categorizedModels.claude.length > 0 && (
-            <optgroup label="Claude">
-              {categorizedModels.claude.map((model) => (
-                <option key={model.id} value={model.id}>{model.name}</option>
-              ))}
-            </optgroup>
-          )}
-        </select>
 
-        {/* Context bar — always visible under the model selector */}
-        {activeMessages.length > 0 && <ContextBar token={<ContextToken activeMessages={activeMessages} />} />}
-      </div>
-      )}
 
       {/* Session tabs — hidden in minimal Agent tab mode because the AgentTab shell owns the sidebar. */}
       {!minimal && (
@@ -3084,8 +3042,33 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-3 relative bg-[#141413] min-w-0" style={{ overflowAnchor: 'auto' }}>
-        {isLoadingSession ? (
+      <div ref={messagesContainerRef} data-testid={TEST_IDS.messagesContainer} className="flex-1 overflow-y-auto overflow-x-hidden px-4 pb-4 pt-14 space-y-6 relative bg-[#141413] min-w-0" style={{ overflowAnchor: 'auto' }}>
+        {sessionLoadError ? (
+          <div className="flex-1 flex items-center justify-center min-h-[200px]">
+            <div className="flex flex-col items-center gap-3 text-center max-w-sm px-4">
+              <div className="w-8 h-8 rounded-full bg-[#3a1f1a] flex items-center justify-center text-[#C15F3C]">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v4m0 4h.01M10.29 3.86l-8.48 14.7A1 1 0 002.71 20h18.58a1 1 0 00.86-1.44l-8.48-14.7a1 1 0 00-1.74 0z" />
+                </svg>
+              </div>
+              <p className="text-sm text-[#d8d3ca]">Couldn&apos;t load this conversation</p>
+              <p className="text-[12px] text-[#6c6a64] break-words">{sessionLoadError}</p>
+              <button
+                onClick={() => {
+                  // Re-run the load effect by toggling the error + bumping the
+                  // fetched-set so a fresh fetch is allowed.
+                  setSessionLoadError(null);
+                  sessionLoadErrorRef.current = null;
+                  fetchedSessionIdsRef.current.delete(resolveSessionId(activeSessionId));
+                  setSessions((prev) => prev.filter((s) => s.id !== resolveSessionId(activeSessionId)));
+                }}
+                className="click-scale mt-1 px-3 py-1.5 rounded-lg bg-[#C15F3C] hover:bg-[#d06b46] text-white text-[13px] transition-all"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        ) : isLoadingSession ? (
           <div className="flex-1 flex items-center justify-center min-h-[200px]">
             <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
               <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
@@ -3101,7 +3084,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         {activeMessages.map((msg) => (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className="animate-rise-in">
             {msg.role === 'user' ? (
-              <div className="flex justify-end mb-2">
+              <div className="flex justify-end mb-0.5">
                 <div className="max-w-[85%] rounded-2xl rounded-br-sm px-3.5 py-2 bg-[#C15F3C] text-white text-[13px] leading-relaxed select-text whitespace-pre-wrap break-words shadow-[0_8px_22px_-8px_rgba(193,95,60,0.55)]">
                   {msg.content}
                 </div>
@@ -3111,9 +3094,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 <span className="font-medium text-[#B1ADA1]">Tool result:</span> {msg.content.slice(0, 200)}{msg.content.length > 200 ? '…' : ''}
               </div>
             ) : (
-              <div className="group">
+              <div className="group relative">
                 {msg.content && (
-                  <div className="text-[#e8e4dc] text-[14px] leading-relaxed select-text">
+                  <div className="text-[#e8e4dc] text-[13px] leading-relaxed select-text">
                     <MarkdownContent content={stripToolCallsFromText(msg.content)} />
                   </div>
                 )}
@@ -3130,7 +3113,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   />
                 )}
                 {msg.toolResults && msg.toolResults.length > 0 && (
-                  <div className="space-y-1 mt-2">
+                  <div className="space-y-1 mt-1">
                     {msg.toolResults.map((tr) =>
                       tr.toolName === 'run_command' ? (
                         <CommandRunCard
@@ -3148,6 +3131,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           rawArgs={tr.args || {}}
                           status="completed"
                           resultContent={tr.content}
+                          onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
+                        />
+                      ) : tr.toolName === 'generate_plan' || tr.toolName === 'update_plan' ? (
+                        <PlanMarkdownCard
+                          key={tr.toolCallId}
+                          content={tr.content}
+                          onClick={() => onOpenInspectorView?.({ type: 'plan' })}
                         />
                       ) : (
                         <UnifiedToolCard
@@ -3164,14 +3154,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     )}
                   </div>
                 )}
-                {/* Minimal hover-reveal copy per assistant message (no timestamp / no per-step clutter) */}
-                <div className="flex items-center justify-end mt-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button
-                    className="p-1.5 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
+                    className="p-1 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
                     title="Copy"
                     onClick={() => navigator.clipboard.writeText(msg.content).catch(() => {})}
                   >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                       <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                       <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
                     </svg>
@@ -3184,37 +3173,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
 
 
-        {/* Plan display + Build from Plan button */}
-        {latestPlan && !isStreaming && (
-          <div className="animate-rise-in space-y-3 px-1">
-            <div className="rounded-xl border border-[rgba(250,249,245,0.10)] bg-[#1a1a18] overflow-hidden">
-              <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)] bg-[#1f1e1b]">
-                <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                <span className="text-[11px] font-semibold text-[#e8e4dc]">Generated Plan</span>
-              </div>
-              <div className="p-3 text-[13px] text-[#e8e4dc] leading-relaxed whitespace-pre-wrap">
-                <SmartContent text={latestPlan} />
-              </div>
-              <div className="p-0 border-t border-[rgba(250,249,245,0.07)]">
-                <PlanTodoCard resultContent={latestPlan} status="completed" />
-              </div>
-            </div>
-            <button
-              onClick={handleBuildFromPlan}
-              className="click-scale w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-[13px] font-medium rounded-xl transition-all shadow-lg"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-              </svg>
-              Build with Plan {planName ? `(${planName})` : ''}
-            </button>
-          </div>
-        )}
+        {/* Plan display removed per user request */}
 
         {(agentStep > 0 || isStreaming) && (
-          <div className="flex items-center gap-1.5 px-2 py-1" data-testid={TEST_IDS.stepIndicator}>
+          <div className="flex items-center gap-1.5 px-1 py-0.5" data-testid={TEST_IDS.stepIndicator}>
             {isStreaming && <Spinner className="w-3 h-3 text-[#C15F3C]" />}
             <span className="text-[10px] text-[#C15F3C] font-medium">
               {prepStatus === 'preparing'
@@ -3239,9 +3201,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         )}
 
         {isStreaming && (
-          <div className="space-y-2" data-testid="agent-streaming">
+          <div className="space-y-1" data-testid="agent-streaming">
             {streamingContent ? (
-              <div className="text-[#e8e4dc] text-[14px] leading-relaxed select-text">
+              <div className="text-[#e8e4dc] text-[13px] leading-relaxed select-text">
                 <MarkdownContent content={stripToolCallsFromText(streamingContent)} />
               </div>
             ) : executingTools.length === 0 ? (
@@ -3279,7 +3241,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
                   />
                 ) : tool.name === 'todowrite' ? (
-                  <PlanTodoCard rawArgs={tool.args} status={tool.status} />
+                  <PlanTodoCard rawArgs={tool.args} status={tool.status} onClick={() => onOpenInspectorView?.({ type: 'tasks' })} />
+                ) : tool.name === 'generate_plan' || tool.name === 'update_plan' ? (
+                  <PlanMarkdownCard 
+                    content={String(tool.output || tool.args.content || tool.args.plan || 'Generating plan...')} 
+                    onClick={() => onOpenInspectorView?.({ type: 'plan' })}
+                  />
                 ) : (
                   <UnifiedToolCard toolName={tool.name} args={tool.args} status={tool.status} onOpenFile={handleOpenToolFile} onSelect={handleOpenToolFile} />
                 )}
@@ -3418,29 +3385,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       )}
 
       {/* Input — hidden in minimal mode so AgentComposer owns input. */}
-      <div className={`px-3 py-3 border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
-        <div className="flex items-center justify-between mb-2">
-          {/* N6 token counter + A4 auto-context chips */}
-          <ContextStatusBar
-            messages={activeMessages}
-            activeFilePath={activeFilePath}
-            activeSelection={activeSelection}
-          />
-          <button
-            onClick={() => setAutoAcceptEdits(!autoAcceptEdits)}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-medium transition-all duration-300 shadow-sm border ${
-              autoAcceptEdits 
-                ? 'bg-[#C15F3C]/10 border-[#C15F3C]/30 text-[#C15F3C]' 
-                : 'bg-[#1f1e1b] border-white/5 text-[#B1ADA1] hover:text-white hover:border-white/10'
-            }`}
-            title="Automatically apply file changes"
-          >
-            <div className={`relative w-7 h-4 rounded-full transition-colors duration-300 ${autoAcceptEdits ? 'bg-[#C15F3C]' : 'bg-[#383632]'}`}>
-              <div className={`absolute left-[2px] top-[2px] w-3 h-3 rounded-full bg-white transition-transform duration-300 shadow-sm ${autoAcceptEdits ? 'translate-x-3' : 'translate-x-0'}`} />
-            </div>
-            Auto-apply edits
-          </button>
-        </div>
+      <div className={`px-3 py-3 bg-[#111110] border-t border-[rgba(250,249,245,0.04)] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
+        {/* N6 token counter + A4 auto-context chips minimal bar */}
+        <ContextStatusBar
+          messages={activeMessages}
+          activeFilePath={activeFilePath}
+          activeSelection={activeSelection}
+          modelId={selectedModel}
+        />
         {/* A3: @-mention picker dropdown */}
         {mentionQuery !== null && mentionResults.length > 0 && (
           <div className="mb-2 max-h-[180px] overflow-y-auto rounded-lg border border-[#2A303A] bg-[#11161D] shadow-lg">
@@ -3496,85 +3448,224 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               ))}
             </div>
           )}
-          <div className="flex items-end gap-2">
-            <textarea
-              data-testid={TEST_IDS.inputField}
-            ref={inputRefA3}
-            value={input}
-            onChange={handleInputChange}
-            onKeyDown={(e) => {
-              // A3: keyboard nav for mention picker
-              if (mentionQuery !== null && mentionResults.length > 0) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setMentionIndex((i) => (i + 1) % mentionResults.length);
-                  return;
+          <div className="flex flex-col bg-[#1a1918] border border-[rgba(250,249,245,0.06)] rounded-2xl transition-all duration-200 focus-within:border-[rgba(250,249,245,0.15)] shadow-sm">
+            <div className="flex items-end gap-2 p-3 pb-2 relative">
+              <div className="flex-1 relative">
+                <textarea
+                  data-testid={TEST_IDS.inputField}
+                  ref={inputRefA3}
+                  value={input}
+                  onChange={handleInputChange}
+                  onKeyDown={(e) => {
+                    // A3: keyboard nav for mention picker
+                    if (mentionQuery !== null && mentionResults.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i + 1) % mentionResults.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i - 1 + mentionResults.length) % mentionResults.length);
+                        return;
+                      }
+                      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                        e.preventDefault();
+                        insertMentionAtCaret(mentionResults[mentionIndex].value);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setMentionQuery(null);
+                        return;
+                      }
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSend();
+                    }
+                  }}
+                  placeholder={allModelIds.length === 0 ? 'No models available' : isStreaming ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ files/folders/symbols, Shift+Enter for new line)'}
+                  disabled={!!pendingApproval || allModelIds.length === 0}
+                  rows={1}
+                  className="flex-1 bg-transparent text-[13px] text-[#faf9f5] placeholder-[#4a4844] resize-none outline-none border-none focus:ring-0 min-h-[32px] max-h-[140px] leading-relaxed w-full p-0"
+                  onInput={(e) => {
+                    const target = e.target as HTMLTextAreaElement;
+                    target.style.height = 'auto';
+                    target.style.height = Math.min(target.scrollHeight, 140) + 'px';
+                  }}
+                />
+              </div>
+              {(() => {
+                // Show Send when user has typed a message (queuing) or when not streaming.
+                // Show Stop only when streaming with empty input.
+                const showSend = !isStreaming || input.trim();
+                if (!showSend) {
+                  return (
+                    <button
+                      data-testid={TEST_IDS.stopBtn}
+                      onClick={handleStop}
+                      className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#1a1a18] border border-[rgba(250,249,245,0.15)] text-[#e8e4dc] hover:bg-[#252320] transition-all duration-150 focus:outline-none shadow-sm ml-2 mb-0.5 flex-shrink-0"
+                      title="Stop"
+                    >
+                      <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                        <rect x="6" y="6" width="12" height="12" rx="1" />
+                      </svg>
+                    </button>
+                  );
                 }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setMentionIndex((i) => (i - 1 + mentionResults.length) % mentionResults.length);
-                  return;
-                }
-                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                  e.preventDefault();
-                  insertMentionAtCaret(mentionResults[mentionIndex].value);
-                  return;
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setMentionQuery(null);
-                  return;
-                }
-              }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-            placeholder={allModelIds.length === 0 ? 'No models available' : isStreaming ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ files/folders/symbols, Shift+Enter for new line)'}
-            disabled={!!pendingApproval || allModelIds.length === 0}
-            rows={1}
-            className="flex-1 bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] text-white text-[13px] rounded-xl pl-3 pr-3 py-3 focus:outline-none focus:border-[#C15F3C] placeholder-[#6c6a64] disabled:opacity-50 transition-all resize-none overflow-y-auto min-h-[44px] max-h-[140px] shadow-inner"
-            onInput={(e) => {
-              const target = e.target as HTMLTextAreaElement;
-              target.style.height = 'auto';
-              target.style.height = Math.min(target.scrollHeight, 140) + 'px';
-            }}
-          />
-          {(() => {
-            // Show Send when user has typed a message (queuing) or when not streaming.
-            // Show Stop only when streaming with empty input.
-            const showSend = !isStreaming || input.trim();
-            if (!showSend) {
-              return (
+                return (
+                  <button
+                    data-testid={TEST_IDS.sendBtn}
+                    onClick={() => handleSend()}
+                    disabled={!input.trim() || allModelIds.length === 0}
+                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)] ml-2 mb-0.5 flex-shrink-0"
+                    title={isStreaming ? 'Queue message' : 'Send'}
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
+                    </svg>
+                  </button>
+                );
+              })()}
+            </div>
+
+            {/* Controls row — mode and model */}
+            <div className="flex items-center justify-between px-3 py-2 border-t border-[rgba(250,249,245,0.04)]">
+              {/* Left controls */}
+              <div className="flex items-center gap-1">
+                <div className="relative" ref={modeDropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setModeDropdownOpen((o) => !o)}
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus:outline-none"
+                    aria-expanded={modeDropdownOpen}
+                    aria-haspopup="listbox"
+                  >
+                    <span className="capitalize">{agentMode}</span>
+                    <svg className={`w-3 h-3 transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {modeDropdownOpen && (
+                    <div className="absolute left-0 bottom-full mb-1.5 w-40 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                      {[
+                        { label: 'Plan', value: 'plan' as const, desc: 'Generate a step-by-step plan' },
+                        { label: 'Build', value: 'build' as const, desc: 'Execute tasks with approval' },
+                        { label: 'Auto', value: 'auto' as const, desc: 'Run autonomously' },
+                      ].map(({ label, value, desc }) => (
+                        <button
+                          key={value}
+                          type="button"
+                          onClick={() => {
+                            setAgentMode(value);
+                            setModeDropdownOpen(false);
+                            if (value === 'auto' && !autoConfirmed) {
+                              const ok = window.confirm('Auto mode lets the AI modify files and run commands without asking for permission. Are you sure?');
+                              if (ok) setAutoConfirmed(true);
+                              else setAgentMode('build');
+                            }
+                          }}
+                          className={`w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none ${
+                            agentMode === value ? 'bg-[rgba(193,95,60,0.08)]' : ''
+                          }`}
+                        >
+                          <div className={`text-[12px] ${agentMode === value ? 'text-[#C15F3C]' : 'text-[#e8e4dc]'}`}>{label}</div>
+                          <div className="text-[10px] text-[#4a4844] mt-0.5">{desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right controls */}
+              <div className="flex items-center gap-1.5">
                 <button
-                  data-testid={TEST_IDS.stopBtn}
-                  onClick={handleStop}
-                  className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex-shrink-0"
-                  title="Stop"
+                  onClick={() => setAutoAcceptEdits(!autoAcceptEdits)}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-all duration-300 ${
+                    autoAcceptEdits 
+                      ? 'text-[#C15F3C] bg-[rgba(193,95,60,0.08)]' 
+                      : 'text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)]'
+                  }`}
+                  title="Automatically apply file changes"
                 >
-                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                    <rect x="6" y="6" width="12" height="12" rx="1" />
-                  </svg>
+                  <div className={`relative w-5 h-3 rounded-full transition-colors duration-300 ${autoAcceptEdits ? 'bg-[#C15F3C]' : 'bg-[#383632]'}`}>
+                    <div className={`absolute left-[2px] top-[2px] w-2 h-2 rounded-full bg-white transition-transform duration-300 shadow-sm ${autoAcceptEdits ? 'translate-x-2' : 'translate-x-0'}`} />
+                  </div>
+                  Auto-apply
                 </button>
-              );
-            }
-            return (
-              <button
-                data-testid={TEST_IDS.sendBtn}
-                onClick={() => handleSend()}
-                disabled={!input.trim() || allModelIds.length === 0}
-                className="click-scale mb-1.5 w-7 h-7 flex items-center justify-center bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed flex-shrink-0"
-                title={isStreaming ? 'Queue message' : 'Send'}
-              >
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12h14M12 5l7 7-7 7" />
-                </svg>
-              </button>
-            );
-          })()}
+                <div className="w-[1px] h-3 bg-[rgba(250,249,245,0.1)] mx-0.5" />
+                <div className="relative" ref={modelDropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setModelDropdownOpen((open) => !open)}
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus:outline-none"
+                    aria-expanded={modelDropdownOpen}
+                    aria-haspopup="listbox"
+                  >
+                    <span className="truncate max-w-[120px]">{selectedModelDisplayName}</span>
+                    <svg className={`w-3 h-3 text-[#4a4844] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {modelDropdownOpen && (
+                    <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                      {categorizedModels.local.length > 0 && (
+                        <div className="px-1.5 py-1">
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">Local</div>
+                          {categorizedModels.local.map((model) => (
+                            <button
+                              key={model}
+                              type="button"
+                              onClick={() => {
+                                setSelectedModel(model);
+                                setModelDropdownOpen(false);
+                              }}
+                              className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
+                                model === selectedModel
+                                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                              }`}
+                            >
+                              {model}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
+                        categorizedModels[provider].length > 0 ? (
+                          <div key={provider} className="px-1.5 py-1">
+                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">
+                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
+                            </div>
+                            {categorizedModels[provider].map((model) => (
+                              <button
+                                key={model.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedModel(model.id);
+                                  setModelDropdownOpen(false);
+                                }}
+                                className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
+                                  model.id === selectedModel
+                                    ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                                    : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                                }`}
+                              >
+                                {model.name}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
       </div>
       </>
       )}

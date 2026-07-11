@@ -215,8 +215,15 @@ export async function listAgentSessions(workspaceRoot: string): Promise<AgentSes
   return await invoke<AgentSession[]>('list_agent_sessions', { workspaceRoot });
 }
 
-export async function getAgentMessages(sessionId: string): Promise<AgentMessageRow[]> {
-  return await invoke<AgentMessageRow[]>('get_agent_messages', { sessionId });
+export async function getAgentMessages(
+  sessionId: string,
+  opts?: { limit?: number; beforeId?: string },
+): Promise<AgentMessageRow[]> {
+  return await invoke<AgentMessageRow[]>('get_agent_messages', {
+    sessionId,
+    limit: opts?.limit ?? null,
+    beforeId: opts?.beforeId ?? null,
+  });
 }
 
 export interface SaveAgentMessageOptions {

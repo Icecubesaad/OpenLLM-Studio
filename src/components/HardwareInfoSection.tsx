@@ -19,7 +19,7 @@ function StatCard({ icon, label, value, barWidth, barColor }: { icon: React.Reac
         </div>
         <div>
           <p className="text-[10px] uppercase tracking-widest font-semibold text-[#6c6a64]">{label}</p>
-          <p className="text-sm font-medium text-[#e8e4dc] mt-0.5">{value}</p>
+          <div className="text-sm font-medium text-[#e8e4dc] mt-0.5">{value}</div>
         </div>
       </div>
       {barWidth !== undefined && (

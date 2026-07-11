@@ -67,6 +67,7 @@ vi.mock('../../lib/coding/tauri', () => ({
   upsertProject: vi.fn().mockResolvedValue(undefined),
   renameAgentSession: vi.fn().mockResolvedValue(undefined),
   deleteAgentSession: vi.fn().mockResolvedValue(undefined),
+  deleteProject: vi.fn().mockResolvedValue(undefined),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
 }));

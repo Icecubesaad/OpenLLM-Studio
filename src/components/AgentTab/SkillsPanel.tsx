@@ -14,9 +14,13 @@ interface SkillsPanelProps {
   /** Skill ids the user has turned OFF. All other discovered skills are active. */
   disabledIds: string[];
   onToggleSkill?: (id: string) => void;
+  /** Bump this (e.g. after creating/adding/importing a skill) to force a
+   *  re-discovery. Without it, the panel only refreshes when `workspaceRoot`
+   *  changes — so a skill created in the same workspace would be invisible. */
+  refreshKey?: number;
 }
 
-export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: SkillsPanelProps) {
+export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill, refreshKey }: SkillsPanelProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +73,7 @@ export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: Skill
     return () => {
       cancelled = true;
     };
-  }, [workspaceRoot]);
+  }, [workspaceRoot, refreshKey]);
 
   if (loading) {
     return (

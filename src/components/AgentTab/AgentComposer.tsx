@@ -1,7 +1,10 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
+import type { AgentMessage } from '../../lib/coding/types';
 import { runGitCommand } from '../../lib/coding/tauri';
 import { expandMentions } from '../../lib/coding/mentions';
+import { getContextBudget } from '../../lib/coding/contextBudget';
+import { ContextDial, formatTokens } from './ContextDial';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
 
@@ -22,13 +25,14 @@ interface AgentComposerProps {
   variant?: 'docked' | 'inline';
   approvalMode?: 'ask' | 'auto' | 'readonly';
   onApprovalModeChange?: (mode: 'ask' | 'auto' | 'readonly') => void;
-  onProjectClick?: () => void;
   /** @deprecated use workspaceRoot + onBranchChange for the branch dropdown */
   onBranchClick?: () => void;
   onBranchChange?: (branch: string) => void;
   showTerminal?: boolean;
   onToggleTerminal?: () => void;
   hasMessages?: boolean;
+  /** Conversation history, used to estimate live context usage for the dial. */
+  messages?: AgentMessage[];
 }
 
 const DEFAULT_MODEL = '5.5 Medium';
@@ -50,12 +54,12 @@ export function AgentComposer({
   onModeChange,
   approvalMode,
   onApprovalModeChange,
-  onProjectClick,
   onBranchClick,
   onBranchChange,
   showTerminal,
   onToggleTerminal,
   hasMessages,
+  messages,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
@@ -69,6 +73,24 @@ export function AgentComposer({
   const approvalDropdownRef = useRef<HTMLDivElement>(null);
   const modeDropdownRef = useRef<HTMLDivElement>(null);
   const branchDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Live context-usage estimate for the dial. Rough 1 token ≈ 4 chars; mirrors
+  // the estimate used elsewhere so the dial agrees with the compaction budget.
+  const budget = getContextBudget(selectedModel);
+  const usedTokens = useMemo(() => {
+    let total = 0;
+    for (const m of messages ?? []) {
+      total += m.content?.length || 0;
+      if (m.toolResults) {
+        for (const tr of m.toolResults) {
+          total += tr.content?.length || 0;
+          total += JSON.stringify(tr.args || {}).length;
+        }
+      }
+      if (m.toolCalls) total += JSON.stringify(m.toolCalls).length;
+    }
+    return Math.ceil(total / 4);
+  }, [messages]);
 
   const approvalIcon = approvalMode === 'auto' ? '⚡' : approvalMode === 'readonly' ? '👁' : '🛡';
   const approvalModeDisplay = approvalMode === 'auto' ? 'Auto-approve' : approvalMode === 'readonly' ? 'Read-only' : 'Ask for approval';
@@ -383,6 +405,15 @@ export function AgentComposer({
                   )}
                 </div>
 
+                {/* Live context-usage dial — reflects the model's real window,
+                    not the hardcoded 20k local floor. */}
+                <div className="flex items-center gap-1.5 pl-0.5" title={`Context budget: ${formatTokens(budget)} tokens`}>
+                  <ContextDial used={usedTokens} budget={budget} size={26} />
+                  <span className="text-[10px] font-mono text-[#4a4844] hidden sm:inline">
+                    {formatTokens(usedTokens)}/{formatTokens(budget)}
+                  </span>
+                </div>
+
                 {/* Attach button placeholder */}
                 <button
                   type="button"
@@ -425,6 +456,9 @@ export function AgentComposer({
         {/* Context selector chips — Codex-style */}
         {!hasMessages && (
           <div className="flex items-center gap-1.5 mt-2.5 px-0.5">
+            {/* Project name is a non-interactive label by design: opening a
+                different project is done from the left sidebar, not by clicking
+                the composer chip (which previously popped the folder dialog). */}
             <ContextPill
               icon={
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
@@ -432,7 +466,6 @@ export function AgentComposer({
                 </svg>
               }
               label={projectName}
-              onClick={onProjectClick}
             />
             <ContextPill
               icon={

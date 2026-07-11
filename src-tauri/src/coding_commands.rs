@@ -53,18 +53,35 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
     let canonical = match resolved.canonicalize() {
         Ok(c) => c,
         Err(_) => {
-            // Strip the Windows extended-length prefix before the prefix check
-            // so a plain joined path (e.g. C:\ws\sub) compares correctly against
-            // the canonicalized (\\?\C:\ws) root. Without this, valid in-workspace
-            // paths that don't exist yet were wrongly rejected under OneDrive.
-            let root_str = root.to_string_lossy();
-            let root_plain = root_str
-                .strip_prefix(r"\\?\")
-                .or_else(|| root_str.strip_prefix("//?/"))
-                .unwrap_or(&root_str);
-            let mut root_with_sep = PathBuf::from(root_plain);
+            // Strip the Windows extended-length prefix (\\?\) from both sides so
+            // a plain joined path (e.g. \\?\C:\ws\sub\file) compares correctly
+            // against the canonicalized (\\?\C:\ws) root. Without this, valid
+            // in-workspace paths that don't exist yet were wrongly rejected
+            // under OneDrive / long-path Windows, surfacing as the intermittent
+            // "Path is outside workspace root" error on first memory read and on
+            // chat context reads.
+            let strip_prefix = |p: &std::path::Path| -> PathBuf {
+                let s = p.to_string_lossy();
+                let stripped = s
+                    .strip_prefix(r"\\?\")
+                    .or_else(|| s.strip_prefix("//?/"))
+                    .unwrap_or(&s);
+                PathBuf::from(stripped)
+            };
+            let root_plain = strip_prefix(&root);
+            let resolved_plain = strip_prefix(&resolved);
+            let mut root_with_sep = root_plain.clone();
             root_with_sep.push("");
-            if resolved != root && !resolved.starts_with(&root_with_sep) {
+            // Windows paths are case-insensitive — compare case-insensitively so
+            // a lowercase-normalized workspace root still matches a mixed-case
+            // canonical path (e.g. normalize_workspace_root lowercases the whole
+            // path, but canonicalize returns C:\Users...).
+            let starts_inside = {
+                let root_norm = root_with_sep.to_string_lossy().to_lowercase();
+                let resolved_norm = resolved_plain.to_string_lossy().to_lowercase();
+                resolved_plain == root_plain || resolved_norm.starts_with(&root_norm)
+            };
+            if !starts_inside {
                 return Err("Path is outside workspace root".to_string());
             }
             resolved
@@ -75,7 +92,15 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
     // workspace root of `/foo/bar` is not considered a parent of `/foo/bar-baz`.
     let mut root_with_sep = root.clone();
     root_with_sep.push("");
-    if canonical != root && !canonical.starts_with(&root_with_sep) {
+    // Windows paths are case-insensitive: compare lowercased so a
+    // normalize_workspace_root'd lowercase root matches a mixed-case canonical
+    // path (canonicalize returns C:\Users... on Windows).
+    let inside = {
+        let root_norm = root_with_sep.to_string_lossy().to_lowercase();
+        let canonical_norm = canonical.to_string_lossy().to_lowercase();
+        canonical == root || canonical_norm.starts_with(&root_norm)
+    };
+    if !inside {
         return Err("Path is outside workspace root".to_string());
     }
 
@@ -889,7 +914,7 @@ pub struct Project {
 }
 
 /// Ensure agent_sessions, agent_messages, and projects tables exist
-pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
     // Match migration 014: FK + role CHECK so the startup safety net never
     // diverges from the canonical plugin migration schema.
     conn.execute(
@@ -927,6 +952,23 @@ pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
         )",
         [],
     ).map_err(|e| format!("Create projects error: {}", e))?;
+    // One-time cleanup for rows written by older builds where the root was
+    // only partially normalized (drive letter lowercased, but the rest of
+    // the path kept its original casing). That produced duplicate-ish rows
+    // and made `delete_project` match 0 rows. Collapse to a single
+    // normalized key per project (keep the newest by last_opened_at) and
+    // rewrite every remaining row to the fully-lowercased form.
+    conn.execute(
+        "DELETE FROM projects WHERE rowid NOT IN (
+            SELECT MIN(rowid) FROM projects
+            GROUP BY lower(replace(workspace_root, '\\', '/'))
+        )",
+        [],
+    ).map_err(|e| format!("Dedupe projects error: {}", e))?;
+    conn.execute(
+        "UPDATE projects SET workspace_root = lower(replace(workspace_root, '\\', '/'))",
+        [],
+    ).map_err(|e| format!("Normalize projects error: {}", e))?;
     // Enforce FKs for this connection (SQLite defaults them off).
     let _ = conn.execute("PRAGMA foreign_keys = ON", []);
     Ok(())
@@ -943,8 +985,15 @@ pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Convenience wrapper so non-command callers (e.g. verification harnesses)
+/// can stand up the schema from a DB path without constructing a `Connection`.
+pub fn ensure_schema_db(db_path: &std::path::Path) -> Result<(), String> {
+    let conn = open_db_connection(db_path)?;
+    ensure_agent_tables(&conn)
+}
+
 /// Open the SQLite database and set a busy timeout for concurrent access.
-fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
+pub(crate) fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
     let conn = Connection::open(db_path)
         .map_err(|e| format!("DB error: {}", e))?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))
@@ -954,13 +1003,10 @@ fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
 
 // ─── Project Persistence ───
 
-#[tauri::command]
-pub async fn list_projects(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<Project>, String> {
-    let conn = open_db_connection(db_path.as_path())?;
+pub fn list_projects_db(db_path: &std::path::Path) -> Result<Vec<Project>, String> {
+    let conn = open_db_connection(db_path)?;
     let mut stmt = conn.prepare(
-        "SELECT workspace_root, name, last_opened_at FROM projects ORDER BY last_opened_at DESC"
+        "SELECT lower(replace(workspace_root, '\\', '/')), name, last_opened_at FROM projects ORDER BY last_opened_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
     let rows = stmt.query_map([], |row| {
         Ok(Project {
@@ -972,26 +1018,36 @@ pub async fn list_projects(
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
 }
 
-/// Normalize a workspace root for consistent storage and lookup:
+#[tauri::command]
+pub async fn list_projects(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<Project>, String> {
+    list_projects_db(db_path.as_path())
+}
+
+/// Normalize a workspace root for consistent storage and lookup.
+/// Must match the frontend `normalizeRoot` in AgentTab.tsx:
 /// - forward slashes
 /// - trimmed trailing slashes
-/// - lowercased Windows drive letter (e.g. `C:` -> `c:`)
-fn normalize_workspace_root(root: &str) -> String {
+/// - entire path lowercased (Windows paths are case-insensitive; a
+///   mismatch here previously let `delete_project` match 0 rows so a
+///   "deleted" project silently survived and re-seeded on next launch)
+pub fn normalize_workspace_root(root: &str) -> String {
     let mut normalized = root.replace('\\', "/");
     if normalized.len() >= 2 && normalized.as_bytes().get(1) == Some(&b':') {
         let drive = normalized[..1].to_lowercase();
         normalized.replace_range(..1, &drive);
     }
+    normalized = normalized.to_lowercase();
     normalized.trim_end_matches('/').to_string()
 }
 
-#[tauri::command]
-pub async fn upsert_project(
-    db_path: tauri::State<'_, std::path::PathBuf>,
+pub fn upsert_project_db(
+    db_path: &std::path::Path,
     workspace_root: String,
     name: String,
 ) -> Result<Project, String> {
-    let conn = open_db_connection(db_path.as_path())?;
+    let conn = open_db_connection(db_path)?;
     let workspace_root = normalize_workspace_root(&workspace_root);
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -1003,16 +1059,42 @@ pub async fn upsert_project(
 }
 
 #[tauri::command]
+pub async fn upsert_project(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+    name: String,
+) -> Result<Project, String> {
+    upsert_project_db(db_path.as_path(), workspace_root, name)
+}
+
+pub fn delete_project_db(
+    db_path: &std::path::Path,
+    workspace_root: String,
+) -> Result<(), String> {
+    let conn = open_db_connection(db_path)?;
+    // Match case-insensitively: the frontend normalizes the whole path to
+    // lowercase, but a project upserted before this fix may be stored with
+    // mixed casing. A literal `=` match would hit 0 rows and the "deleted"
+    // project would silently survive (and re-seed on next launch).
+    // Cascade: drop the project's sessions too (agent_messages follow via the
+    // existing ON DELETE CASCADE on agent_sessions).
+    conn.execute(
+        "DELETE FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))",
+        rusqlite::params![workspace_root],
+    ).map_err(|e| format!("Delete sessions error: {}", e))?;
+    conn.execute(
+        "DELETE FROM projects WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))",
+        rusqlite::params![workspace_root],
+    ).map_err(|e| format!("Delete error: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn delete_project(
     db_path: tauri::State<'_, std::path::PathBuf>,
     workspace_root: String,
 ) -> Result<(), String> {
-    let conn = open_db_connection(db_path.as_path())?;
-    conn.execute(
-        "DELETE FROM projects WHERE workspace_root = ?1",
-        rusqlite::params![workspace_root],
-    ).map_err(|e| format!("Delete error: {}", e))?;
-    Ok(())
+    delete_project_db(db_path.as_path(), workspace_root)
 }
 
 // ─── Agent Session Persistence ───
@@ -1037,6 +1119,23 @@ pub struct AgentMessageRow {
     pub created_at: String,
 }
 
+pub fn create_agent_session_db(
+    db_path: &std::path::Path,
+    title: String,
+    model_name: String,
+    workspace_root: String,
+) -> Result<AgentSession, String> {
+    let conn = open_db_connection(db_path)?;
+    let workspace_root = normalize_workspace_root(&workspace_root);
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, title, model_name, workspace_root, now, now],
+    ).map_err(|e| format!("Insert error: {}", e))?;
+    Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
+}
+
 #[tauri::command]
 pub async fn create_agent_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
@@ -1048,22 +1147,14 @@ pub async fn create_agent_session(
     // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
     // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
     // license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
-    let conn = open_db_connection(db_path.as_path())?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![id, title, model_name, workspace_root, now, now],
-    ).map_err(|e| format!("Insert error: {}", e))?;
-    Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
+    create_agent_session_db(db_path.as_path(), title, model_name, workspace_root)
 }
 
-#[tauri::command]
-pub async fn list_agent_sessions(
-    db_path: tauri::State<'_, std::path::PathBuf>,
+pub fn list_agent_sessions_db(
+    db_path: &std::path::Path,
     workspace_root: String,
 ) -> Result<Vec<AgentSession>, String> {
-    let conn = open_db_connection(db_path.as_path())?;
+    let conn = open_db_connection(db_path)?;
     let mut stmt = conn.prepare(
         "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/')) ORDER BY updated_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
@@ -1081,26 +1172,83 @@ pub async fn list_agent_sessions(
 }
 
 #[tauri::command]
+pub async fn list_agent_sessions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+) -> Result<Vec<AgentSession>, String> {
+    list_agent_sessions_db(db_path.as_path(), workspace_root)
+}
+
+#[tauri::command]
 pub async fn get_agent_messages(
     db_path: tauri::State<'_, std::path::PathBuf>,
     session_id: String,
+    limit: Option<i64>,
+    before_id: Option<String>,
 ) -> Result<Vec<AgentMessageRow>, String> {
     let conn = open_db_connection(db_path.as_path())?;
-    // Secondary sort by id stabilizes same-timestamp rows (multi-message steps).
-    let mut stmt = conn.prepare(
-        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
-    ).map_err(|e| format!("Query error: {}", e))?;
-    let rows = stmt.query_map(rusqlite::params![session_id], |row| {
-        Ok(AgentMessageRow {
-            id: row.get(0)?,
-            session_id: row.get(1)?,
-            role: row.get(2)?,
-            content: row.get(3)?,
-            tool_calls_json: row.get(4)?,
-            created_at: row.get(5)?,
-        })
-    }).map_err(|e| format!("Query error: {}", e))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
+    // Pagination: when `before_id` is set we want the page of messages that
+    // precede it (older), so fetch DESC up to `limit` then reverse to ASC.
+    // Otherwise fetch normally ASC, optionally capped to the last `limit`.
+    let rows: Vec<AgentMessageRow> = if let Some(before) = before_id {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, role, content, tool_calls_json, created_at \
+                 FROM agent_messages \
+                 WHERE session_id = ?1 AND id < ?2 \
+                 ORDER BY created_at DESC, id DESC LIMIT ?3",
+            )
+            .map_err(|e| format!("Query error: {}", e))?;
+        let limit = limit.unwrap_or(10);
+        let mapped = stmt
+            .query_map(rusqlite::params![session_id, before, limit], |row| {
+                Ok(AgentMessageRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    tool_calls_json: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| format!("Query error: {}", e))?;
+        let mut collected: Vec<AgentMessageRow> = mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row error: {}", e))?;
+        collected.reverse();
+        collected
+    } else {
+        let sql = if limit.is_some() {
+            "SELECT id, session_id, role, content, tool_calls_json, created_at \
+             FROM agent_messages WHERE session_id = ?1 \
+             ORDER BY created_at ASC, id ASC LIMIT ?2"
+        } else {
+            "SELECT id, session_id, role, content, tool_calls_json, created_at \
+             FROM agent_messages WHERE session_id = ?1 \
+             ORDER BY created_at ASC, id ASC"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| format!("Query error: {}", e))?;
+        let map_row = |row: &rusqlite::Row| -> Result<AgentMessageRow, rusqlite::Error> {
+            Ok(AgentMessageRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                tool_calls_json: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        };
+        let mapped = if let Some(limit) = limit {
+            stmt.query_map(rusqlite::params![session_id, limit], map_row)
+        } else {
+            stmt.query_map(rusqlite::params![session_id], map_row)
+        }
+        .map_err(|e| format!("Query error: {}", e))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row error: {}", e))?
+    };
+    Ok(rows)
 }
 
 #[tauri::command]

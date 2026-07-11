@@ -94,8 +94,22 @@ function matchGlob(filePath: string, pattern: string): boolean {
 
 function deriveSkillId(skillPath: string): string {
   const normalized = skillPath.replace(/\\/g, '/');
-  const base = normalized.split('/').pop() ?? normalized;
-  return base.replace(/(\.SKILL)?\.md$/i, '');
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length === 0) return normalized;
+  const file = segments[segments.length - 1];
+  if (!/\.md$/i.test(file)) return file;
+  // A bare SKILL.md / .SKILL.md file (no descriptive prefix in the filename)
+  // means the skill lives in its own directory — the id is the directory
+  // name. This matches the Rust loader (skill_meta) and the layout produced
+  // by NewSkillDialog and add_global_skill_to_project
+  // (.openllm/skills/<name>/SKILL.md). Without this, every subdir skill
+  // collapses to the id "SKILL" and collides with every other one.
+  if (/^(\.SKILL)?\.md$/i.test(file) && segments.length >= 2) {
+    return segments[segments.length - 2];
+  }
+  // Otherwise the id is the filename without the .md / .SKILL.md extension
+  // (e.g. python.md → "python", react.SKILL.md → "react").
+  return file.replace(/(\.SKILL)?\.md$/i, '');
 }
 
 function parseFrontmatter(text: string): { frontmatter: Record<string, string>; body: string } {

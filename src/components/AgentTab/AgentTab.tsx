@@ -12,7 +12,7 @@ import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { PendingEdit, ChatSession, CommandHistoryItem } from '../../lib/coding/types';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import type { PlanState } from '../../lib/coding/agentRunner';
-import { listAgentSessions, createAgentSession, listProjects, upsertProject, renameAgentSession, deleteAgentSession, saveAgentMessage } from '../../lib/coding/tauri';
+import { listAgentSessions, createAgentSession, listProjects, upsertProject, renameAgentSession, deleteAgentSession, deleteProject, saveAgentMessage } from '../../lib/coding/tauri';
 import type { Project } from '../../lib/coding/tauri';
 import { McpPage } from '../CodingWindow/McpPage';
 import { SkillsBrowseDialog } from './SkillsBrowseDialog';
@@ -114,6 +114,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     setContextFiles(files);
   }, [setContextFiles]);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [chatLoading, setChatLoading] = useState(false);
   const [hasActiveConversation, setHasActiveConversation] = useState(false);
   const [mcpPageOpen, setMcpPageOpen] = useState(false);
   const [disabledSkillIds, setDisabledSkillIds] = useState<string[]>([]);
@@ -179,6 +180,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     ids.push(...categorizedModels.claude.map((m) => m.id));
     return ids;
   }, [categorizedModels]);
+
+  // Active session's message history — feeds the composer's context-usage dial.
+  const activeSessionMessages = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId)?.messages ?? [],
+    [sessions, activeSessionId]
+  );
 
   const hasModels = allModelIds.length > 0;
 
@@ -375,6 +382,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const [skillBrowseOpen, setSkillBrowseOpen] = useState(false);
   const [newSkillOpen, setNewSkillOpen] = useState(false);
   const handleBrowseSkills = useCallback(() => setSkillBrowseOpen(true), []);
+  // Bumped whenever a skill is created/added/imported so the project
+  // SkillsPanel re-discovers it. Without this, a skill authored in the same
+  // workspace is written to disk but never shows up in the UI.
+  const [skillRefreshKey, setSkillRefreshKey] = useState(0);
+  const bumpSkillRefresh = useCallback(() => setSkillRefreshKey((k) => k + 1), []);
 
   // Persist disabled-skill ids to .openllm/skills.json whenever they change.
   const persistDisabledSkillIds = useCallback(
@@ -473,7 +485,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         persistContextFor(workspaceRoot, [...contextFilesRef.current, event.path]);
       }
     }
-  }, [inspectorView.type, setCommandHistory, setContextFiles]);
+  }, [inspectorView.type, setCommandHistory, setContextFiles, workspaceRoot]);
 
   // Allow the Sources panel to drop a file from the agent's tracked context.
   const handleRemoveContextFile = useCallback((path: string) => {
@@ -549,9 +561,30 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [workspaceRoot, selectedModel, addToast, sessions]);
 
-  const handleSelectSession = useCallback((id: string | null) => {
+  const handleSelectProject = useCallback((root: string) => {
+    // Switching to a different project: show the loading state immediately and
+    // load that project's pinned sources (persisted per-project) rather than
+    // leaking or wiping them.
+    setChatLoading(true);
+    setContextFiles(loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []);
+    const cached = projectSessions.get(root) ?? [];
+    setSessions(cached);
+    setActiveSessionId(cached[0]?.id ?? '');
+    setWorkspaceRoot(root);
+    setActiveMainTab('agent');
+  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles]);
+
+  const handleSelectSession = useCallback((id: string | null, root?: string) => {
+    // If the chat belongs to a different project than the one currently open,
+    // switch into that project first (preserving its pinned context + chat list).
+    if (root && normalizeRoot(root) !== workspaceRoot) {
+      handleSelectProject(root);
+      setActiveSessionId(id ?? '');
+      return;
+    }
+    setChatLoading(true);
     setActiveSessionId(id ?? '');
-  }, []);
+  }, [workspaceRoot, handleSelectProject]);
 
   // Persist a session rename to the DB and update every local session list
   // (current view + cross-project cache) so the new title shows everywhere.
@@ -602,16 +635,60 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [sessions, activeSessionId, addToast]);
 
-  const handleSelectProject = useCallback((root: string) => {
-    // Switching to a different project: load that project's pinned sources
-    // (persisted per-project) rather than leaking or wiping them.
-    setContextFiles(loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []);
-    const cached = projectSessions.get(root) ?? [];
-    setSessions(cached);
-    setActiveSessionId(cached[0]?.id ?? '');
-    setWorkspaceRoot(root);
-    setActiveMainTab('agent');
-  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles]);
+  // Rename a project in the DB (upsert with the same normalized root updates
+  // the name in place) and update the local list so the sidebar reflects it.
+  const handleRenameProject = useCallback(async (root: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const normalized = normalizeRoot(root) ?? root;
+    try {
+      await upsertProject(normalized, trimmed);
+      setProjects((prev) => prev.map((p) =>
+        normalizeRoot(p.workspace_root) === normalized ? { ...p, name: trimmed } : p,
+      ));
+    } catch (err) {
+      addToast(`Rename project failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  }, [addToast]);
+
+  // Delete a project entirely: drop it from the DB, prune it from the local
+  // project list + cross-project session cache, and clear its pinned context.
+  // If the deleted project is the one currently open, fall back gracefully.
+  const handleDeleteProject = useCallback(async (root: string) => {
+    const normalized = normalizeRoot(root) ?? root;
+    try {
+      await deleteProject(normalized);
+    } catch (err) {
+      addToast(`Delete project failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      return;
+    }
+    setProjects((prev) => prev.filter((p) => normalizeRoot(p.workspace_root) !== normalized));
+    setProjectSessions((prev) => {
+      const next = new Map(prev);
+      next.delete(normalized);
+      return next;
+    });
+    // Clear this project's pinned context (both store map + localStorage).
+    const map = loadProjectContextMap();
+    delete map[normalized];
+    saveProjectContextMap(map);
+    // If we just deleted the open project, switch back to the most recent one
+    // (or to an empty state if none remain).
+    if (normalizeRoot(workspaceRoot) === normalized) {
+      const remaining = projects.filter((p) => normalizeRoot(p.workspace_root) !== normalized);
+      if (remaining.length > 0) {
+        handleSelectProject(normalizedWorkspaceRootSafe(remaining[0].workspace_root));
+      } else {
+        setWorkspaceRoot('');
+        setSessions([]);
+        setActiveSessionId('');
+      }
+    }
+  }, [addToast, deleteProject, projects, workspaceRoot, setWorkspaceRoot, setSessions, setActiveSessionId, handleSelectProject]);
+
+  // Small helper so the delete-fallback can reuse the same normalized-root
+  // logic as handleSelectProject without re-declaring it inline.
+  const normalizedWorkspaceRootSafe = (root: string) => normalizeRoot(root) ?? root;
 
   const handleNewSessionInProject = useCallback(async (root: string) => {
     // When switching to a *different* project, load that project's pinned
@@ -663,10 +740,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions, addToast]);
 
-  const handleContextProjectClick = useCallback(() => {
-    handleOpenProject();
-  }, [handleOpenProject]);
-
   const handleSend = useCallback((message: string) => {
     agentPanelRef.current?.sendMessage?.(message);
     if (workspaceRoot && activeSessionId) {
@@ -698,6 +771,14 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       emptySessionIdsRef.current.get(workspaceRoot)?.delete(activeSessionId);
     }
   }, [workspaceRoot, activeSessionId]);
+
+  // Stable handler: passing an inline arrow here would make AgentChatPanel's
+  // `onPlanUpdate` effect re-run on every render and loop infinitely (the
+  // `setPlanRefreshKey(k => k + 1)` always produces a new value).
+  const handlePlanUpdate = useCallback((plan: unknown) => {
+    setLivePlan(plan as PlanState | null);
+    if (plan) setPlanRefreshKey((k) => k + 1);
+  }, []);
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
@@ -807,11 +888,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           onOpenPlugins={handleOpenPlugins}
           onBrowseSkills={handleBrowseSkills}
           projects={projects}
-          onSelectProject={handleSelectProject}
           projectSessions={projectSessions}
           onNewSessionInProject={handleNewSessionInProject}
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
+          onRenameProject={handleRenameProject}
+          onDeleteProject={handleDeleteProject}
         />
         <div className="flex-1 flex items-center justify-center relative overflow-hidden">
           {/* Subtle ambient glow — Hermes-inspired */}
@@ -865,17 +947,16 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       contextFiles={contextFiles}
       onDbError={handleDbError}
       disableInternalSessionLoad
+      onSessionLoadChange={setChatLoading}
       onHasMessagesChange={handleHasMessagesChange}
       onToggleRightPanel={handleToggleRightPanel}
       approvalMode={approvalMode}
       onReady={setAgentReady}
       onToolEvent={handleToolEvent}
       onPhaseChange={setAgentPhase}
-      onPlanUpdate={(plan) => {
-        setLivePlan(plan);
-        if (plan) setPlanRefreshKey((k) => k + 1);
-      }}
+      onPlanUpdate={handlePlanUpdate}
       disabledSkillIds={disabledSkillIds}
+      onOpenInspectorView={setInspectorView}
     />
   );
 
@@ -893,16 +974,17 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           onOpenPlugins={handleOpenPlugins}
           onBrowseSkills={handleBrowseSkills}
           projects={projects}
-          onSelectProject={handleSelectProject}
           projectSessions={projectSessions}
           onNewSessionInProject={handleNewSessionInProject}
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
+          onRenameProject={handleRenameProject}
+          onDeleteProject={handleDeleteProject}
           isLoadingProjects={isLoadingProjects}
         />
         <div className="flex-1 flex flex-col min-w-0">
           {mcpPageOpen ? (
-            <div className="flex-1 min-w-0 overflow-hidden">
+            <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
               <McpPage onClose={() => setMcpPageOpen(false)} initialTab="installed" />
             </div>
           ) : (
@@ -917,6 +999,17 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 only while there is no conversation yet.
               */}
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
+                {/* Unified loading overlay shown while switching chats/projects
+                    (driven by the panel's session-load signal). Keeps the user
+                    oriented during async message hydration. */}
+                {chatLoading && (
+                  <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0e0e0d]" data-testid="chat-loading-overlay">
+                    <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
+                      <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+                      <p className="text-sm">Loading conversation…</p>
+                    </div>
+                  </div>
+                )}
                 
                 {/* ─── Floating Top-Right Toggles (Cursor/VS Code style) ─── */}
                 <div className="absolute top-3 right-4 z-20 flex items-center gap-2">
@@ -1019,10 +1112,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         workspaceRoot={workspaceRoot ?? ''}
                         approvalMode={approvalMode}
                         onApprovalModeChange={setApprovalMode}
-                        onProjectClick={handleContextProjectClick}
                         onBranchChange={setBranchName}
                         hasMessages={hasActiveConversation}
                         variant="inline"
+                        messages={activeSessionMessages}
                       />
                     </div>
                   </div>
@@ -1052,9 +1145,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   workspaceRoot={workspaceRoot ?? ''}
                   approvalMode={approvalMode}
                   onApprovalModeChange={setApprovalMode}
-                  onProjectClick={handleContextProjectClick}
                   onBranchChange={setBranchName}
                   hasMessages={hasActiveConversation}
+                  messages={activeSessionMessages}
                 />
               )}
             </>
@@ -1101,6 +1194,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 agentMode={agentMode}
                 disabledSkillIds={disabledSkillIds}
                 onDisabledSkillsChange={persistDisabledSkillIds}
+                skillRefreshKey={skillRefreshKey}
               />
             </div>
           </div>
@@ -1112,12 +1206,14 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         open={skillBrowseOpen}
         onClose={() => setSkillBrowseOpen(false)}
         onNewSkill={() => setNewSkillOpen(true)}
+        onAdded={bumpSkillRefresh}
       />
 
       <NewSkillDialog
         workspaceRoot={workspaceRoot ?? ''}
         open={newSkillOpen}
         onClose={() => setNewSkillOpen(false)}
+        onCreated={bumpSkillRefresh}
       />
     </div>
   );

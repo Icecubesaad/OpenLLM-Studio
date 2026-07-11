@@ -5,6 +5,7 @@ import { SkillsPanel, SkillsIcon } from './SkillsPanel';
 import { RulesPanel, RulesIcon } from './RulesPanel';
 import { MemoryPanel, MemoryIcon } from './MemoryPanel';
 import { PlanPanel } from './PlanPanel';
+import { TasksPanel } from './TasksPanel';
 import { DatabasePanel } from './DatabasePanel';
 import { readWorkspaceFile, runGitCommand } from '../../lib/coding/tauri';
 import type { InspectorView, PendingEdit, CommandHistoryItem } from '../../lib/coding/types';
@@ -44,6 +45,8 @@ interface AgentInspectorProps {
   onDisabledSkillsChange?: (ids: string[]) => void;
   /** Currently active agent session id (used by the Database inspector). */
   activeSessionId?: string | null;
+  /** Bumped to force the SkillsPanel to re-discover skills (after create/add). */
+  skillRefreshKey?: number;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -56,6 +59,8 @@ function viewTitle(view: InspectorView): string {
       return 'Review';
     case 'plan':
       return 'Plan';
+    case 'tasks':
+      return 'Tasks';
     case 'sources':
       return 'Sources';
     case 'skills':
@@ -80,7 +85,7 @@ function viewTitle(view: InspectorView): string {
 const EMPTY_PENDING_EDITS: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit, onRejectEdit, onRefreshEdits, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit, onRejectEdit, onRefreshEdits, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const [internalView, setInternalView] = useState<InspectorView>(defaultView ?? { type: 'environment' });
   const [internalDisabledSkillIds, setInternalDisabledSkillIds] = useState<Set<string>>(new Set());
@@ -308,6 +313,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             branchName={branchName}
             contextFiles={contextFiles}
             planRefreshKey={planRefreshKey}
+            plan={plan}
             agentMode={agentMode}
             currentView={view}
             commandHistory={commandHistory}
@@ -334,6 +340,12 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           </div>
         )}
 
+        {view.type === 'tasks' && (
+          <div className="h-full overflow-hidden">
+            <TasksPanel workspaceRoot={workspaceRoot} planRefreshKey={planRefreshKey} plan={plan} />
+          </div>
+        )}
+
         {view.type === 'sources' && (
           <div className="h-full overflow-hidden">
             <SourcesPanel workspaceRoot={workspaceRoot} contextFiles={contextFiles ?? []} onRemoveContextFile={onRemoveContextFile} onAddContextFile={onAddContextFile} />
@@ -345,6 +357,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             <SkillsPanel
               workspaceRoot={workspaceRoot}
               disabledIds={Array.from(disabledSkillIds)}
+              refreshKey={skillRefreshKey}
               onToggleSkill={(id) => {
                 setDisabledSkillIds((prev) => {
                   const next = new Set(prev);
@@ -467,7 +480,7 @@ function EnvironmentPanel({
   branchName,
   contextFiles,
   planRefreshKey,
-  agentMode,
+  plan,
   currentView,
   commandHistory,
   commandBadgeCount,
@@ -480,6 +493,7 @@ function EnvironmentPanel({
   branchName?: string;
   contextFiles?: string[];
   planRefreshKey?: number;
+  plan?: PlanState | null;
   agentMode?: 'plan' | 'build' | 'auto';
   currentView: InspectorView;
   commandHistory?: CommandHistoryItem[];
@@ -550,6 +564,7 @@ function EnvironmentPanel({
             icon={<BranchIcon />}
             label={branchName}
             chevron
+            onClick={() => onViewChange({ type: 'git' })}
           />
         )}
         <InspectorRow
@@ -575,8 +590,14 @@ function EnvironmentPanel({
           icon={<PlanIcon />}
           label="View agent plan"
           dot={!!planRefreshKey && planRefreshKey > 0 && currentView.type !== 'plan'}
-          badge={agentMode === 'plan' ? 'live' : undefined}
+          badge={plan ? 'md' : undefined}
           onClick={() => onViewChange({ type: 'plan' })}
+        />
+        <InspectorRow
+          icon={<svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>}
+          label="View tasks"
+          badge={plan?.steps?.length ? `${plan.steps.filter(t => t.done).length}/${plan.steps.length}` : undefined}
+          onClick={() => onViewChange({ type: 'tasks' })}
         />
       </div>
 

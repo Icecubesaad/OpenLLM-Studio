@@ -8,20 +8,23 @@ interface SessionSidebarProps {
   workspaceRoot: string | null;
   sessions: ChatSession[];
   activeSessionId: string | null;
-  onSelectSession: (id: string) => void;
+  onSelectSession: (id: string, root?: string) => void;
   onNewSession: () => void;
   onOpenProject?: () => void;
   onNewProject?: () => void;
   onOpenPlugins?: () => void;
   onBrowseSkills?: () => void;
   projects?: Project[];
-  onSelectProject?: (workspaceRoot: string) => void;
   projectSessions?: Map<string, ChatSession[]>;
   onNewSessionInProject?: (workspaceRoot: string) => void;
   /** Rename a session (persisted). Optional — enables the context-menu Rename action. */
   onRenameSession?: (sessionId: string, title: string) => Promise<void> | void;
   /** Delete a session (persisted). Optional — enables the context-menu Delete action. */
   onDeleteSession?: (sessionId: string) => Promise<void> | void;
+  /** Rename a project (persisted). Optional — enables the project context-menu Rename action. */
+  onRenameProject?: (workspaceRoot: string, name: string) => Promise<void> | void;
+  /** Delete a project (DB + local). Optional — enables the project context-menu Delete action. */
+  onDeleteProject?: (workspaceRoot: string) => Promise<void> | void;
   /** True while projects/sessions are being fetched (avoids flashing the
    *  empty "No project open" state before data resolves). */
   isLoadingProjects?: boolean;
@@ -70,11 +73,12 @@ export const SessionSidebar = memo(function SessionSidebar({
   onOpenPlugins,
   onBrowseSkills,
   projects = [],
-  onSelectProject,
   projectSessions,
   onNewSessionInProject,
   onRenameSession,
   onDeleteSession,
+  onRenameProject,
+  onDeleteProject,
   isLoadingProjects,
 }: SessionSidebarProps) {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
@@ -89,6 +93,12 @@ export const SessionSidebar = memo(function SessionSidebar({
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  // Project context-menu state (Rename / Delete project)
+  const [projectMenu, setProjectMenu] = useState<{ root: string; x: number; y: number } | null>(null);
+  const projectMenuRef = useRef<HTMLDivElement>(null);
+  const [renamingProject, setRenamingProject] = useState<string | null>(null);
+  const [renameProjectValue, setRenameProjectValue] = useState('');
 
   const toggleProject = useCallback((root: string) => {
     setCollapsedProjects((prev) => {
@@ -129,6 +139,60 @@ export const SessionSidebar = memo(function SessionSidebar({
       document.removeEventListener('keydown', handleKey);
     };
   }, [contextMenu]);
+
+  // Close the project menu on outside click / Escape.
+  useEffect(() => {
+    if (!projectMenu) return;
+    const handleClick = (e: MouseEvent) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+        setProjectMenu(null);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProjectMenu(null);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [projectMenu]);
+
+  const openProjectMenu = useCallback((e: React.MouseEvent, root: string) => {
+    if (!onRenameProject && !onDeleteProject) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setProjectMenu({ root, x: e.clientX, y: e.clientY });
+  }, [onRenameProject, onDeleteProject]);
+
+  const startRenameProject = useCallback((root: string, name: string) => {
+    setRenamingProject(root);
+    setRenameProjectValue(name);
+    setProjectMenu(null);
+  }, []);
+
+  const commitRenameProject = useCallback(async () => {
+    if (!renamingProject) return;
+    const root = renamingProject;
+    const trimmed = renameProjectValue.trim();
+    setRenamingProject(null);
+    if (!trimmed) return;
+    try {
+      await onRenameProject?.(root, trimmed);
+    } catch {
+      /* parent surfaces toasts if needed */
+    }
+  }, [renamingProject, renameProjectValue, onRenameProject]);
+
+  const handleDeleteProjectClick = useCallback(async (root: string) => {
+    setProjectMenu(null);
+    try {
+      await onDeleteProject?.(root);
+    } catch {
+      /* parent surfaces toasts if needed */
+    }
+  }, [onDeleteProject]);
 
   const startRename = useCallback((session: ChatSession) => {
     setRenamingId(session.id);
@@ -255,43 +319,58 @@ export const SessionSidebar = memo(function SessionSidebar({
               const isCollapsed = collapsedProjects.has(normalizedProjectRoot);
               return (
                 <div key={normalizedProjectRoot}>
-                  <div className="flex items-center gap-0.5 group">
-                    <button
-                      onClick={() => toggleProject(normalizedProjectRoot)}
-                      className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors focus:outline-none"
-                      title={isCollapsed ? 'Expand chats' : 'Collapse chats'}
-                      aria-label={isCollapsed ? 'Expand chats' : 'Collapse chats'}
-                    >
-                      <ChevronIcon collapsed={isCollapsed} />
-                    </button>
-                    <button
-                      onClick={() => onSelectProject?.(normalizedProjectRoot)}
-                      data-testid={`project-${normalizedProjectRoot}`}
-                      className={`flex-1 flex items-center gap-2 px-2 py-[6px] rounded-lg text-left transition-all duration-150 focus:outline-none min-w-0 ${
-                        isCurrent
-                          ? 'bg-[rgba(193,95,60,0.10)] shadow-[inset_0_0_0_1px_rgba(193,95,60,0.15)]'
-                          : 'hover:bg-[rgba(250,249,245,0.03)]'
-                      }`}
-                      title={project.name}
-                    >
-                      <FolderIcon className={isCurrent ? 'text-[#C15F3C]' : 'text-[#6c6a64]'} />
-                      <span className={`text-[12px] font-medium truncate ${
-                        isCurrent ? 'text-[#C15F3C]' : 'text-[#e8e4dc]'
-                      }`}>
-                        {project.name}
-                      </span>
-                      <span className="ml-auto text-[10px] text-[#4a4844] font-mono opacity-0 group-hover:opacity-100 transition-opacity">
-                        {projSessions.length}
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => onNewSessionInProject?.(normalizedProjectRoot)}
-                      className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none opacity-0 group-hover:opacity-100"
-                      title="New chat in this project"
-                      aria-label="New chat in this project"
-                    >
-                      <SmallPlusIcon />
-                    </button>
+                  <div
+                    className="relative flex items-center group"
+                    onContextMenu={(e) => openProjectMenu(e, normalizedProjectRoot)}
+                  >
+                    {renamingProject === normalizedProjectRoot ? (
+                      <input
+                        autoFocus
+                        value={renameProjectValue}
+                        onChange={(e) => setRenameProjectValue(e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                        onBlur={commitRenameProject}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') { e.preventDefault(); commitRenameProject(); }
+                          if (e.key === 'Escape') { e.preventDefault(); setRenamingProject(null); }
+                        }}
+                        className="flex-1 min-w-0 bg-[#1a1a18] border border-[rgba(193,95,60,0.4)] rounded text-[12px] font-medium text-[#e8e4dc] px-2 py-[6px] outline-none"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => toggleProject(normalizedProjectRoot)}
+                        data-testid={`project-${normalizedProjectRoot}`}
+                        aria-current={isCurrent ? 'true' : undefined}
+                        className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none"
+                        title={`${project.name} — click to ${isCollapsed ? 'expand' : 'collapse'} chats`}
+                      >
+                        <FolderIcon className="w-4 h-4 text-[#8a8a8a] group-hover:text-[#a09d96] flex-shrink-0" />
+                        <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
+                          {project.name}
+                        </span>
+                      </button>
+                    )}
+                    <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onNewSessionInProject?.(normalizedProjectRoot); }}
+                        className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none"
+                        title="New chat in this project"
+                        aria-label="New chat in this project"
+                      >
+                        <SmallPlusIcon />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); openProjectMenu(e, normalizedProjectRoot); }}
+                        className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none"
+                        title="Project options"
+                        aria-label="Project options"
+                      >
+                        <MoreIcon />
+                      </button>
+                    </div>
                   </div>
                   {!isCollapsed && projSessions.length > 0 && (
                     <SessionList
@@ -315,29 +394,43 @@ export const SessionSidebar = memo(function SessionSidebar({
             })}
             {normalizedWorkspaceRoot && !projects.some((p) => normalizeRoot(p.workspace_root) === normalizedWorkspaceRoot) && (
               <div key={normalizedWorkspaceRoot}>
-                <div className="flex items-center gap-0.5 group">
+                <div
+                  className="relative flex items-center group"
+                  onContextMenu={(e) => openProjectMenu(e, normalizedWorkspaceRoot)}
+                >
                   <button
+                    type="button"
                     onClick={() => toggleProject(normalizedWorkspaceRoot)}
-                    className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors focus:outline-none"
-                    title={collapsedProjects.has(normalizedWorkspaceRoot) ? 'Expand chats' : 'Collapse chats'}
-                    aria-label={collapsedProjects.has(normalizedWorkspaceRoot) ? 'Expand chats' : 'Collapse chats'}
+                    className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none"
+                    title={`${currentProjectName} — click to ${collapsedProjects.has(normalizedWorkspaceRoot) ? 'expand' : 'collapse'} chats`}
                   >
-                    <ChevronIcon collapsed={collapsedProjects.has(normalizedWorkspaceRoot)} />
-                  </button>
-                  <div className="flex-1 flex items-center gap-2 px-2 py-[6px] min-w-0">
-                    <FolderIcon className="text-[#C15F3C]" />
+                    <FolderIcon className="w-4 h-4 text-[#8a8a8a] group-hover:text-[#a09d96] flex-shrink-0" />
                     <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
                       {currentProjectName}
                     </span>
-                  </div>
-                  <button
-                    onClick={() => onNewSessionInProject?.(normalizedWorkspaceRoot)}
-                    className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none opacity-0 group-hover:opacity-100"
-                    title="New chat in this project"
-                    aria-label="New chat in this project"
-                  >
-                    <SmallPlusIcon />
                   </button>
+                  <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onNewSessionInProject?.(normalizedWorkspaceRoot); }}
+                      className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none"
+                      title="New chat in this project"
+                      aria-label="New chat in this project"
+                    >
+                      <SmallPlusIcon />
+                    </button>
+                    {(onRenameProject || onDeleteProject) && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); openProjectMenu(e, normalizedWorkspaceRoot); }}
+                        className="click-scale p-1 rounded text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus:outline-none"
+                        title="Project options"
+                        aria-label="Project options"
+                      >
+                        <MoreIcon />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {!collapsedProjects.has(normalizedWorkspaceRoot) && filterSessions(sessions).length > 0 && (
                   <SessionList
@@ -401,6 +494,41 @@ export const SessionSidebar = memo(function SessionSidebar({
           )}
         </div>
       )}
+
+      {/* Context menu for projects (Rename / Delete) */}
+      {projectMenu && (
+        <div
+          ref={projectMenuRef}
+          className="fixed z-50 min-w-[150px] bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1"
+          style={{ left: projectMenu.x, top: projectMenu.y }}
+        >
+          {onRenameProject && (
+            <button
+              onClick={() => {
+                const p = projects.find((x) => normalizeRoot(x.workspace_root) === projectMenu.root);
+                if (p) startRenameProject(projectMenu.root, p.name);
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+              Rename project
+            </button>
+          )}
+          {onDeleteProject && (
+            <button
+              onClick={() => handleDeleteProjectClick(projectMenu.root)}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-[#E07070] hover:bg-[rgba(224,112,112,0.10)] transition-colors"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3" />
+              </svg>
+              Delete project
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });
@@ -412,7 +540,7 @@ export const SessionSidebar = memo(function SessionSidebar({
  * current-workspace-not-in-projects branch so behaviour stays consistent.
  */
 function SessionList({
-  root: _root,
+  root,
   sessions,
   activeSessionId,
   onSelectSession,
@@ -429,7 +557,7 @@ function SessionList({
   root: string;
   sessions: ChatSession[];
   activeSessionId: string | null;
-  onSelectSession: (id: string) => void;
+  onSelectSession: (id: string, root?: string) => void;
   onContext: (e: React.MouseEvent, sessionId: string) => void;
   renamingId: string | null;
   renameValue: string;
@@ -444,22 +572,21 @@ function SessionList({
   const hiddenCount = searching ? 0 : Math.max(0, sessions.length - MAX_SESSIONS_PER_PROJECT);
 
   return (
-    <div className="ml-3 pl-2 border-l border-[rgba(250,249,245,0.04)] space-y-px mt-0.5">
+    <div className="space-y-px mt-0.5 pb-1">
       {visible.map((thread) => {
         const isActive = thread.id === activeSessionId;
         const isRenaming = renamingId === thread.id;
         return (
           <div
             key={thread.id}
-            className={`group/session w-full flex items-center justify-between gap-2 px-2 py-[5px] rounded-md text-left transition-all duration-100 ${
+            className={`group/session w-full flex items-center justify-between gap-2 pl-8 pr-2 py-[5px] rounded-lg text-left transition-colors duration-100 ${
               isActive
-                ? 'bg-[rgba(193,95,60,0.08)] text-[#e8e4dc]'
-                : 'text-[#8a8a8a] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#a09d96]'
+                ? 'bg-[rgba(250,249,245,0.06)] text-[#e8e4dc]'
+                : 'text-[#8a8a8a] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#c0bdb6]'
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}
           >
-            <span className="flex items-center gap-1.5 min-w-0 flex-1">
-              <span className={`w-1 h-1 rounded-full flex-shrink-0 ${isActive ? 'bg-[#C15F3C]' : 'bg-transparent'}`} />
+            <span className="flex items-center min-w-0 flex-1">
               {isRenaming ? (
                 <input
                   type="text"
@@ -472,16 +599,16 @@ function SessionList({
                     if (e.key === 'Enter') { e.preventDefault(); onRenameCommit(); }
                     if (e.key === 'Escape') { e.preventDefault(); onRenameCancel(); }
                   }}
-                  className="flex-1 min-w-0 bg-[#1a1a18] border border-[rgba(193,95,60,0.4)] rounded text-[11px] text-[#e8e4dc] px-1 py-0.5 outline-none"
+                  className="flex-1 min-w-0 bg-[#1a1a18] border border-[rgba(193,95,60,0.4)] rounded text-[12px] text-[#e8e4dc] px-1 py-0.5 outline-none"
                 />
               ) : (
                 <button
                   type="button"
-                  onClick={() => onSelectSession(thread.id)}
-                  className="flex-1 min-w-0 text-left"
+                  onClick={() => onSelectSession(thread.id, root)}
+                  className="flex-1 min-w-0 text-left truncate"
                 >
                   <span
-                    className={`text-[11px] truncate block ${isActive ? 'font-medium' : ''}`}
+                    className={`text-[12px] block ${isActive ? 'font-medium' : ''}`}
                     title={thread.title}
                   >
                     {thread.title}
@@ -500,7 +627,7 @@ function SessionList({
       {hiddenCount > 0 && !isExpanded && (
         <button
           onClick={onToggleExpanded}
-          className="w-full text-left px-2 py-[5px] text-[11px] text-[#4a4844] hover:text-[#6c6a64] transition-colors"
+          className="w-full text-left pl-8 pr-2 py-[5px] text-[11px] text-[#4a4844] hover:text-[#6c6a64] transition-colors"
         >
           View all {sessions.length} chats…
         </button>
@@ -508,7 +635,7 @@ function SessionList({
       {hiddenCount > 0 && isExpanded && (
         <button
           onClick={onToggleExpanded}
-          className="w-full text-left px-2 py-[5px] text-[11px] text-[#4a4844] hover:text-[#6c6a64] transition-colors"
+          className="w-full text-left pl-8 pr-2 py-[5px] text-[11px] text-[#4a4844] hover:text-[#6c6a64] transition-colors"
         >
           Show less
         </button>
@@ -546,6 +673,15 @@ function SidebarRow({
   );
 }
 
+function MoreIcon() {
+  return (
+    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+      <circle cx="5" cy="12" r="1" />
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+    </svg>
+  );
+}
 function PencilIcon() {
   return (
     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
@@ -566,20 +702,6 @@ function SmallPlusIcon() {
   return (
     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m7-7H5" />
-    </svg>
-  );
-}
-
-function ChevronIcon({ collapsed }: { collapsed: boolean }) {
-  return (
-    <svg
-      className={`w-3 h-3 transition-transform duration-150 ${collapsed ? '' : 'rotate-90'}`}
-      fill="none"
-      stroke="currentColor"
-      viewBox="0 0 24 24"
-      strokeWidth={2}
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
     </svg>
   );
 }

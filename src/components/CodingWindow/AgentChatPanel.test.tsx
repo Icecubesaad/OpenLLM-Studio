@@ -5,7 +5,7 @@ import React from 'react';
 import { AgentChatPanel } from './AgentChatPanel';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { AgentRunnerOptions, ApprovalRequestPayload } from '../../lib/coding/agentRunner';
-import type { AgentMessage, PendingEdit } from '../../lib/coding/types';
+import type { AgentMessage, PendingEdit, ChatSession } from '../../lib/coding/types';
 
 const categorizedModels: CategorizedModels = {
   local: ['qwen2.5-coder'],
@@ -151,6 +151,7 @@ vi.mock('../../lib/coding/planner', () => ({
 
 vi.mock('../../lib/coding/agentConstants', () => ({
   PLAN_PROMPT: '',
+  EFFECTIVE_CTX: 20480,
 }));
 
 vi.mock('../AgentTab/PlanPanel', () => ({
@@ -395,6 +396,111 @@ describe('AgentChatPanel build-mode command approval flow', () => {
     // The approval UI should be dismissed after allowing.
     await waitFor(() => {
       expect(screen.queryByTestId('approval-dialog')).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe('AgentChatPanel message loading (pagination + error handling)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+  });
+
+  it('fetches only the last page (limit 10) and shows a load error with retry on failure', async () => {
+    mockCodingTauri.getAgentMessages.mockRejectedValue(new Error('db is locked'));
+
+    renderPanel({
+      sessions: [{ id: 'sess-a', title: 'Old', messages: [], modelName: 'qwen2.5-coder', createdAt: new Date().toISOString(), lastActiveAt: new Date().toISOString() }],
+      activeSessionId: 'sess-a',
+      selectedModel: 'qwen2.5-coder',
+    });
+
+    // It should have attempted a fetch with a page limit (not the whole history).
+    await waitFor(() => {
+      expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledWith('sess-a', expect.objectContaining({ limit: 10 }));
+    });
+
+    // The spinner must clear (never stuck) and an error card with Retry appears.
+    await waitFor(() => {
+      expect(screen.getByText(/Couldn't load this conversation/i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Loading conversation/i)).not.toBeInTheDocument();
+  });
+
+  it('loads the last 10 messages then loads an older page on scroll-up', async () => {
+    const last10 = Array.from({ length: 10 }, (_, i) => ({
+      id: `m-${i}`,
+      session_id: 'sess-b',
+      role: 'user',
+      content: `msg ${i}`,
+      tool_calls_json: null,
+      created_at: new Date(Date.now() + i * 1000).toISOString(),
+    }));
+    const older10 = Array.from({ length: 10 }, (_, i) => ({
+      id: `o-${i}`,
+      session_id: 'sess-b',
+      role: 'user',
+      content: `old ${i}`,
+      tool_calls_json: null,
+      created_at: new Date(Date.now() - (20 - i) * 1000).toISOString(),
+    }));
+    mockCodingTauri.getAgentMessages
+      .mockResolvedValueOnce(last10) // initial last-10 fetch
+      .mockResolvedValueOnce(older10); // scroll-up fetch
+
+    // Stateful controlled parent: echo onSessionsChange back into the prop so
+    // hydrated messages actually render (mirrors how AgentTab owns sessions).
+    function Harness() {
+      const [sessions, setSessions] = React.useState<ChatSession[]>([
+        { id: 'sess-b', title: 'Paged', messages: [], modelName: 'qwen2.5-coder', createdAt: new Date().toISOString(), lastActiveAt: new Date().toISOString() },
+      ]);
+      return (
+        <AgentChatPanel
+          workspaceRoot="/workspace"
+          categorizedModels={categorizedModels}
+          pendingEdits={[]}
+          onAcceptEdit={vi.fn()}
+          onRejectEdit={vi.fn()}
+          onEditsUpdate={vi.fn()}
+          onFileSelect={vi.fn()}
+          onFileExplorerRefresh={vi.fn()}
+          disableInternalSessionLoad
+          sessions={sessions}
+          activeSessionId="sess-b"
+          selectedModel="qwen2.5-coder"
+          onSessionsChange={setSessions}
+        />
+      );
+    }
+    render(<Harness />);
+
+    // Only the last page is loaded initially (10 messages, not 20).
+    await waitFor(() => {
+      expect(screen.getByText('msg 9')).toBeInTheDocument();
+    });
+    expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('old 0')).not.toBeInTheDocument();
+
+    // Simulate scrolling to the top → triggers loadOlderMessages.
+    const container = await screen.findByTestId('agent-messages');
+    await act(async () => {
+      Object.defineProperty(container, 'scrollTop', { value: 0, configurable: true });
+      container.dispatchEvent(new Event('scroll'));
+    });
+
+    await waitFor(() => {
+      expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledTimes(2);
+    });
+    // Older page should now be prepended into the conversation.
+    await waitFor(() => {
+      expect(screen.getByText('old 0')).toBeInTheDocument();
     });
   });
 });
