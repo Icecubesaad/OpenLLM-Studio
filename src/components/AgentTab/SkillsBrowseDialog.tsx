@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   listGlobalSkills,
   addGlobalSkillToProject,
@@ -16,6 +17,10 @@ export interface SkillsBrowseDialogProps {
   onAdded?: (skillId: string) => void;
   /** Optional: opens the "New skill" authoring dialog. */
   onNewSkill?: () => void;
+  /** Bump to force-reload the global catalog (e.g. after creating a skill). */
+  refreshKey?: number;
+  /** Highlight this skill id after create/import. */
+  highlightId?: string | null;
 }
 
 export function SkillsBrowseDialog({
@@ -24,6 +29,8 @@ export function SkillsBrowseDialog({
   onClose,
   onAdded,
   onNewSkill,
+  refreshKey = 0,
+  highlightId = null,
 }: SkillsBrowseDialogProps) {
   const [skills, setSkills] = useState<GlobalSkill[]>([]);
   const [loading, setLoading] = useState(false);
@@ -50,9 +57,10 @@ export function SkillsBrowseDialog({
       load();
       setAddedIds(new Set());
     }
-  }, [open, load]);
+  }, [open, load, refreshKey]);
 
   if (!open) return null;
+  if (typeof document === 'undefined') return null;
 
   const showToast = (kind: 'info' | 'error', message: string) => {
     setToast({ kind, message });
@@ -104,55 +112,63 @@ export function SkillsBrowseDialog({
     }
   };
 
-  return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/50">
+  return createPortal(
+    <div className="fixed inset-0 z-[180] flex items-center justify-center bg-black/50 p-4">
       <div className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#111110] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 h-[46px] border-b border-[rgba(250,249,245,0.06)] flex-shrink-0">
-          <div className="flex items-center gap-2">
-            <FilesIcon className="w-4 h-4 text-[#C15F3C]" />
-            <h2 className="text-[13px] font-medium text-[#faf9f5]">Global Skills</h2>
-            <span className="text-[10px] text-[#6c6a64]">
-              {skills.length} available · adds to <span className="font-mono">.openllm/skills</span>
-            </span>
+        <div className="flex flex-col gap-2 px-4 py-3 border-b border-[rgba(250,249,245,0.06)] flex-shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <FilesIcon className="w-4 h-4 text-[#C15F3C] flex-shrink-0" />
+              <h2 className="text-[13px] font-medium text-[#faf9f5]">Skills</h2>
+              <span className="text-[10px] text-[#6c6a64] truncate">
+                {skills.length} global · project uses <span className="font-mono">.openllm/skills</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="click-scale p-1.5 rounded text-[#a09d96] hover:text-white hover:bg-[#2A2A2A] transition-colors flex-shrink-0"
+              title="Close"
+              aria-label="Close"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 6L6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             {onNewSkill && (
               <button
                 type="button"
-                onClick={onNewSkill}
-                className="click-scale ml-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-colors"
-                title="Create a new skill"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onNewSkill();
+                }}
+                className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-colors"
+                title="Create a new project skill (.openllm/skills)"
               >
                 + New skill
               </button>
             )}
             <button
               type="button"
-              onClick={handleImport}
-              className="click-scale ml-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
+              onClick={() => void handleImport()}
+              className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
               title="Import a skill folder (Claude, Hermes, or generic)"
             >
               Import folder
             </button>
             <button
               type="button"
-              onClick={handleMigrate}
-              className="click-scale ml-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
+              onClick={() => void handleMigrate()}
+              className="click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)] transition-colors"
               title="Migrate legacy ~/.kimchi/skills into OpenLLM skills"
             >
               Migrate legacy
             </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="click-scale p-1.5 rounded text-[#a09d96] hover:text-white hover:bg-[#2A2A2A] transition-colors"
-            title="Close"
-            aria-label="Close"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-              <path d="M18 6L6 18M6 6l12 12" />
-            </svg>
-          </button>
         </div>
 
         {/* Body */}
@@ -178,9 +194,8 @@ export function SkillsBrowseDialog({
               <FilesIcon className="w-8 h-8 text-[#4a4844] mb-3" />
               <p className="text-[13px] text-[#6c6a64] mb-1">No global skills found</p>
               <p className="text-[11px] text-[#4a4844] max-w-[300px] leading-relaxed">
-                Use <span className="text-[#C15F3C] font-medium">+ New skill</span> to author one in this project
-                (<span className="font-mono"> (.openllm/skills)</span>, or Import folder / Migrate legacy from your
-                global OpenLLM skills directory.
+                Use <span className="text-[#C15F3C] font-medium">+ New skill</span> to author a global skill the agent
+                can use in every project, or Import folder / Migrate legacy.
               </p>
             </div>
           )}
@@ -190,16 +205,27 @@ export function SkillsBrowseDialog({
               {skills.map((skill) => {
                 const alreadyAdded = addedIds.has(skill.id);
                 const busy = busyId === skill.id;
+                const highlighted = highlightId === skill.id;
                 return (
                   <li
                     key={skill.id}
-                    className="flex items-start gap-2 px-2 py-2 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[rgba(250,249,245,0.02)]"
+                    data-skill-id={skill.id}
+                    className={`flex items-start gap-2 px-2 py-2 rounded-lg border transition-colors ${
+                      highlighted
+                        ? 'border-[#C15F3C]/40 bg-[rgba(193,95,60,0.10)]'
+                        : 'border-[rgba(250,249,245,0.05)] bg-[rgba(250,249,245,0.02)]'
+                    }`}
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
                           {skill.name}
                         </span>
+                        {highlighted && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.15)] text-[#7AC090] uppercase font-medium">
+                            just created
+                          </span>
+                        )}
                         {skill.category ? (
                           <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[rgba(122,192,144,0.10)] text-[#7AC090] uppercase font-medium">
                             {skill.category}
@@ -213,6 +239,11 @@ export function SkillsBrowseDialog({
                       <p className="text-[11px] text-[#6c6a64] leading-[1.4] mt-0.5 line-clamp-2">
                         {skill.description || skill.id}
                       </p>
+                      {highlighted && (
+                        <p className="text-[10px] text-[#7AC090] mt-1 font-mono">
+                          Prompt: use the {skill.id} skill to …
+                        </p>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -271,7 +302,8 @@ export function SkillsBrowseDialog({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

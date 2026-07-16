@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import { NewSkillDialog } from './NewSkillDialog';
 import * as tauri from '../../lib/coding/tauri';
@@ -10,14 +10,23 @@ vi.mock('../../lib/coding/tauri', async () => {
   return {
     ...actual,
     writeWorkspaceFile: vi.fn(),
+    createGlobalSkill: vi.fn(),
   };
 });
 
 const writeWorkspaceFile = vi.mocked(tauri.writeWorkspaceFile);
+const createGlobalSkill = vi.mocked(tauri.createGlobalSkill);
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   writeWorkspaceFile.mockReset();
   writeWorkspaceFile.mockResolvedValue(undefined);
+  createGlobalSkill.mockReset();
+  createGlobalSkill.mockResolvedValue('api-conventions');
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('NewSkillDialog', () => {
@@ -34,10 +43,11 @@ describe('NewSkillDialog', () => {
       screen.getByRole('button', { name: /create skill/i }).click();
     });
     expect(await screen.findByText(/enter a skill id or name/i)).toBeInTheDocument();
+    expect(createGlobalSkill).not.toHaveBeenCalled();
     expect(writeWorkspaceFile).not.toHaveBeenCalled();
   });
 
-  it('writes a SKILL.md template under .openllm/skills/<slug>/ on create', async () => {
+  it('creates a global skill by default', async () => {
     const onClose = vi.fn();
     const onCreated = vi.fn();
     render(
@@ -46,6 +56,7 @@ describe('NewSkillDialog', () => {
         open
         onClose={onClose}
         onCreated={onCreated}
+        defaultScope="global"
       />,
     );
 
@@ -67,29 +78,45 @@ describe('NewSkillDialog', () => {
     });
 
     await waitFor(() => {
-      expect(writeWorkspaceFile).toHaveBeenCalledWith(
-        '.openllm/skills/api-conventions/SKILL.md',
+      expect(createGlobalSkill).toHaveBeenCalledWith(
+        'api-conventions',
+        'API Conventions',
+        'How to write HTTP handlers.',
         expect.stringContaining('name: API Conventions'),
-        '/workspace',
       );
     });
-    expect(writeWorkspaceFile.mock.calls[0][1]).toContain(
-      'description: How to write HTTP handlers.',
-    );
-    expect(onCreated).toHaveBeenCalledWith('api-conventions');
-    expect(onClose).toHaveBeenCalled();
+    expect(onCreated).toHaveBeenCalledWith('api-conventions', 'global');
+    expect(await screen.findByText(/skill "api-conventions" created/i)).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalled();
+    });
   });
 
-  it('derives the slug from the name when id is empty', async () => {
-    render(<NewSkillDialog workspaceRoot="/workspace" open onClose={() => {}} />);
+  it('writes project skill when scope is project', async () => {
+    const onCreated = vi.fn();
+    render(
+      <NewSkillDialog
+        workspaceRoot="/workspace"
+        open
+        onClose={() => {}}
+        onCreated={onCreated}
+        defaultScope="project"
+      />,
+    );
+
     act(() => {
-      fireEvent.change(screen.getByPlaceholderText(/e.g. API Conventions/i), {
-        target: { value: 'API Conventions!' },
+      fireEvent.change(screen.getByPlaceholderText(/e.g. api-conventions/i), {
+        target: { value: 'api-conventions' },
       });
     });
     act(() => {
       screen.getByRole('button', { name: /create skill/i }).click();
     });
+
     await waitFor(() => {
       expect(writeWorkspaceFile).toHaveBeenCalledWith(
         '.openllm/skills/api-conventions/SKILL.md',
@@ -97,13 +124,14 @@ describe('NewSkillDialog', () => {
         '/workspace',
       );
     });
+    expect(onCreated).toHaveBeenCalledWith('api-conventions', 'project');
   });
 
   it('surfaces write errors instead of closing', async () => {
-    writeWorkspaceFile.mockRejectedValue(new Error('disk full'));
+    createGlobalSkill.mockRejectedValue(new Error('disk full'));
     const onClose = vi.fn();
     render(
-      <NewSkillDialog workspaceRoot="/workspace" open onClose={onClose} />,
+      <NewSkillDialog workspaceRoot="/workspace" open onClose={onClose} defaultScope="global" />,
     );
     act(() => {
       fireEvent.change(screen.getByPlaceholderText(/e.g. api-conventions/i), {

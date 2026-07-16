@@ -91,23 +91,65 @@ export function OptimizationSettingsSection({
 
       <div className="space-y-6">
         <div>
-          <div className="flex justify-between items-center mb-3">
+          <div className="flex justify-between items-center mb-3 gap-3">
             <label className="text-sm text-[#B1ADA1]">Context Length</label>
-            <span className="text-sm text-white font-medium bg-[#1F1F1F] px-2 py-1 rounded-lg">
-              {settings.num_ctx.toLocaleString()} tokens
-            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={2048}
+                max={262144}
+                step={1024}
+                value={settings.num_ctx}
+                onChange={(e) => {
+                  const raw = parseInt(e.target.value, 10);
+                  if (!Number.isFinite(raw)) return;
+                  // Snap to 1024 so Windows range + number stay aligned
+                  const snapped = Math.max(2048, Math.min(262144, Math.round(raw / 1024) * 1024));
+                  handleChange('num_ctx', snapped);
+                }}
+                className="w-[7.5rem] bg-[#1F1F1F] text-white text-sm font-medium text-right rounded-lg px-2 py-1 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+                aria-label="Context length tokens"
+              />
+              <span className="text-xs text-[#6c6a64]">tokens</span>
+            </div>
           </div>
           <input
             type="range"
-            min="2048"
-            max="131072"
-            step="2048"
-            value={settings.num_ctx}
-            onChange={(e) => handleChange('num_ctx', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110"
+            min={2048}
+            max={131072}
+            step={1024}
+            value={Math.min(131072, Math.max(2048, settings.num_ctx))}
+            onChange={(e) => {
+              const raw = parseInt(e.target.value, 10);
+              if (!Number.isFinite(raw)) return;
+              handleChange('num_ctx', raw);
+            }}
+            onInput={(e) => {
+              // Windows WebView2: ensure live updates while dragging
+              const raw = parseInt((e.target as HTMLInputElement).value, 10);
+              if (!Number.isFinite(raw)) return;
+              handleChange('num_ctx', raw);
+            }}
+            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer accent-[#C15F3C] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#C15F3C] [&::-moz-range-thumb]:border-0"
           />
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {[4096, 8192, 16384, 32768, 65536, 131072].map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => handleChange('num_ctx', n)}
+                className={`px-2 py-0.5 text-[10px] font-mono rounded-md border transition-colors ${
+                  settings.num_ctx === n
+                    ? 'bg-[rgba(193,95,60,0.2)] border-[#C15F3C] text-[#e8e4dc]'
+                    : 'bg-[#1F1F1F] border-[#333333] text-[#6c6a64] hover:text-[#a09d96] hover:border-[#444]'
+                }`}
+              >
+                {(n / 1024).toFixed(0)}k
+              </button>
+            ))}
+          </div>
           <p className="text-xs text-[#B1ADA1] mt-2">
-            Conversation history the model can process
+            Conversation history the model can process (agent dial, compaction, local server). Drag the slider, type a value, or pick a preset — then click <strong className="text-[#a09d96]">Save Settings</strong>. Reload the local model after saving so llama-server picks up a new size.
           </p>
         </div>
 

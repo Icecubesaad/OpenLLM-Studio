@@ -9,15 +9,24 @@ export interface PlanPanelProps {
   plan?: PlanState | null;
 }
 
-export function PlanPanel({ workspaceRoot, planRefreshKey }: PlanPanelProps) {
+export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProps) {
   const [fileContent, setFileContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // Prefer live document content from the agent runner when available.
+    if (plan?.documentContent) {
+      setFileContent(plan.documentContent);
+      setLoading(false);
+      return;
+    }
+
     let cancelled = false;
     setLoading(true);
 
-    const candidates = ['plan.md', 'task.md', '.openllm/plan.md', 'PLAN.md', 'TODO.md'];
+    // Plan document only — never load TODO.md/task.md here (those leak old
+    // workspace checklists into the Plan/Tasks UI as if they were this chat).
+    const candidates = ['plan.md', '.openllm/plan.md', 'PLAN.md'];
 
     (async () => {
       for (const file of candidates) {
@@ -39,7 +48,7 @@ export function PlanPanel({ workspaceRoot, planRefreshKey }: PlanPanelProps) {
     })();
 
     return () => { cancelled = true; };
-  }, [workspaceRoot, planRefreshKey]);
+  }, [workspaceRoot, planRefreshKey, plan?.documentContent]);
 
   if (loading) {
     return (

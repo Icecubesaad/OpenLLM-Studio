@@ -1,4 +1,4 @@
-import { EFFECTIVE_CTX } from './agentConstants';
+import { DEFAULT_EFFECTIVE_CTX } from './agentConstants';
 import { OPENROUTER_MODELS, CLAUDE_MODELS, OPENAI_MODELS } from '../cloudModels';
 
 /**
@@ -21,7 +21,7 @@ export function parseContextWindow(spec: string | undefined | null): number | nu
 /**
  * Well-known context windows for cloud models whose catalog entry omits a
  * `contextWindow` spec. Keeps the composer/agentic-tab dial honest instead of
- * always showing the conservative 20k local floor.
+ * always showing the conservative local floor.
  */
 const KNOWN_WINDOWS: Record<string, number> = {
   'anthropic/claude-sonnet-4': 200_000,
@@ -49,15 +49,33 @@ function buildCloudContextMap(): Record<string, number> {
 const CLOUD_CONTEXT_MAP = buildCloudContextMap();
 
 /**
+ * Clamp a local context setting to a sane range used by the UI slider
+ * (2k–128k) and llama-server.
+ */
+export function clampLocalContext(numCtx: number | undefined | null): number {
+  if (numCtx == null || !Number.isFinite(numCtx) || numCtx <= 0) {
+    return DEFAULT_EFFECTIVE_CTX;
+  }
+  return Math.max(2048, Math.min(131072, Math.round(numCtx)));
+}
+
+/**
  * The effective context budget for a given model, in tokens.
  *
  * - Cloud models: their real provider context window when known.
- * - Local / unknown models: the local llama.cpp `-c` floor (EFFECTIVE_CTX = 20k).
+ * - Local / unknown models: Settings → Optimization → Context Length
+ *   (`localCtx` / `num_ctx`), falling back to DEFAULT_EFFECTIVE_CTX (20k).
  *
- * This is what the composer dial and the agentic-tab context display show, so
- * the UI no longer misreports a 200k/1M cloud model as only 20k.
+ * This drives the composer dial, agentic-tab context display, and agent
+ * compaction — no longer a fixed 20k hardcap.
  */
-export function getContextBudget(modelId: string | undefined | null): number {
-  if (!modelId) return EFFECTIVE_CTX;
-  return CLOUD_CONTEXT_MAP[modelId] ?? EFFECTIVE_CTX;
+export function getContextBudget(
+  modelId: string | undefined | null,
+  localCtx?: number | null,
+): number {
+  if (modelId) {
+    const cloud = CLOUD_CONTEXT_MAP[modelId];
+    if (cloud != null) return cloud;
+  }
+  return clampLocalContext(localCtx);
 }

@@ -60,6 +60,18 @@ export interface ToolResultItem {
   args?: Record<string, unknown>;
 }
 
+/** Snapshot of a file before an agent edit — enables per-message revert. */
+export interface FileChangeSnapshot {
+  path: string;
+  /** Content before the agent's change (empty string for new files). */
+  original: string;
+  /** Content after the change (optional; used for diffs). */
+  proposed?: string;
+  added?: number;
+  removed?: number;
+  kind?: 'create' | 'edit';
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
@@ -67,7 +79,12 @@ export interface AgentMessage {
   toolCalls?: ToolCall[];
   toolResults?: ToolResultItem[];
   pendingEdits?: PendingEdit[];
-  editSummary?: { path: string; added: number; removed: number };
+  editSummary?: Array<{ path: string; added: number; removed: number; kind?: 'create' | 'edit' }>;
+  /**
+   * Files this assistant turn modified, with pre-edit content so the user can
+   * "Revert to here" and restore disk state.
+   */
+  fileSnapshots?: FileChangeSnapshot[];
   /** Name of a user-attached file (PDF, txt, …) for this message, if any. */
   attachmentName?: string;
   createdAt: string;

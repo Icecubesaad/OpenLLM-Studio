@@ -130,11 +130,20 @@ interface AppState {
   agentSessions: ChatSession[];
   activeAgentSessionId: string;
   pendingAgentEdits: PendingEdit[];
+  /**
+   * Files the agent applied this turn (including auto-applied). Survives
+   * accept-all so Review can still show diffs and Undo-all can restore originals.
+   * Single source of truth shared by Agent tab + Editor agent pane.
+   */
+  agentTurnChanges: PendingEdit[];
   agentPhase: AgentPhase;
   agentContextFiles: string[];
   agentCommandHistory: CommandHistoryItem[];
   activeFile: string | null;
   editorSelection: string | null;
+  agentSessionMessagesVersion: number;
+  /** Loud trust banner: auto-apply file edits is on by default. */
+  agentAutoApplyAcknowledged: boolean;
 
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
@@ -186,11 +195,17 @@ interface AppState {
   setAgentSessions: (sessions: ChatSession[] | ((prev: ChatSession[]) => ChatSession[])) => void;
   setActiveAgentSessionId: (id: string | ((prev: string) => string)) => void;
   setPendingAgentEdits: (edits: PendingEdit[] | ((prev: PendingEdit[]) => PendingEdit[])) => void;
+  setAgentTurnChanges: (edits: PendingEdit[] | ((prev: PendingEdit[]) => PendingEdit[])) => void;
+  /** Merge applied edits into the turn log (path-keyed; keeps earliest original). */
+  recordAgentTurnChanges: (edits: PendingEdit[]) => void;
+  clearAgentTurnChanges: () => void;
+  setAgentAutoApplyAcknowledged: (acked: boolean) => void;
   setAgentPhase: (phase: AgentPhase | ((prev: AgentPhase) => AgentPhase)) => void;
   setAgentContextFiles: (files: string[] | ((prev: string[]) => string[])) => void;
   setAgentCommandHistory: (history: CommandHistoryItem[] | ((prev: CommandHistoryItem[]) => CommandHistoryItem[])) => void;
   setActiveFile: (path: string | null | ((prev: string | null) => string | null)) => void;
   setEditorSelection: (selection: string | null | ((prev: string | null) => string | null)) => void;
+  bumpAgentSessionMessagesVersion: () => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -238,7 +253,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   projects: [],
 
-  activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'editor',
+  activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'agent',
   agentRefreshNonce: 0,
   editorRefreshNonce: 0,
 
@@ -256,11 +271,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   agentSessions: [],
   activeAgentSessionId: '',
   pendingAgentEdits: [],
+  agentTurnChanges: [],
   agentPhase: AgentPhase.explore,
   agentContextFiles: [],
   agentCommandHistory: [],
   activeFile: null,
   editorSelection: null,
+  agentSessionMessagesVersion: 0,
+  agentAutoApplyAcknowledged: localStorage.getItem('openllm-agent-auto-apply-acked') === '1',
 
   // Actions
   setActiveMainTab: (tab) => {
@@ -470,6 +488,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setAgentSessions: (agentSessions) =>
     set((state) => ({
       agentSessions: typeof agentSessions === 'function' ? agentSessions(state.agentSessions) : agentSessions,
+      agentSessionMessagesVersion: state.agentSessionMessagesVersion + 1,
     })),
   setActiveAgentSessionId: (activeAgentSessionId) =>
     set((state) => ({
@@ -481,6 +500,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       pendingAgentEdits:
         typeof pendingAgentEdits === 'function' ? pendingAgentEdits(state.pendingAgentEdits) : pendingAgentEdits,
     })),
+  setAgentTurnChanges: (agentTurnChanges) =>
+    set((state) => ({
+      agentTurnChanges:
+        typeof agentTurnChanges === 'function' ? agentTurnChanges(state.agentTurnChanges) : agentTurnChanges,
+    })),
+  recordAgentTurnChanges: (edits) =>
+    set((state) => {
+      if (!edits.length) return state;
+      const byPath = new Map(state.agentTurnChanges.map((e) => [e.path.replace(/\\/g, '/').toLowerCase(), e]));
+      for (const edit of edits) {
+        const key = edit.path.replace(/\\/g, '/').toLowerCase();
+        const prev = byPath.get(key);
+        if (prev) {
+          // Keep first original so multi-step edits can fully undo.
+          byPath.set(key, {
+            ...edit,
+            id: prev.id,
+            original: prev.original,
+            addedLines: edit.addedLines,
+            removedLines: edit.removedLines,
+            editCount: (prev.editCount || 1) + 1,
+            status: edit.status === 'pending' ? 'pending' : 'accepted',
+          });
+        } else {
+          byPath.set(key, { ...edit, status: edit.status === 'pending' ? edit.status : 'accepted' });
+        }
+      }
+      return { agentTurnChanges: Array.from(byPath.values()) };
+    }),
+  clearAgentTurnChanges: () => set({ agentTurnChanges: [] }),
+  setAgentAutoApplyAcknowledged: (agentAutoApplyAcknowledged) => {
+    try {
+      localStorage.setItem('openllm-agent-auto-apply-acked', agentAutoApplyAcknowledged ? '1' : '0');
+    } catch { /* ignore */ }
+    set({ agentAutoApplyAcknowledged });
+  },
   setAgentPhase: (agentPhase) =>
     set((state) => ({
       agentPhase: typeof agentPhase === 'function' ? agentPhase(state.agentPhase) : agentPhase,
@@ -504,6 +559,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       editorSelection:
         typeof editorSelection === 'function' ? editorSelection(state.editorSelection) : editorSelection,
     })),
+  bumpAgentSessionMessagesVersion: () =>
+    set((state) => ({ agentSessionMessagesVersion: state.agentSessionMessagesVersion + 1 })),
 
   setEditorPreferences: (partial) => set((state) => {
     const merged = { ...state.editorPreferences, ...partial };

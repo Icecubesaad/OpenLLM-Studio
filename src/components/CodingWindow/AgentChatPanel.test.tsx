@@ -25,6 +25,7 @@ const mockStore = vi.hoisted(() => {
     setLspEnabled: vi.fn(),
     customAgents: [],
     loadCustomAgents: vi.fn().mockResolvedValue(undefined),
+    optimizationSettings: null,
   };
   return state;
 });
@@ -122,6 +123,7 @@ vi.mock('../../lib/coding/environment', () => ({
 
 vi.mock('../../lib/coding/codebaseIndex', () => ({
   getOrBuildCodebaseIndex: vi.fn().mockResolvedValue({}),
+  getCachedCodebaseIndex: vi.fn().mockReturnValue(null),
   formatCodebaseMap: vi.fn().mockReturnValue(''),
   clearCodebaseIndexCache: vi.fn(),
 }));
@@ -152,6 +154,7 @@ vi.mock('../../lib/coding/planner', () => ({
 vi.mock('../../lib/coding/agentConstants', () => ({
   PLAN_PROMPT: '',
   EFFECTIVE_CTX: 20480,
+  DEFAULT_EFFECTIVE_CTX: 20480,
 }));
 
 vi.mock('../AgentTab/PlanPanel', () => ({
@@ -168,6 +171,7 @@ const approvedCommands: string[] = [];
 const mockToolExecutor = vi.hoisted(() => {
   return {
     setPlanMode: vi.fn(),
+    setAvailableSkills: vi.fn(),
     setTrustLevel: vi.fn(),
     setSessionId: vi.fn(),
     setCustomAgents: vi.fn(),

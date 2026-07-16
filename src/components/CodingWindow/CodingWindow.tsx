@@ -13,7 +13,7 @@ import { McpPage } from './McpPage';
 import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
-import type { PendingEdit } from '../../lib/coding/types';
+import type { PendingEdit, ChatSession } from '../../lib/coding/types';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 
 function computeDefaultAgentWidth(): number {
@@ -223,6 +223,19 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     [workspaceRoot, unsavedChanges, pendingEdits]
   );
 
+  const agentSessions = useAppStore((s) => s.agentSessions);
+  const activeAgentSessionId = useAppStore((s) => s.activeAgentSessionId);
+  const setAgentSessions = useAppStore((s) => s.setAgentSessions);
+  const setActiveAgentSessionId = useAppStore((s) => s.setActiveAgentSessionId);
+
+  // Shared store is already scoped to the active workspace by AgentTab loads.
+  // ChatSession has no workspaceId field — do not invent one here.
+  const workspaceSessions = agentSessions;
+
+  const handleSessionsChange = useCallback((newWorkspaceSessions: ChatSession[]) => {
+    setAgentSessions(newWorkspaceSessions);
+  }, [setAgentSessions]);
+
   const handleFolderOpen = useCallback((path: string) => {
     addRecentProject(path);
     setWorkspaceRoot(path);
@@ -234,7 +247,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     setStreamingWritePath(null);
     setAgentWidth(computeDefaultAgentWidth());
     setMcpPageOpen(false);
-  }, []);
+    // Agent tab is kept mounted and reacts to workspaceRoot from the store.
+  }, [setWorkspaceRoot, setPendingEdits]);
 
   const handleOpenProjectClick = useCallback(async () => {
     try {
@@ -551,10 +565,17 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   return (
     <div className="flex flex-col h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
 
-      {activeMainTab === 'agent' ? (
+      {/* Keep AgentTab mounted across Editor/Agent tab switches. */}
+      <div
+        className="flex-1 flex flex-col min-h-0 overflow-hidden"
+        style={{ display: activeMainTab === 'agent' ? 'flex' : 'none' }}
+      >
         <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
-      ) : (
-        <div className="flex-1 flex overflow-hidden relative">
+      </div>
+      <div
+        className="flex-1 flex min-h-0 overflow-hidden relative"
+        style={{ display: activeMainTab === 'agent' ? 'none' : undefined }}
+      >
         {/* Main Content Area */}
         {/* Activity Bar — compact, Zed-inspired */}
         {workspaceRoot && (
@@ -614,9 +635,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                 <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
               </svg>
             </button>
-            {/* Back to projects button */}
+            {/* Switch / close project — returns to the open-folder screen */}
             <button
-              title="Close project"
+              title="Switch project"
               className="click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
               onClick={() => {
                 setWorkspaceRoot(null);
@@ -674,7 +695,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
           )}
   
           {/* Main editor area — replaced by McpPage when MCP full-page is open */}
-          <div className="flex-1 flex flex-col min-w-0 bg-[#1a1a18]" ref={editorAreaRef}>
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#1a1a18]" ref={editorAreaRef}>
             {mcpPageOpen ? (
               <McpPage onClose={() => setMcpPageOpen(false)} />
             ) : (
@@ -981,6 +1002,12 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                     onFileModified={handleFileModified}
                     activeFilePath={activeFile}
                     activeSelection={editorSelection}
+                    // Share the same sessions as the Agentic tab (store-backed).
+                    sessions={workspaceSessions}
+                    onSessionsChange={handleSessionsChange}
+                    activeSessionId={activeAgentSessionId || undefined}
+                    onActiveSessionChange={(id) => setActiveAgentSessionId(id ?? '')}
+                    disableInternalSessionLoad
                   />
                 </div>
               )}
@@ -989,9 +1016,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
             )}
           </div>
         </div>
-      )}
 
-      {/* A2: Inline Edit (Ctrl+K) */}
+      {/* A2: Inline Edit (Ctrl+K) — siblings of Agent/Editor panes, still in root container */}
       {inlineEditOpen && activeFile && workspaceRoot && (
         <InlineEditModal
           workspaceRoot={workspaceRoot}

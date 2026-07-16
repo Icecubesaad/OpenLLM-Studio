@@ -230,6 +230,69 @@ fn copy_dir_all(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Create a new skill in the global OpenLLM skills root.
+/// Writes `SKILL.md` under `<data_dir>/openllm/skills/<id>/`.
+/// Returns the skill id on success.
+#[tauri::command]
+pub fn create_global_skill(
+    skill_id: String,
+    name: String,
+    description: String,
+    content: Option<String>,
+) -> Result<String, String> {
+    let id = skill_id
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    if id.is_empty() || id.contains("..") || id.contains('/') || id.contains('\\') {
+        return Err("Invalid skill id (use letters, numbers, hyphens)".to_string());
+    }
+    let root = global_skills_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create skills root: {e}"))?;
+    let dest = root.join(&id);
+    if dest.exists() {
+        return Err(format!("Skill '{id}' already exists in global skills"));
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Failed to create skill dir: {e}"))?;
+
+    let safe_name = if name.trim().is_empty() {
+        id.clone()
+    } else {
+        name.trim().to_string()
+    };
+    let safe_desc = if description.trim().is_empty() {
+        "Describe what this skill teaches the agent.".to_string()
+    } else {
+        description.trim().to_string()
+    };
+    let body = content.unwrap_or_else(|| {
+        format!(
+            "---\nname: {safe_name}\ndescription: {safe_desc}\n---\n\n# {safe_name}\n\n{safe_desc}\n\nAdd the conventions, examples, and guidance the agent should follow when this skill is active.\n"
+        )
+    });
+    std::fs::write(dest.join("SKILL.md"), body)
+        .map_err(|e| format!("Failed to write SKILL.md: {e}"))?;
+    Ok(id)
+}
+
+/// Read a global skill's SKILL.md body (full markdown including frontmatter).
+#[tauri::command]
+pub fn read_global_skill(skill_id: String) -> Result<String, String> {
+    let dir = resolve_global_skill_dir(&skill_id)?;
+    let path = dir.join("SKILL.md");
+    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read skill: {e}"))
+}
+
+/// Absolute path to the global skills root (for UI display).
+#[tauri::command]
+pub fn global_skills_dir() -> Result<String, String> {
+    Ok(global_skills_root().to_string_lossy().to_string())
+}
+
 /// S1 #12: One-shot non-destructive migration of legacy `~/.kimchi/skills`
 /// into the global OpenLLM skills root. Idempotent — existing destination
 /// skill dirs are left untouched. Returns the count of skills migrated.

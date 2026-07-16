@@ -39,10 +39,12 @@ interface PlanTodoCardProps {
   rawArgs?: Record<string, unknown>;
   status?: 'pending' | 'executing' | 'completed' | 'failed';
   resultContent?: string;
+  /** Plan lifecycle from the runner (all tasks done / attempt_completion). */
+  planStatus?: 'active' | 'completed';
   onClick?: () => void;
 }
 
-export function PlanTodoCard({ items, rawArgs, status, resultContent, onClick }: PlanTodoCardProps) {
+export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus, onClick }: PlanTodoCardProps) {
   let todoItems: TodoItem[] = [];
 
   if (items && items.length > 0) {
@@ -70,10 +72,16 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, onClick }:
 
   if (todoItems.length === 0) return null;
 
+  // When plan/tasks are marked completed at the runner level, show all items done.
+  if (planStatus === 'completed' && todoItems.length > 0) {
+    todoItems = todoItems.map((t) => ({ ...t, done: true }));
+  }
+
   const doneCount = todoItems.filter((t) => t.done).length;
   const totalCount = todoItems.length;
   const isInProgress = status === 'pending' || status === 'executing';
   const isFailed = status === 'failed';
+  const allDone = planStatus === 'completed' || (totalCount > 0 && doneCount === totalCount);
 
   return (
     <div 
@@ -87,8 +95,18 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, onClick }:
         <span className="text-[11px] font-semibold text-[#e8e4dc]">
           Todos ({doneCount}/{totalCount} complete)
         </span>
+        {allDone && !isFailed && (
+          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[rgba(122,192,144,0.15)] text-[#7AC090]">
+            Done
+          </span>
+        )}
         {isInProgress && <Spinner className="w-3 h-3 text-[#C15F3C] ml-auto" />}
-        {status === 'completed' && !isFailed && (
+        {!isInProgress && allDone && !isFailed && (
+          <svg className="w-3 h-3 text-[#7AC090] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+          </svg>
+        )}
+        {!isInProgress && !allDone && status === 'completed' && !isFailed && (
           <svg className="w-3 h-3 text-[#7AC090] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>

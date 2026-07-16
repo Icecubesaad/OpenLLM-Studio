@@ -23,14 +23,13 @@ describe('SYSTEM_PROMPT edit tool guidance', () => {
 });
 
 describe('EFFECTIVE_CTX', () => {
-  it('is at least the Rust spawn floor', () => {
+  it('is at least the default local floor', () => {
     expect(EFFECTIVE_CTX).toBeGreaterThanOrEqual(20480);
   });
 
-  it('matches the actual agent context-window floor (-c)', () => {
-    // MUST match OptimizationCalculator::calculate num_ctx (optimization.rs
-    // test_full_calculation = 20480) so compaction fires before the
-    // server silently truncates (L3.5).
+  it('defaults to 20480 when settings are unavailable', () => {
+    // Live budget comes from Settings → Optimization → num_ctx via getContextBudget.
+    // This constant is only the fallback floor.
     expect(EFFECTIVE_CTX).toBe(20480);
   });
 });

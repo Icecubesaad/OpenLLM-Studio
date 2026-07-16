@@ -74,6 +74,68 @@ function toolCallsFromMessage(m: AgentMessage): ToolCallResult[] | undefined {
   return undefined;
 }
 
+/** UI-only status rows from /compact — never send these back to the model. */
+export function isContextCompactNotice(msg: Pick<AgentMessage, 'id' | 'content' | 'role'>): boolean {
+  if (msg.role !== 'assistant') return false;
+  if (msg.id.includes('compact-notice')) return true;
+  return /^Context compacted(?: for the model)?:/i.test(msg.content || '');
+}
+
+/** Rough token estimate (same chars÷4 used by the composer dial). */
+export function estimateMessagesTokens(
+  messages: Array<{ content?: string; tool_calls?: unknown; tool_call_id?: string }>,
+): number {
+  let total = 0;
+  for (const m of messages) {
+    total += m.content?.length || 0;
+    if (m.tool_calls) total += JSON.stringify(m.tool_calls).length;
+    if (m.tool_call_id) total += m.tool_call_id.length;
+  }
+  return Math.ceil(total / 4);
+}
+
+/** Estimate tokens from UI AgentMessage rows (content + tools). */
+export function estimateAgentMessagesTokens(messages: AgentMessage[]): number {
+  let total = 0;
+  for (const m of messages) {
+    if (isContextCompactNotice(m)) continue;
+    total += m.content?.length || 0;
+    if (m.toolResults) {
+      for (const tr of m.toolResults) {
+        total += tr.content?.length || 0;
+        total += JSON.stringify(tr.args || {}).length;
+      }
+    }
+    if (m.toolCalls) total += JSON.stringify(m.toolCalls).length;
+  }
+  return Math.ceil(total / 4);
+}
+
+/**
+ * Build model-facing history, optionally replacing older turns with a prior
+ * /compact summary. UI transcript stays full; only API context is reduced.
+ *
+ * @param messages Full UI session messages (including post-compact turns)
+ * @param options.apiOverride Compacted API messages covering turns before cutoff
+ * @param options.cutoffMessageCount Number of UI messages that were present when
+ *   /compact ran (those are represented by apiOverride; newer ones are expanded)
+ */
+export function buildApiChatHistoryWithCompact(
+  messages: AgentMessage[],
+  options?: {
+    apiOverride?: ApiChatMessage[] | null;
+    cutoffMessageCount?: number | null;
+  },
+): ApiChatMessage[] {
+  const override = options?.apiOverride;
+  const cutoff = options?.cutoffMessageCount;
+  if (override && override.length > 0 && typeof cutoff === 'number' && cutoff >= 0) {
+    const newer = messages.slice(cutoff).filter((m) => !isContextCompactNotice(m));
+    return [...override, ...buildApiChatHistory(newer)];
+  }
+  return buildApiChatHistory(messages.filter((m) => !isContextCompactNotice(m)));
+}
+
 /**
  * Convert UI/DB agent messages into the shape expected by codingAgentChat /
  * AgentRunner for a *new* user turn (multi-turn continuity).

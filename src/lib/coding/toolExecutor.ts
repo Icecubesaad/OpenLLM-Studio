@@ -158,8 +158,13 @@ export class ToolExecutor {
   private currentRunId: string | null = null;
 
   /** Set of file paths the parent agent has read. Used to build context seed
-   *  for subagents so they don't re-read files the parent already examined. */
+   *  for subagents so they don't re-read files the parent already examined.
+   *  Persists for the life of this executor (one chat session) so multi-turn
+   *  chats do not re-read the same files from scratch every user message. */
   private recentFileReads: Set<string> | null = null;
+  /** Path → last "virtual step" when read; used for cross-turn re-read cooldown. */
+  private sessionReadSteps: Map<string, number> = new Map();
+  private sessionStepCounter = 0;
 
   /** Custom agents loaded from `.openllm/agents/*.md`. Used to resolve agent
    *  names in the `task` tool beyond the built-in definitions. */
@@ -186,6 +191,39 @@ export class ToolExecutor {
   trackFileRead(path: string): void {
     if (!this.recentFileReads) this.recentFileReads = new Set();
     this.recentFileReads.add(path);
+    this.sessionStepCounter += 1;
+    this.sessionReadSteps.set(path.replace(/\\/g, '/'), this.sessionStepCounter);
+  }
+
+  /** Files this chat has already read (session-scoped). */
+  getSessionReadFiles(): string[] {
+    return Array.from(this.recentFileReads || []);
+  }
+
+  /** True if this chat already read the path (any prior turn). */
+  hasSessionRead(path: string): boolean {
+    const key = path.replace(/\\/g, '/');
+    if (this.recentFileReads?.has(path) || this.recentFileReads?.has(key)) return true;
+    for (const p of this.recentFileReads || []) {
+      if (p.replace(/\\/g, '/') === key) return true;
+    }
+    return this.sessionReadSteps.has(key);
+  }
+
+  /** Seed per-run maps from session memory so re-read cooldown spans user messages. */
+  seedRunReadState(
+    filesRead: Set<string>,
+    recentReads: Map<string, number>,
+    baseStep: number,
+  ): void {
+    for (const p of this.recentFileReads || []) {
+      filesRead.add(p);
+      recentReads.set(p, Math.max(0, baseStep - 2));
+    }
+    for (const [p, _step] of this.sessionReadSteps) {
+      filesRead.add(p);
+      if (!recentReads.has(p)) recentReads.set(p, Math.max(0, baseStep - 2));
+    }
   }
 
   setSessionId(id: string): void {
@@ -593,6 +631,8 @@ export class ToolExecutor {
           // This avoids breaking items like "Identify frontend files (HTML, CSS, JS)"
           items = rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
         }
+        // Todos are in-memory and chat/session-scoped (this ToolExecutor instance).
+        // Do not persist to workspace files — that made todos global across chats.
         this.setTodos(items);
         const formatted = this.formatTodos();
         return { result: `Todo list updated.\n${formatted}` };
@@ -1379,9 +1419,23 @@ export class ToolExecutor {
 
       const verificationReport = await this.runVerificationReport([path]);
       const lineCount = normalizedContent.split('\n').length;
+      // New files must also return pendingEdit so chat "Created N files" cards,
+      // turn log, and Undo all work the same as edits.
+      const edit = this.upsertPendingEdit({
+        id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        path,
+        original: '',
+        proposed: normalizedContent,
+        description,
+        kind: 'create',
+        addedLines: lineCount,
+        removedLines: 0,
+        status: 'pending',
+      });
 
       return {
         result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}${verificationReport}`,
+        pendingEdit: edit,
       };
     } catch (err) {
       return {

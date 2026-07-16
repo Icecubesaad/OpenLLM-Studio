@@ -366,13 +366,13 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
         ],
     ).map_err(|e| format!("Failed to cache hardware info: {}", e))?;
 
-    // Also derive and persist optimization settings so that downstream
-    // commands (coding_agent_chat, ollama_chat, etc.) read correct values
-    // (e.g. num_gpu = 0 for CPU-only) instead of stale hardcoded fallbacks.
-    let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+    // Seed optimization settings only when missing — do not clobber user prefs.
     ensure_optimization_settings_schema(&conn)?;
-    db::save_optimization_settings(&conn, &opt_settings)
-        .map_err(|e| format!("Failed to save optimization settings: {}", e))?;
+    if db::get_optimization_settings(&conn).is_err() {
+        let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+        db::save_optimization_settings(&conn, &opt_settings)
+            .map_err(|e| format!("Failed to save optimization settings: {}", e))?;
+    }
 
     Ok(info)
 }
@@ -1378,18 +1378,32 @@ pub async fn detect_hardware(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Persist derived optimization settings so that downstream commands read
-    // correct values (e.g. num_gpu = 0 for CPU-only) instead of stale defaults.
+    // Seed optimization settings only when none exist yet. Never overwrite a
+    // user's Context Length / GPU Mode / Flash Attention choices on redetect.
     if let Ok(conn) = Connection::open(&db_path) {
-        let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
         let _ = ensure_optimization_settings_schema(&conn);
-        let _ = db::save_optimization_settings(&conn, &opt_settings);
+        match db::get_optimization_settings(&conn) {
+            Ok(existing) => {
+                let spawn_params =
+                    crate::optimization::OptimizationCalculator::spawn_params_from_settings(
+                        &existing,
+                        Some(&info),
+                    );
+                runtime_manager.set_spawn_params(spawn_params).await;
+            }
+            Err(_) => {
+                let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+                let _ = db::save_optimization_settings(&conn, &opt_settings);
+                let spawn_params =
+                    crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
+                runtime_manager.set_spawn_params(spawn_params).await;
+            }
+        }
+    } else {
+        let spawn_params =
+            crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
+        runtime_manager.set_spawn_params(spawn_params).await;
     }
-
-    // Push spawn params to RuntimeManager so GPU users get GPU on first load
-    // without having to open Settings and save.
-    let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
-    runtime_manager.set_spawn_params(spawn_params).await;
 
     Ok(info)
 }
@@ -1621,50 +1635,56 @@ pub async fn save_optimization_settings(
 
     ensure_optimization_settings_schema(&conn)?;
 
-    // Read hardware info to compute spawn params
-    if let Ok(hw_info) = conn.query_row(
-        "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
-        [],
-        |row| {
-            let backend_str: String = row.get(1)?;
-            let backend = match backend_str.as_str() {
-                "nvidia" => crate::models::GpuBackend::Nvidia,
-                "amd" => crate::models::GpuBackend::Amd,
-                "intel" => crate::models::GpuBackend::Intel,
-                "apple_metal" => crate::models::GpuBackend::AppleMetal,
-                _ => crate::models::GpuBackend::CpuOnly,
-            };
-            let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
-            let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
-                &backend,
-                row.get(2)?,
-                is_shared_memory.unwrap_or(false),
-            );
-            Ok(crate::models::HardwareInfo {
-                gpu_name: row.get(0)?,
-                gpu_backend: backend,
-                vram_gb: row.get(2)?,
-                ram_gb: row.get(3)?,
-                cpu_cores: row.get(4)?,
-                os: Some(std::env::consts::OS.to_string()),
-                cpu_name: None,
-                cpu_vendor: None,
-                available_ram_gb: None,
-                usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
-                    row.get(3)?,
-                    None,
-                )),
-                usable_vram_gb: Some(usable_vram_gb),
-                disk_space_gb: row.get(5)?,
-                is_shared_memory,
-                selected_gpu_name: None,
-                available_gpus: None,
-            })
-        },
-    ) {
-        let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&hw_info);
-        runtime_manager.set_spawn_params(spawn_params).await;
-    }
+    // Apply user-saved optimization settings as the live spawn profile so
+    // Context Length / GPU Mode / Flash Attention are not ignored on load.
+    let hw_info = conn
+        .query_row(
+            "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
+            [],
+            |row| {
+                let backend_str: String = row.get(1)?;
+                let backend = match backend_str.as_str() {
+                    "nvidia" => crate::models::GpuBackend::Nvidia,
+                    "amd" => crate::models::GpuBackend::Amd,
+                    "intel" => crate::models::GpuBackend::Intel,
+                    "apple_metal" => crate::models::GpuBackend::AppleMetal,
+                    _ => crate::models::GpuBackend::CpuOnly,
+                };
+                let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
+                let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
+                    &backend,
+                    row.get(2)?,
+                    is_shared_memory.unwrap_or(false),
+                );
+                Ok(crate::models::HardwareInfo {
+                    gpu_name: row.get(0)?,
+                    gpu_backend: backend,
+                    vram_gb: row.get(2)?,
+                    ram_gb: row.get(3)?,
+                    cpu_cores: row.get(4)?,
+                    os: Some(std::env::consts::OS.to_string()),
+                    cpu_name: None,
+                    cpu_vendor: None,
+                    available_ram_gb: None,
+                    usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
+                        row.get(3)?,
+                        None,
+                    )),
+                    usable_vram_gb: Some(usable_vram_gb),
+                    disk_space_gb: row.get(5)?,
+                    is_shared_memory,
+                    selected_gpu_name: None,
+                    available_gpus: None,
+                })
+            },
+        )
+        .ok();
+
+    let spawn_params = crate::optimization::OptimizationCalculator::spawn_params_from_settings(
+        &settings,
+        hw_info.as_ref(),
+    );
+    runtime_manager.set_spawn_params(spawn_params).await;
 
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())

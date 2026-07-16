@@ -570,6 +570,12 @@ pub async fn coding_agent_chat(
     let is_openai = provider == "openai";
     let is_claude = provider == "claude";
 
+    // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
+    // Cloud models: large context/window defaults; provider enforces real limits.
+    let db_settings = rusqlite::Connection::open(db_path.as_path())
+        .ok()
+        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+
     let options = if is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
             temperature: Some(0.1),
@@ -578,12 +584,36 @@ pub async fn coding_agent_chat(
             ..Default::default()
         }
     } else {
-        // Spawn params (num_ctx, num_gpu, num_batch, num_thread, flash_attn, etc.)
-        // are handled by RuntimeManager's cached spawn params from hardware detection.
-        // Request-level params only: temperature and max output tokens.
+        let is_gpu_intensive = db_settings
+            .as_ref()
+            .map(|s| s.gpu_mode.as_str())
+            .unwrap_or("balanced")
+            == "gpu_intensive";
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_predict: Some(16384),
+            num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(20480)),
+            num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
+            num_batch: Some(if is_gpu_intensive {
+                1024
+            } else {
+                db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512)
+            }),
+            num_thread: db_settings.as_ref().and_then(|s| {
+                if s.num_thread > 0 {
+                    Some(s.num_thread)
+                } else {
+                    None
+                }
+            }),
+            flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
+            speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
+            prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+            cache_type_k: db_settings.as_ref().map(|s| s.cache_type_k.clone()),
+            cache_type_v: db_settings.as_ref().map(|s| s.cache_type_v.clone()),
+            use_fit: db_settings.as_ref().map(|s| s.use_fit),
+            n_cpu_moe: db_settings.as_ref().and_then(|s| s.n_cpu_moe),
+            ubatch_size: db_settings.as_ref().and_then(|s| s.ubatch_size),
             ..Default::default()
         }
     };
@@ -1345,7 +1375,29 @@ pub async fn save_agent_message(
         "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
         rusqlite::params![touch, session_id],
     ).map_err(|e| format!("Update error: {}", e))?;
-    Ok(AgentMessageRow { id, session_id, role, content, tool_calls_json, created_at: now, attachment_name })
+    Ok(AgentMessageRow {
+        id,
+        session_id,
+        role,
+        content,
+        tool_calls_json,
+        created_at: now,
+        attachment_name,
+    })
+}
+
+#[tauri::command]
+pub async fn clear_agent_messages(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+) -> Result<(), String> {
+    let conn = open_db_connection(db_path.as_path())?;
+    conn.execute(
+        "DELETE FROM agent_messages WHERE session_id = ?1",
+        rusqlite::params![session_id],
+    )
+    .map_err(|e| format!("Delete messages error: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]

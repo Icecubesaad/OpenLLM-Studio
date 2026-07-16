@@ -22,6 +22,8 @@ interface AgentInspectorProps {
   defaultView?: InspectorView;
   workspaceRoot: string;
   pendingEdits?: PendingEdit[];
+  /** Applied this turn (including auto-applied) so Review stays useful after accept. */
+  turnChanges?: PendingEdit[];
   branchName?: string;
   contextFiles?: string[];
   onRemoveContextFile?: (path: string) => void;
@@ -31,6 +33,8 @@ interface AgentInspectorProps {
   onAcceptEdit?: (id: string) => void;
   onRejectEdit?: (id: string) => void;
   onRefreshEdits?: () => void;
+  onAcceptAll?: () => void | Promise<void>;
+  onUndoAll?: () => void | Promise<void>;
   planRefreshKey?: number;
   plan?: PlanState | null;
   agentMode?: 'plan' | 'build' | 'auto';
@@ -47,6 +51,8 @@ interface AgentInspectorProps {
   activeSessionId?: string | null;
   /** Bumped to force the SkillsPanel to re-discover skills (after create/add). */
   skillRefreshKey?: number;
+  onBrowseGlobalSkills?: () => void;
+  onNewSkill?: () => void;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -83,10 +89,22 @@ function viewTitle(view: InspectorView): string {
 }
 
 const EMPTY_PENDING_EDITS: PendingEdit[] = [];
+const EMPTY_TURN: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit, onRejectEdit, onRefreshEdits, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit: _onAcceptEdit, onRejectEdit, onRefreshEdits, onAcceptAll: _onAcceptAll, onUndoAll, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills: _onBrowseGlobalSkills, onNewSkill: _onNewSkill }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
+  const turnChanges = turnChangesProp ?? EMPTY_TURN;
+  const reviewItems = useMemo(() => {
+    const byPath = new Map<string, PendingEdit>();
+    for (const e of turnChanges) {
+      byPath.set(e.path.replace(/\\/g, '/').toLowerCase(), e);
+    }
+    for (const e of pendingEdits) {
+      byPath.set(e.path.replace(/\\/g, '/').toLowerCase(), e);
+    }
+    return Array.from(byPath.values());
+  }, [pendingEdits, turnChanges]);
   const [internalView, setInternalView] = useState<InspectorView>(defaultView ?? { type: 'environment' });
   const [internalDisabledSkillIds, setInternalDisabledSkillIds] = useState<Set<string>>(new Set());
   // When the parent lifts ownership (AgentTab), use the controlled set;
@@ -179,7 +197,13 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
       return;
     }
 
-    const pendingEdit = 'editId' in view ? pendingEdits.find((e) => e.id === view.editId) : undefined;
+    const pendingEdit =
+      'editId' in view
+        ? pendingEdits.find((e) => e.id === view.editId) ||
+          turnChanges.find((e) => e.id === view.editId) ||
+          turnChanges.find((e) => e.path === view.path) ||
+          reviewItems.find((e) => e.id === view.editId)
+        : undefined;
     if (pendingEdit) {
       setResolvedDiff({ original: pendingEdit.original, proposed: pendingEdit.proposed });
       setResolvedDiffError(null);
@@ -201,10 +225,19 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           gitRoot = '';
         }
         if (!gitRoot) {
-          if (cancelled) return;
-          setResolvedDiffError('No git history — this file is shown as new.');
-          setResolvedDiffLoading(false);
-          return;
+          // Non-git workspace: show full file as added when readable.
+          try {
+            const proposed = await readWorkspaceFile(view.path, workspaceRoot);
+            if (cancelled) return;
+            setResolvedDiff({ original: '', proposed });
+            setResolvedDiffLoading(false);
+            return;
+          } catch {
+            if (cancelled) return;
+            setResolvedDiffError('No git history and file could not be read.');
+            setResolvedDiffLoading(false);
+            return;
+          }
         }
 
         const gitPath = ('oldPath' in view && view.oldPath) ? view.oldPath : view.path;
@@ -233,7 +266,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     })();
 
     return () => { cancelled = true; };
-  }, [view, workspaceRoot, pendingEdits]);
+  }, [view, workspaceRoot, pendingEdits, turnChanges, reviewItems]);
 
   const activeEdit = useMemo(() => {
     if (view.type !== 'diff' || !resolvedDiff) return null;
@@ -254,9 +287,9 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
   const isDetailView = view.type !== 'environment';
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#111110] text-[#faf9f5] pointer-events-auto">
+    <div className="w-full h-full min-w-0 flex flex-col bg-[#111110] text-[#faf9f5] pointer-events-auto overflow-x-hidden">
       {/* Header bar */}
-      <div className="flex items-center justify-between px-3 h-10 flex-shrink-0 border-b border-[rgba(250,249,245,0.05)]">
+      <div className="flex items-center justify-between px-3 h-10 flex-shrink-0 border-b border-[rgba(250,249,245,0.05)] min-w-0">
         {isDetailView ? (
           <>
             <div className="flex items-center gap-2 min-w-0">
@@ -305,10 +338,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-hidden">
+      <div className="flex-1 min-h-0 min-w-0 overflow-hidden overflow-x-hidden">
         {view.type === 'environment' && (
           <EnvironmentPanel
             pendingEdits={pendingEdits}
+            turnChangeCount={turnChanges.length}
             workspaceRoot={workspaceRoot}
             branchName={branchName}
             contextFiles={contextFiles}
@@ -327,9 +361,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'review' && (
           <div className="h-full overflow-hidden">
             <ReviewPanel
-              pendingEdits={pendingEdits}
+              pendingEdits={reviewItems}
+              pendingCount={pendingEdits.length}
               onViewChange={handleViewChange}
               onRefreshEdits={onRefreshEdits}
+              onUndoAll={onUndoAll}
             />
           </div>
         )}
@@ -429,25 +465,23 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 Failed to load diff: {resolvedDiffError}
               </div>
             ) : activeEdit ? (
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
+                <div className="text-[11px] font-mono text-[#6c6a64] truncate" title={activeEdit.path}>
+                  {activeEdit.path}
+                </div>
                 <DiffViewer oldText={activeEdit.original} newText={activeEdit.proposed} />
-                {'editId' in view && (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onAcceptEdit?.(view.editId)}
-                      className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#7AC090]/15 text-[#7AC090] hover:bg-[#7AC090]/25 border border-[#7AC090]/20 transition-all duration-150"
-                    >
-                      Accept
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRejectEdit?.(view.editId)}
-                      className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-all duration-150"
-                    >
-                      Reject
-                    </button>
-                  </div>
+                {/* Auto-applied edits — only Undo, never Accept/Reject gates */}
+                {onUndoAll && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if ('editId' in view && onRejectEdit) onRejectEdit(view.editId);
+                      else void onUndoAll();
+                    }}
+                    className="w-full px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] border border-[rgba(250,249,245,0.08)] transition-colors"
+                  >
+                    Undo this file
+                  </button>
                 )}
               </div>
             ) : (
@@ -476,6 +510,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
 
 function EnvironmentPanel({
   pendingEdits,
+  turnChangeCount = 0,
   workspaceRoot,
   branchName,
   contextFiles,
@@ -489,6 +524,7 @@ function EnvironmentPanel({
   onViewChange,
 }: {
   pendingEdits: PendingEdit[];
+  turnChangeCount?: number;
   workspaceRoot: string;
   branchName?: string;
   contextFiles?: string[];
@@ -505,6 +541,7 @@ function EnvironmentPanel({
   const [githubUrl, setGithubUrl] = useState<string | null>(null);
   const totalAdded = pendingEdits.reduce((sum, e) => sum + e.addedLines, 0);
   const totalRemoved = pendingEdits.reduce((sum, e) => sum + e.removedLines, 0);
+  const changesBadge = Math.max(pendingEdits.length, turnChangeCount);
 
   useEffect(() => {
     let cancelled = false;
@@ -528,7 +565,7 @@ function EnvironmentPanel({
         <InspectorRow
           icon={<ChangesIcon />}
           label="Changes"
-          badge={pendingEdits.length > 0 ? pendingEdits.length : undefined}
+          badge={changesBadge > 0 ? changesBadge : undefined}
           stat={
             (totalAdded > 0 || totalRemoved > 0) ? (
               <span className="text-[11px] font-mono tabular-nums">
@@ -681,7 +718,17 @@ function SourcesPanel({
   onRemoveContextFile?: (path: string) => void;
   onAddContextFile?: () => void;
 }) {
-  if (contextFiles.length === 0) {
+  // Drop junk (commands, dirs, fragments) — Sources must list real files only.
+  const files = contextFiles.filter((p) => {
+    if (!p || typeof p !== 'string') return false;
+    const base = p.split(/[\\/]/).pop() || '';
+    if (!base || base.length < 2) return false;
+    if (p.endsWith('/') || p.endsWith('\\')) return false;
+    if (/\s/.test(p) && !/^[a-zA-Z]:[\\/]/.test(p) && !p.startsWith('/')) return false;
+    return /\.[a-zA-Z0-9]{1,16}$/.test(base) || /^(Dockerfile|Makefile|LICENSE|README)$/i.test(base);
+  });
+
+  if (files.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
@@ -707,7 +754,7 @@ function SourcesPanel({
   return (
     <div className="h-full overflow-y-auto p-2">
       <ul className="space-y-1">
-        {contextFiles.map((path) => {
+        {files.map((path) => {
           const fileName = path.split(/[\\/]/).pop() || path;
           return (
             <li
@@ -746,88 +793,95 @@ function ReviewPanel({
   pendingEdits,
   onViewChange,
   onRefreshEdits,
+  onUndoAll,
 }: {
   pendingEdits: PendingEdit[];
+  pendingCount?: number;
   onViewChange: (view: InspectorView) => void;
   onRefreshEdits?: () => void;
+  onUndoAll?: () => void | Promise<void>;
 }) {
-  const totalAdded = pendingEdits.reduce((sum, e) => sum + e.addedLines, 0);
-  const totalRemoved = pendingEdits.reduce((sum, e) => sum + e.removedLines, 0);
+  const totalAdded = pendingEdits.reduce((sum, e) => sum + (e.addedLines || 0), 0);
+  const totalRemoved = pendingEdits.reduce((sum, e) => sum + (e.removedLines || 0), 0);
+  const [busy, setBusy] = useState(false);
+  const run = async (fn?: () => void | Promise<void>) => {
+    if (!fn || busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="h-full overflow-y-auto">
-      {/* Stats header — Codex-style */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[rgba(250,249,245,0.05)]">
-        <div className="flex items-center gap-2 text-[11px] text-[#6c6a64]">
-          <span>Last turn</span>
-          <svg className="w-3 h-3 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-          </svg>
-        </div>
-        <span className="text-[11px] font-mono tabular-nums">
+    <div className="h-full min-w-0 overflow-y-auto overflow-x-hidden">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.05)] min-w-0">
+        <span className="text-[11px] text-[#a09d96] shrink-0">Last turn</span>
+        <span className="text-[11px] font-mono tabular-nums shrink-0">
           <span className="text-[#7AC090]">+{totalAdded.toLocaleString()}</span>{' '}
           <span className="text-[#E07070]">-{totalRemoved.toLocaleString()}</span>
         </span>
       </div>
 
-      {/* Action bar */}
-      <div className="flex items-center gap-1 px-3 py-2 border-b border-[rgba(250,249,245,0.04)]">
-        <span className="text-[10px] text-[#4a4844]">…</span>
-        <div className="flex-1" />
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.04)] min-w-0">
+        <button
+          type="button"
+          disabled={busy || pendingEdits.length === 0}
+          onClick={() => run(onUndoAll)}
+          className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] border border-[rgba(250,249,245,0.08)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+        >
+          Undo all
+        </button>
         <button
           type="button"
           onClick={() => onRefreshEdits?.()}
-          className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors"
+          className="p-1.5 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors shrink-0"
           title="Refresh"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
         </button>
-        <button className="p-1 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors" title="Settings">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-            <circle cx="12" cy="12" r="3" />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4" />
-          </svg>
-        </button>
       </div>
 
-      <div className="p-2 space-y-1">
+      <div className="p-2 space-y-1 min-w-0">
         {pendingEdits.length === 0 && (
-          <div className="text-center py-8 text-[12px] text-[#4a4844]">
-            No pending changes to review
+          <div className="text-center py-8 text-[12px] text-[#4a4844] px-3">
+            No file changes this turn.
+            <p className="mt-1 text-[11px] text-[#3c3a35]">Edits auto-apply. Use Undo on a chat card to revert a turn.</p>
           </div>
         )}
         {pendingEdits.map((edit) => {
           const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
           const ext = fileName.split('.').pop() || '';
           return (
-            <div key={edit.id} className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)] overflow-hidden">
-              <button
-                onClick={() => {
-                  onViewChange({ type: 'diff', editId: edit.id, path: edit.path });
-                }}
-                className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-[rgba(250,249,245,0.03)] transition-colors"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-medium bg-[rgba(250,249,245,0.05)] text-[#6c6a64] uppercase">
-                    {ext || 'file'}
-                  </span>
-                  <span className="text-[12px] text-[#e8e4dc] truncate" title={edit.path}>
-                    {fileName}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  <span className="text-[10px] font-mono tabular-nums">
-                    <span className="text-[#7AC090]">+{edit.addedLines}</span>{' '}
-                    <span className="text-[#E07070]">-{edit.removedLines}</span>
-                  </span>
-                  <svg className="w-3 h-3 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-                  </svg>
-                </div>
-              </button>
-            </div>
+            <button
+              key={edit.id}
+              type="button"
+              onClick={() => {
+                onViewChange({
+                  type: 'diff',
+                  path: edit.path,
+                  oldText: edit.original ?? '',
+                  newText: edit.proposed ?? '',
+                });
+              }}
+              className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left rounded-lg border border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+            >
+              <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-medium bg-[rgba(250,249,245,0.05)] text-[#6c6a64] uppercase shrink-0">
+                  {ext || 'file'}
+                </span>
+                <span className="text-[12px] text-[#e8e4dc] truncate font-mono" title={edit.path}>
+                  {edit.path.replace(/\\/g, '/')}
+                </span>
+              </div>
+              <span className="text-[10px] font-mono tabular-nums shrink-0">
+                <span className="text-[#7AC090]">+{edit.addedLines}</span>{' '}
+                <span className="text-[#E07070]">-{edit.removedLines}</span>
+              </span>
+            </button>
           );
         })}
       </div>

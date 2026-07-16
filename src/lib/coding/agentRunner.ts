@@ -10,6 +10,7 @@ import { ToolExecutor } from './toolExecutor';
 import {
   codingAgentChat,
   agentLog,
+  readWorkspaceFile,
   type ChatCompletionResult,
 } from './tauri';
 import { parseToolCallsFromResponse } from './toolCallParser';
@@ -29,7 +30,7 @@ import {
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
   STUCK_RECOVERY_PROMPT,
-  EFFECTIVE_CTX,
+  DEFAULT_EFFECTIVE_CTX,
   applyOutputLimit,
 } from './agentConstants';
 import { getSystemPromptForModel } from './prompts';
@@ -51,6 +52,90 @@ export interface PlanStepState {
 export interface PlanState {
   goal?: string;
   steps: PlanStepState[];
+  /** Lifecycle for the agent plan document / task list. */
+  status?: 'active' | 'completed';
+  /** Full plan.md (or similar) markdown when the agent wrote a plan file. */
+  documentContent?: string;
+}
+
+/** Whether a path is a plan/TODO markdown file (workspace-relative or absolute). */
+export function isPlanMarkdownPath(path: string): boolean {
+  const basename = path.split(/[\\/]/).pop() || '';
+  const lower = basename.toLowerCase();
+  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
+}
+
+/** Split a raw todowrite `items` string into checklist lines. */
+export function parseTodoItemsList(rawItems: string): string[] {
+  if (!rawItems.trim()) return [];
+  const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawItems);
+  if (hasNewlineSeparation) {
+    return rawItems.split('\n').map((s) => s.trim()).filter(Boolean);
+  }
+  return rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+}
+
+/** Convert todowrite item strings ("[x] Foo" / "[ ] Bar") into a PlanState. */
+export function planStateFromTodoItems(
+  items: string[],
+  opts?: { goal?: string; documentContent?: string; status?: PlanState['status'] },
+): PlanState {
+  const steps: PlanStepState[] = items
+    .map((raw) => {
+      const item = raw.trim();
+      if (!item) return null;
+      const done = /^\[x\]/i.test(item);
+      const description = item
+        .replace(/^\[x\]\s*/i, '')
+        .replace(/^\[\s\]\s*/i, '')
+        // Strip legacy global/chat prefixes if present.
+        .replace(/^\[Project\]\s*/i, '')
+        .replace(/^\[Chat\]\s*/i, '')
+        .trim();
+      if (!description) return null;
+      return { description, done };
+    })
+    .filter((s): s is PlanStepState => s !== null);
+
+  const allDone = steps.length > 0 && steps.every((s) => s.done);
+  return {
+    goal: opts?.goal ?? 'Tasks',
+    steps,
+    documentContent: opts?.documentContent,
+    status: opts?.status ?? (allDone ? 'completed' : 'active'),
+  };
+}
+
+/**
+ * Recover this chat's latest todo checklist from transcript tool results.
+ * Todos are session-local; never read workspace-global task files here.
+ */
+export function todosFromAgentMessages(
+  messages: Array<{
+    toolResults?: Array<{ toolName: string; args?: Record<string, unknown>; content?: string }>;
+  }>,
+): string[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const trs = messages[i].toolResults;
+    if (!trs?.length) continue;
+    for (let j = trs.length - 1; j >= 0; j--) {
+      const tr = trs[j];
+      if (tr.toolName !== 'todowrite') continue;
+      const fromArgs = String(tr.args?.items ?? '');
+      if (fromArgs.trim()) {
+        const parsed = parseTodoItemsList(fromArgs);
+        if (parsed.length > 0) return parsed;
+      }
+      const content = tr.content || '';
+      const items: string[] = [];
+      for (const line of content.split('\n')) {
+        const m = line.match(/^\s*\d+\.\s+(\[[x ]\].*)$/i);
+        if (m) items.push(m[1].trim());
+      }
+      if (items.length > 0) return items;
+    }
+  }
+  return [];
 }
 
 /** Events surfaced to consumers when a tool completes. These are emitted
@@ -242,6 +327,12 @@ export interface AgentRunnerOptions {
   listenAgentToken?: (onToken: (token: string) => void) => () => void;
   /** Optional session identifier, forwarded to approval callbacks so the UI can correlate requests. */
   sessionId?: string;
+  /**
+   * Token budget for compaction / sliding-window. Prefer Settings → Optimization
+   * `num_ctx` for local models, or the cloud model window for remote models.
+   * Defaults to DEFAULT_EFFECTIVE_CTX when omitted.
+   */
+  contextBudget?: number;
 }
 
 export interface AgentRunResult {
@@ -276,6 +367,13 @@ export class AgentRunner {
       callbacks: {},
       ...options,
     };
+  }
+
+  /** Resolved context budget for this run (settings or default floor). */
+  private get contextBudget(): number {
+    const n = this.options.contextBudget;
+    if (n != null && Number.isFinite(n) && n > 0) return Math.round(n);
+    return DEFAULT_EFFECTIVE_CTX;
   }
 
   /** Request the loop to stop at the next safe boundary. */
@@ -357,6 +455,9 @@ export class AgentRunner {
     const recentToolCalls: LoopCheckEntry[] = [];
     const filesRead = new Set<string>();
     const recentReads = new Map<string, number>();
+    // Carry session-level reads from prior user turns so the agent does not
+    // re-read the same files every message (context is chat-scoped).
+    executor.seedRunReadState(filesRead, recentReads, 0);
     const recentEdits = new Map<string, number>();
     const failedEditsPerFile = new Map<string, number>();
     let textOnlyRetries = 0;
@@ -370,6 +471,7 @@ export class AgentRunner {
     const loopNudgesByKey = new Map<string, number>();
     let currentPhase: AgentPhase = AgentPhase.explore;
     const editedFilesThisRun = new Set<string>();
+    const allEditsThisRun: PendingEdit[] = [];
     let verificationResults: string[] = [];
     let lastToolResults: string[] = [];
     const runningProcesses: string[] = [];
@@ -393,9 +495,43 @@ export class AgentRunner {
       callbacks.onToolEvent?.(event);
     };
 
-    const isPlanFile = (path: string): boolean => {
-      const lower = path.toLowerCase();
-      return /(?:^|\/)plan[^/]*\.md$/i.test(path) || /(?:^|\/)todo(?:\.md)?$/i.test(lower);
+    const syncPlanFromTodos = (): void => {
+      const todos = executor.getTodos();
+      if (todos.length === 0) return;
+      const allTodosDone = todos.length > 0 && todos.every((t) => /^\[x\]/i.test(t.trim()));
+      // Plan mode finishing a checklist is NOT "implementation complete" — keep active.
+      // Build mode may mark completed when every implementation todo is [x].
+      const nextStatus: PlanState['status'] =
+        this.currentPlan?.status === 'completed' && !isPlanMode
+          ? 'completed'
+          : allTodosDone && !isPlanMode
+            ? 'completed'
+            : 'active';
+      const fromTodos = planStateFromTodoItems(todos, {
+        goal: this.currentPlan?.goal,
+        documentContent: this.currentPlan?.documentContent,
+        status: nextStatus,
+      });
+      this.currentPlan = {
+        ...fromTodos,
+        goal: this.currentPlan?.goal ?? fromTodos.goal,
+        documentContent: this.currentPlan?.documentContent,
+        status: nextStatus,
+      };
+    };
+
+    const syncPlanFromDocument = (path: string, content: string): void => {
+      if (!content.trim()) return;
+      const parsed = parsePlanMarkdown(content);
+      const heading = content.match(/^#\s+(.+)$/m)?.[1]?.trim();
+      const existingSteps = this.currentPlan?.steps ?? [];
+      this.currentPlan = {
+        goal: heading || parsed?.goal || path.split(/[\\/]/).pop() || 'Plan',
+        // Prefer checklist steps from the document; otherwise keep live todos.
+        steps: parsed && parsed.steps.length > 0 ? parsed.steps : existingSteps,
+        documentContent: content,
+        status: this.currentPlan?.status === 'completed' ? 'completed' : 'active',
+      };
     };
 
     const emitToolEventForCall = (
@@ -435,7 +571,9 @@ export class AgentRunner {
       if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch' || toolName === 'batch_patch') {
         if (path) {
           emitToolEvent({ type: 'edit', path, editId: edit?.id });
-          if (isPlanFile(path)) {
+          if (isPlanMarkdownPath(path)) {
+            const content = String(toolArgs.content || toolArgs.new_content || '');
+            if (content) syncPlanFromDocument(path, content);
             emitToolEvent({ type: 'plan', path });
             emitPlanChange();
           }
@@ -448,7 +586,7 @@ export class AgentRunner {
         const targetPath = path || String(toolArgs.old_path || '');
         if (targetPath) {
           emitToolEvent({ type: 'file', operation: op, path: targetPath });
-          if (isPlanFile(targetPath)) {
+          if (isPlanMarkdownPath(targetPath)) {
             emitToolEvent({ type: 'plan', path: targetPath });
             emitPlanChange();
           }
@@ -457,6 +595,7 @@ export class AgentRunner {
       }
 
       if (toolName === 'todowrite') {
+        syncPlanFromTodos();
         emitPlanChange();
       }
     };
@@ -518,7 +657,8 @@ export class AgentRunner {
           ) / 4,
         );
 
-        if (currentCtxTokens > EFFECTIVE_CTX && !isPlanMode) {
+        const ctxBudget = this.contextBudget;
+        if (currentCtxTokens > ctxBudget && !isPlanMode) {
           chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
           const afterTokens = Math.ceil(
             chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0) / 4,
@@ -526,7 +666,7 @@ export class AgentRunner {
           const trimmedMessage: AgentMessage = {
             id: `msg-${Date.now()}-ctx`,
             role: 'assistant',
-            content: `Context exceeded 32K tokens. Compaction reduced from ~${currentCtxTokens.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens. Continuing.`,
+            content: `Context exceeded ${ctxBudget.toLocaleString()} tokens. Compaction reduced from ~${currentCtxTokens.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens. Continuing.`,
             createdAt: new Date().toISOString(),
           };
           sendMessage(trimmedMessage);
@@ -553,7 +693,7 @@ export class AgentRunner {
           break;
         }
 
-        if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+        if (shouldCompact(chatMessages, this.contextBudget)) {
           chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
           chatMessages = chatMessages.map((m) => {
             if (m.role === 'tool' && m.content.length > 1500) {
@@ -572,6 +712,18 @@ export class AgentRunner {
         }
 
         const stepsRemaining = Math.max(0, maxSteps - step);
+        // Todos come only from this run's executor (chat-scoped). Do not inject
+        // workspace-global .openllm/tasks.md — that leaked todos across chats.
+        let planDocExtra = '';
+        try {
+          const planContent = await readWorkspaceFile('.openllm/plan.md', workspaceRoot);
+          if (planContent.trim()) {
+            planDocExtra = `[Plan Document]\n${planContent}\n\n`;
+          }
+        } catch {
+          // Ignore if file doesn't exist
+        }
+
         const contextPack = packAgentContext({
           phase: currentPhase,
           stepCount: step,
@@ -583,12 +735,19 @@ export class AgentRunner {
           runningProcesses,
           lastResults: lastToolResults,
           repairAttempts: 0,
-          projectContext: undefined,
           modelTier: inferModelTier(modelName),
+          recentlyReadFiles: Array.from(filesRead).slice(-15),
         });
+        // Remove all previous [WORKING MEMORY] system messages so stale step
+        // data doesn't accumulate and waste context budget. Keep only the
+        // latest one (which we're about to push).
+        chatMessages = chatMessages.filter(
+          (m) => !(m.role === 'system' && m.content.startsWith('[WORKING MEMORY]')),
+        );
+        const planExtra = planDocExtra.trim();
         chatMessages.push({
           role: 'system',
-          content: `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}`,
+          content: `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}${planExtra ? `\n## Plan Document\n${planExtra}` : ''}`,
         });
         agentLog(`Step ${step} | Injected context pack: ${contextPack.tokens} tokens`).catch(() => {});
 
@@ -636,7 +795,7 @@ export class AgentRunner {
             if (err instanceof DOMException && err.name === 'AbortError') break;
             lastErr = err;
             if (attempt < 2 && !this.stopRequested) {
-              if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+              if (shouldCompact(chatMessages, this.contextBudget)) {
                 chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
               }
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
@@ -651,8 +810,6 @@ export class AgentRunner {
           }
           throw lastErr;
         }
-
-        emitStreaming(false, result.content || '');
 
         // In plan mode, capture a checklist the model emitted as the current plan.
         if (isPlanMode && !this.currentPlan && result.content) {
@@ -860,6 +1017,12 @@ export class AgentRunner {
           pendingEdit?: PendingEdit;
           needsRefresh?: boolean;
         }> => {
+          if (this.stopRequested) {
+            return {
+              toolCallId: call.id,
+              content: 'Skipped: generation stopped by user',
+            };
+          }
           let args: Record<string, unknown> = {};
           try {
             args = JSON.parse(call.function.arguments);
@@ -879,6 +1042,21 @@ export class AgentRunner {
           if (call.function.name === 'attempt_completion') {
             completionSignaled = true;
             completionSummary = String(args.summary || args.result || 'Task complete');
+            // Plan mode only *writes* the plan — do NOT mark it completed.
+            // Build/auto marks remaining implementation steps done on finish.
+            syncPlanFromTodos();
+            if (this.currentPlan && !isPlanMode) {
+              this.currentPlan = {
+                ...this.currentPlan,
+                steps: this.currentPlan.steps.map((s) => ({ ...s, done: true })),
+                status: 'completed',
+              };
+              emitPlanChange();
+            } else if (this.currentPlan && isPlanMode) {
+              // Keep plan active so user can still Build from it.
+              this.currentPlan = { ...this.currentPlan, status: 'active' };
+              emitPlanChange();
+            }
             return { toolCallId: call.id, content: `__COMPLETION__: ${completionSummary}` };
           }
 
@@ -886,11 +1064,19 @@ export class AgentRunner {
           if (call.function.name === 'read_file' && filePath) {
             const readOffset = typeof args.offset === 'number' ? args.offset : 0;
             const cooldownKey = readOffset > 0 ? `${filePath}:${readOffset}` : filePath;
-            const lastReadStep = recentReads.get(cooldownKey);
+            const lastReadStep = recentReads.get(cooldownKey) ?? recentReads.get(filePath);
             const lastEditStep = recentEdits.get(filePath) || 0;
             const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
+            const sessionAlreadyRead = filesRead.has(filePath) || executor.hasSessionRead(filePath);
+            // Cross-turn: if this chat already read the file and nothing edited it, skip.
+            if (sessionAlreadyRead && !wasEditedSinceRead) {
+              return {
+                toolCallId: call.id,
+                content: `Skipped: You already read "${filePath}" earlier in this chat and it hasn't been edited since. Use that knowledge — do not re-read. Proceed with edit_file/write_file/search as needed.`,
+              };
+            }
             if (
-              lastReadStep &&
+              lastReadStep !== undefined &&
               step - lastReadStep < REREAD_COOLDOWN_STEPS &&
               !wasEditedSinceRead
             ) {
@@ -901,11 +1087,20 @@ export class AgentRunner {
             }
             filesRead.add(filePath);
             recentReads.set(cooldownKey, step);
+            recentReads.set(filePath, step);
+            executor.trackFileRead(filePath);
           }
           if (call.function.name === 'write_file' && filePath) {
             filesRead.add(filePath);
+            executor.trackFileRead(filePath);
           }
-          if (call.function.name === 'edit_file' && filePath && !filesRead.has(filePath)) {
+          // Allow edit if read earlier this chat OR this run (not only this step).
+          if (
+            call.function.name === 'edit_file' &&
+            filePath &&
+            !filesRead.has(filePath) &&
+            !executor.hasSessionRead(filePath)
+          ) {
             return {
               toolCallId: call.id,
               content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first.`,
@@ -1067,6 +1262,7 @@ export class AgentRunner {
 
         const stagger = sequentialCalls.length > 1 ? 180 : 0;
         for (const call of sequentialCalls) {
+          if (this.stopRequested) break;
           const r = await executeOneToolCall(call);
           toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
           if (
@@ -1077,7 +1273,14 @@ export class AgentRunner {
             hadEditThisStep = true;
             stepsWithoutEdit = 0;
           }
+          if (this.stopRequested) break;
           if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
+        }
+
+        if (this.stopRequested) {
+          emitStreaming(false, '');
+          await rollbackCurrentStep();
+          break;
         }
 
         if (toolCalls.length > 0) {
@@ -1265,6 +1468,27 @@ export class AgentRunner {
         const assistantContent = completionSummary || this.cleanAssistantContent(result.content, toolCalls.length > 0);
 
         const uniqueNewEdits = Array.from(new Map(newEdits.map((edit) => [edit.id, edit])).values());
+        allEditsThisRun.push(...uniqueNewEdits);
+
+        // Always attach turn-level summary + snapshots so the chat shows the
+        // Codex-style "Edited N files" card with Undo/Review (no accept gate).
+        const stepSnapshots = uniqueNewEdits.map((e) => ({
+          path: e.path,
+          original: e.original ?? '',
+          proposed: e.proposed,
+          added: e.addedLines || 0,
+          removed: e.removedLines || 0,
+          kind: e.kind,
+        }));
+        const stepEditSummary =
+          uniqueNewEdits.length > 0
+            ? uniqueNewEdits.map((e) => ({
+                path: e.path,
+                added: e.addedLines || 0,
+                removed: e.removedLines || 0,
+                kind: e.kind,
+              }))
+            : undefined;
 
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
@@ -1272,6 +1496,8 @@ export class AgentRunner {
           content: assistantContent || '',
           toolResults: groupedToolResultItems.length > 0 ? groupedToolResultItems : undefined,
           pendingEdits: uniqueNewEdits.length > 0 ? uniqueNewEdits : undefined,
+          editSummary: stepEditSummary,
+          fileSnapshots: stepSnapshots.length > 0 ? stepSnapshots : undefined,
           createdAt: new Date().toISOString(),
         };
 
@@ -1446,8 +1672,112 @@ export class AgentRunner {
       callbacks.onStop?.();
     }
 
+    // Post-loop: generate edit summary + file snapshots for per-message revert.
+    if (allEditsThisRun.length > 0) {
+      // One snapshot per path, earliest original wins (full undo for the turn).
+      const byPath = new Map<string, { path: string; original: string; proposed?: string; added: number; removed: number }>();
+      for (const e of allEditsThisRun) {
+        const key = e.path.replace(/\\/g, '/').toLowerCase();
+        const prev = byPath.get(key);
+        if (!prev) {
+          byPath.set(key, {
+            path: e.path,
+            original: e.original ?? '',
+            proposed: e.proposed,
+            added: e.addedLines || 0,
+            removed: e.removedLines || 0,
+          });
+        } else {
+          byPath.set(key, {
+            ...prev,
+            proposed: e.proposed ?? prev.proposed,
+            added: (prev.added || 0) + (e.addedLines || 0),
+            removed: (prev.removed || 0) + (e.removedLines || 0),
+          });
+        }
+      }
+      const fileSnapshots = Array.from(byPath.values()).map((e) => {
+        const src = allEditsThisRun.find(
+          (x) => x.path.replace(/\\/g, '/').toLowerCase() === e.path.replace(/\\/g, '/').toLowerCase(),
+        );
+        const kind: 'create' | 'edit' =
+          src?.kind === 'create' || !e.original ? 'create' : 'edit';
+        return { ...e, kind };
+      });
+      const editSummary = fileSnapshots.map((e) => ({
+        path: e.path,
+        added: e.added,
+        removed: e.removed,
+        kind: e.kind,
+      }));
+      // Build a human summary like other coding agents (what files, create vs edit).
+      const byPathFinal = new Map<string, { path: string; kind: string; added: number; removed: number }>();
+      for (const e of allEditsThisRun) {
+        const key = e.path.replace(/\\/g, '/');
+        const prev = byPathFinal.get(key);
+        const kind = e.kind === 'create' || !e.original ? 'Created' : 'Edited';
+        if (!prev) {
+          byPathFinal.set(key, {
+            path: e.path,
+            kind,
+            added: e.addedLines || 0,
+            removed: e.removedLines || 0,
+          });
+        } else {
+          byPathFinal.set(key, {
+            ...prev,
+            kind: prev.kind === 'Created' || kind === 'Created' ? 'Created' : 'Edited',
+            added: prev.added + (e.addedLines || 0),
+            removed: prev.removed + (e.removedLines || 0),
+          });
+        }
+      }
+      const lines = Array.from(byPathFinal.values()).map((f) => {
+        const name = f.path.split(/[\\/]/).pop() || f.path;
+        return `${f.kind} \`${name}\` (+${f.added} -${f.removed})`;
+      });
+      const autoSummary =
+        completionSummary?.trim() ||
+        (lines.length === 1
+          ? `${lines[0]}.`
+          : `Done. ${lines.join('; ')}.`);
+
+      // Prefer a final prose line if the model never wrote one; always ensure
+      // the user sees a clear "Created/Edited X" statement. File cards are
+      // already attached to step messages when edits land — only send a
+      // follow-up when we still need the closing sentence.
+      if (!completionSignaled && !completionSummary?.trim()) {
+        const doneMessage: AgentMessage = {
+          id: `msg-${Date.now()}-editsummary`,
+          role: 'assistant',
+          content: autoSummary,
+          editSummary,
+          fileSnapshots,
+          createdAt: new Date().toISOString(),
+        };
+        sendMessage(doneMessage);
+        completionSummary = autoSummary;
+      } else if (!completionSignaled && completionSummary?.trim()) {
+        // Model text exists but no attempt_completion — send file card only if
+        // the last step didn't already include editSummary.
+        const summaryMessage: AgentMessage = {
+          id: `msg-${Date.now()}-editsummary`,
+          role: 'assistant',
+          content: autoSummary.startsWith(completionSummary.trim())
+            ? ''
+            : autoSummary,
+          editSummary,
+          fileSnapshots,
+          createdAt: new Date().toISOString(),
+        };
+        if (summaryMessage.content || summaryMessage.editSummary?.length) {
+          sendMessage(summaryMessage);
+        }
+      }
+    }
+
     return {
-      completed: completionSignaled,
+      completed: completionSignaled || allEditsThisRun.length > 0,
       summary: completionSummary || undefined,
       steps: step,
       pendingEdits: executor.getPendingEdits(),
@@ -1487,9 +1817,14 @@ export class AgentRunner {
     let matched = false;
 
     if (toolName === 'attempt_completion') {
-      this.currentPlan.steps.forEach((s) => {
-        if (!s.done) s.done = true;
-      });
+      // Only auto-complete remaining plan steps during implementation runs.
+      // Plan-mode attempt_completion means "plan drafted", not "work finished".
+      if (this.options.agentMode !== 'plan') {
+        this.currentPlan.steps.forEach((s) => {
+          if (!s.done) s.done = true;
+        });
+        this.currentPlan = { ...this.currentPlan, status: 'completed' };
+      }
       matched = true;
     } else if (path) {
       const pathLower = path.toLowerCase();
@@ -1522,6 +1857,9 @@ export class AgentRunner {
 
     if (matched && toolName !== 'attempt_completion') {
       nextStep.done = true;
+      if (this.currentPlan.steps.every((s) => s.done)) {
+        this.currentPlan = { ...this.currentPlan, status: 'completed' };
+      }
     }
 
     if (matched) {

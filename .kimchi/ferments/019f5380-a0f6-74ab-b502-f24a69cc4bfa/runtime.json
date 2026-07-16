@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "stepStartCounts": {},
+  "blockRetries": {},
+  "lastBlockHashes": {},
+  "stepCompleteAttempts": {
+    "phase-1:step-1": 1,
+    "phase-1:step-2": 1,
+    "phase-1:step-3": 1,
+    "phase-2:step-1": 1,
+    "phase-2:step-2": 1,
+    "phase-2:step-3": 1,
+    "phase-3:step-1": 1,
+    "phase-3:step-2": 1,
+    "phase-4:step-2": 1,
+    "phase-4:step-1": 1,
+    "phase-4:step-3": 1
+  },
+  "phaseStartRefs": {
+    "phase-1": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-2": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-3": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-4": "07d32100c232a8b0dda69e532b2f8f57db7ee135"
+  },
+  "stepStartRefs": {
+    "phase-1:step-1": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-1:step-2": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-1:step-3": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-2:step-1": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-2:step-2": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-2:step-3": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-3:step-1": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-3:step-2": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-4:step-2": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-4:step-1": "07d32100c232a8b0dda69e532b2f8f57db7ee135",
+    "phase-4:step-3": "07d32100c232a8b0dda69e532b2f8f57db7ee135"
+  }
+}

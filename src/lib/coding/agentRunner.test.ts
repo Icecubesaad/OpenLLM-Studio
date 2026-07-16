@@ -2,8 +2,11 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   AgentRunner,
   buildToolFailureRecoveryPrompt,
+  isPlanMarkdownPath,
   isToolLoop,
+  planStateFromTodoItems,
   type LoopCheckEntry,
+  type PlanState,
 } from './agentRunner';
 import type { AgentMessage, PendingEdit, ToolCall } from './types';
 import { AgentPhase } from './agentState';
@@ -33,6 +36,7 @@ vi.mock('./tauri', () => ({
 
 // Accumulate pending edits across mocked tool calls so getPendingEdits reflects reality.
 const mockPendingEdits: PendingEdit[] = [];
+let mockTodos: string[] = [];
 
 // Mock ToolExecutor with the methods AgentRunner uses.
 const mockExecutor = {
@@ -43,6 +47,15 @@ const mockExecutor = {
   executeToolWithLimits: vi.fn(async (_tool: string, args: Record<string, unknown>) => {
     if (_tool === 'attempt_completion') {
       return { result: `__COMPLETION__: ${args.summary || 'done'}` };
+    }
+    if (_tool === 'todowrite') {
+      const rawItems = String(args.items || '');
+      const hasNewline = /\n\s*\[[ x]\]/i.test(rawItems);
+      mockTodos = hasNewline
+        ? rawItems.split('\n').map((s) => s.trim()).filter(Boolean)
+        : rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+      if (mockTodos.length === 0 && rawItems) mockTodos = [rawItems];
+      return { result: `Todo list updated.\n${mockTodos.join('\n')}` };
     }
     if (_tool === 'write_file') {
       const edit: PendingEdit = {
@@ -84,7 +97,7 @@ const mockExecutor = {
     return { result: 'OK: mock approved tool result' };
   }),
   getPendingEdits: vi.fn(() => [...mockPendingEdits]),
-  getTodos: vi.fn(() => []),
+  getTodos: vi.fn(() => [...mockTodos]),
   setStepNumber: vi.fn(),
 };
 
@@ -124,6 +137,7 @@ describe('AgentRunner', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPendingEdits.length = 0;
+    mockTodos = [];
     codingAgentChat.mockReset();
     codingAgentChat.mockResolvedValue({
       content: 'Done',
@@ -621,7 +635,7 @@ describe('AgentRunner', () => {
               type: 'function',
               function: {
                 name: 'todowrite',
-                arguments: JSON.stringify({ todos: ['step one'] }),
+                arguments: JSON.stringify({ items: '[ ] step one\n[ ] step two' }),
               },
             },
           ],
@@ -643,19 +657,29 @@ describe('AgentRunner', () => {
         });
 
       const phases: AgentPhase[] = [];
+      const plans: Array<PlanState | null> = [];
       const runner = new AgentRunner({
         modelName: 'qwen2.5-coder',
         workspaceRoot: '/tmp/ws',
-        callbacks: { onPhase: (p) => phases.push(p) },
+        callbacks: {
+          onPhase: (p) => phases.push(p),
+          onPlanChange: (p) => plans.push(p),
+        },
       });
 
       await runner.run([{ role: 'user', content: 'plan the work' }]);
 
       expect(phases).toContain(AgentPhase.plan);
       expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+      const afterTodos = plans.find((p) => p && p.steps.length === 2);
+      expect(afterTodos?.steps.map((s) => s.description)).toEqual(['step one', 'step two']);
+      const completed = plans.filter((p) => p?.status === 'completed').pop();
+      expect(completed?.status).toBe('completed');
+      expect(completed?.steps.every((s) => s.done)).toBe(true);
     });
 
     it('moves to plan when writing plan.md', async () => {
+      const planBody = '# SaaS Prompt Generator\n\n## Goal\nBuild a generator.\n\n- [ ] Scaffold app\n- [ ] Wire API';
       codingAgentChat
         .mockResolvedValueOnce({
           content: '',
@@ -665,7 +689,7 @@ describe('AgentRunner', () => {
               type: 'function',
               function: {
                 name: 'write_file',
-                arguments: JSON.stringify({ path: 'plan.md', content: '# Plan' }),
+                arguments: JSON.stringify({ path: 'plan.md', content: planBody }),
               },
             },
           ],
@@ -687,16 +711,26 @@ describe('AgentRunner', () => {
         });
 
       const phases: AgentPhase[] = [];
+      const plans: Array<PlanState | null> = [];
       const runner = new AgentRunner({
         modelName: 'qwen2.5-coder',
         workspaceRoot: '/tmp/ws',
-        callbacks: { onPhase: (p) => phases.push(p) },
+        callbacks: {
+          onPhase: (p) => phases.push(p),
+          onPlanChange: (p) => plans.push(p),
+        },
       });
 
       await runner.run([{ role: 'user', content: 'save the plan' }]);
 
       expect(phases).toContain(AgentPhase.plan);
       expect(phases[phases.length - 1]).toBe(AgentPhase.complete);
+      const withDoc = plans.find((p) => p?.documentContent?.includes('SaaS Prompt Generator'));
+      expect(withDoc?.goal).toContain('SaaS Prompt Generator');
+      expect(withDoc?.documentContent).toContain('## Goal');
+      expect(withDoc?.steps.length).toBeGreaterThanOrEqual(2);
+      const completed = plans.filter((p) => p?.status === 'completed').pop();
+      expect(completed?.status).toBe('completed');
     });
 
     it('injects a recovery prompt on tool failure and continues execution', async () => {
@@ -1285,5 +1319,75 @@ describe('AgentRunner', () => {
       ]);
       expect(result.loop).toBe(false);
     });
+  });
+});
+
+describe('isPlanMarkdownPath', () => {
+  it('matches plan.md and *plan*.md / todo files', () => {
+    expect(isPlanMarkdownPath('plan.md')).toBe(true);
+    expect(isPlanMarkdownPath('docs/launch-plan.md')).toBe(true);
+    expect(isPlanMarkdownPath('TODO.md')).toBe(true);
+    expect(isPlanMarkdownPath('src/app.tsx')).toBe(false);
+    expect(isPlanMarkdownPath('readme.md')).toBe(false);
+  });
+});
+
+describe('planStateFromTodoItems', () => {
+  it('parses checkbox items and marks all-done as completed', () => {
+    const partial = planStateFromTodoItems(['[x] One', '[ ] Two'], { goal: 'Work' });
+    expect(partial.goal).toBe('Work');
+    expect(partial.steps).toEqual([
+      { description: 'One', done: true },
+      { description: 'Two', done: false },
+    ]);
+    expect(partial.status).toBe('active');
+
+    const allDone = planStateFromTodoItems(['[x] One', '[x] Two']);
+    expect(allDone.status).toBe('completed');
+  });
+
+  it('strips legacy [Project]/[Chat] prefixes', () => {
+    const plan = planStateFromTodoItems(['[ ] [Project] Migrate DB', '[x] [Chat] Fix login']);
+    expect(plan.steps.map((s) => s.description)).toEqual(['Migrate DB', 'Fix login']);
+    expect(plan.steps[1].done).toBe(true);
+  });
+});
+
+describe('todosFromAgentMessages', () => {
+  it('returns the latest todowrite checklist from a single chat transcript', async () => {
+    const { todosFromAgentMessages, parseTodoItemsList } = await import('./agentRunner');
+    expect(parseTodoItemsList('[x] A, [ ] B')).toEqual(['[x] A', '[ ] B']);
+    const items = todosFromAgentMessages([
+      {
+        toolResults: [
+          {
+            toolName: 'todowrite',
+            args: { items: '[ ] Old one' },
+            content: 'Todo list updated.',
+          },
+        ],
+      },
+      {
+        toolResults: [
+          {
+            toolName: 'read_file',
+            args: { path: 'a.ts' },
+            content: 'ok',
+          },
+          {
+            toolName: 'todowrite',
+            args: { items: '[x] One\n[ ] Two' },
+            content: 'Todo list updated.\nTodo list (1/2 complete):\n  1. [x] One\n  2. [ ] Two',
+          },
+        ],
+      },
+    ]);
+    expect(items).toEqual(['[x] One', '[ ] Two']);
+  });
+
+  it('returns empty when the chat has no todowrite', async () => {
+    const { todosFromAgentMessages } = await import('./agentRunner');
+    expect(todosFromAgentMessages([{ toolResults: [{ toolName: 'read_file', content: 'x' }] }])).toEqual([]);
+    expect(todosFromAgentMessages([])).toEqual([]);
   });
 });

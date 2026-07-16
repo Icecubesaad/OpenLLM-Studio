@@ -846,16 +846,16 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'todowrite',
     description:
-      'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',
+      'Set this chat\'s task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete.',
     systemMessageDescription: {
-      prefix: 'To set or update the task checklist, use todowrite with a comma-separated list of items. Prefix completed items with "[x]".',
+      prefix: 'To set or update THIS chat\'s task checklist, use todowrite with a comma-separated list of items. Prefix completed items with "[x]". Todos are not global project state.',
       exampleArgs: [['items', '[x] Fix login bug, [ ] Add validation, [ ] Write tests']],
     },
     parameters: {
       items: {
         type: 'string',
         required: true,
-        description: 'Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"',
+        description: 'Comma-separated list of todo items for this chat only. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"',
       },
     },
   },
