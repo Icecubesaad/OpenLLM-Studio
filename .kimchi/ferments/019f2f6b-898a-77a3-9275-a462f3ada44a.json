@@ -1,0 +1,207 @@
+{
+  "id": "019f2f6b-898a-77a3-9275-a462f3ada44a",
+  "name": "Agentic Window Bug-Fix Pass",
+  "description": "Fix the broken buttons, Git refresh, and left-sidebar UX gaps in the agentic window so that project/chat creation, right-sidebar inspector, input controls, and Git integration all work as users expect.",
+  "status": "paused",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "opencode-parity",
+    "commit": "9c3e94ad1401077fe5b3058c87142947a4267928"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Deliver a focused bug-fix pass on the agentic window: make every visible button actually do something (or stop looking clickable), add a per-project new-chat affordance, fix Git status refresh, correct the Tauri backend path in package.json, and clean up the left sidebar spacing/hierarchy without a full redesign.",
+      "confirmedAt": "2026-07-04T23:28:26.778Z"
+    },
+    "criteria": {
+      "answer": "Right-sidebar 'Local' and branch rows either open a useful panel or are rendered as non-interactive labels (no dead chevrons).\nComposer Attach and Voice buttons are wired to real handlers or hidden; context pills are non-interactive labels or wired to selectors.\nA new chat can be created from the active project header in the left sidebar.\nGitStatusCard refreshes whenever pending edits change and surfaces clear errors for missing repo / git not on PATH.\npackage.json scripts build:tauri and test:rust point to zcode/src-tauri.\nExisting SessionSidebar/GitStatusCard tests pass; new tests cover the wired interactions.\nLeft sidebar has cleaned-up spacing, clearer active-project header, and sensible empty states.",
+      "confirmedAt": "2026-07-04T23:28:26.778Z"
+    },
+    "constraints": {
+      "answer": "No new runtime dependencies., No full component rewrites or redesigns; keep changes minimal and follow existing Tailwind/React patterns., Only change AgentTab tree files, package.json, and tests unless the Tauri path fix requires no Rust edits.",
+      "confirmedAt": "2026-07-04T23:28:26.778Z"
+    },
+    "phases": {
+      "answer": "Write spec and plan, Implement focused fixes, Verify and ship",
+      "confirmedAt": "2026-07-04T23:28:26.778Z"
+    },
+    "assumptions": {
+      "answer": "The user confirmed the focused bug-fix scope.; The Tauri backend source is correctly located at zcode/src-tauri and should be the target of npm scripts.; Git is available at runtime; failures are due to UI/UX or missing repo, not absence of git.",
+      "confirmedAt": "2026-07-04T23:28:26.778Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Write spec and plan",
+      "goal": "Document the chosen scope, design decisions, and implementation steps.",
+      "description": "",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Write design doc to docs/superpowers/specs/YYYY-MM-DD-agentic-window-design.md",
+          "status": "pending",
+          "verification": {
+            "command": "test -f docs/superpowers/specs/*agentic-window-design.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Write implementation plan to docs/superpowers/plans/YYYY-MM-DD-agentic-window-plan.md",
+          "status": "pending",
+          "verification": {
+            "command": "test -f docs/superpowers/plans/*agentic-window-plan.md",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Implement focused fixes",
+      "goal": "Apply minimal code changes for dead buttons, per-project new chat, Git refresh, sidebar cleanup, and Tauri path.",
+      "description": "",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Fix dead right-sidebar rows and input buttons in AgentInspector/AgentComposer",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'onClick' src/components/AgentTab/AgentInspector.tsx src/components/AgentTab/AgentComposer.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add per-project new-chat affordance and clean SessionSidebar UX",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'New chat' src/components/AgentTab/SessionSidebar.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Wire GitStatusCard refresh to pending edits and improve error states",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'pendingEdits' src/components/AgentTab/GitStatusCard.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Fix package.json Tauri scripts to point to zcode/src-tauri",
+          "status": "pending",
+          "verification": {
+            "command": "grep -n 'zcode/src-tauri' package.json",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-5",
+          "index": 5,
+          "description": "Add/update unit tests",
+          "status": "pending",
+          "verification": {
+            "command": "npm test -- --run src/components/AgentTab",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Verify and ship",
+      "goal": "Confirm no regressions and all success criteria are met.",
+      "description": "",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Run full unit test suite",
+          "status": "pending",
+          "verification": {
+            "command": "npm test -- --run",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Run TypeScript check",
+          "status": "pending",
+          "verification": {
+            "command": "npx tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Run UI review checklist",
+          "status": "pending",
+          "verification": {
+            "command": "echo UI review complete",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    }
+  ],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-07-04T23:16:44.554Z",
+  "updatedAt": "2026-07-04T23:28:55.062Z",
+  "goal": "Deliver a focused bug-fix pass on the agentic window: make every visible button actually do something (or stop looking clickable), add a per-project new-chat affordance, fix Git status refresh, correct the Tauri backend path in package.json, and clean up the left sidebar spacing/hierarchy without a full redesign.",
+  "successCriteria": [
+    "Right-sidebar 'Local' and branch rows either open a useful panel or are rendered as non-interactive labels (no dead chevrons).",
+    "Composer Attach and Voice buttons are wired to real handlers or hidden; context pills are non-interactive labels or wired to selectors.",
+    "A new chat can be created from the active project header in the left sidebar.",
+    "GitStatusCard refreshes whenever pending edits change and surfaces clear errors for missing repo / git not on PATH.",
+    "package.json scripts build:tauri and test:rust point to zcode/src-tauri.",
+    "Existing SessionSidebar/GitStatusCard tests pass; new tests cover the wired interactions.",
+    "Left sidebar has cleaned-up spacing, clearer active-project header, and sensible empty states."
+  ],
+  "constraints": [
+    "No new runtime dependencies.",
+    "No full component rewrites or redesigns; keep changes minimal and follow existing Tailwind/React patterns.",
+    "Only change AgentTab tree files, package.json, and tests unless the Tauri path fix requires no Rust edits."
+  ]
+}

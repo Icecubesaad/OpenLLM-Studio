@@ -26,9 +26,16 @@ impl OptimizationCalculator {
                 },
                 num_thread: hardware.cpu_cores as i32,
                 use_flash_attention: true,
-                use_speculative_decoding: true,
+                use_speculative_decoding: false,
                 use_prompt_caching: true,
                 available_gpus: hardware.available_gpus.clone(),
+                use_no_mmap: true,  // dedicated GPU: avoid mmap page-fault jitter
+                parallel_slots: 1,
+                cache_type_k: "auto".to_string(),
+                cache_type_v: "auto".to_string(),
+                use_fit: false,
+                n_cpu_moe: None,
+                ubatch_size: None,
             }
         } else {
             // Integrated/shared-memory GPU or CPU-only → force CPU inference.
@@ -43,7 +50,67 @@ impl OptimizationCalculator {
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
                 available_gpus: hardware.available_gpus.clone(),
+                use_no_mmap: false, // CPU: mmap can speed cold load
+                parallel_slots: 1,
+                cache_type_k: "auto".to_string(),
+                cache_type_v: "auto".to_string(),
+                use_fit: false,
+                n_cpu_moe: None,
+                ubatch_size: None,
             }
+        }
+    }
+
+    /// Build spawn params from user-saved Optimization Settings so the
+    /// Context Length / GPU Mode / Flash Attention toggles actually apply
+    /// on the next model load (not only hardware auto-detect defaults).
+    pub fn spawn_params_from_settings(
+        settings: &OptimizationSettings,
+        hardware: Option<&HardwareInfo>,
+    ) -> RuntimeSpawnParams {
+        let is_dedicated_gpu = hardware
+            .map(|h| {
+                !h.is_shared_memory.unwrap_or(false)
+                    && h.vram_gb > 2.0
+                    && h.gpu_backend != GpuBackend::CpuOnly
+            })
+            .unwrap_or(settings.num_gpu != 0);
+
+        let num_gpu = if settings.gpu_mode == "gpu_intensive" && is_dedicated_gpu {
+            -1
+        } else if settings.num_gpu != 0 && is_dedicated_gpu {
+            settings.num_gpu
+        } else if is_dedicated_gpu {
+            -1
+        } else {
+            0
+        };
+
+        let num_batch = if settings.gpu_mode == "gpu_intensive" {
+            settings.num_batch.max(1024)
+        } else {
+            settings.num_batch.max(1)
+        };
+
+        RuntimeSpawnParams {
+            num_ctx: settings.num_ctx.max(2048),
+            num_gpu,
+            num_batch,
+            num_thread: if settings.num_thread > 0 {
+                settings.num_thread
+            } else {
+                hardware.map(|h| h.cpu_cores as i32).unwrap_or(4)
+            },
+            use_flash_attention: settings.flash_attention,
+            use_speculative_decoding: settings.speculative_decoding,
+            use_prompt_caching: settings.prompt_caching,
+            use_no_mmap: is_dedicated_gpu,
+            parallel_slots: 1,
+            cache_type_k: settings.cache_type_k.clone(),
+            cache_type_v: settings.cache_type_v.clone(),
+            use_fit: settings.use_fit,
+            n_cpu_moe: settings.n_cpu_moe,
+            ubatch_size: settings.ubatch_size,
         }
     }
 
@@ -55,7 +122,10 @@ impl OptimizationCalculator {
         let num_gpu = Self::calculate_gpu_layers(&hardware.gpu_backend);
         let num_thread = hardware.cpu_cores as i32;
         let flash_attention = true; // Default to on — 2-4x prompt processing speedup
-        let speculative_decoding = true; // Default to on — 20-50% faster generation
+        // Speculative decoding (ngram) stays OFF by default: on many modern
+        // MoE models ngram drafting fails to beat the baseline and can lower
+        // mean tok/s. Users can opt in per-model in Settings → Runtime.
+        let speculative_decoding = false;
         let prompt_caching = true; // Default to on — eliminates system prompt re-processing
 
         OptimizationSettings {
@@ -70,6 +140,15 @@ impl OptimizationCalculator {
             selected_gpu_name: hardware.selected_gpu_name.clone(),
             gpu_mode: "balanced".to_string(),
             model_download_path: None,
+            web_search_provider: "brave".to_string(),
+            tavily_api_key: None,
+            tinyfish_api_key: None,
+            firecrawl_api_key: None,
+            cache_type_k: "auto".to_string(),
+            cache_type_v: "auto".to_string(),
+            use_fit: false,
+            n_cpu_moe: None,
+            ubatch_size: None,
         }
     }
 
@@ -305,7 +384,7 @@ mod tests {
         assert_eq!(settings.num_gpu, -1);
         assert_eq!(settings.num_batch, 2048); // 12GB VRAM → 2048
         assert_eq!(settings.flash_attention, true);
-        assert_eq!(settings.speculative_decoding, true);
+        assert_eq!(settings.speculative_decoding, false);
         assert_eq!(settings.prompt_caching, true);
         assert_eq!(settings.num_thread, 16);
         assert_eq!(settings.recommended_quantization, "Q5_K_M or Q8_0");
@@ -409,7 +488,7 @@ mod tests {
         let params = OptimizationCalculator::compute_spawn_params(&hw);
         assert_eq!(params.num_gpu, -1); // all layers on GPU
         assert!(params.use_flash_attention);
-        assert!(params.use_speculative_decoding);
+        assert!(!params.use_speculative_decoding); // L0.1: opt-in, not default-on
         assert!(params.use_prompt_caching);
     }
 

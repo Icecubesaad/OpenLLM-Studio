@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f27ff-ac11-76e9-8275-eb947ca579bb",
+  "phaseId": "phase-6",
+  "phaseName": "Phase 6: Eval harness + quality flywheel",
+  "attempt": 1,
+  "timestamp": "2026-07-03T18:35:33.344Z",
+  "goal": "Close gap 4: evaluation harness and continuous quality flywheel.",
+  "summary": "Phase 6 complete: delivered eval harness + quality flywheel. Created research note, evals/harness.ts, five end-to-end sample tasks, regression suite for known failures, and golden snapshot tests for tool schemas and prompts. Final verification: TypeScript compiles, 14 tests across 8 test files pass (5 eval tasks, 4 regression tests, 5 snapshot tests).",
+  "stepSummaries": "  1. Research July 2026 eval harness patterns and record a note. [verified]\n  2. Create evals/ harness for running sample tasks end-to-end. [verified]\n  3. Add regression suite for known failures. [verified]\n  4. Add golden-file/snapshot tests for tool schemas and prompts. [verified]\n  5. Run final TypeScript, eval harness, and tests. [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All five steps verified by linked workers using grep, ls, tsc, and vitest",
+      "evidence": "Step verification reports confirm grep matches, tsc EXIT:0, vitest 8 files/14 tests passed"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase goal delivered: eval harness runs 5+ sample tasks end-to-end, regression suite covers known failures, snapshots guard tool/prompt schemas",
+      "evidence": "evals/harness.ts, evals/tasks/*.test.ts (5 tasks), evals/regression.test.ts (4 tests), src/lib/coding/tools.test.ts + prompts.test.ts (5 snapshot tests)"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "No unresolved deferrals; harness uses isolated temp workspaces and deterministic module-level tests",
+      "evidence": "All step F3 verdicts were pass"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 10,
+        "timedOut": false
+      }
+    ]
+  }
+}

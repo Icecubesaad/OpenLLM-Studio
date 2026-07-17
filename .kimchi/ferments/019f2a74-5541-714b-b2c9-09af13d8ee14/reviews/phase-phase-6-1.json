@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2a74-5541-714b-b2c9-09af13d8ee14",
+  "phaseId": "phase-6",
+  "phaseName": "Eval baselines and harness",
+  "attempt": 1,
+  "timestamp": "2026-07-04T03:31:50.658Z",
+  "goal": "Establish measurable regression tracking.",
+  "summary": "Phase 6 completed. Eval harness now writes timestamped results JSON. Added scripts/compare-eval-results.mjs for regression tracking. Ran the regression suite and saved a timestamped baseline file. All 6 regression tests pass.",
+  "stepSummaries": "  1. Extend eval harness to write results JSON [verified]\n  2. Add regression tracking script [verified]\n  3. Run evals and save baseline [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All three steps used real verification: file existence, unit tests, and script execution. No proxy-only verification.",
+      "evidence": "Steps verified with npx vitest run (5 and 6 tests passing), node script execution, and file existence checks."
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Combined output delivers the phase goal: eval harness persists timestamped results; regression script compares baselines; a baseline file is saved.",
+      "evidence": "evals/harness.ts saveEvalReport/saveEvalBaseline; scripts/compare-eval-results.mjs; evals/baseline-20260704T033035Z.json exists."
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in this phase; all three steps are done and verified.",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 2,
+        "timedOut": false
+      }
+    ]
+  }
+}

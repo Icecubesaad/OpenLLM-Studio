@@ -85,23 +85,28 @@ export function registerOpenLlmThemes(target: typeof monaco) {
   ];
 
   const baseColors: monaco.editor.IColors = {
-    'editor.background': '#1a1a18',
+    'editor.background': '#0A0A0A',
     'editor.foreground': '#d4c8b0',
-    'editor.lineHighlightBackground': '#222220',
-    'editor.lineHighlightBorder': '#222220',
-    'editorLineNumber.foreground': '#555555',
-    'editorLineNumber.activeForeground': '#AAAAAA',
-    'editorIndentGuide.background': '#2A2A28',
-    'editorIndentGuide.activeBackground': '#555555',
-    'editorCursor.foreground': '#C15F3C',
-    'editor.selectionBackground': '#C15F3C40',
-    'editor.inactiveSelectionBackground': '#3A3A38',
-    'editor.wordHighlightBackground': '#4A4A48',
-    'editor.wordHighlightStrongBackground': '#C15F3C30',
+    'editor.lineHighlightBackground': '#141414',
+    'editor.lineHighlightBorder': '#141414',
+    'editorLineNumber.foreground': '#4a4a4a',
+    'editorLineNumber.activeForeground': '#a0a0a0',
+    'editorIndentGuide.background': '#1c1c1c',
+    'editorIndentGuide.activeBackground': '#4a4a4a',
+    'editorCursor.foreground': '#ff8c42',
+    'editor.selectionBackground': '#C15F3C35',
+    'editor.inactiveSelectionBackground': '#2a2a2a',
+    'editor.wordHighlightBackground': '#3a3a3a',
+    'editor.wordHighlightStrongBackground': '#C15F3C25',
     'editor.findMatchBackground': '#C15F3C50',
-    'editor.findMatchHighlightBackground': '#C15F3C25',
-    'editorBracketMatch.background': '#2A2A28',
+    'editor.findMatchHighlightBackground': '#C15F3C20',
+    'editorBracketMatch.background': '#1c1c1c',
     'editorBracketMatch.border': '#C15F3C',
+    'editorSuggestWidget.background': '#111111',
+    'editorSuggestWidget.border': '#2a2a2a',
+    'editorSuggestWidget.highlightForeground': '#ff8c42',
+    'editorHoverWidget.background': '#111111',
+    'editorHoverWidget.border': '#2a2a2a',
   };
 
   target.editor.defineTheme(OPENLLM_DARK_THEME, {
@@ -127,59 +132,227 @@ registerOpenLlmThemes(monaco);
 
 // ─── TypeScript/JSX compiler options ───
 // Monaco's TS worker defaults to jsx: "preserve" which flags JSX as errors in
-// .tsx files. Match the project's tsconfig.json so Monaco understands JSX.
-monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
+// .tsx files. We match the project's tsconfig.json for JSX, but we loosen
+// strictness because the editor does not have access to the full node_modules
+// type graph. This avoids spurious red squiggles while still catching syntax
+// errors and obvious type mistakes.
+const SHARED_TS_OPTIONS: monaco.languages.typescript.CompilerOptions = {
   target: monaco.languages.typescript.ScriptTarget.ES2020,
   module: monaco.languages.typescript.ModuleKind.ESNext,
   moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
   jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
   jsxImportSource: 'react',
-  strict: true,
+  strict: false,
+  noImplicitAny: false,
   allowJs: true,
+  checkJs: false,
   esModuleInterop: true,
   resolveJsonModule: true,
   isolatedModules: true,
   noEmit: true,
   allowSyntheticDefaultImports: true,
   skipLibCheck: true,
+};
+
+monaco.languages.typescript.typescriptDefaults.setCompilerOptions(SHARED_TS_OPTIONS);
+monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
+  noSemanticValidation: false,
+  noSyntaxValidation: false,
 });
 
-monaco.languages.typescript.javascriptDefaults.setCompilerOptions({
-  target: monaco.languages.typescript.ScriptTarget.ES2020,
-  module: monaco.languages.typescript.ModuleKind.ESNext,
-  moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-  jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
-  jsxImportSource: 'react',
-  strict: true,
-  esModuleInterop: true,
-  resolveJsonModule: true,
-  isolatedModules: true,
-  noEmit: true,
-  allowSyntheticDefaultImports: true,
-  skipLibCheck: true,
+monaco.languages.typescript.javascriptDefaults.setCompilerOptions(SHARED_TS_OPTIONS);
+// JavaScript files are edited by the agent for behavior, not type-safety.
+// Disable semantic validation so missing types don't drown the editor in red.
+monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
+  noSemanticValidation: true,
+  noSyntaxValidation: false,
 });
 
-// Add React type declarations so JSX is recognized across all TSX/JSX files
+// Minimal DOM type declarations so browser APIs are recognized without
+// requiring the full @types/node/@types/dom graph.
+const DOM_STUB = [
+  'interface Document {',
+  '  getElementById(id: string): HTMLElement | null;',
+  '  querySelector(selectors: string): Element | null;',
+  '  querySelectorAll(selectors: string): NodeListOf<Element>;',
+  '  createElement(tagName: string): HTMLElement;',
+  '  body: HTMLElement;',
+  '}',
+  'interface HTMLElement {',
+  '  innerHTML: string;',
+  '  textContent: string | null;',
+  '  className: string;',
+  '  style: CSSStyleDeclaration;',
+  '  addEventListener(type: string, listener: any): void;',
+  '  removeEventListener(type: string, listener: any): void;',
+  '  appendChild(child: Node): Node;',
+  '  removeChild(child: Node): Node;',
+  '}',
+  'interface Element {',
+  '  getAttribute(name: string): string | null;',
+  '  setAttribute(name: string, value: string): void;',
+  '}',
+  'interface Node {',
+  '  childNodes: NodeListOf<Node>;',
+  '  parentNode: Node | null;',
+  '}',
+  'interface NodeListOf<TNode> extends Array<TNode> {}',
+  'interface Window {',
+  '  document: Document;',
+  '  addEventListener(type: string, listener: any): void;',
+  '  removeEventListener(type: string, listener: any): void;',
+  '}',
+  'declare const document: Document;',
+  'declare const window: Window;',
+  'declare const console: { log(...args: any[]): void; error(...args: any[]): void; warn(...args: any[]): void; info(...args: any[]): void; };',
+].join('\n');
+
+// Add React + JSX declarations so TSX/JSX files don't error on JSX syntax.
+const REACT_STUB = [
+  'declare namespace React {',
+  '  type ReactNode = any;',
+  '  type ReactElement = any;',
+  '  type FC<P = {}> = (props: P) => ReactElement | null;',
+  '  function createElement(type: any, props?: any, ...children: any[]): ReactElement;',
+  '  function useState<T>(initial: T): [T, (v: T | ((prev: T) => T)) => void];',
+  '  function useEffect(effect: () => void | (() => void), deps?: any[]): void;',
+  '  function useCallback<T extends (...args: any[]) => any>(fn: T, deps?: any[]): T;',
+  '  function useMemo<T>(factory: () => T, deps?: any[]): T;',
+  '  function useRef<T>(initial?: T): { current: T | undefined };',
+  '  function useContext<T>(ctx: any): T;',
+  '  function createContext<T>(defaultValue?: T): any;',
+  '}',
+  'declare module "react" {',
+  '  export = React;',
+  '  export as namespace React;',
+  '}',
+  'declare namespace JSX {',
+  '  interface Element {}',
+  '  interface IntrinsicElements {',
+  '    [elemName: string]: any;',
+  '  }',
+  '}',
+].join('\n');
+
 monaco.languages.typescript.typescriptDefaults.setExtraLibs([
-  {
-    content: [
-      'declare module "react" {',
-      '  export = React;',
-      '  export as namespace React;',
-      '  namespace JSX {',
-      '    interface IntrinsicElements {',
-      '      [elemName: string]: any;',
-      '    }',
-      '  }',
-      '}',
-      'declare namespace JSX {',
-      '  interface Element {}',
-      '  interface IntrinsicElements {',
-      '    [elemName: string]: any;',
-      '  }',
-      '}',
-    ].join('\n'),
-    filePath: 'file:///node_modules/@types/react/index.d.ts',
-  },
+  { content: DOM_STUB, filePath: 'file:///node_modules/@types/dom/index.d.ts' },
+  { content: REACT_STUB, filePath: 'file:///node_modules/@types/react/index.d.ts' },
 ]);
+
+monaco.languages.typescript.javascriptDefaults.setExtraLibs([
+  { content: DOM_STUB, filePath: 'file:///node_modules/@types/dom/index.d.ts' },
+  { content: REACT_STUB, filePath: 'file:///node_modules/@types/react/index.d.ts' },
+]);
+
+// ─── JSON ───
+// Allow JSON-with-comments and JSON-with-trailing-commas so the editor isn't
+// hostile to tsconfig.json, package.json, and other real-world JSON files.
+monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
+  allowComments: true,
+  trailingCommas: 'ignore',
+  validate: true,
+  schemas: [],
+  enableSchemaRequest: false,
+});
+
+// ─── HTML ───
+// Configure the HTML language service so template tags and embedded scripts
+// are validated without false positives on custom elements.
+monaco.languages.html.htmlDefaults.setOptions({
+  format: {
+    tabSize: 2,
+    insertSpaces: true,
+    wrapLineLength: 120,
+    unformatted: 'default,wbr',
+    contentUnformatted: 'pre,code,textarea',
+    indentInnerHtml: false,
+    preserveNewLines: true,
+    maxPreserveNewLines: 32768,
+    indentHandlebars: false,
+    endWithNewline: false,
+    extraLiners: 'head, body, /html',
+    wrapAttributes: 'auto',
+  },
+  suggest: { html5: true, angular1: false, ionic: false },
+  validate: true,
+} as any);
+
+// ─── CSS ───
+// Enable vendor-prefix hints and modern CSS validation. Data URIs and
+// unknown properties still warn rather than error.
+monaco.languages.css.cssDefaults.setOptions({
+  validate: true,
+  lint: {
+    compatibleVendorPrefixes: 'warning',
+    vendorPrefix: 'warning',
+    duplicateProperties: 'warning',
+    emptyRules: 'ignore',
+    importStatement: 'ignore',
+    boxModel: 'warning',
+    universalSelector: 'ignore',
+    zeroUnits: 'ignore',
+    fontFaceProperties: 'warning',
+    hexColorLength: 'warning',
+    argumentsInColorFunction: 'warning',
+    unknownProperties: 'warning',
+    validProperties: ['color', 'background-color', 'width', 'height'],
+    ieHack: 'ignore',
+    unknownVendorSpecificProperties: 'ignore',
+    propertyIgnoredDueToDisplay: 'warning',
+    important: 'ignore',
+    float: 'ignore',
+    idSelector: 'ignore',
+  },
+} as any);
+
+monaco.languages.css.scssDefaults.setOptions({
+  validate: true,
+  lint: {
+    compatibleVendorPrefixes: 'warning',
+    vendorPrefix: 'warning',
+    duplicateProperties: 'warning',
+    emptyRules: 'ignore',
+    importStatement: 'ignore',
+    boxModel: 'warning',
+    universalSelector: 'ignore',
+    zeroUnits: 'ignore',
+    fontFaceProperties: 'warning',
+    hexColorLength: 'warning',
+    argumentsInColorFunction: 'warning',
+    unknownProperties: 'warning',
+    validProperties: [],
+    ieHack: 'ignore',
+    unknownVendorSpecificProperties: 'ignore',
+    propertyIgnoredDueToDisplay: 'warning',
+    important: 'ignore',
+    float: 'ignore',
+    idSelector: 'ignore',
+  },
+} as any);
+
+monaco.languages.css.lessDefaults.setOptions({
+  validate: true,
+  lint: {
+    compatibleVendorPrefixes: 'warning',
+    vendorPrefix: 'warning',
+    duplicateProperties: 'warning',
+    emptyRules: 'ignore',
+    importStatement: 'ignore',
+    boxModel: 'warning',
+    universalSelector: 'ignore',
+    zeroUnits: 'ignore',
+    unknownProperties: 'warning',
+  },
+});
+
+// ─── General editor behavior ───
+// Configure bracket pair colorization and guides for every language so the
+// experience matches VS Code's defaults rather than Monaco's.
+monaco.languages.register({ id: 'typescript' });
+monaco.languages.register({ id: 'javascript' });
+monaco.languages.register({ id: 'json' });
+monaco.languages.register({ id: 'html' });
+monaco.languages.register({ id: 'css' });
+monaco.languages.register({ id: 'scss' });
+monaco.languages.register({ id: 'less' });
 

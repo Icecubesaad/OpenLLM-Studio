@@ -234,9 +234,16 @@ export async function detectHardware(): Promise<HardwareInfo> {
   return await invoke<HardwareInfo>('detect_hardware');
 }
 
-// Document parsing commands
+// Document parsing commands.
+// Always returns a string suitable for LLM context: either extracted text or a
+// short note when the format cannot be read (backend never hard-fails for
+// unsupported types). Pass bytes as a number[] so Tauri IPC serializes reliably
+// across platforms (raw Uint8Array is not always accepted as Vec<u8>).
 export async function parseDocument(name: string, data: Uint8Array): Promise<string> {
-  return await invoke<string>('parse_document', { name, data });
+  return await invoke<string>('parse_document', {
+    name,
+    data: Array.from(data),
+  });
 }
 
 // HuggingFace commands

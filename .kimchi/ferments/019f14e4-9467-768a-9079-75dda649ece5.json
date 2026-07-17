@@ -1,0 +1,576 @@
+{
+  "id": "019f14e4-9467-768a-9079-75dda649ece5",
+  "name": "Coding Agent Reliability Overhaul",
+  "description": "check my coding agent and tell me what weaknesses does it have.",
+  "status": "paused",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "optimized-agent",
+    "commit": "1b68d5c32ab5b783f613d571aa4771fc222181cf"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Transform the OpenLLM Studio coding agent from a capable-but-model-dependent loop into a disciplined, top-tier coding agent by hardening command/process control, enforcing a state machine, making verification mandatory, and tiering tool access by model capability.",
+      "confirmedAt": "2026-06-29T20:09:36.970Z"
+    },
+    "criteria": {
+      "answer": "terminal_run_command enforces a 30-second timeout and kills the process tree; long-running commands are classified and blocked from run_command.\nrun_tests kills its child process on timeout instead of leaving it running.\nThe Stop button kills all background processes owned by the current agent run.\nThe agent loop tracks and enforces explicit phases (explore, plan, edit, verify, repair, summarize, complete).\nAfter file edits, the cheapest matching verification command is run automatically; failures enter a repair loop capped at 3 retries.\nTool lists are tiered by model size: 3B limited, 7B–14B standard, 32B+ full autonomy, cloud all features.\nMulti-hunk edits default to apply_patch; small-model error results use terse command-like next-action language.\nAn Agent Run panel exposes current phase, live processes, changed files, verification status, and per-process kill controls.\nMAX_AGENT_STEPS is lowered to 40 (size-aware) and the agent-performance benchmark becomes a regression gate.\nEvery changed file, concrete function, and verification step is traceable to an existing codebase location verified during scoping.",
+      "confirmedAt": "2026-06-29T20:09:36.970Z"
+    },
+    "constraints": {
+      "answer": "Keep all existing tool names (run_command, start_process, edit_file, apply_patch) and user-facing APIs unchanged., Preserve offline-first operation; cloud/OpenAI/Claude support remains additive., Plan mode must continue to work with read-only tools and plan.md writes only., Avoid new runtime dependencies unless required for cross-platform process-tree termination., UI changes must extend, not replace, the current AgentChatPanel layout.",
+      "confirmedAt": "2026-06-29T20:09:36.970Z"
+    },
+    "phases": {
+      "answer": "Backend Command/Process Control, Stop + Process Ownership, Agent State Machine, Verification Policy + Repair Loop, Model Intelligence + Context Packing, Patch-First Editing + Tool Language, Agent Run Panel + Benchmark Gate",
+      "confirmedAt": "2026-06-29T20:09:36.970Z"
+    },
+    "assumptions": {
+      "answer": "Model capability can be inferred from CURATED_MODELS.parameters or parsed from the model ID string for custom models.; Cross-platform process-tree kill can be implemented with platform-specific std::process extensions (job objects on Windows, process groups on Unix).; The user intends to implement this plan after approval, not just receive an audit report.",
+      "confirmedAt": "2026-06-29T20:09:36.970Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Backend Command/Process Control",
+      "goal": "Eliminate hangs and leaks from terminal_run_command and run_tests by adding timeouts, command classification, and proper child cleanup.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add classify_command in terminal.rs and reject long-running/server/watcher commands from terminal_run_command.",
+          "status": "verified",
+          "verification": {
+            "command": "cargo test in src-tauri passes and a 35s sleep via terminal_run_command returns TIMEOUT within 30s.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T20:28:34.670Z",
+          "completedAt": "2026-06-29T20:36:56.051Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T20:36:56.051Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Wrap terminal_run_command with tokio::time::timeout(30s) and kill the process tree on timeout.",
+          "status": "verified",
+          "verification": {
+            "command": "npm run dev routed through run_command returns a 'use start_process' error within 30s.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T20:37:37.961Z",
+          "completedAt": "2026-06-29T20:54:28.470Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T20:54:28.470Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Refactor run_tests in search_commands.rs to spawn the child, capture output incrementally, and explicitly kill+wait on timeout.",
+          "status": "verified",
+          "verification": {
+            "command": "A synthetic 120s test run times out at 5s and leaves no child process behind.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T20:55:28.569Z",
+          "completedAt": "2026-06-29T21:00:31.868Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:00:31.868Z"
+          }
+        }
+      ],
+      "startedAt": "2026-06-29T20:10:11.866Z",
+      "completedAt": "2026-06-29T21:01:55.382Z",
+      "summary": "Phase 1 completed: terminal_run_command now classifies commands, rejects long-running/server/watcher commands, enforces a 30s timeout, and kills the entire process tree on timeout. run_tests now uses tokio::process::Command, captures output incrementally, and explicitly kills+waits the child on timeout.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-06-29T21:01:55.192Z"
+      }
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Stop + Process Ownership",
+      "goal": "Make Stop actually stop everything by tracking which background processes belong to the current run and killing them on abort.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Extend BackgroundProcess with owner_run_id; update terminal_start_process signature and terminalStartProcess TS wrapper to accept runId.",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check passes and terminalStartProcess accepts a runId argument.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:07:53.956Z",
+          "completedAt": "2026-06-29T21:14:45.911Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:14:45.911Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add process ownership tracking in ToolExecutor and expose killOwnedProcesses(runId).",
+          "status": "verified",
+          "verification": {
+            "command": "ToolExecutor unit tests show killOwnedProcesses terminates only processes from the given run.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:16:08.394Z",
+          "completedAt": "2026-06-29T21:21:33.503Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:21:33.503Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Update AgentChatPanel handleStop to call killOwnedProcesses before resetting state and log the count.",
+          "status": "verified",
+          "verification": {
+            "command": "Start a dev server, click Stop, and confirm the server process is gone.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:24:03.277Z",
+          "completedAt": "2026-06-29T21:27:25.508Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:27:25.508Z"
+          }
+        }
+      ],
+      "startedAt": "2026-06-29T21:07:45.048Z",
+      "completedAt": "2026-06-29T21:28:32.943Z",
+      "summary": "Phase 2 complete. BackgroundProcess stores owner_run_id; terminal_kill_owned_processes filters the map and kills matching children. ToolExecutor exposes setRunId/killOwnedProcesses; both terminalStartProcess call sites pass the runId. AgentChatPanel generates a runId at run start, tags the executor, clears it in finally, and handleStop invokes killOwnedProcesses before any state reset, logging the count. All 3 steps statically verified.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-06-29T21:28:32.888Z"
+      }
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Agent State Machine",
+      "goal": "Move workflow control from prompt text to explicit code-enforced phases.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create src/lib/coding/agentState.ts with AgentPhase enum and transition rules.",
+          "status": "verified",
+          "verification": {
+            "command": "tsc --noEmit passes and importing the enum from AgentChatPanel compiles.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:30:27.876Z",
+          "completedAt": "2026-06-29T21:34:59.171Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:34:59.171Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Integrate currentPhase into runAgentLoop; allow editing tools only in edit phase and attempt_completion only in complete phase.",
+          "status": "verified",
+          "verification": {
+            "command": "A test task steps through explore → edit → verify → complete and the UI badge matches each phase.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:36:45.796Z",
+          "completedAt": "2026-06-29T21:48:14.937Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:48:14.937Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Replace cosmetic getAgentPhaseLabel with state-driven phase display.",
+          "status": "verified",
+          "verification": {
+            "command": "The phase label updates immediately on transition, not just when a tool is running.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:50:22.390Z",
+          "completedAt": "2026-06-29T21:51:23.927Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T21:51:23.927Z"
+          }
+        }
+      ],
+      "startedAt": "2026-06-29T21:30:21.368Z",
+      "completedAt": "2026-06-29T21:52:20.649Z",
+      "summary": "Phase 3 \"Agent State Machine\" is complete. Created a shared agentState.ts with explicit phases and transition rules, integrated currentPhase into runAgentLoop with per-tool phase gating and result-driven advancement, and replaced the cosmetic getAgentPhaseLabel with a state-driven phase badge that updates immediately on phase transitions.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-06-29T21:52:20.564Z"
+      }
+    },
+    {
+      "id": "phase-4",
+      "index": 4,
+      "name": "Verification Policy + Repair Loop",
+      "goal": "Make verification a mandatory phase after edits and automatically repair failures.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create src/lib/coding/verification.ts mapping file extensions to cheapest verification commands using projectDetector output.",
+          "status": "verified",
+          "verification": {
+            "command": "Unit tests assert .ts → tsc --noEmit, .rs → cargo check, .py → pytest, .go → go build.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T21:59:59.612Z",
+          "completedAt": "2026-06-29T22:01:20.270Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T22:01:20.270Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "After every edit batch, auto-queue verification and block attempt_completion until verification passes or the user overrides.",
+          "status": "verified",
+          "verification": {
+            "command": "Introducing a type error triggers verify failure and the loop enters repair; a passing edit allows completion.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T22:03:22.855Z",
+          "completedAt": "2026-06-29T22:08:01.719Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T22:08:01.719Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Implement repair loop with max 3 retries; stop with a clear summary if retries are exhausted.",
+          "status": "verified",
+          "verification": {
+            "command": "After 3 failed repair attempts, the agent stops and reports the persistent error.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T22:11:04.409Z",
+          "completedAt": "2026-06-29T22:12:09.376Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T22:12:09.376Z"
+          }
+        }
+      ],
+      "startedAt": "2026-06-29T21:58:42.447Z",
+      "completedAt": "2026-06-29T22:13:34.662Z",
+      "summary": "Phase 4 complete: created src/lib/coding/verification.ts mapping file extensions to cheapest verification commands, integrated automatic verification after every edit batch in AgentChatPanel.tsx via executor.runVerificationCommand, and implemented a repair loop capped at 3 retries with exhausted-repair summary. All changes verified by static review and TypeScript check.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-06-29T22:13:34.580Z"
+      }
+    },
+    {
+      "id": "phase-5",
+      "index": 5,
+      "name": "Model Intelligence + Context Packing",
+      "goal": "Give each model only the tools it can handle and build deliberate working memory before each LLM call.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create src/lib/coding/modelTiers.ts parsing model size from CURATED_MODELS.parameters or model ID, with tiered tool allowlists.",
+          "status": "verified",
+          "verification": {
+            "command": "Unit tests show 3B model omits edit_file, 32B+ includes batch_patch and task, cloud includes web tools.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T22:34:34.165Z",
+          "completedAt": "2026-06-29T22:46:13.979Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T22:46:13.979Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Replace getToolsForLlamaServer with getToolsForModel(selectedModel, mode).",
+          "status": "verified",
+          "verification": {
+            "command": "Switching the model selector updates the tool list passed to codingAgentChat.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T22:48:27.272Z",
+          "completedAt": "2026-06-29T22:55:57.792Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T22:55:57.792Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Create src/lib/coding/contextPacker.ts building a compact state block (todos, changed files, last results, running processes) and inject it into chatMessages each step.",
+          "status": "verified",
+          "verification": {
+            "command": "A long task remains under the context budget and the packed block appears in a logged message.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T22:56:59.782Z",
+          "completedAt": "2026-06-29T23:08:07.178Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T23:08:07.178Z"
+          }
+        }
+      ],
+      "startedAt": "2026-06-29T22:34:28.807Z",
+      "completedAt": "2026-06-29T23:10:10.273Z",
+      "summary": "Phase 5 completed: model tiering maps tool allowlists to 3B/limited, 7B-14B/standard, 32B+/full, and cloud; getToolsForModel is wired into the agent loop; and a tier-budgeted context packer injects a [WORKING MEMORY] system message before every codingAgentChat call.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-06-29T23:10:10.173Z"
+      }
+    },
+    {
+      "id": "phase-6",
+      "index": 6,
+      "name": "Patch-First Editing + Tool Language",
+      "goal": "Reduce fragile single-edit loops and improve small-model recovery from failures.",
+      "description": "",
+      "parallel": false,
+      "status": "active",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Update SYSTEM_PROMPT and tool descriptions to make apply_patch the default for multi-hunk changes and edit_file for single surgical edits.",
+          "status": "verified",
+          "verification": {
+            "command": "A multi-hunk task uses apply_patch in the first or second step.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T23:14:04.312Z",
+          "completedAt": "2026-06-29T23:25:01.092Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-06-29T23:25:01.092Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add command-like error templates in toolExecutor for edit_file and run_command failures when model tier is small (<14B).",
+          "status": "pending",
+          "verification": {
+            "command": "A failed edit on a 3B model returns 'EDIT FAILED. Next action: read_file(...)' rather than a paragraph.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-06-29T23:28:20.244Z"
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Add unit tests for new error templates and patch-first prompt instructions.",
+          "status": "pending",
+          "verification": {
+            "command": "npm run test passes for the new tests.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ],
+      "startedAt": "2026-06-29T23:13:59.358Z"
+    },
+    {
+      "id": "phase-7",
+      "index": 7,
+      "name": "Agent Run Panel + Benchmark Gate",
+      "goal": "Surface run state to the user and make agent performance a regression gate.",
+      "description": "",
+      "parallel": false,
+      "status": "planned",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create AgentRunPanel.tsx showing current phase, live processes with output/kill buttons, changed files, and verification status.",
+          "status": "pending",
+          "verification": {
+            "command": "The panel renders during a run and the kill button stops the associated process.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Wire AgentRunPanel to agent state, process ownership, and pending edits.",
+          "status": "pending",
+          "verification": {
+            "command": "Changed files and verification results update live in the panel.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Lower MAX_AGENT_STEPS to 40 with size-aware overrides and extend tests/agent-performance to score tool validity, edit success, loop rate, and recovery; fail on regression.",
+          "status": "pending",
+          "verification": {
+            "command": "npm run test:agent outputs scores and exits non-zero when a baseline is missed.",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false
+        }
+      ]
+    }
+  ],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-06-29T19:39:12.358Z",
+  "updatedAt": "2026-06-29T23:33:39.382Z",
+  "goal": "Transform the OpenLLM Studio coding agent from a capable-but-model-dependent loop into a disciplined, top-tier coding agent by hardening command/process control, enforcing a state machine, making verification mandatory, and tiering tool access by model capability.",
+  "successCriteria": [
+    "terminal_run_command enforces a 30-second timeout and kills the process tree; long-running commands are classified and blocked from run_command.",
+    "run_tests kills its child process on timeout instead of leaving it running.",
+    "The Stop button kills all background processes owned by the current agent run.",
+    "The agent loop tracks and enforces explicit phases (explore, plan, edit, verify, repair, summarize, complete).",
+    "After file edits, the cheapest matching verification command is run automatically; failures enter a repair loop capped at 3 retries.",
+    "Tool lists are tiered by model size: 3B limited, 7B–14B standard, 32B+ full autonomy, cloud all features.",
+    "Multi-hunk edits default to apply_patch; small-model error results use terse command-like next-action language.",
+    "An Agent Run panel exposes current phase, live processes, changed files, verification status, and per-process kill controls.",
+    "MAX_AGENT_STEPS is lowered to 40 (size-aware) and the agent-performance benchmark becomes a regression gate.",
+    "Every changed file, concrete function, and verification step is traceable to an existing codebase location verified during scoping."
+  ],
+  "constraints": [
+    "Keep all existing tool names (run_command, start_process, edit_file, apply_patch) and user-facing APIs unchanged.",
+    "Preserve offline-first operation; cloud/OpenAI/Claude support remains additive.",
+    "Plan mode must continue to work with read-only tools and plan.md writes only.",
+    "Avoid new runtime dependencies unless required for cross-platform process-tree termination.",
+    "UI changes must extend, not replace, the current AgentChatPanel layout."
+  ],
+  "lastActiveAt": "2026-06-29T23:13:59.358Z",
+  "activePhaseId": "phase-6"
+}

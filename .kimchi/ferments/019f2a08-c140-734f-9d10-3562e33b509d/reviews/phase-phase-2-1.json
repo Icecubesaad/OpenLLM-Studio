@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2a08-c140-734f-9d10-3562e33b509d",
+  "phaseId": "phase-2",
+  "phaseName": "Sidebar cleanup + composer controls",
+  "attempt": 1,
+  "timestamp": "2026-07-03T23:37:25.605Z",
+  "goal": "Remove model/mode from the sidebar and add them to the composer",
+  "summary": "Phase 2 completed: SessionSidebar now shows only project header, New chat, and chat history — model and mode controls were removed. AgentComposer received a model selector dropdown while keeping the plan/build/auto mode pills. AgentTab wires selectedModel and categorizedModels into AgentComposer so changing the model updates state used for session creation. TypeScript compiles cleanly.",
+  "stepSummaries": "  1. Remove the mode selector and model selector sections from SessionSidebar. [verified]\n  2. Add a model selector dropdown and keep the mode pills in AgentComposer. [verified]\n  3. Wire selectedModel and categorizedModels from AgentTab into AgentComposer. [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All three steps verified with tsc --noEmit exit 0; step 2 and 3 additionally verified with passing tests",
+      "evidence": "tsc --noEmit exit 0; AgentComposer.test.tsx 4/4 passed"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "SessionSidebar renders only project header, New chat, and history; AgentComposer has model dropdown and mode pills; AgentTab wires them together",
+      "evidence": "src/components/AgentTab/SessionSidebar.tsx; src/components/AgentTab/AgentComposer.tsx; src/components/AgentTab/AgentTab.tsx"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "No deferred work in this phase; all steps completed",
+      "evidence": "Steps 1-3 all marked done"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 5,
+        "timedOut": false
+      }
+    ]
+  }
+}

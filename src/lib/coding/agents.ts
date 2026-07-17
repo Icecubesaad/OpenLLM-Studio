@@ -1,0 +1,113 @@
+export interface AgentDefinition {
+  name: string;
+  mode: 'primary' | 'sub' | 'hidden';
+  displayName: string;
+  description: string;
+  allowedTools: 'all' | string[];
+  systemPrompt?: string;
+  temperature?: number;
+  maxSteps?: number;
+  /** Optional model override used when this agent runs as a subagent. */
+  model?: string;
+}
+
+/** Return every known agent definition (built-in + optional custom). */
+export function listAgents(custom: AgentDefinition[] = []): AgentDefinition[] {
+  return [...Object.values(AGENT_DEFINITIONS), ...custom];
+}
+
+/** Look up any agent by name, including custom definitions. */
+export function getAgent(name: string, custom: AgentDefinition[] = []): AgentDefinition | undefined {
+  return AGENT_DEFINITIONS[name] || custom.find((a) => a.name === name);
+}
+
+export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
+  build: {
+    name: 'build',
+    mode: 'primary',
+    displayName: 'Build',
+    description: 'Full coding agent with all tools — default behaviour',
+    allowedTools: 'all',
+    maxSteps: 50,
+  },
+
+  plan: {
+    name: 'plan',
+    mode: 'primary',
+    displayName: 'Plan',
+    description: 'Read-only exploration and planning. Creates a todo list but makes no edits.',
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'lsp', 'todowrite', 'write_file'],
+    maxSteps: 15,
+    systemPrompt: `You are a planning agent. Your job is to understand the codebase and create a step-by-step plan.
+
+# Rules
+- If the workspace is EMPTY: acknowledge greenfield, skip exploration tools, write plan.md via write_file, then attempt_completion.
+- If the workspace has files: use read tools to explore (read_file, list_directory, glob, grep, search_code, search_codebase, find_symbol, get_callers, lsp).
+- Use todowrite for a short progress checklist; mark finished items [x] on every update (full list replace).
+- Prefer write_file to plan.md for the durable plan document (shown in chat as a Plan card).
+- Do NOT edit application source files or run commands (plan.md only).
+- Once you have a clear plan, call attempt_completion with a brief summary.`,
+  },
+
+  general: {
+    name: 'general',
+    mode: 'sub',
+    displayName: 'General',
+    description: 'Multi-step subtask agent. Runs a focused subtask with all file tools.',
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'write_file', 'edit_file', 'apply_patch', 'create_directory', 'delete_path', 'rename_path', 'run_command', 'run_tests', 'webfetch', 'websearch'],
+    maxSteps: 25,
+    systemPrompt: `You are a focused subtask agent. Complete the given task efficiently.
+
+# Rules
+- Work autonomously and complete the task with minimal back-and-forth.
+- Read files before editing them.
+- One edit per tool call. Wait for results before proceeding.
+- When done, call attempt_completion with a summary.
+- Do NOT use the task or todowrite tools.`,
+  },
+
+  explore: {
+    name: 'explore',
+    mode: 'sub',
+    displayName: 'Explore',
+    description: 'Fast read-only research. Finds files, reads code, searches patterns. No edits.',
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'lsp'],
+    maxSteps: 15,
+    systemPrompt: `You are a research agent. Find and report information quickly.
+
+# Rules
+- Use read_file, list_directory, glob, grep, search_code, search_codebase, find_symbol, get_callers, and lsp to gather information.
+- Report findings concisely in one message when done.
+- Do NOT edit, create, or run anything.
+- Call attempt_completion when you have the information needed.`,
+  },
+
+  compaction: {
+    name: 'compaction',
+    mode: 'hidden',
+    displayName: 'Compaction',
+    description: 'Summarizes conversation history to save context space (internal)',
+    allowedTools: [],
+    maxSteps: 1,
+    systemPrompt: `You are a context compaction agent. Summarize the following conversation messages into a single concise paragraph. Preserve ALL important details: file paths, function names, bug descriptions, decisions made, and current task state. Omit greetings, pleasantries, and repeated information. The summary replaces the original messages entirely, so it must contain everything needed to continue the task. Output ONLY the summary, no preamble.`,
+  },
+
+  title: {
+    name: 'title',
+    mode: 'hidden',
+    displayName: 'Title',
+    description: 'Generates a short session title from the first user message (internal)',
+    allowedTools: [],
+    maxSteps: 1,
+    systemPrompt: `Generate a very short title (max 6 words) for a coding session based on the user's first message. Output ONLY the title, no quotes, no preamble.`,
+  },
+};
+
+
+
+export function getAgentsByMode(mode: 'primary' | 'sub' | 'hidden'): AgentDefinition[] {
+  return Object.values(AGENT_DEFINITIONS).filter((a) => a.mode === mode);
+}
+
+/** Built-in tools that subagents never get access to (reserved for the top-level loop). */
+export const SUBAGENT_RESTRICTED_TOOLS = new Set(['task', 'todowrite', 'attempt_completion']);

@@ -11,6 +11,7 @@ use crate::team_host::{SharedInferenceEndpoint, TeamEnforcementConfig};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 #[cfg(target_os = "windows")]
@@ -21,9 +22,40 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+/// How many recent llama-server stderr lines to keep for startup diagnostics.
+const STDERR_TAIL_CAP: usize = 40;
+
 const DEFAULT_RUNTIME_PORT: u16 = 12434;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Result of a `llama-bench` run (plan §9). `prompt_tok_s` / `model_tok_s`
+/// are parsed throughput figures; `raw` carries the full tool output.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BenchResult {
+    pub model: String,
+    pub pp: u32,
+    pub tg: u32,
+    pub prompt_tok_s: Option<f64>,
+    pub model_tok_s: Option<f64>,
+    pub raw: String,
+}
+
+/// Best-effort parse of `prompt tok/s` and `model tok/s` from llama-bench
+/// output. Lines look like: `... | pp 512 | tg 128 | ..., 123.4 t/s, 56.7 t/s`.
+fn parse_bench_toks(output: &str) -> (Option<f64>, Option<f64>) {
+    let mut prompt_tok_s: Option<f64> = None;
+    let mut model_tok_s: Option<f64> = None;
+    let re = Regex::new(r"([\d.]+)\s*t/s").unwrap();
+    // The final summary line usually contains two rates (pp then tg).
+    let last = output.lines().filter(|l| l.contains("t/s")).last().unwrap_or("");
+    let mut rates = re
+        .find_iter(last)
+        .filter_map(|m| m.as_str().trim_end_matches(" t/s").parse::<f64>().ok());
+    prompt_tok_s = rates.next();
+    model_tok_s = rates.next();
+    (prompt_tok_s, model_tok_s)
+}
 
 struct SpawnOptions {
     num_ctx: i32,
@@ -73,6 +105,79 @@ pub struct RuntimeManager {
     cluster_registry: Arc<Mutex<Option<ClusterRegistry>>>,
     /// Shared prefix cache for KV state reuse across agent/coding loops.
     prefix_cache: Arc<Mutex<PrefixCache>>,
+}
+
+/// L2.4: model-specific speculative draft allowlist.
+///
+/// Blind ngram drafting is disabled by default (L0) because it fails to beat
+/// the baseline on many modern MoE models. When the user opts into speculative
+/// decoding we prefer a *real* draft model from this allowlist (matched by a
+/// substring of the main model's filename), falling back to ngram only if no
+/// allowlist entry matches. The draft GGUF must exist on disk next to the
+/// model or under `model_root`; otherwise speculative is skipped entirely.
+struct DraftEntry {
+    matches: &'static str,   // substring of the main model filename
+    draft: &'static str,     // draft GGUF filename
+    use_mtp: bool,           // multi-token prediction vs chained draft
+}
+
+const DRAFT_ALLOWLIST: &[DraftEntry] = &[
+    DraftEntry { matches: "qwen2.5-7b", draft: "qwen2.5-0.5b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "qwen2.5-14b", draft: "qwen2.5-0.5b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "qwen2.5-32b", draft: "qwen2.5-3b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "llama-3.1-8b", draft: "llama-3.2-1b-instruct-q8_0.gguf", use_mtp: false },
+    DraftEntry { matches: "llama-3.2-3b", draft: "llama-3.2-1b-instruct-q8_0.gguf", use_mtp: false },
+];
+
+/// Resolve a draft model for `model_path` if it hits the allowlist and the
+/// draft GGUF exists on disk. Returns (draft_path, use_mtp).
+fn resolve_draft_spec(
+    model_path: &Path,
+    model_root: &Path,
+) -> Option<(PathBuf, bool)> {
+    let file_name = model_path.file_name()?.to_string_lossy().to_lowercase();
+    for entry in DRAFT_ALLOWLIST {
+        if file_name.contains(entry.matches) {
+            // Prefer the draft next to the model, then under model_root.
+            for base in [model_path.parent(), Some(model_root)] {
+                if let Some(base) = base {
+                    let candidate = base.join(entry.draft);
+                    if candidate.exists() {
+                        return Some((candidate, entry.use_mtp));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// L2.3: parse the `llama-server --version` output into a short version string.
+/// Sample: "version: 1.2.3 (or equivalently commit 4f5e6d7)" or "build: b4567".
+fn parse_runtime_version(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("version:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                // Keep up to the first space (drop trailing commit note).
+                return Some(v.split_whitespace().next().unwrap_or(v).to_string());
+            }
+        }
+    }
+    // Fallback: first token that looks like a semantic version.
+    stdout
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .find_map(|tok| {
+            let t = tok.trim();
+            if t.len() >= 3 && t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && t.contains('.')
+            {
+                Some(t.to_string())
+            } else {
+                None
+            }
+        })
 }
 
 impl RuntimeManager {
@@ -471,6 +576,13 @@ impl RuntimeManager {
             flash_attention: spawn_params.as_ref().map(|s| s.use_flash_attention),
             speculative_decoding: spawn_params.as_ref().map(|s| s.use_speculative_decoding),
             prompt_caching: spawn_params.as_ref().map(|s| s.use_prompt_caching),
+            use_no_mmap: spawn_params.as_ref().map(|s| s.use_no_mmap),
+            parallel_slots: spawn_params.as_ref().map(|s| s.parallel_slots),
+            cache_type_k: spawn_params.as_ref().map(|s| s.cache_type_k.clone()),
+            cache_type_v: spawn_params.as_ref().map(|s| s.cache_type_v.clone()),
+            use_fit: spawn_params.as_ref().map(|s| s.use_fit),
+            n_cpu_moe: spawn_params.as_ref().and_then(|s| s.n_cpu_moe),
+            ubatch_size: spawn_params.as_ref().and_then(|s| s.ubatch_size),
             ..Default::default()
         };
 
@@ -1300,7 +1412,7 @@ ws ::= [ \t\n]*"#
         model_path: &Path,
         options: Option<&ChatOptions>,
         port: u16,
-    ) -> Result<Child, AppError> {
+    ) -> Result<(Child, Arc<Mutex<VecDeque<String>>>), AppError> {
         let server_binary = self.resolve_server_binary()?;
         let num_ctx = options.and_then(|opts| opts.num_ctx).unwrap_or(8192);
         let num_gpu_layers = options.and_then(|opts| opts.num_gpu).unwrap_or(-1);
@@ -1317,10 +1429,30 @@ ws ::= [ \t\n]*"#
         let prompt_caching = options
             .and_then(|opts| opts.prompt_caching)
             .unwrap_or(false);
+        let parallel_slots = options
+            .and_then(|opts| opts.parallel_slots)
+            .unwrap_or(1);
+        let use_no_mmap = options
+            .and_then(|opts| opts.use_no_mmap)
+            .unwrap_or(false);
+        let cache_type_k = options
+            .and_then(|opts| opts.cache_type_k.clone())
+            .unwrap_or_else(|| "auto".to_string());
+        let cache_type_v = options
+            .and_then(|opts| opts.cache_type_v.clone())
+            .unwrap_or_else(|| "auto".to_string());
+        let use_fit = options
+            .and_then(|opts| opts.use_fit)
+            .unwrap_or(false);
+        let n_cpu_moe = options
+            .and_then(|opts| opts.n_cpu_moe);
+        let ubatch_size = options
+            .and_then(|opts| opts.ubatch_size);
 
         // Adaptive KV cache: f16 for high VRAM (>12GB), q8_0 for mid-range, q4_0 for low VRAM.
         // f16 is fastest but uses more VRAM. q4_0 saves the most VRAM with minor quality loss.
-        let cache_type = if num_gpu_layers == -1 {
+        // L1.2: if the user explicitly selected a KV type (not "auto"), honor it.
+        let adaptive_kv = if num_gpu_layers == -1 {
             match num_ctx {
                 c if c > 65536 => ("q4_0", "q4_0"),       // large context: prioritize memory
                 c if c > 16384 => ("q8_0", "q8_0"),       // mid context: balanced
@@ -1329,14 +1461,16 @@ ws ::= [ \t\n]*"#
         } else {
             ("q8_0", "q8_0") // CPU-only: q8_0 is good enough
         };
+        let cache_type_k = if cache_type_k == "auto" { adaptive_kv.0.to_string() } else { cache_type_k };
+        let cache_type_v = if cache_type_v == "auto" { adaptive_kv.1.to_string() } else { cache_type_v };
 
         // mlock: locks model in physical RAM. Good for GPU, bad on low-RAM CPU systems.
         // Only mlock when on GPU with >8GB VRAM.
         let use_mlock = num_gpu_layers == -1 && num_ctx <= 32768;
 
         eprintln!(
-            "[RuntimeManager] Spawning llama-server: ctx={}, ngl={}, batch={}, threads={}, model={}",
-            num_ctx, num_gpu_layers, batch_size, num_threads, model_path.display()
+            "[RuntimeManager] Spawning llama-server: ctx={}, ngl={}, batch={}, threads={}, flash-attn={}, parallel={}, no-mmap={}, fit={}, n-cpu-moe={:?}, ub={:?}, kv={}/{}, model={}",
+            num_ctx, num_gpu_layers, batch_size, num_threads, flash_attention, parallel_slots, use_no_mmap, use_fit, n_cpu_moe, ubatch_size, cache_type_k, cache_type_v, model_path.display()
         );
 
         let mut command = Command::new(server_binary);
@@ -1357,15 +1491,32 @@ ws ::= [ \t\n]*"#
             .arg(num_threads.to_string())
             .arg("--jinja")
             .arg("--no-warmup")
+            // Prefer modern --reasoning off over deprecated chat-template-kwargs
+            // {"enable_thinking": false} (removed/renamed on recent llama-server builds).
+            .arg("--reasoning")
+            .arg("off")
             .arg("--reasoning-format")
             .arg("none")
-            .arg("--chat-template-kwargs")
-            .arg("{\"enable_thinking\": false}")
             // KV cache type adapts to hardware: f16 for high VRAM, q8_0 balanced, q4_0 for low RAM.
+            // L1.2: honors user-selected KV type when not "auto".
             .arg("--cache-type-k")
-            .arg(cache_type.0)
+            .arg(&cache_type_k)
             .arg("--cache-type-v")
-            .arg(cache_type.1);
+            .arg(&cache_type_v);
+
+        if use_fit {
+            // L1.1: automatic VRAM layer placement — beats naive full offload
+            // when KV + weights fight for VRAM. Experimental; opt-in in Settings.
+            command.arg("--fit").arg("on");
+        }
+        if let Some(n) = n_cpu_moe {
+            // L1.3: keep MoE experts on CPU (bad placement kills TG on large MoEs).
+            command.arg("--n-cpu-moe").arg(n.to_string());
+        }
+        if let Some(ub) = ubatch_size {
+            // L1.5: micro-batch size.
+            command.arg("-ub").arg(ub.to_string());
+        }
 
         if use_mlock {
             command
@@ -1377,14 +1528,53 @@ ws ::= [ \t\n]*"#
             command.arg("--flash-attn").arg("on");
         }
         if speculative_decoding {
-            command.arg("--spec-type").arg("ngram-simple").arg("--spec-draft-n-max").arg("64");
+            // L2.4: prefer a real draft model from the allowlist; fall back to
+            // blind ngram only if no allowlist entry (with an existing draft GGUF)
+            // matches this model.
+            match resolve_draft_spec(&model_path, &self.model_root) {
+                Some((draft_path, use_mtp)) => {
+                    command.arg("--model-draft").arg(&draft_path);
+                    if use_mtp {
+                        command.arg("--mtp");
+                    }
+                    eprintln!(
+                        "[RuntimeManager] Speculative decoding via draft model: {}",
+                        draft_path.display()
+                    );
+                }
+                None => {
+                    command
+                        .arg("--spec-type")
+                        .arg("ngram-simple")
+                        .arg("--spec-draft-n-max")
+                        .arg("64");
+                }
+            }
         }
+        // Prompt-cache CLI changed in recent llama.cpp server builds:
+        // --prompt-cache / --prompt-cache-all / --cache-idle-slots were removed.
+        // Current flags: --cache-prompt / --no-cache-prompt and -cram/--cache-ram.
+        // Passing the old flags makes llama-server exit immediately with code 1.
         if prompt_caching {
-            let cache = self.prefix_cache.lock().await;
-            let cache_path = cache.cache_path(model_path, num_ctx, "");
-            drop(cache);
-            command.arg("--prompt-cache").arg(&cache_path).arg("--prompt-cache-all");
-            eprintln!("[RuntimeManager] prompt cache: {}", cache_path.display());
+            command
+                .arg("--cache-prompt")
+                // Soft cap on in-memory prompt cache (MiB). Default in server is 8192.
+                .arg("--cache-ram")
+                .arg("8192");
+        } else {
+            command
+                .arg("--no-cache-prompt")
+                .arg("--cache-ram")
+                .arg("0");
+        }
+
+        // L0.2: single parallel slot — coding agent is one user; reserving KV
+        // for concurrency only wastes memory and can hurt TTFT.
+        command.arg("--parallel").arg(parallel_slots.to_string());
+        if use_no_mmap {
+            // L0.3: disable mmap on dedicated GPU to avoid page-fault jitter
+            // during generation (notable on many CUDA setups).
+            command.arg("--no-mmap");
         }
 
         if num_gpu_layers != 0 {
@@ -1429,8 +1619,12 @@ ws ::= [ \t\n]*"#
             ))
         })?;
 
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_CAP)));
+
         if let Some(stderr) = child.stderr.take() {
             let metrics = self.last_metrics.clone();
+            let stderr_tail = stderr_tail.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stderr).lines();
                 let re_prompt = Regex::new(r"prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
@@ -1441,6 +1635,13 @@ ws ::= [ \t\n]*"#
                 let mut last_eval: Option<(f64, u32)> = None;
 
                 while let Ok(Some(line)) = reader.next_line().await {
+                    {
+                        let mut buf = stderr_tail.lock().await;
+                        if buf.len() >= STDERR_TAIL_CAP {
+                            buf.pop_front();
+                        }
+                        buf.push_back(line.clone());
+                    }
                     if line.contains("Chat format:") {
                         println!("[llama-server] [INFO] {}", line);
                     }
@@ -1477,7 +1678,7 @@ ws ::= [ \t\n]*"#
             });
         }
 
-        Ok(child)
+        Ok((child, stderr_tail))
     }
 
     async fn wait_for_runtime(
@@ -1485,6 +1686,7 @@ ws ::= [ \t\n]*"#
         child: &mut Child,
         port: u16,
         max_iterations: u32,
+        stderr_tail: &Arc<Mutex<VecDeque<String>>>,
     ) -> Result<(), AppError> {
         let url = format!("http://127.0.0.1:{}/v1/models", port);
         let start = std::time::Instant::now();
@@ -1492,11 +1694,33 @@ ws ::= [ \t\n]*"#
         for i in 0..max_iterations {
             // Process died during startup — surface immediately instead of waiting full timeout
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(AppError::RuntimeError(format!(
-                    "llama-server exited during startup (code {:?}). \
-                     Likely cause: insufficient VRAM/RAM for the requested context size or batch.",
-                    status.code()
-                )));
+                // Give the stderr reader a moment to flush the exit reason.
+                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                let detail = Self::format_startup_stderr(stderr_tail).await;
+                let hint = if detail.to_lowercase().contains("invalid argument") {
+                    "The llama-server binary rejected a CLI flag (binary may be newer/older than this app expects)."
+                } else if detail.to_lowercase().contains("out of memory")
+                    || detail.to_lowercase().contains("failed to allocate")
+                    || detail.to_lowercase().contains("insufficient")
+                {
+                    "Likely cause: insufficient VRAM/RAM for the requested context size or batch."
+                } else {
+                    "Check llama-server logs above for the exact failure."
+                };
+                return Err(AppError::RuntimeError(if detail.is_empty() {
+                    format!(
+                        "llama-server exited during startup (code {:?}). {}",
+                        status.code(),
+                        hint
+                    )
+                } else {
+                    format!(
+                        "llama-server exited during startup (code {:?}). {}: {}",
+                        status.code(),
+                        hint,
+                        detail
+                    )
+                }));
             }
             match self.client.get(&url).send().await {
                 Ok(response) if response.status().is_success() => {
@@ -1519,6 +1743,34 @@ ws ::= [ \t\n]*"#
         ))
     }
 
+    async fn format_startup_stderr(stderr_tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+        let buf = stderr_tail.lock().await;
+        // Prefer the most relevant error line; fall back to the last few lines.
+        let interesting: Vec<&String> = buf
+            .iter()
+            .filter(|l| {
+                let lower = l.to_lowercase();
+                lower.contains("error")
+                    || lower.contains("invalid argument")
+                    || lower.contains("failed")
+                    || lower.contains("fatal")
+            })
+            .collect();
+        if let Some(line) = interesting.last() {
+            return line.trim().to_string();
+        }
+        buf.iter()
+            .rev()
+            .take(3)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
     /// Spawn the runtime and wait for it to become ready.
     /// `max_wait_ms` caps how long we poll (e.g. shorter for CPU fallback).
     /// Returns the Child process on success.
@@ -1529,8 +1781,10 @@ ws ::= [ \t\n]*"#
         port: u16,
         max_wait_iters: u32,
     ) -> Result<Child, AppError> {
-        let mut child = self.spawn_runtime_process(model_path, options, port).await?;
-        self.wait_for_runtime(&mut child, port, max_wait_iters).await?;
+        let (mut child, stderr_tail) =
+            self.spawn_runtime_process(model_path, options, port).await?;
+        self.wait_for_runtime(&mut child, port, max_wait_iters, &stderr_tail)
+            .await?;
         Ok(child)
     }
 
@@ -1571,6 +1825,20 @@ ws ::= [ \t\n]*"#
                 .join(", "),
             self.runtime_root.display()
         )))
+    }
+
+    /// L2.3: report the llama.cpp server binary version for diagnostics.
+    /// Returns the parsed version string, or an error if the binary is missing
+    /// or does not report a version.
+    pub fn runtime_version(&self) -> Result<String, AppError> {
+        let binary = self.resolve_server_binary()?;
+        let output = std::process::Command::new(&binary)
+            .arg("--version")
+            .output()
+            .map_err(|e| AppError::RuntimeError(format!("Failed to run {} --version: {e}", binary.display())))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_runtime_version(&stdout)
+            .ok_or_else(|| AppError::RuntimeError(format!("Could not parse version from `{} --version`", binary.display())))
     }
 
     /// Build candidate paths for macOS/Linux. Mirrors the layout used by
@@ -1770,6 +2038,76 @@ fn default_thread_count() -> i32 {
 }
 
 impl RuntimeManager {
+    /// Resolve `llama-bench` (next to the llama-server binary), honoring
+    /// `OPENLLM_LLAMA_BENCH_PATH` and falling back to the same candidate
+    /// layout as the server binary.
+    fn resolve_bench_binary(&self) -> Result<PathBuf, AppError> {
+        if let Ok(path) = std::env::var("OPENLLM_LLAMA_BENCH_PATH") {
+            let binary = PathBuf::from(path);
+            if binary.exists() {
+                return Ok(binary);
+            }
+        }
+        let bench_name = if cfg!(target_os = "windows") {
+            "llama-bench.exe"
+        } else {
+            "llama-bench"
+        };
+        let candidates = if cfg!(target_os = "windows") {
+            self.windows_binary_candidates(bench_name)
+        } else {
+            self.unix_binary_candidates(bench_name)
+        };
+        for candidate in &candidates {
+            if candidate.exists() {
+                return Ok(candidate.clone());
+            }
+        }
+        Err(AppError::RuntimeError(format!(
+            "llama-bench not found. Checked candidates under '{}'. Download llama.cpp tools to enable benchmarking.",
+            self.runtime_root.display()
+        )))
+    }
+
+    /// Built-in bench (plan §9): run `llama-bench` for prompt-processing and
+    /// text-generation throughput on a given model. Returns parsed tok/s plus
+    /// the raw output for display.
+    pub async fn run_bench(
+        &self,
+        model: String,
+        pp: u32,
+        tg: u32,
+    ) -> Result<BenchResult, String> {
+        if model.trim().is_empty() {
+            return Err("model path required for bench".to_string());
+        }
+        let binary = self
+            .resolve_bench_binary()
+            .map_err(|e| e.to_string())?;
+        let mut cmd = StdCommand::new(&binary);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.args(["-m", &model, "-p", &pp.to_string(), "-n", &tg.to_string()]);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed to run llama-bench: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("llama-bench exited non-zero: {}", stderr.trim()));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        // llama-bench prints a final summary line; extract tok/s figures.
+        let (prompt_tok_s, model_tok_s) = parse_bench_toks(&stdout);
+        Ok(BenchResult {
+            model,
+            pp,
+            tg,
+            prompt_tok_s,
+            model_tok_s,
+            raw: stdout,
+        })
+    }
+
     fn has_command(command: &str) -> bool {
         let mut cmd = StdCommand::new(command);
         cmd.arg("--version");
@@ -2060,5 +2398,27 @@ mod tests {
                 "192.168.1.11:50052".to_string(),
             ]
         );
+    }
+    use super::parse_runtime_version;
+
+    #[test]
+    fn parses_version_from_prefix() {
+        assert_eq!(
+            parse_runtime_version("version: 1.2.3 (or equivalently commit abc123)"),
+            Some("1.2.3".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_version_fallback_token() {
+        assert_eq!(
+            parse_runtime_version("build: b4567 llama.cpp"),
+            Some("b4567".to_string())
+        );
+    }
+
+    #[test]
+    fn returns_none_when_unknown() {
+        assert_eq!(parse_runtime_version("no version here"), None);
     }
 }

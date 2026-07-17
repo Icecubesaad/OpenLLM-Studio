@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f3a61-04a9-712e-ad3c-969aee210847",
+  "phaseId": "phase-7",
+  "phaseName": "G — Unify semantics and create matrix tests",
+  "attempt": 1,
+  "timestamp": "2026-07-07T14:26:12.915Z",
+  "goal": "Eliminate backend/frontend drift and lock behavior with tests",
+  "summary": "Phase G completed. Unified checkpoint strategy: non-mutating git stash snapshots (HEAD fallback) and filesystem snapshots; removed auto-commit. search_code now returns workspace-relative paths with regression tests. Created command/tool/permission matrix test validating backend command wrappers, tool executor cases, and permission defaults; fixed regex extraction for nested generics and string-aware brace counting; added missing risky-tool permission defaults and documented exceptions. Verified: checkpoint.test.ts (3 passed), cargo search_code_relative (2 passed), command-tool-matrix.test.ts (6 passed).",
+  "stepSummaries": "  1. Remove auto-commit and unify checkpoint strategy [verified]\n  2. Return relative paths from search_code and unify test runner usage [verified]\n  3. Create and pass command/tool/permission matrix test [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All three steps verified with real vitest/cargo runs",
+      "evidence": "checkpoint.test.ts: 3 passed; search_code_relative: 2 passed; command-tool-matrix.test.ts: 6 passed"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Combined output delivers phase goal: backend/frontend semantics unified and locked with matrix tests",
+      "evidence": "checkpoint strategy unified; search_code relative; matrix test validates commands/tools/permissions"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in this phase",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 3,
+        "timedOut": false
+      }
+    ]
+  }
+}

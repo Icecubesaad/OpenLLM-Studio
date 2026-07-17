@@ -4,12 +4,19 @@ import { ChatInterface } from '../components/ChatInterface';
 import { useAppStore } from '../store/appStore';
 import { useConversations } from '../hooks/useConversations';
 import { useMessages } from '../hooks/useMessages';
-import { deleteConversation, updateConversation } from '../lib/tauri';
+import { deleteConversation, updateConversation, getMessages } from '../lib/tauri';
 import { useCloudModels } from '../hooks/useCloudModels';
 import { SemanticSearchPanel } from '../components/Search';
 import { type ModelOption } from '../lib/modelOptions';
 import { detectProvider } from '../lib/modelOptions';
 import { getCloudModelDescription } from '../lib/cloudModels';
+
+// Sentinel id for the transient "new chat" composer. No DB row is created for
+// it — it only becomes a real conversation when the user actually sends a
+// message. This is what makes the chat section always open on a fresh composer
+// (first visit, or after returning from another section) without polluting the
+// sidebar with empty "New Chat" entries.
+export const NEW_CHAT_ID = 'new';
 
 interface ChatPageProps {
   dbPath: string;
@@ -20,18 +27,53 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
-  const { conversations, createConversation, refreshConversations, isLoading: isLoadingConversations } = useConversations(dbPath);
-  const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
-  const { messages, isLoading: isLoadingMessages, refreshMessages } = useMessages(dbPath, currentConversationId);
+  const {
+    conversations,
+    refreshConversations,
+    isLoading: isLoadingConversations,
+  } = useConversations(dbPath);
 
+  // The active conversation id lives in the global store so it survives
+  // navigating away from / back to the chat section (ChatPage is kept mounted
+  // but hidden by App.tsx — but even if it remounts, the store restores it).
+  // It defaults to the transient "new chat" sentinel rather than auto-opening
+  // an existing conversation.
+  const currentConversationId = useAppStore((s) => s.currentConversationId);
+  const selectConversation = useAppStore((s) => s.selectConversation);
+  const setMessagesInStore = useAppStore((s) => s.setMessages);
+  const { messages, isLoading: isLoadingMessages } = useMessages(
+    dbPath,
+    currentConversationId && currentConversationId !== NEW_CHAT_ID ? currentConversationId : null
+  );
+
+  // Draft model for the transient "new" composer (no DB row until first send).
+  const [draftModelName, setDraftModelName] = useState<string>('');
+
+  // On first mount, if no conversation has been chosen yet (null/undefined),
+  // start on the new chat composer — never auto-open an existing conversation.
   useEffect(() => {
-    if (!currentConversationId && conversations.length > 0) {
-      setCurrentConversationId(conversations[0].id);
+    if (currentConversationId === null || currentConversationId === undefined) {
+      selectConversation(NEW_CHAT_ID);
     }
-  }, [conversations, currentConversationId]);
+  }, [currentConversationId, selectConversation]);
 
+  // Seed draft model once installed models are known.
+  useEffect(() => {
+    if (!draftModelName && installedModels[0]?.name) {
+      setDraftModelName(installedModels[0].name);
+    }
+  }, [draftModelName, installedModels]);
+
+  // Resolve the conversation object to render. For the transient composer this is
+  // a synthetic "New Chat"; for a real id it comes from the list. If a brand
+  // new conversation was just created (id set in the store but the refresh hasn't
+  // landed it in `conversations` yet) we keep showing a synthetic object so the
+  // UI never flashes the placeholder between send and refresh.
   const currentConversation = useMemo(
-    () => conversations.find((conversation) => conversation.id === currentConversationId) ?? null,
+    () => {
+      if (currentConversationId === NEW_CHAT_ID) return null;
+      return conversations.find((c) => c.id === currentConversationId) ?? null;
+    },
     [conversations, currentConversationId]
   );
 
@@ -77,7 +119,10 @@ export function ChatPage({ dbPath }: ChatPageProps) {
     // Make sure the currently-selected model is always represented, even if its
     // provider catalog hasn't loaded yet (or the model id was a cloud one that
     // got cached from a previous session).
-    const selectedId = currentConversation?.model_name;
+    const selectedId =
+      currentConversation?.model_name ||
+      (currentConversationId === NEW_CHAT_ID ? draftModelName : '') ||
+      installedModels[0]?.name;
     if (selectedId && !opts.some((o) => o.id === selectedId)) {
       opts.push({
         id: selectedId,
@@ -87,33 +132,19 @@ export function ChatPage({ dbPath }: ChatPageProps) {
       });
     }
     return opts;
-  }, [cloudCatalog, currentConversation]);
+  }, [cloudCatalog, currentConversation, currentConversationId, draftModelName, installedModels]);
 
-  const messagesByConversation = useAppStore((s) => s.messagesByConversation);
-
-  const createNewSession = async () => {
-    if (installedModels.length === 0) {
-      return;
+  // "+" returns to the transient composer (no empty DB row). First message
+  // materializes a real conversation.
+  const createNewSession = () => {
+    selectConversation(NEW_CHAT_ID);
+    if (!draftModelName && installedModels[0]?.name) {
+      setDraftModelName(installedModels[0].name);
     }
-
-    // If there's already an empty "New Chat", just switch to it
-    const existingEmpty = conversations.find((c) => {
-      if (!c.title.startsWith('New Chat')) return false;
-      const msgs = messagesByConversation.get(c.id);
-      return !msgs || msgs.length === 0;
-    });
-
-    if (existingEmpty) {
-      setCurrentConversationId(existingEmpty.id);
-      return;
-    }
-
-    const newConversation = await createConversation(installedModels[0].name, 'New Chat');
-    setCurrentConversationId(newConversation.id);
   };
 
   const patchConversation = async (updates: { title?: string; model_name?: string }) => {
-    if (!currentConversation) return;
+    if (currentConversationId === NEW_CHAT_ID || !currentConversation) return;
     const nextTitle = updates.title ?? currentConversation.title;
     const nextModel = updates.model_name ?? currentConversation.model_name;
     await updateConversation(dbPath, currentConversation.id, nextModel, nextTitle);
@@ -131,10 +162,32 @@ export function ChatPage({ dbPath }: ChatPageProps) {
     await refreshConversations();
 
     if (currentConversationId === id) {
-      const remaining = conversations.filter((conversation) => conversation.id !== id);
-      setCurrentConversationId(remaining[0]?.id ?? null);
+      // Return to the new-chat composer rather than auto-opening another chat.
+      selectConversation(NEW_CHAT_ID);
     }
   };
+
+  // Synthetic conversation backing the transient composer (so ChatInterface can
+  // render the model selector with the default model). Also used as a fallback
+  // for a brand-new conversation whose row hasn't landed in the list yet — this
+  // keeps ChatInterface (and its full input field) on screen during the brief
+  // window between send and refresh, instead of flashing the welcome screen.
+  const syntheticConversation = useMemo(
+    () => ({
+      id: currentConversationId ?? NEW_CHAT_ID,
+      title: 'New Chat',
+      model_name: draftModelName || installedModels[0]?.name || modelOptions[0]?.id || '',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }),
+    [currentConversationId, draftModelName, installedModels, modelOptions]
+  );
+
+  // Always render a real ChatInterface: prefer the loaded conversation, otherwise
+  // fall back to the synthetic one. This makes the fresh composer (with the full
+  // input field) the default screen and never shows the "Welcome / Start a
+  // conversation" placeholder.
+  const activeConversation = currentConversation ?? syntheticConversation;
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#141413]">
@@ -148,7 +201,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
               <button
                 data-testid="new-chat"
                 onClick={createNewSession}
-                disabled={installedModels.length === 0}
+                disabled={installedModels.length === 0 && modelOptions.length === 0}
                 className="p-1 rounded-md text-[#6c6a64] hover:text-[#C15F3C] hover:bg-[rgba(193,95,60,0.08)] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 title="New chat"
               >
@@ -186,7 +239,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                         <div className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#C15F3C]" />
                       )}
                       <button
-                        onClick={() => setCurrentConversationId(conversation.id)}
+                        onClick={() => selectConversation(conversation.id)}
                         className="flex-1 text-left py-2.5 px-3 text-[13px] min-w-0"
                       >
                         <span className={`block truncate transition-colors ${
@@ -222,34 +275,56 @@ export function ChatPage({ dbPath }: ChatPageProps) {
         </div>
 
         <div className="flex-1 bg-[#141413]">
-          {currentConversation ? (
+          {isLoadingConversations ? (
+            <div className="flex items-center justify-center h-full">
+              <div className="flex flex-col items-center gap-3 text-[#6c6a64]">
+                <div className="w-6 h-6 border-2 border-[#C15F3C] border-t-transparent rounded-full animate-spin" />
+                <p className="text-sm">Loading conversations…</p>
+              </div>
+            </div>
+          ) : (
             <ChatInterface
               dbPath={dbPath}
-              conversation={currentConversation}
-              messages={messages}
-              availableModels={installedModels.map((model) => model.name)}
+              conversation={activeConversation}
+              messages={
+                currentConversationId && currentConversationId !== NEW_CHAT_ID
+                  ? messages
+                  : []
+              }
+              availableModels={
+                installedModels.length > 0
+                  ? installedModels.map((model) => model.name)
+                  : modelOptions.filter((m) => m.provider === 'local').map((m) => m.id)
+              }
               modelOptions={modelOptions}
-              isLoadingMessages={isLoadingMessages}
-              onRefreshMessages={async () => {
-                await refreshMessages();
+              isLoadingMessages={
+                currentConversationId && currentConversationId !== NEW_CHAT_ID
+                  ? isLoadingMessages
+                  : false
+              }
+              draftModelName={draftModelName}
+              onDraftModelChange={setDraftModelName}
+              onRefreshMessages={async (conversationId) => {
+                // Always load by the id the sender just used — the hook's
+                // conversationId can lag a render behind a mid-send select.
+                const id =
+                  conversationId && conversationId !== NEW_CHAT_ID
+                    ? conversationId
+                    : currentConversationId && currentConversationId !== NEW_CHAT_ID
+                      ? currentConversationId
+                      : null;
+                if (id) {
+                  try {
+                    const msgs = await getMessages(dbPath, id);
+                    setMessagesInStore(id, msgs);
+                  } catch (err) {
+                    console.error('[ChatPage] Failed to refresh messages:', err);
+                  }
+                }
                 await refreshConversations();
               }}
               onConversationPatched={patchConversation}
             />
-          ) : (
-            <div className="flex items-center justify-center h-full">
-              <div className="text-center max-w-md px-6">
-                <h2 className="text-2xl font-semibold text-white mb-2">Welcome to OpenLLM Studio</h2>
-                <p className="text-[#B1ADA1] text-sm mb-6">Your private AI workspace running entirely on your machine</p>
-                <button
-                  onClick={createNewSession}
-                  disabled={installedModels.length === 0}
-                  className="px-6 py-3 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Start a conversation
-                </button>
-              </div>
-            </div>
           )}
         </div>
       </div>

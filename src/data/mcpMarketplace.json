@@ -392,5 +392,59 @@
     "homepage": "https://github.com/anthropics/figma-mcp-server",
     "official": false,
     "popularity": 73
+  },
+  {
+    "id": "playwright-mcp",
+    "name": "Playwright MCP",
+    "description": "Browser automation via the Anthropic Playwright MCP server.",
+    "longDescription": "Drive a real browser for end-to-end testing, scraping, and web automation. Supports headless mode and custom browser paths.",
+    "category": "browser",
+    "tags": ["browser", "automation", "testing"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@anthropic-ai/playwright-mcp@latest"],
+    "envSchema": [],
+    "homepage": "https://github.com/anthropics/playwright-mcp",
+    "official": false,
+    "popularity": 91
+  },
+  {
+    "id": "fetch-mcp",
+    "name": "Fetch MCP",
+    "description": "Docs and web fetch MCP server that returns page content for the agent.",
+    "longDescription": "Lightweight fetch MCP server for documentation lookups, blog posts, and reading raw HTML as clean text or Markdown.",
+    "category": "developer-tools",
+    "tags": ["web", "http", "docs"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "fetch-mcp"],
+    "envSchema": [],
+    "homepage": "https://github.com/fetch-mcp/fetch-mcp",
+    "official": false,
+    "popularity": 70
+  },
+  {
+    "id": "github-mcp",
+    "name": "GitHub MCP",
+    "description": "GitHub and CI MCP server for repositories, issues, pull requests, and workflows.",
+    "longDescription": "Official-style GitHub MCP server for reading and writing repos, issues, pull requests, and inspecting CI workflow runs.",
+    "category": "developer-tools",
+    "tags": ["git", "api", "ci"],
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-github"],
+    "envSchema": [
+      {
+        "key": "GITHUB_TOKEN",
+        "label": "GitHub Token",
+        "required": true,
+        "secret": true,
+        "placeholder": "ghp_...",
+        "helpUrl": "https://github.com/settings/tokens"
+      }
+    ],
+    "homepage": "https://github.com/modelcontextprotocol/servers",
+    "official": false,
+    "popularity": 97
   }
 ]

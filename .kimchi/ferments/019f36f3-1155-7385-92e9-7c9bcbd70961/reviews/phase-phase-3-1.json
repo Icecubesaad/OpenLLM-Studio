@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f36f3-1155-7385-92e9-7c9bcbd70961",
+  "phaseId": "phase-3",
+  "phaseName": "Phase 3: Git Integration",
+  "attempt": 1,
+  "timestamp": "2026-07-06T13:43:48.251Z",
+  "goal": "Enable per-file diff viewing, auto-refresh on edits, and branch creation.",
+  "summary": "Phase 3 completed: GitStatusCard file rows are clickable and open a diff view via onOpenDiff; git status refreshes via gitRefreshKey after agent edits; and an inline branch creation flow was added to the branch dropdown with tests.",
+  "stepSummaries": "  1. Make GitStatusCard file entries clickable with diff view callback [verified]\n  2. Add gitRefreshKey and pass to GitStatusCard [verified]\n  3. Add inline branch creation flow [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Step verification includes real tests and typechecks. Steps 1 and 3 used narrower replacement/verification agents after original agents timed out, but the load-bearing logic is covered by passing tests. Step 2's original agent completed and reported passing tests.",
+      "evidence": "Step 1: AgentInspector/GitStatusCard/AgentTab tests 32/32 passed; Step 2: GitStatusCard tests 9/9 passed; Step 3: GitStatusCard tests 12/12 passed"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "All three steps together deliver the phase goal: per-file diff viewing, auto-refresh on edits, and branch creation from the dropdown.",
+      "evidence": "GitStatusCard.tsx has onOpenDiff, gitRefreshKey dependency, and inline create-branch UI; AgentInspector.tsx resolves diff; AgentTab.tsx increments gitRefreshKey on edits"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in Phase 3; all three steps completed and verified.",
+      "evidence": "All steps terminal with completed reports"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 16,
+        "timedOut": false
+      }
+    ]
+  }
+}

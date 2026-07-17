@@ -1,0 +1,33 @@
+{
+  "timestamp": "2026-07-04T17:06:00.912Z",
+  "model": "deepseek/deepseek-v4-flash",
+  "passed": 2,
+  "failed": 1,
+  "total": 3,
+  "results": [
+    {
+      "taskId": "real-add-component",
+      "passed": false,
+      "steps": 13,
+      "inputTokens": 70,
+      "outputTokens": 106,
+      "durationMs": 52439
+    },
+    {
+      "taskId": "real-fix-cross-file-bug",
+      "passed": true,
+      "steps": 7,
+      "inputTokens": 25,
+      "outputTokens": 40,
+      "durationMs": 34389
+    },
+    {
+      "taskId": "real-refactor-function",
+      "passed": true,
+      "steps": 2,
+      "inputTokens": 36,
+      "outputTokens": 6,
+      "durationMs": 5423
+    }
+  ]
+}

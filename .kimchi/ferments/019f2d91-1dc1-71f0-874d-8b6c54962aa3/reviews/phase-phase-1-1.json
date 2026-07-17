@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2d91-1dc1-71f0-874d-8b6c54962aa3",
+  "phaseId": "phase-1",
+  "phaseName": "Remove path bar and fix git card",
+  "attempt": 1,
+  "timestamp": "2026-07-04T15:08:28.530Z",
+  "goal": "Eliminate the workspace-path-only top bar and turn GitStatusCard into a real, auto-height card.",
+  "summary": "Removed the path-only top bar from CodingWindow.tsx and made GitStatusCard auto-height with real commit/push toasts.",
+  "stepSummaries": "  1. Remove the h-10 workspaceRoot path bar from CodingWindow.tsx above the Agent tab. [verified]\n  2. Change GitStatusCard root from h-full to h-auto, ensure real git status loads, commit/push buttons invoke runGitCommand and surface toasts on error. [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Step 1 used grep and tsc verification; Step 2 used grep and tsc verification",
+      "evidence": "Both steps reported successful tsc --noEmit and grep checks"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase goal met: path bar removed, git card h-auto and real",
+      "evidence": "CodingWindow.tsx no longer has h-10 path bar; GitStatusCard.tsx uses h-auto and success/error toasts"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 102,
+        "timedOut": false
+      }
+    ]
+  }
+}

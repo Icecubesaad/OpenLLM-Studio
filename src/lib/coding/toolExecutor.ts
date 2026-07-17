@@ -1,0 +1,2574 @@
+import * as codingTauri from './tauri';
+import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses, terminalKillOwnedProcesses, listenToCommandOutput, listenToCommandStatus, listenToCommandExit } from './terminal';
+import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExitEvent } from './terminal';
+import type { PendingEdit } from './types';
+import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
+import { applyOutputLimit } from './agentConstants';
+import { getOutputCapForModel } from './modelTiers';
+import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
+import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
+import { runSubagent } from './subagents';
+import { getAgent, listAgents } from './agents';
+import type { AgentDefinition } from './agents';
+import { SessionFileRegistry } from './sessionFileRegistry';
+import type { Skill } from './skills';
+import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
+import { runVerificationOrchestrator } from './verificationOrchestrator';
+import { clearSearchCodebase } from './codebaseIndex';
+import { getHybridIndex, clearHybridIndex } from './hybridIndex';
+import { runTests } from './testRunner';
+import { createCheckpoint, undoCheckpoint } from './checkpoint';
+import { CodeGraph } from './codeGraph';
+import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
+import { redactSecrets } from './safety';
+import { autoReviewEscalation } from './autoReview';
+import { MemoryStore, getMemoryStore } from './memoryStore';
+export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/** Risk classification for built-in coding tools. */
+export type ToolRiskClass =
+  | 'read-only'
+  | 'workspace-write'
+  | 'destructive'
+  | 'terminal'
+  | 'network';
+
+const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
+  // read-only
+  read_file: 'read-only',
+  list_directory: 'read-only',
+  search_code: 'read-only',
+  search_codebase: 'read-only',
+  find_symbol: 'read-only',
+  get_callers: 'read-only',
+  get_callees: 'read-only',
+  get_implementations: 'read-only',
+  blast_radius: 'read-only',
+  glob: 'read-only',
+  grep: 'read-only',
+  git_status: 'read-only',
+  git_diff: 'read-only',
+  read_process_output: 'read-only',
+  list_processes: 'read-only',
+  skill: 'read-only',
+  attempt_completion: 'read-only',
+  todowrite: 'read-only',
+  memory_recall: 'read-only',
+
+  // workspace-write
+  write_file: 'workspace-write',
+  edit_file: 'workspace-write',
+  apply_patch: 'workspace-write',
+  batch_patch: 'workspace-write',
+  create_directory: 'workspace-write',
+  rename_path: 'workspace-write',
+  memory_store: 'workspace-write',
+  lsp: 'workspace-write',
+  git_branch: 'workspace-write',
+  create_checkpoint: 'workspace-write',
+  undo_checkpoint: 'workspace-write',
+
+  // destructive
+  delete_path: 'destructive',
+  memory_forget: 'destructive',
+
+  // terminal
+  run_command: 'terminal',
+  run_tests: 'terminal',
+  start_process: 'terminal',
+  kill_process: 'terminal',
+
+  // network
+  webfetch: 'network',
+  websearch: 'network',
+  task: 'network',
+  git_commit: 'network',
+};
+
+/** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
+export function getToolRiskClass(toolName: string): ToolRiskClass {
+  return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
+}
+
+/** Whether a path points to a plan/TODO markdown file. */
+function isPlanMarkdownFile(path: string): boolean {
+  const basename = path.split(/[\\/]/).pop() || '';
+  const lower = basename.toLowerCase();
+  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
+}
+
+/** Mutating MCP tool name patterns. Case-insensitive substring match. */
+const MCP_MUTATING_PATTERNS = [
+  'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
+  'insert', 'drop', 'commit', 'push', 'deploy',
+];
+
+/** Returns true when the MCP tool name looks mutating based on simple verbs. */
+function isMutatingMcpTool(toolName: string): boolean {
+  const lower = toolName.toLowerCase();
+  return MCP_MUTATING_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+/** Load the effective MCP tool permission from durable storage.
+ *  Falls back through namespaced key, server key, then tool name key. */
+async function checkPermission(
+  serverName: string,
+  toolName: string,
+  workspaceRoot: string,
+): Promise<'allowed' | 'denied' | 'prompt'> {
+  const permissions = await codingTauri.loadPermissions(workspaceRoot);
+  const namespacedTool = `mcp_${serverName}__${toolName}`;
+  const value =
+    permissions[namespacedTool] ??
+    permissions[`mcp_${serverName}`] ??
+    permissions[toolName];
+  if (value === 'allow') return 'allowed';
+  if (value === 'deny') return 'denied';
+  // 'ask' or any unknown value requires a prompt
+  return 'prompt';
+}
+
+export class ToolExecutor {
+  private workspaceRoot: string;
+  private pendingEdits: PendingEdit[] = [];
+  /** Edit IDs created during the current agent step. Used by A7 (mid-inference
+   *  cancel + rollback) to revert only the in-flight step's edits when the
+   *  user clicks Stop. Cleared at the start of every step. */
+  private currentStepEditIds: Set<string> = new Set();
+  /** Active model name — drives output-limit sizing (small vs large). */
+  private modelName: string = '';
+  /** Per-tool permissions for this project. Defaults to allow-all. */
+  private permissions: PermissionsMap = {};
+  /** API key for cloud models (OpenRouter), passed through to subagents. */
+  private apiKey: string | null = null;
+  /** Abort signal for cancelling in-flight API calls. */
+  private abortSignal: AbortSignal | null = null;
+
+  /** When true, only write_file to plan.md is allowed. */
+  private planModeActive: boolean = false;
+
+  /** When true (default), run the linter after every write/edit/patch and
+   *  append diagnostics to the tool result so the model can self-correct. */
+  private lspEnabled: boolean = true;
+
+  /** Session ID for per-session mutex isolation of subagents. */
+  private sessionId: string = 'default';
+
+  /** Agent run id that owns processes started by this executor. */
+  private currentRunId: string | null = null;
+
+  /** Set of file paths the parent agent has read. Used to build context seed
+   *  for subagents so they don't re-read files the parent already examined.
+   *  Persists for the life of this executor (one chat session) so multi-turn
+   *  chats do not re-read the same files from scratch every user message. */
+  private recentFileReads: Set<string> | null = null;
+  /** Path → last "virtual step" when read; used for cross-turn re-read cooldown. */
+  private sessionReadSteps: Map<string, number> = new Map();
+  private sessionStepCounter = 0;
+
+  /** Custom agents loaded from `.openllm/agents/*.md`. Used to resolve agent
+   *  names in the `task` tool beyond the built-in definitions. */
+  private customAgents: AgentDefinition[] = [];
+
+  /** Skills discovered from SKILL.md files, keyed by skill id. */
+  private availableSkills: Map<string, Skill> = new Map();
+
+  /** Registry that tracks every file mutation performed by the agent. */
+  public fileRegistry: SessionFileRegistry = new SessionFileRegistry();
+
+  /** Lazily-built code graph for deep code understanding. */
+  private codeGraph: CodeGraph | null = null;
+
+  /** Sandbox for command risk classification. */
+  private sandbox: Sandbox;
+
+  /** Long-term memory store for this workspace. */
+  private memoryStore: MemoryStore | null = null;
+
+  /** Step number of the current agent turn; used when recording file events. */
+  private currentStepNumber: number = 0;
+
+  trackFileRead(path: string): void {
+    if (!this.recentFileReads) this.recentFileReads = new Set();
+    this.recentFileReads.add(path);
+    this.sessionStepCounter += 1;
+    this.sessionReadSteps.set(path.replace(/\\/g, '/'), this.sessionStepCounter);
+  }
+
+  /** Files this chat has already read (session-scoped). */
+  getSessionReadFiles(): string[] {
+    return Array.from(this.recentFileReads || []);
+  }
+
+  /** True if this chat already read the path (any prior turn). */
+  hasSessionRead(path: string): boolean {
+    const key = path.replace(/\\/g, '/');
+    if (this.recentFileReads?.has(path) || this.recentFileReads?.has(key)) return true;
+    for (const p of this.recentFileReads || []) {
+      if (p.replace(/\\/g, '/') === key) return true;
+    }
+    return this.sessionReadSteps.has(key);
+  }
+
+  /** Seed per-run maps from session memory so re-read cooldown spans user messages. */
+  seedRunReadState(
+    filesRead: Set<string>,
+    recentReads: Map<string, number>,
+    baseStep: number,
+  ): void {
+    for (const p of this.recentFileReads || []) {
+      filesRead.add(p);
+      recentReads.set(p, Math.max(0, baseStep - 2));
+    }
+    for (const [p, _step] of this.sessionReadSteps) {
+      filesRead.add(p);
+      if (!recentReads.has(p)) recentReads.set(p, Math.max(0, baseStep - 2));
+    }
+  }
+
+  setSessionId(id: string): void {
+    this.sessionId = id;
+  }
+
+  /** Set the agent run id that owns processes started by this executor. */
+  setRunId(runId: string | null): void {
+    this.currentRunId = runId;
+  }
+
+  /** Kill all background processes owned by the given run id (defaults to currentRunId). */
+  async killOwnedProcesses(runId?: string): Promise<number> {
+    const target = runId ?? this.currentRunId;
+    if (!target) return 0;
+    return await terminalKillOwnedProcesses(target);
+  }
+
+  getSessionId(): string {
+    return this.sessionId;
+  }
+
+  setPlanMode(active: boolean): void {
+    this.planModeActive = active;
+  }
+
+  /** Enable/disable post-edit linter (LSP-style) diagnostics. When disabled,
+   *  getLintDiagnostics returns '' so tool results stay clean and quiet. */
+  setLspEnabled(enabled: boolean): void {
+    this.lspEnabled = enabled;
+  }
+
+  private static readonly BINARY_EXTENSIONS = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.ico', '.bmp', '.webp',
+    '.woff', '.woff2', '.ttf', '.otf', '.eot',
+    '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+    '.zip', '.tar', '.gz', '.7z', '.rar',
+    '.exe', '.dll', '.so', '.dylib', '.bin',
+    '.mp3', '.mp4', '.avi', '.mov', '.wav', '.flac', '.ogg',
+    '.o', '.obj', '.pyc', '.class',
+  ]);
+
+  constructor(workspaceRoot: string, modelName: string = '') {
+    this.workspaceRoot = workspaceRoot;
+    this.modelName = modelName;
+    this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
+    this.memoryStore = getMemoryStore(workspaceRoot);
+  }
+
+  /** Set the current agent step number so file events can be tagged. */
+  setStepNumber(step: number): void {
+    this.currentStepNumber = step;
+  }
+
+  /** Return the current agent step number used for file-event tagging. */
+  getStepNumber(): number {
+    return this.currentStepNumber;
+  }
+
+  /** Lazily build or return the memory store for the current workspace. */
+  private memoryStoreTool(): MemoryStore {
+    if (!this.memoryStore) {
+      this.memoryStore = getMemoryStore(this.workspaceRoot);
+    }
+    return this.memoryStore;
+  }
+
+  /** Lazily build or return the code graph for the current workspace. */
+  private async getCodeGraph(): Promise<CodeGraph> {
+    if (!this.codeGraph) {
+      this.codeGraph = new CodeGraph(this.workspaceRoot);
+      await this.codeGraph.build();
+    }
+    return this.codeGraph;
+  }
+
+  setPermissions(perms: PermissionsMap): void {
+    this.permissions = perms;
+  }
+
+  /** Set the trust tier for this executor, which expands or restricts the
+   *  default permission map applied to every tool call. */
+  setTrustLevel(level: TrustLevel): void {
+    const trustMap = getPermissionsForTrustLevel(level);
+    const perms: PermissionsMap = {};
+    for (const [tool, perm] of Object.entries(trustMap)) {
+      perms[tool] = perm.allow ? (perm.confirm ? 'ask' : 'allow') : 'deny';
+    }
+    this.setPermissions(perms);
+  }
+
+  setApiKey(key: string | null): void {
+    this.apiKey = key;
+  }
+
+  setCustomAgents(agents: AgentDefinition[]): void {
+    this.customAgents = agents;
+  }
+
+  /** Store skills discovered from SKILL.md files for lookup by the `skill` tool. */
+  setAvailableSkills(skills: Skill[]): void {
+    this.availableSkills = new Map(skills.map((skill) => [skill.id, skill]));
+  }
+
+  /**
+   * Optional verification gate (tsc/cargo/etc.). Not awaited on the write/edit
+   * hot path — that made UI cards sit on "Creating…" for several seconds after
+   * the file was already on disk. Kept for explicit batch / opt-in use.
+   */
+  async runVerificationReport(paths: string[]): Promise<string> {
+    try {
+      const report = await runVerificationOrchestrator({
+        workspaceRoot: this.workspaceRoot,
+        editedFiles: paths,
+      });
+      return report ? '\n\n' + report : '';
+    } catch (err) {
+      return `\n\n[verification gate error: ${err}]`;
+    }
+  }
+
+  /** Returns the effective permission for a tool. */
+  private getToolPermission(toolName: string): ToolPermissionValue {
+    return checkToolPermission(toolName, this.permissions);
+  }
+
+  setModelName(name: string): void {
+    this.modelName = name;
+  }
+
+  setAbortSignal(signal: AbortSignal | null): void {
+    this.abortSignal = signal;
+  }
+
+  beginStep(stepNumber?: number): void {
+    this.currentStepEditIds.clear();
+    if (stepNumber !== undefined) {
+      this.currentStepNumber = stepNumber;
+    }
+  }
+
+  /** Finalize the current step by clearing per-step edit tracking. The edits
+   *  remain in history (and pendingEdits, if applicable) as accepted work. */
+  endStep(): void {
+    this.currentStepEditIds.clear();
+  }
+
+  /** A7: revert any edits created during the current step and clear tracking.
+   *  Returns the number of edits successfully reverted. */
+  async rollbackStep(): Promise<number> {
+    const ids = Array.from(this.currentStepEditIds);
+    this.currentStepEditIds.clear();
+    let reverted = 0;
+    for (const id of ids) {
+      const ok = await this.rejectEdit(id);
+      if (ok) reverted++;
+    }
+    return reverted;
+  }
+
+  /** Resolve a potentially-relative path against the workspace root.
+   *  Strips workspace-root prefix if the model sent an absolute path. */
+  private resolvePath(path: string): string {
+    // If the path starts with the workspace root, strip it to relative
+    const normalizedRoot = this.workspaceRoot.replace(/\\/g, '/').toLowerCase();
+    const normalizedPath = path.replace(/\\/g, '/');
+    if (normalizedPath.toLowerCase().startsWith(normalizedRoot)) {
+      const relative = normalizedPath.slice(normalizedRoot.length).replace(/^[/\\]+/, '');
+      if (!relative) return this.workspaceRoot; // path IS the root
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const root = this.workspaceRoot.endsWith(sep) ? this.workspaceRoot : this.workspaceRoot + sep;
+      return root + relative.replace(/\//g, sep);
+    }
+    // If already absolute (starts with drive letter on Windows or / on Unix),
+    // it's outside the workspace — still return as-is (will be validated downstream)
+    if (/^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('/')) {
+      return path;
+    }
+    // Join relative path with workspace root
+    const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+    const root = this.workspaceRoot.endsWith(sep)
+      ? this.workspaceRoot
+      : this.workspaceRoot + sep;
+    return root + path.replace(/\//g, sep);
+  }
+
+  /** Strip workspace-root prefix from an absolute path, returning a relative path.
+   *  Used in result strings so the model never sees absolute paths in feedback. */
+  private relativizePath(absPath: string): string {
+    const normalizedRoot = this.workspaceRoot.replace(/\\/g, '/').toLowerCase();
+    const normalizedPath = absPath.replace(/\\/g, '/');
+    if (normalizedPath.toLowerCase().startsWith(normalizedRoot)) {
+      return normalizedPath.slice(normalizedRoot.length).replace(/^[/\\]+/, '') || absPath;
+    }
+    return absPath;
+  }
+
+  getPendingEdits(): PendingEdit[] {
+    return this.pendingEdits.filter((e) => e.status === 'pending');
+  }
+
+  getAllEdits(): PendingEdit[] {
+    return this.pendingEdits;
+  }
+
+  clearEdits(): void {
+    this.pendingEdits = [];
+  }
+
+  private upsertPendingEdit(nextEdit: Omit<PendingEdit, 'editCount'>): PendingEdit {
+    const existing = this.pendingEdits.find(
+      (edit) => edit.path === nextEdit.path && edit.status === 'pending'
+    );
+
+    if (existing) {
+      existing.proposed = nextEdit.proposed;
+      existing.description = nextEdit.description;
+      existing.kind = nextEdit.kind;
+      existing.addedLines = nextEdit.addedLines;
+      existing.removedLines = nextEdit.removedLines;
+      existing.editCount += 1;
+      return existing;
+    }
+
+    const created: PendingEdit = {
+      ...nextEdit,
+      editCount: 1,
+    };
+    this.pendingEdits.push(created);
+    return created;
+  }
+
+  async executeTool(
+    toolName: string,
+    args: Record<string, unknown>
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    // Resolve relative paths to absolute paths within the workspace
+    const rawPath = args.path as string | undefined;
+    const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
+
+    switch (toolName) {
+      case 'read_file': {
+        if (resolvedPath) this.trackFileRead(resolvedPath);
+        return this.readFile(resolvedPath!, args.offset as number | undefined, args.limit as number | undefined);
+      }
+
+      case 'list_directory':
+        return this.listDirectory(resolvedPath || this.workspaceRoot);
+
+      case 'edit_file': {
+        const searchStr = args.search as string | undefined;
+        const replaceStr = args.replace as string | undefined;
+        if (!searchStr) {
+          return { result: `Error: edit_file called without a search string for ${this.relativizePath(resolvedPath!)}. You must provide the exact code to find. Read the file first, then copy the exact text.` };
+        }
+        if (replaceStr === undefined || replaceStr === null) {
+          return { result: `Error: edit_file called without a replace string for ${this.relativizePath(resolvedPath!)}. You must provide the replacement code.` };
+        }
+        return this.editFile(
+          resolvedPath!,
+          searchStr,
+          replaceStr,
+          (args.description as string) || 'No description provided'
+        );
+      }
+
+      case 'write_file': {
+        const writeContent = args.content as string | undefined;
+        if (!writeContent || writeContent.trim().length === 0) {
+          return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(resolvedPath!)}. You must provide the full file content. Try again with the complete content.` };
+        }
+        // Hard cap: prevents the model from generating a massive file in one shot,
+        // which causes inference to hang and frequently truncates mid-file.
+        const lineCount = writeContent.split('\n').length;
+        if (lineCount > 4000) {
+          return {
+            result: `Error: write_file content is ${lineCount} lines — too large (max 4000). Break this into steps:\n1. write_file with a minimal skeleton (imports, class/function stubs, ~50 lines)\n2. edit_file to add each section one at a time\nThis produces better code and avoids truncation. Try again with a skeleton.`,
+          };
+        }
+        // Truncation detection: if the content doesn't end with a newline and
+        // the last line appears cut off, warn the model
+        const lastLine = writeContent.split('\n').pop() || '';
+        const endsWithNewline = writeContent.endsWith('\n');
+        if (!endsWithNewline && lastLine.length > 0 && lastLine.length < 60 &&
+            !/[}\]);>'"`]/.test(lastLine[lastLine.length - 1])) {
+          return {
+            result: `Warning: The generated file may be truncated (last line "${lastLine.trim()}" appears incomplete). If the file was cut off, delete it and call write_file again with the complete version. Proceeding with the partial content.\n\n${writeContent.length > 2000 ? `(Content is ${writeContent.length} chars — check the file on disk for completeness)` : writeContent}`,
+          };
+        }
+        // In plan mode, allow overwriting plan markdown files (the planner may need
+        // to regenerate the plan when it already exists from a previous session)
+        const resolvedBasename = resolvedPath ? (resolvedPath.split(/[\\/]/).pop() || '') : '';
+        const isResolvedPlanFile = resolvedBasename.toLowerCase().includes('plan') && resolvedBasename.endsWith('.md');
+        const forceOverwrite = args.overwrite === true ||
+          (this.planModeActive && isResolvedPlanFile);
+        return this.writeFile(
+          resolvedPath!,
+          writeContent,
+          (args.description as string) || 'No description provided',
+          !!forceOverwrite
+        );
+      }
+
+      case 'attempt_completion': {
+        const summary = (args.summary as string) || (args.result as string) || 'Task complete';
+        return { result: `__COMPLETION__: ${summary}` };
+      }
+
+      case 'search_code':
+        return this.searchCode(
+          args.query as string,
+          args.file_pattern as string | undefined
+        );
+
+      case 'search_codebase':
+        return this.searchCodebaseTool(
+          args.query as string,
+          typeof args.limit === 'number' ? (args.limit as number) : undefined,
+        );
+
+      case 'find_symbol':
+        return this.findSymbolTool(
+          args.query as string,
+          typeof args.top_k === 'number' ? (args.top_k as number) : undefined,
+        );
+
+      case 'get_callers':
+        return this.getCallersTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'get_callees':
+        return this.getCalleesTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'get_implementations':
+        return this.getImplementationsTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'blast_radius':
+        return this.blastRadiusTool(
+          args.symbol_ids as string | undefined,
+          args.names as string | undefined,
+          typeof args.depth === 'number' ? (args.depth as number) : undefined,
+        );
+
+      case 'run_command':
+        return this.runCommand(args.command as string);
+
+      case 'create_directory':
+        return this.createDirectory(resolvedPath!);
+
+      case 'delete_path':
+        return this.deletePath(resolvedPath!);
+
+      case 'rename_path':
+        return this.renamePath(
+          this.resolvePath(args.old_path as string),
+          this.resolvePath(args.new_path as string)
+        );
+
+      case 'glob':
+        return this.globTool(
+          (args.pattern as string) || '',
+          typeof args.limit === 'number' ? (args.limit as number) : undefined,
+        );
+
+      case 'grep':
+        return this.grepTool(
+          (args.pattern as string) || '',
+          (args.file_pattern as string) || undefined,
+          (args.case_insensitive as boolean) || undefined,
+        );
+
+      case 'run_tests':
+        return this.runTestsTool(
+          typeof args.filter === 'string' ? (args.filter as string) : undefined,
+          typeof args.timeoutSecs === 'number' ? (args.timeoutSecs as number) : undefined,
+        );
+
+      case 'lsp':
+        return this.lspTool(args as { operation: string; file_path: string; line?: number; character?: number; query?: string });
+
+      case 'webfetch':
+        return this.webFetchTool(args.url as string, args.max_chars as number | undefined);
+
+      case 'websearch':
+        return this.webSearchTool(args.query as string, args.count as number | undefined, args.provider as string | undefined);
+
+      case 'apply_patch':
+        return this.applyPatch(
+          args.path as string,
+          args.diff as string,
+          (args.description as string) || 'No description provided',
+        );
+
+      case 'todowrite': {
+        const rawItems = (args.items as string) || '';
+        // Models send items in two formats:
+        // 1. Newline-separated: "[x] task one\n[ ] task two" (most common from large models)
+        // 2. Comma-separated: "[x] task one, [ ] task two" (as shown in the tool description)
+        // We detect which format was used and split accordingly.
+        // Check if the raw string has newline-separated checkbox items
+        const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawItems);
+        let items: string[];
+        if (hasNewlineSeparation) {
+          // Split by newlines, keeping each line as a todo item
+          items = rawItems.split('\n').map((s) => s.trim()).filter(Boolean);
+        } else {
+          // Comma-separated: split on commas that precede a checkbox marker
+          // This avoids breaking items like "Identify frontend files (HTML, CSS, JS)"
+          items = rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+        }
+        // Todos are in-memory and chat/session-scoped (this ToolExecutor instance).
+        // Do not persist to workspace files — that made todos global across chats.
+        this.setTodos(items);
+        const formatted = this.formatTodos();
+        return { result: `Todo list updated.\n${formatted}` };
+      }
+
+      case 'batch_patch': {
+        const rawPatches = args.patches as string | undefined;
+        if (!rawPatches) {
+          return { result: 'Error: batch_patch requires a "patches" argument (JSON array of {path, diff, description}).' };
+        }
+        let patches: { path: string; diff: string; description: string }[];
+        try {
+          patches = JSON.parse(rawPatches);
+          if (!Array.isArray(patches) || patches.length === 0) {
+            return { result: 'Error: batch_patch "patches" must be a non-empty JSON array.' };
+          }
+        } catch {
+          return { result: 'Error: batch_patch "patches" is not valid JSON. Provide a JSON array of {path, diff, description} objects.' };
+        }
+
+        // ATOMIC batch patch: read ALL files first, compute ALL edits in memory,
+        // then write only if every hunk in every file succeeds.
+        const snapshots: { path: string; origContent: string; newContent: string; description: string }[] = [];
+        const errors: string[] = [];
+
+        for (const patch of patches) {
+          if (!patch.path || !patch.diff) {
+            errors.push(`SKIP: missing path or diff in one entry`);
+            continue;
+          }
+          const rawPath = this.resolvePath(patch.path);
+          try {
+            const origContent = normalizeLineEndings(await codingTauri.readWorkspaceFile(rawPath, this.workspaceRoot));
+            const hunks = this.parsePatchHunks(patch.diff);
+            if (hunks.length === 0) {
+              errors.push(`${patch.path}: no valid hunks found`);
+              continue;
+            }
+            // Apply all hunks in memory
+            let currentContent = origContent;
+            for (const hunk of hunks) {
+              const matched = await this.findSearchMatch(currentContent, hunk.search);
+              if (!matched) {
+                errors.push(`${patch.path}: hunk not found — search string does not match`);
+                break;
+              }
+              currentContent = currentContent.slice(0, matched.start) +
+                this.reindentReplacement(hunk.replace, matched.indent) +
+                currentContent.slice(matched.end);
+            }
+            if (currentContent !== origContent) {
+              snapshots.push({ path: rawPath, origContent, newContent: currentContent, description: patch.description || 'batch' });
+            }
+          } catch (err) {
+            errors.push(`${patch.path}: ${err}`);
+          }
+        }
+
+        if (errors.length > 0) {
+          // Rollback: write NOTHING. All files stay in their original state.
+          return { result: `[batch_patch] ATOMIC ROLLBACK — ${errors.length} patch(es) failed. No files were modified.\n${errors.join('\n')}` };
+        }
+
+        // ALL patches succeeded — write everything
+        const results: string[] = [];
+        const pendingEdits: PendingEdit[] = [];
+        for (const snap of snapshots) {
+          await codingTauri.writeWorkspaceFile(snap.path, snap.newContent, this.workspaceRoot);
+          this.fileRegistry.recordEdit(snap.path, this.currentStepNumber);
+          const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
+          const edit = this.upsertPendingEdit({
+            id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            path: snap.path,
+            original: snap.origContent,
+            proposed: snap.newContent,
+            description: snap.description,
+            kind: 'edit',
+            addedLines: added,
+            removedLines: removed,
+            status: 'pending',
+          });
+          pendingEdits.push(edit);
+          const relPath = this.relativizePath(snap.path);
+          const lintDiag = await this.getLintDiagnostics(relPath);
+          results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
+        }
+
+        return {
+          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
+          pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
+        };
+      }
+
+      case 'start_process':
+        return this.startProcessTool(args.id as string, args.command as string);
+
+      case 'read_process_output':
+        return this.readProcessOutputTool(args.id as string);
+
+      case 'kill_process':
+        return this.killProcessTool(args.id as string);
+
+      case 'list_processes':
+        return this.listProcessesTool();
+
+      case 'task': {
+        const agentName = (args.agent as string) || '';
+        const description = (args.description as string) || '';
+        if (!agentName || !description) {
+          return { result: 'Error: task requires both "agent" and "description" arguments.' };
+        }
+        const agentDef = getAgent(agentName, this.customAgents);
+        if (!agentDef) {
+          const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
+          return { result: `Error: Unknown agent "${agentName}". Available agents: ${available}` };
+        }
+        // Build context seed from parent's recent file reads
+        const parentReads = Array.from(this.recentFileReads || []);
+        const contextSeed = parentReads.length > 0
+          ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
+          : undefined;
+
+        // Run subagent synchronously (from the tool's perspective)
+        const subResult = await runSubagent({
+          agentName,
+          description,
+          workspaceRoot: this.workspaceRoot,
+          modelName: this.modelName,
+          modelOverride: args.model as string | undefined,
+          apiKey: this.apiKey,
+          signal: this.abortSignal ?? undefined,
+          sessionId: this.sessionId,
+          contextSeed,
+        });
+        const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+
+        // Include files the subagent read so the parent doesn't re-read them
+        const subagentReads = subResult.filesRead?.length
+          ? `\n\nFiles read by subagent:\n${subResult.filesRead.map(f => `  - ${this.relativizePath(f)}`).join('\n')}`
+          : '';
+
+        return {
+          result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}`,
+        };
+      }
+
+      case 'skill': {
+        const skillId = (args.skill_id as string) || '';
+        if (!skillId) {
+          return { result: 'Error: skill requires a "skill_id" argument.' };
+        }
+
+        let parameters: Record<string, unknown> = {};
+        const rawParameters = args.parameters;
+        if (rawParameters !== undefined && rawParameters !== null) {
+          if (typeof rawParameters === 'string') {
+            try {
+              const parsed = JSON.parse(rawParameters);
+              parameters = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
+            } catch {
+              return { result: `Error: skill "${skillId}" received invalid JSON parameters: ${rawParameters}` };
+            }
+          } else if (typeof rawParameters === 'object') {
+            parameters = rawParameters as Record<string, unknown>;
+          }
+        }
+
+        const skill = this.availableSkills.get(skillId);
+        if (!skill) {
+          const availableIds = Array.from(this.availableSkills.keys()).join(', ') || '(none loaded)';
+          return { result: `Error: Unknown skill "${skillId}". Available skills: ${availableIds}` };
+        }
+
+        const paramsNote = Object.keys(parameters).length > 0
+          ? `\n\nParameters:\n${JSON.stringify(parameters, null, 2)}`
+          : '';
+        return { result: `[skill: ${skill.id}]\nName: ${skill.name}\nDescription: ${skill.description}\n\n${skill.content}${paramsNote}` };
+      }
+
+      case 'git_status': {
+        const statusOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['status', '--porcelain=v1', '-b']);
+        const status = parseGitStatus(statusOutput);
+        return { result: formatGitStatus(status) };
+      }
+
+      case 'git_diff': {
+        const filePath = typeof args.file_path === 'string' ? args.file_path : '';
+        const diffArgs = filePath ? ['diff', filePath] : ['diff'];
+        const diffOutput = await codingTauri.runGitCommand(this.workspaceRoot, diffArgs);
+        return { result: formatGitDiff(diffOutput) };
+      }
+
+      case 'git_commit': {
+        const message = sanitizeCommitMessage(String(args.message || ''));
+        if (!message) return { result: 'Error: commit requires a non-empty message' };
+        await codingTauri.runGitCommand(this.workspaceRoot, ['add', '-A']);
+        const commitOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['commit', '-m', message]);
+        return { result: commitOutput || 'Committed changes.' };
+      }
+
+      case 'git_branch': {
+        const branchName = typeof args.name === 'string' ? args.name.trim() : '';
+        if (branchName) {
+          await codingTauri.runGitCommand(this.workspaceRoot, ['checkout', '-b', branchName]);
+          return { result: `Created and checked out branch ${branchName}` };
+        }
+        const branchOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['branch', '-vv']);
+        return { result: branchOutput };
+      }
+
+      case 'create_checkpoint':
+        return this.createCheckpointTool();
+
+      case 'undo_checkpoint':
+        return this.undoCheckpointTool(args);
+
+      case 'memory_store': {
+        const entity = (args.entity as string) || '';
+        const relation = (args.relation as string) || '';
+        const observation = (args.observation as string) || '';
+        const tagsRaw = (args.tags as string) || '';
+        if (!entity || !relation || !observation) {
+          return { result: 'Error: memory_store requires entity, relation, and observation.' };
+        }
+        const tags = tagsRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const fact = await this.memoryStoreTool().addObservation(entity, relation, observation, tags);
+        return { result: `Stored memory [${fact.id}]: ${fact.entity} ${fact.relation} ${fact.observation}` };
+      }
+
+      case 'memory_recall': {
+        const query = (args.query as string) || '';
+        const limit = typeof args.limit === 'number' ? (args.limit as number) : 10;
+        if (!query) {
+          return { result: 'Error: memory_recall requires a query.' };
+        }
+        const facts = await this.memoryStoreTool().recall(query, limit);
+        return { result: this.memoryStoreTool().formatRecallBlock(facts) || 'No matching memories found.' };
+      }
+
+      case 'memory_forget': {
+        const tagsRaw = (args.tags as string) || '';
+        const tags = tagsRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const removed = await this.memoryStoreTool().forget({
+          entity: (args.entity as string) || undefined,
+          relation: (args.relation as string) || undefined,
+          observation: (args.observation as string) || undefined,
+          tags: tags.length > 0 ? tags : undefined,
+        });
+        return { result: `Forgot ${removed} memory fact(s).` };
+      }
+
+      default:
+        // Handle MCP namespaced tools: mcp_<server>_<tool>
+        if (toolName.startsWith('mcp_')) {
+          return this.callMcpTool(toolName, args);
+        }
+        return { result: `Unknown tool: ${toolName}` };
+    }
+  }
+
+  /** Wraps executeTool with permission checks + per-step edit tracking + §4.3 output truncation. */
+  async executeToolWithLimits(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    // Redact any secrets that may have leaked into tool results before they enter context/logs.
+    const redact = (r: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }) => ({
+      ...r,
+      result: redactSecrets(r.result),
+    });
+
+    // Check permission first
+    let perm = this.getToolPermission(toolName);
+
+    // In plan mode, writing to plan/TODO markdown files should never prompt —
+    // the whole point of plan mode is to produce those files.
+    if (
+      this.planModeActive &&
+      (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
+    ) {
+      const targetPath = String(args.path || (args.file as string) || '');
+      if (isPlanMarkdownFile(targetPath)) {
+        perm = 'allow';
+      }
+    }
+
+    if (perm === 'deny') {
+      return redact({ result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` });
+    }
+
+    const riskClass = getToolRiskClass(toolName);
+
+    // Read-only tools bypass permission checks entirely.
+    if (riskClass === 'read-only') {
+      const out = await this.executeTool(toolName, args);
+      return redact(this.postProcessToolOutput(out, toolName));
+    }
+
+    // Risky tools with 'ask' permission require interactive approval.
+    if (perm === 'ask') {
+      // For terminal tools, run the sandbox check first so obviously dangerous
+      // commands are blocked instead of being presented for approval.
+      if (riskClass === 'terminal') {
+        const decision = this.sandbox.evaluate(args.command as string);
+        if (!decision.allowed && !decision.needsApproval) {
+          return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
+        }
+      }
+
+      const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+      const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
+      const review = autoReviewEscalation({
+        toolName,
+        command: approval.command,
+        path: args.path as string | undefined,
+        risk: reviewRisk,
+      });
+      if (review.verdict === 'deny') {
+        return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
+      }
+      return redact(approval);
+    }
+
+    // perm === 'allow': execute the risky tool directly.
+    const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+    const out = await this.executeApprovedTool(toolName, args, approval.command);
+    return redact(this.postProcessToolOutput(out, toolName));
+  }
+
+  /** Execute a single tool call with an explicit permission override. Used by
+   *  the agent runner to replay an approved tool without mutating the stored
+   *  permission map. */
+  async executeToolWithPermission(
+    toolName: string,
+    args: Record<string, unknown>,
+    permission: ToolPermissionValue,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    const saved = this.permissions;
+    this.permissions = { ...saved, [toolName]: permission };
+    try {
+      return await this.executeToolWithLimits(toolName, args);
+    } finally {
+      this.permissions = saved;
+    }
+  }
+
+  /** Shared post-execution bookkeeping: edit tracking and output truncation. */
+  private postProcessToolOutput(
+    out: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string },
+    toolName: string,
+  ): { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } {
+    if (out.pendingEdit) {
+      this.currentStepEditIds.add(out.pendingEdit.id);
+    }
+    if (!out.needsApproval && !out.result.startsWith('__COMPLETION__')) {
+      // Don't truncate edit_file errors — the model needs the full file content
+      // to retry with the correct search string.
+      if (toolName === 'edit_file' && out.result.startsWith('Error:')) {
+        return out;
+      }
+      out.result = applyOutputLimit(out.result, getOutputCapForModel(this.modelName));
+    }
+    return out;
+  }
+
+  /** Build the approval payload for a risky tool. The returned `command` is the
+   *  encoded operation the UI will approve; for run_command/delete_path/rename_path
+   *  it matches the legacy format, and for other tools it uses `__TOOL__<name>`. */
+  private async buildApprovalResponse(
+    toolName: string,
+    args: Record<string, unknown>,
+    _riskClass: ToolRiskClass,
+  ): Promise<{ result: string; needsApproval: true; command: string }> {
+    switch (toolName) {
+      case 'run_command': {
+        const cmd = args.command as string;
+        return { result: `Command requires user approval: ${cmd}`, needsApproval: true, command: cmd };
+      }
+      case 'delete_path': {
+        const rawPath = args.path as string | undefined;
+        if (!rawPath) {
+          return { result: 'Error: delete_path requires a path', needsApproval: true, command: '' };
+        }
+        const resolved = this.resolvePath(rawPath);
+        const isDir = await codingTauri.listWorkspaceFiles(resolved, this.workspaceRoot).then(() => true).catch(() => false);
+        const desc = isDir ? `Delete directory: ${this.relativizePath(resolved)}` : `Delete file: ${this.relativizePath(resolved)}`;
+        return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${resolved}` };
+      }
+      case 'rename_path': {
+        const oldRaw = args.old_path as string | undefined;
+        const newRaw = args.new_path as string | undefined;
+        if (!oldRaw || !newRaw) {
+          return { result: 'Error: rename_path requires old_path and new_path', needsApproval: true, command: '' };
+        }
+        const oldResolved = this.resolvePath(oldRaw);
+        const newResolved = this.resolvePath(newRaw);
+        const oldName = oldResolved.split(/[\\/]/).pop() || oldResolved;
+        const newName = newResolved.split(/[\\/]/).pop() || newResolved;
+        return {
+          result: `Rename requires user approval: ${oldName} -> ${newName}`,
+          needsApproval: true,
+          command: `__RENAME__${oldResolved}::${newResolved}`,
+        };
+      }
+      default:
+        return { result: `${toolName} requires user approval`, needsApproval: true, command: `__TOOL__${toolName}` };
+    }
+  }
+
+  /** Execute a risky tool after permission has been resolved to 'allow'. */
+  private async executeApprovedTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    command?: string,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    switch (toolName) {
+      case 'run_command': {
+        const cmd = args.command as string;
+        if (!cmd || cmd.trim().length === 0) {
+          return { result: 'Error: run_command called with empty command' };
+        }
+        const output = await this.runApprovedCommand(cmd, args.max_time_secs as number | undefined);
+        return { result: output };
+      }
+      case 'delete_path': {
+        if (!command) return { result: 'Error: missing approval command for delete_path' };
+        return { result: await this.runApprovedFileOperation(command) };
+      }
+      case 'rename_path': {
+        if (!command) return { result: 'Error: missing approval command for rename_path' };
+        return { result: await this.runApprovedFileOperation(command) };
+      }
+      default:
+        return this.executeTool(toolName, args);
+    }
+  }
+
+  private async globTool(pattern: string, limit?: number): Promise<{ result: string }> {
+    if (!pattern.trim()) return { result: 'Error: glob requires a pattern (e.g. "src/**/*.ts").' };
+    try {
+      const matches = await codingTauri.globSearch(this.workspaceRoot, pattern, limit);
+      if (matches.length === 0) return { result: `[glob: ${pattern}] No matches.` };
+      const lines = matches.map((m) => `${m.is_dir ? 'D' : 'F'} ${m.path}${m.is_dir ? '' : ` (${m.size}b)`}`);
+      return { result: `[glob: ${pattern} — ${matches.length} matches]\n${lines.join('\n')}` };
+    } catch (err) {
+      return { result: `Error in glob: ${err}` };
+    }
+  }
+
+  private async grepTool(
+    pattern: string,
+    filePattern?: string,
+    caseInsensitive?: boolean,
+  ): Promise<{ result: string }> {
+    if (!pattern.trim()) return { result: 'Error: grep requires a pattern.' };
+    try {
+      const matches = await codingTauri.grepSearch(this.workspaceRoot, pattern, filePattern, caseInsensitive);
+      if (matches.length === 0) return { result: `[grep: ${pattern}] No matches.` };
+      const byFile = new Map<string, typeof matches>();
+      for (const m of matches) {
+        if (!byFile.has(m.path)) byFile.set(m.path, []);
+        byFile.get(m.path)!.push(m);
+      }
+      const out: string[] = [`[grep: "${pattern}" — ${matches.length} matches across ${byFile.size} files]`];
+      for (const [file, hits] of byFile) {
+        out.push(`\n${file}:`);
+        for (const h of hits) out.push(`  L${h.line_number}: ${h.line_content}`);
+      }
+      return { result: out.join('\n') };
+    } catch (err) {
+      return { result: `Error in grep: ${err}` };
+    }
+  }
+
+  private async runTestsTool(filter?: string, timeoutSecs?: number): Promise<{ result: string }> {
+    try {
+      const r = await runTests(this.workspaceRoot, { filter, timeoutSecs });
+      const status = r.exitCode === 0 ? 'PASSED' : `FAILED (exit ${r.exitCode})`;
+      const stdout = r.stdout.trim();
+      const stderr = r.stderr.trim();
+      const lines = [
+        `[run_tests: ${r.framework}] ${status}`,
+        `Command: ${r.command}`,
+        `Summary: passed ${r.passed}, failed ${r.failed}, skipped ${r.skipped}`,
+      ];
+      if (stdout) lines.push(`--- stdout ---\n${stdout}`);
+      if (stderr) lines.push(`--- stderr ---\n${stderr}`);
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error running tests: ${err}` };
+    }
+  }
+
+  private async createCheckpointTool(): Promise<{ result: string }> {
+    try {
+      const result = await createCheckpoint(this.workspaceRoot);
+      if (result.success && result.checkpoint) {
+        return {
+          result: `Checkpoint created: ${result.checkpoint.stashRef}\nMessage: ${result.checkpoint.message}\nTimestamp: ${result.checkpoint.timestamp}`,
+        };
+      }
+      return { result: `Failed to create checkpoint: ${result.error || 'unknown error'}` };
+    } catch (err) {
+      return { result: `Error creating checkpoint: ${err}` };
+    }
+  }
+
+  private async undoCheckpointTool(args: Record<string, unknown>): Promise<{ result: string }> {
+    const stashRef = args.stashRef as string;
+    if (!stashRef) {
+      return { result: 'Error: undo_checkpoint requires stashRef' };
+    }
+    try {
+      const result = await undoCheckpoint(this.workspaceRoot, stashRef);
+      if (result.success) {
+        return { result: `Checkpoint restored: ${stashRef}` };
+      }
+      return { result: `Failed to restore checkpoint: ${result.error || 'unknown error'}` };
+    } catch (err) {
+      return { result: `Error restoring checkpoint: ${err}` };
+    }
+  }
+
+  private async readFile(
+    path: string,
+    offset?: number,
+    limit?: number
+  ): Promise<{ result: string }> {
+    const ext = path.split('.').pop()?.toLowerCase();
+    if (ext && ToolExecutor.BINARY_EXTENSIONS.has(`.${ext}`)) {
+      return { result: `[read_file: ${this.relativizePath(path)}] Binary file — cannot display` };
+    }
+    try {
+      let content = await codingTauri.readWorkspaceFile(path, this.workspaceRoot);
+      const lines = content.split('\n');
+
+      // Smart file reading: if file is large and no offset/limit specified, show outline
+      if (!offset && !limit && lines.length > 500) {
+        const outline = this.extractOutline(lines, path);
+        const first50 = lines.slice(0, 50).map((line, i) => `${i + 1}: ${line}`).join('\n');
+        const last20 = lines.slice(-20).map((line, i) => `${lines.length - 20 + i + 1}: ${line}`).join('\n');
+        return {
+          result: `[read_file: ${this.relativizePath(path)} (${lines.length} lines)] Showing outline + first 50 + last 20 lines. Specify a function name or line range for targeted reading.\n\n${outline}\n\n--- First 50 lines ---\n${first50}\n\n--- Last 20 lines ---\n${last20}`,
+        };
+      }
+
+      if (offset || limit) {
+        const start = (offset || 1) - 1;
+        const end = limit ? start + limit : lines.length;
+        const selected = lines.slice(start, end);
+        content = selected
+          .map((line, i) => `${start + i + 1}: ${line}`)
+          .join('\n');
+      } else {
+        content = lines
+          .map((line, i) => `${i + 1}: ${line}`)
+          .join('\n');
+      }
+
+      return { result: `[read_file: ${this.relativizePath(path)} (${lines.length} lines)]\n${content}` };
+    } catch (err) {
+      return { result: `[read_file: ERROR] ${this.relativizePath(path)}: ${err}` };
+    }
+  }
+
+  /** Extract function/class signatures from file for outline view */
+  private extractOutline(lines: string[], path: string): string {
+    const patterns = [
+      /^\s*(export\s+)?(async\s+)?function\s+(\w+)/,
+      /^\s*(export\s+)?(const|let|var)\s+(\w+)\s*=/,
+      /^\s*(export\s+)?(default\s+)?(class|interface|type|enum)\s+(\w+)/,
+      /^\s*(pub\s+)?(async\s+)?fn\s+(\w+)/,
+      /^\s*(pub\s+)?struct\s+(\w+)/,
+      /^\s*(pub\s+)?enum\s+(\w+)/,
+      /^\s*(pub\s+)?trait\s+(\w+)/,
+      /^\s*def\s+(\w+)/,
+      /^\s*class\s+(\w+)/,
+    ];
+    const outline: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      for (const pattern of patterns) {
+        const match = lines[i].match(pattern);
+        if (match) {
+          const name = match[match.length - 1];
+          outline.push(`  L${i + 1}: ${name}`);
+          break;
+        }
+      }
+    }
+    return outline.length > 0 ? `Outline of ${this.relativizePath(path)}:\n${outline.join('\n')}` : `No function/class signatures found in ${this.relativizePath(path)}`;
+  }
+
+  private async listDirectory(path: string): Promise<{ result: string }> {
+    try {
+      const nodes = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot);
+      const formatted = nodes
+        .map((n) => `${n.type === 'directory' ? '📁' : '📄'} ${n.name}`)
+        .join('\n');
+      return { result: formatted || 'Empty directory' };
+    } catch (err) {
+      return { result: `Error listing directory: ${err}` };
+    }
+  }
+
+  private async editFile(
+    path: string,
+    search: string,
+    replace: string,
+    description: string
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    try {
+      const original = normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot));
+
+      // Try exact match first; fall back to indentation-tolerant match for
+      // small models that frequently get leading whitespace wrong.
+      const matched = await this.findSearchMatch(original, search);
+      if (!matched) {
+        // Include the FULL file content so the model can pick the exact search
+        // string. Small models (3B) cannot self-correct from "nearby lines"
+        // alone — they need to see the whole file to copy the exact text.
+        const lines = original.split('\n');
+        const numberedContent = lines
+          .map((line, i) => `${i + 1}: ${line}`)
+          .join('\n');
+        // Also find the closest match for context
+        const searchLines = search.split('\n');
+        let bestLine = -1;
+        let bestScore = 0;
+        for (let i = 0; i <= lines.length - searchLines.length; i++) {
+          let score = 0;
+          for (let j = 0; j < searchLines.length; j++) {
+            if (lines[i + j].trim() === searchLines[j].trim()) score += 2;
+            else if (lines[i + j].includes(searchLines[j].trim().split(' ')[0])) score += 1;
+          }
+          if (score > bestScore) { bestScore = score; bestLine = i; }
+        }
+        let closestHint = '';
+        if (bestLine >= 0) {
+          const contextStart = Math.max(0, bestLine - 2);
+          const contextEnd = Math.min(lines.length, bestLine + searchLines.length + 2);
+          closestHint = `\n\nClosest match is around line ${bestLine + 1}:\n${lines.slice(contextStart, contextEnd).map((line, i) => `${contextStart + i + 1}: ${line}`).join('\n')}`;
+        }
+        return {
+          result: `Error: Search string not found in ${this.relativizePath(path)}. Here is the FULL file content — copy the exact text you want to search for:\n\n${numberedContent}${closestHint}\n\nNow try edit_file again with the exact text from the file above.`,
+        };
+      }
+
+      const proposed = normalizeLineEndings(
+        original.slice(0, matched.start) +
+        this.reindentReplacement(replace, matched.indent) +
+        original.slice(matched.end)
+      );
+
+      // No-op edit: search and replace produce identical content
+      if (proposed === original) {
+        return {
+          result: `Error: The edit would not change anything in ${this.relativizePath(path)}. The search and replace strings produce identical content. If you intended to make a change, read the file first to get the exact current content, then try again with a different replace string.`,
+        };
+      }
+
+      const { added, removed } = calculateLineDiffStats(original, proposed);
+
+      // Apply immediately so subsequent model steps see the updated file state.
+      await codingTauri.writeWorkspaceFile(path, proposed, this.workspaceRoot);
+      this.fileRegistry.recordEdit(path, this.currentStepNumber);
+
+      // Track the edit as pending user review so it can still be reverted.
+      const edit = this.upsertPendingEdit({
+        id: `edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        path,
+        original,
+        proposed,
+        description,
+        kind: 'edit',
+        addedLines: added,
+        removedLines: removed,
+        status: 'pending',
+      });
+
+      const relPath = this.relativizePath(path);
+      const lintDiag = await this.getLintDiagnostics(relPath);
+
+      return {
+        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}\n\n===search===\n${search}\n===replace===\n${replace}`,
+        pendingEdit: edit,
+      };
+    } catch (err) {
+      return {
+        result: `Error editing ${this.relativizePath(path)}: ${err}. Try read_file first to check if the file exists.`,
+      };
+    }
+  }
+
+  private async writeFile(
+    path: string,
+    content: string,
+    description: string,
+    overwrite: boolean = true
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    try {
+      // Check if it's a directory
+      const isDir = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot)
+        .then(() => true).catch(() => false);
+      if (isDir) {
+        return {
+          result: `Error: You tried to write to '${this.relativizePath(path)}', which is an existing directory. You must include a filename and extension (e.g., '${this.relativizePath(path)}/filename.ext').`,
+        };
+      }
+
+      // Auto-create parent directories
+      const normalizedPath = path.replace(/\\/g, '/');
+      const pathParts = normalizedPath.split('/');
+      if (pathParts.length > 1) {
+        const parentDir = pathParts.slice(0, -1).join('/');
+        try {
+          await codingTauri.createWorkspaceDirectory(parentDir, this.workspaceRoot);
+        } catch {
+          // ignore, might already exist or fail safely
+        }
+      }
+
+      let original = '';
+      let fileExists = false;
+      try {
+        original = normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot));
+        fileExists = true; // read succeeded — file exists (even if empty)
+      } catch {
+        // File doesn't exist yet - that's fine for new files
+      }
+
+      // Refuse to overwrite existing files — force the model to use edit_file instead
+      // Note: fileExists check (not just `if (original)`) because empty files
+      // have original="" which is falsy, but they still exist on disk.
+      // If overwrite=true (forced by agent loop fallback after failed edits),
+      // proceed with the write and treat it as a replacement.
+      if (fileExists && !overwrite) {
+        // Include the full file content so the model can immediately use
+        // edit_file without needing a separate read_file call. Small models
+        // (3B) often loop by retrying write_file when they get this error,
+        // because they don't understand they need to switch tools.
+        const lines = original.split('\n');
+        const numberedContent = lines
+          .map((line, i) => `${i + 1}: ${line}`)
+          .join('\n');
+        return {
+          result: `Error: File ${this.relativizePath(path)} already exists (you may have created it earlier in this task) — write_file is ONLY for NEW files. Use edit_file to modify it. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
+        };
+      }
+
+      const normalizedContent = normalizeLineEndings(content);
+      await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
+      this.fileRegistry.recordWrite(path, this.currentStepNumber);
+
+      const relPath = this.relativizePath(path);
+      const lintDiag = await this.getLintDiagnostics(relPath);
+
+      if (fileExists) {
+        const { added, removed } = calculateLineDiffStats(original, normalizedContent);
+        const edit = this.upsertPendingEdit({
+          id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          path,
+          original,
+          proposed: normalizedContent,
+          description,
+          kind: 'edit',
+          addedLines: added,
+          removedLines: removed,
+          status: 'pending',
+        });
+        return {
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
+          pendingEdit: edit,
+        };
+      }
+
+      const lineCount = normalizedContent.split('\n').length;
+      // New files must also return pendingEdit so chat "Created N files" cards,
+      // turn log, and Undo all work the same as edits.
+      const edit = this.upsertPendingEdit({
+        id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        path,
+        original: '',
+        proposed: normalizedContent,
+        description,
+        kind: 'create',
+        addedLines: lineCount,
+        removedLines: 0,
+        status: 'pending',
+      });
+
+      return {
+        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}`,
+        pendingEdit: edit,
+      };
+    } catch (err) {
+      return {
+        result: `Error writing file ${this.relativizePath(path)}: ${err}`,
+      };
+    }
+  }
+
+  private async searchCode(
+    query: string,
+    filePattern?: string
+  ): Promise<{ result: string }> {
+    try {
+      const results = await codingTauri.searchCode(query, this.workspaceRoot, filePattern);
+      if (results.length === 0) {
+        return { result: 'No results found.' };
+      }
+      // Group results by file for better readability
+      const byFile = new Map<string, typeof results>();
+      for (const r of results) {
+        if (!byFile.has(r.path)) byFile.set(r.path, []);
+        byFile.get(r.path)!.push(r);
+      }
+      const formatted = [`[search_code: "${query}" — ${results.length} results across ${byFile.size} files]`];
+      for (const [filePath, matches] of byFile) {
+        formatted.push(`\n${filePath}:`);
+        for (const m of matches) {
+          formatted.push(`  L${m.line_number}: ${m.line_content}`);
+        }
+      }
+      return { result: formatted.join('\n') };
+    } catch (err) {
+      return { result: `Error searching code: ${err}` };
+    }
+  }
+
+  private async searchCodebaseTool(
+    query: string,
+    limit?: number,
+  ): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: search_codebase requires a non-empty query.' };
+    }
+    try {
+      // Clear any stale index when the workspace changes so the singleton stays fresh.
+      clearSearchCodebase();
+      clearHybridIndex();
+      const hybrid = getHybridIndex();
+      await hybrid.indexWorkspace(this.workspaceRoot, {
+        apiKey: this.apiKey ?? undefined,
+        useGraphSignals: true,
+        useGitSignals: true,
+      });
+      const results = await hybrid.search(query, limit ?? 10);
+      if (results.length === 0) {
+        return { result: `[search_codebase: "${query}"] No relevant code found.` };
+      }
+      const formatted = [`[search_codebase: "${query}" — ${results.length} result(s)]`];
+      for (const r of results) {
+        const relPath = this.relativizePath(r.path);
+        const header = `${relPath}:${r.startLine}${r.endLine !== r.startLine ? `-${r.endLine}` : ''}`;
+        const text = r.text.length > 600 ? r.text.slice(0, 600) + '\n...' : r.text;
+        formatted.push(`\n${header} (score: ${r.score.toFixed(3)})\n${text.split('\n').map((l) => `  ${l}`).join('\n')}`);
+      }
+      return { result: formatted.join('\n') };
+    } catch (err) {
+      return { result: `Error searching codebase: ${err}` };
+    }
+  }
+
+  private async findSymbolTool(query: string, topK?: number): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: find_symbol requires a non-empty query.' };
+    }
+    try {
+      const graph = await this.getCodeGraph();
+      const symbols = graph.findSymbol(query, topK ?? 5);
+      if (symbols.length === 0) {
+        return { result: `[find_symbol: "${query}"] No symbols found.` };
+      }
+      const lines = [`[find_symbol: "${query}" — ${symbols.length} symbol(s)]`];
+      for (const s of symbols) {
+        lines.push(`- ${s.id} (${s.kind}) at ${this.relativizePath(s.filePath)}:${s.line}:${s.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error finding symbol: ${err}` };
+    }
+  }
+
+  private async getCallersTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_callers requires a valid symbol_id or name.' };
+      const callerIds = graph.getCallers(symbol.id);
+      const callers = callerIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (callers.length === 0) {
+        return { result: `[get_callers: ${symbol.name}] No callers found.` };
+      }
+      const lines = [`[get_callers: ${symbol.name} — ${callers.length} caller(s)]`];
+      for (const c of callers) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting callers: ${err}` };
+    }
+  }
+
+  private async getCalleesTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_callees requires a valid symbol_id or name.' };
+      const calleeIds = graph.getCallees(symbol.id);
+      const callees = calleeIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (callees.length === 0) {
+        return { result: `[get_callees: ${symbol.name}] No callees found.` };
+      }
+      const lines = [`[get_callees: ${symbol.name} — ${callees.length} callee(s)]`];
+      for (const c of callees) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting callees: ${err}` };
+    }
+  }
+
+  private async getImplementationsTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_implementations requires a valid symbol_id or name.' };
+      const implIds = graph.getImplementations(symbol.id);
+      const impls = implIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (impls.length === 0) {
+        return { result: `[get_implementations: ${symbol.name}] No implementations found.` };
+      }
+      const lines = [`[get_implementations: ${symbol.name} — ${impls.length} result(s)]`];
+      for (const c of impls) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting implementations: ${err}` };
+    }
+  }
+
+  private async blastRadiusTool(
+    symbolIds?: string,
+    names?: string,
+    depth?: number,
+  ): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const ids: string[] = [];
+      if (symbolIds) {
+        ids.push(...symbolIds.split(',').map((s) => s.trim()).filter(Boolean));
+      }
+      if (names) {
+        for (const n of names.split(',').map((s) => s.trim()).filter(Boolean)) {
+          const sym = graph.resolveSymbol(n);
+          if (sym) ids.push(sym.id);
+        }
+      }
+      if (ids.length === 0) {
+        return { result: 'Error: blast_radius requires symbol_ids or names.' };
+      }
+      const radius = graph.blastRadius(ids, depth ?? 2);
+      const lines = [`[blast_radius — ${radius.symbols.length} symbol(s), ${radius.edges.length} edge(s)]`];
+      for (const s of radius.symbols) {
+        lines.push(`- ${s.id} (${s.kind}) at ${this.relativizePath(s.filePath)}:${s.line}:${s.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error computing blast radius: ${err}` };
+    }
+  }
+
+  private async createDirectory(path: string): Promise<{ result: string }> {
+    try {
+      const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
+      await codingTauri.createWorkspaceDirectory(absolutePath, this.workspaceRoot);
+      return { result: `Directory created: ${this.relativizePath(absolutePath)}` };
+    } catch (err) {
+      return { result: `Error creating directory: ${err}` };
+    }
+  }
+
+  private async deletePath(path: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
+    try {
+      const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
+
+      // Prevent deletion of workspace root itself
+      const normalizedRoot = this.workspaceRoot.replace(/[/\\]+$/, '');
+      const normalizedPath = absolutePath.replace(/[/\\]+$/, '');
+      const isWin = typeof process !== 'undefined' && process.platform === 'win32';
+      const isRoot = isWin
+        ? normalizedPath.toLowerCase() === normalizedRoot.toLowerCase()
+        : normalizedPath === normalizedRoot;
+      if (isRoot) {
+        return { result: `Error: Refusing to delete workspace root (${this.relativizePath(normalizedRoot)})` };
+      }
+
+      // Safety: all deletions require user approval
+      const isDir = await codingTauri.listWorkspaceFiles(absolutePath, this.workspaceRoot)
+        .then(() => true).catch(() => false);
+      const desc = isDir ? `Delete directory: ${this.relativizePath(absolutePath)}` : `Delete file: ${this.relativizePath(absolutePath)}`;
+      return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${absolutePath}` };
+    } catch (err) {
+      return { result: `Error checking path for deletion: ${err}` };
+    }
+  }
+
+  private async renamePath(
+    oldPath: string,
+    newPath: string
+  ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
+    try {
+      const isOldAbsolute = oldPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(oldPath);
+      const isNewAbsolute = newPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(newPath);
+      const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
+      const absoluteOldPath = isOldAbsolute ? oldPath : `${this.workspaceRoot}${sep}${oldPath}`;
+      const absoluteNewPath = isNewAbsolute ? newPath : `${this.workspaceRoot}${sep}${newPath}`;
+      
+      const oldName = absoluteOldPath.split(/[\\/]/).pop() || absoluteOldPath;
+      const newName = absoluteNewPath.split(/[\\/]/).pop() || absoluteNewPath;
+      return {
+        result: `Rename requires user approval: ${oldName} -> ${newName}`,
+        needsApproval: true,
+        command: `__RENAME__${absoluteOldPath}::${absoluteNewPath}`,
+      };
+    } catch (err) {
+      return { result: `Error checking path for rename: ${err}` };
+    }
+  }
+
+  /** Execute an approved delete or rename operation */
+  async runApprovedFileOperation(operation: string): Promise<string> {
+    try {
+      if (operation.startsWith('__DELETE__')) {
+        const path = operation.slice('__DELETE__'.length);
+        await codingTauri.deleteWorkspacePath(path, this.workspaceRoot);
+        this.fileRegistry.recordDelete(path, this.currentStepNumber);
+        return `Successfully deleted: ${path}`;
+      }
+      if (operation.startsWith('__RENAME__')) {
+        const rest = operation.slice('__RENAME__'.length);
+        const sep = rest.indexOf('::');
+        if (sep === -1) return 'Error: Invalid rename operation format';
+        const oldPath = rest.slice(0, sep);
+        const newPath = rest.slice(sep + 2);
+        await codingTauri.renameWorkspacePath(oldPath, newPath, this.workspaceRoot);
+        this.fileRegistry.recordRename(oldPath, newPath, this.currentStepNumber);
+        return `Successfully renamed: ${oldPath} -> ${newPath}`;
+      }
+      // Fall through to regular command execution
+      return await this.runApprovedCommand(operation);
+    } catch (err) {
+      return `Error: ${err}`;
+    }
+  }
+
+  // Destructive commands that are always rejected. We deliberately do NOT
+  // block bare `echo`/`printf`/`print` here — they're routinely used inside
+  // legitimate shell pipelines (e.g. `echo $? && pytest`, scripted setups,
+  // CI commands users paste through the agent). The agent's loop-detector
+  // is a better place to suppress useless self-confirmation echoes.
+  private async lspTool(args: {
+    operation: string; file_path: string; line?: number; character?: number; query?: string;
+  }): Promise<{ result: string }> {
+    const { operation, file_path, line, character, query } = args;
+    if (!operation || !file_path) {
+      return { result: 'Error: lsp requires "operation" and "file_path" arguments.' };
+    }
+
+    const resolvedPath = this.resolvePath(file_path);
+    const relPath = this.relativizePath(resolvedPath);
+
+    try {
+      switch (operation) {
+        case 'goToDefinition': {
+          if (line === undefined || character === undefined) {
+            return { result: 'Error: goToDefinition requires "line" and "character" arguments.' };
+          }
+          const defs = await codingTauri.lspGoToDefinition(this.workspaceRoot, resolvedPath, line, character);
+          if (defs.length === 0) {
+            return { result: `[lsp: goToDefinition at ${relPath}:${line}:${character}] No definition found.` };
+          }
+          const lines = defs.map((d, i) => {
+            const loc = d.uri.replace(/^file:\/\//, '');
+            return `  ${i + 1}. ${loc}:${d.range.start_line}:${d.range.start_char}`;
+          });
+          return { result: `[lsp: goToDefinition at ${relPath}:${line}:${character}]\n${lines.join('\n')}` };
+        }
+
+        case 'findReferences': {
+          if (line === undefined || character === undefined) {
+            return { result: 'Error: findReferences requires "line" and "character" arguments.' };
+          }
+          const refs = await codingTauri.lspFindReferences(this.workspaceRoot, resolvedPath, line, character);
+          if (refs.length === 0) {
+            return { result: `[lsp: findReferences at ${relPath}:${line}:${character}] No references found.` };
+          }
+          const lines = refs.map((r, i) => {
+            const loc = r.uri.replace(/^file:\/\//, '');
+            return `  ${i + 1}. ${loc}:${r.range.start_line}:${r.range.start_char}`;
+          });
+          return { result: `[lsp: findReferences at ${relPath}:${line}:${character} — ${refs.length} references]\n${lines.join('\n')}` };
+        }
+
+        case 'hover': {
+          if (line === undefined || character === undefined) {
+            return { result: 'Error: hover requires "line" and "character" arguments.' };
+          }
+          const hover = await codingTauri.lspHover(this.workspaceRoot, resolvedPath, line, character);
+          if (!hover.contents) {
+            return { result: `[lsp: hover at ${relPath}:${line}:${character}] No info available.` };
+          }
+          return { result: `[lsp: hover at ${relPath}:${line}:${character}]\n${hover.contents}` };
+        }
+
+        case 'documentSymbol': {
+          const symbols = await codingTauri.lspDocumentSymbols(this.workspaceRoot, resolvedPath);
+          if (symbols.length === 0) {
+            return { result: `[lsp: documentSymbol in ${relPath}] No symbols found.` };
+          }
+          const lines = symbols.map((s) => {
+            const container = s.container_name ? ` (in ${s.container_name})` : '';
+            return `  ${s.name} [kind=${s.kind}]${container} at L${s.range.start_line}`;
+          });
+          return { result: `[lsp: documentSymbol in ${relPath} — ${symbols.length} symbols]\n${lines.join('\n')}` };
+        }
+
+        case 'workspaceSymbol': {
+          if (!query) {
+            return { result: 'Error: workspaceSymbol requires a "query" argument.' };
+          }
+          const wsSymbols = await codingTauri.lspWorkspaceSymbols(this.workspaceRoot, query, resolvedPath);
+          if (wsSymbols.length === 0) {
+            return { result: `[lsp: workspaceSymbol "${query}"] No symbols found.` };
+          }
+          const lines = wsSymbols.map((s) => {
+            const loc = s.uri.replace(/^file:\/\//, '');
+            return `  ${s.name} (${s.kind}) at ${loc}:${s.range.start_line}`;
+          });
+          return { result: `[lsp: workspaceSymbol "${query}" — ${wsSymbols.length} symbols]\n${lines.join('\n')}` };
+        }
+
+        default:
+          return { result: `Error: Unknown LSP operation "${operation}". Available: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol` };
+      }
+    } catch (err) {
+      return { result: `Error in lsp(${operation}): ${err}` };
+    }
+  }
+
+  private async webFetchTool(url: string, maxChars?: number): Promise<{ result: string }> {
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      return { result: 'Error: webfetch requires a valid URL starting with http:// or https://' };
+    }
+    try {
+      const result = await Promise.race([
+        codingTauri.webFetch(url, maxChars),
+        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000)),
+      ]);
+      return { result };
+    } catch (err: any) {
+      if (err?.message === 'TIMEOUT') {
+        return { result: 'Error: webfetch timed out after 15 seconds. The URL may be unreachable. Proceed without this data.' };
+      }
+      return { result: `Error fetching URL: ${err}` };
+    }
+  }
+
+  private async webSearchTool(query: string, count?: number, provider?: string): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: websearch requires a non-empty query' };
+    }
+    try {
+      const results = await codingTauri.webSearch(query, count, provider);
+      if (results.length === 0) {
+        return { result: `[websearch: "${query}"] No results found.` };
+      }
+      const formatted = results.map(
+        (r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet}`
+      ).join('\n\n');
+      return { result: `[websearch: "${query}" — ${results.length} results]\n${formatted}` };
+    } catch (err) {
+      return { result: `Error searching web: ${err}` };
+    }
+  }
+
+  /** Call an MCP-discovered tool. Namespace format: mcp_<server>__<tool> */
+  private async callMcpTool(namespacedName: string, args: Record<string, unknown>): Promise<{ result: string }> {
+    // Parse server name and tool name from mcp_<server>__<tool>
+    // Uses double underscore to allow underscores in server names
+    const rest = namespacedName.slice('mcp_'.length);
+    const sepIdx = rest.indexOf('__');
+    if (sepIdx === -1) {
+      return { result: `Error: Invalid MCP tool name '${namespacedName}'. Expected format: mcp_<server>__<tool>` };
+    }
+    const serverName = rest.slice(0, sepIdx);
+    const toolName = rest.slice(sepIdx + 2);
+
+    // search_mcp_tools is a read-only meta-tool and never requires permission.
+    if (toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
+      const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
+      if (perm === 'denied') {
+        return { result: `User denied permission for MCP tool '${serverName}/${toolName}'.` };
+      }
+      if (perm === 'prompt') {
+        return { result: `MCP tool '${serverName}/${toolName}' requires user approval. Prompt the user and retry.` };
+      }
+    }
+
+    try {
+      const result = await codingTauri.mcpCallTool(serverName, toolName, args);
+      return { result };
+    } catch (err) {
+      return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
+    }
+  }
+
+  /** In-memory todo state for the current session. */
+  private todos: string[] = [];
+
+  getTodos(): string[] {
+    return [...this.todos];
+  }
+
+  /** Parse and apply a multi-hunk diff. Each hunk is separated by "===search===". */
+  private async applyPatch(
+    path: string,
+    diff: string,
+    description: string
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    const rawPath = this.resolvePath(path);
+    let fileContent: string;
+    try {
+      const raw = normalizeLineEndings(await codingTauri.readWorkspaceFile(rawPath, this.workspaceRoot));
+      fileContent = raw;
+    } catch (err) {
+      return { result: `Error: Cannot read file ${this.relativizePath(rawPath)}: ${err}` };
+    }
+
+    const hunks = this.parsePatchHunks(diff);
+    if (hunks.length === 0) {
+      return { result: `Error: No valid hunks found in diff for ${this.relativizePath(rawPath)}. Each hunk must have a "===search===" and "===replace===" section.` };
+    }
+
+    let currentContent = fileContent;
+    const appliedHunks: { search: string; replace: string }[] = [];
+    for (let i = 0; i < hunks.length; i++) {
+      const { search, replace } = hunks[i];
+      try {
+        const result = await codingTauri.applyDiff(search, replace, rawPath, this.workspaceRoot);
+        currentContent = result;
+        appliedHunks.push({ search, replace });
+      } catch (err) {
+        // Roll back all previously applied hunks
+        if (appliedHunks.length > 0) {
+          let rollback = fileContent;
+          for (const hunk of appliedHunks) {
+            try {
+              rollback = await codingTauri.applyDiff(hunk.replace, hunk.search, rawPath, this.workspaceRoot);
+            } catch {
+              // best-effort rollback
+            }
+          }
+          await codingTauri.writeWorkspaceFile(rawPath, rollback, this.workspaceRoot);
+        }
+        return {
+          result: `Error applying hunk ${i + 1} of ${hunks.length} to ${this.relativizePath(rawPath)}: ${err}. All ${appliedHunks.length} successfully applied hunks have been rolled back. Try edit_file instead for individual changes.`,
+        };
+      }
+    }
+
+    const { added, removed } = calculateLineDiffStats(fileContent, currentContent);
+
+    await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
+    this.fileRegistry.recordEdit(rawPath, this.currentStepNumber);
+
+    const edit = this.upsertPendingEdit({
+      id: `patch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      path: rawPath,
+      original: fileContent,
+      proposed: currentContent,
+      description,
+      kind: 'edit',
+      addedLines: added,
+      removedLines: removed,
+      status: 'pending',
+    });
+
+    const relPath = this.relativizePath(rawPath);
+    const lintDiag = await this.getLintDiagnostics(relPath);
+
+    return {
+      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}\n\n${diff}`,
+      pendingEdit: edit,
+    };
+  }
+
+  /** Parse a multi-hunk diff string into search/replace pairs. */
+  private parsePatchHunks(diff: string): { search: string; replace: string }[] {
+    const hunks: { search: string; replace: string }[] = [];
+    const parts = diff.split(/(?:^|\n)===search===/).filter(Boolean);
+
+    for (const part of parts) {
+      const replaceIdx = part.indexOf('===replace===');
+      if (replaceIdx === -1) continue;
+
+      const search = part.slice(0, replaceIdx).trim();
+      const replace = part.slice(replaceIdx + '===replace==='.length).trim();
+
+      if (search && replace !== undefined) {
+        hunks.push({ search, replace });
+      }
+    }
+
+    return hunks;
+  }
+
+  /** Set the todo list (replace semantics). */
+  setTodos(items: string[]): void {
+    this.todos = items;
+  }
+
+  /** Format todos for display to the model. */
+  private formatTodos(): string {
+    if (this.todos.length === 0) return 'No todos set.';
+    const done = this.todos.filter((t) => /\[x\]/i.test(t)).length;
+    const total = this.todos.length;
+    const lines = this.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n');
+    return `Todo list (${done}/${total} complete):\n${lines}`;
+  }
+
+  /** Format todos as a markdown checklist for file persistence. */
+  getTodosAsMarkdown(): string {
+    if (this.todos.length === 0) return '';
+    return this.todos.map((t) => {
+      const isDone = /^\[x\]/i.test(t);
+      const text = t.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '');
+      return `- [${isDone ? 'x' : ' '}] ${text}`;
+    }).join('\n');
+  }
+
+  private async runCommand(command: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
+    if (!command || command.trim().length === 0) {
+      return { result: 'Error: run_command called with empty command' };
+    }
+
+    const decision = this.sandbox.evaluate(command);
+    if (!decision.allowed) {
+      if (decision.needsApproval) {
+        return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
+      }
+      return { result: `Error: ${decision.reason || 'Command blocked by sandbox'}` };
+    }
+
+    // Allowed commands still require user approval unless explicitly trusted.
+    return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
+  }
+
+  /** Run a command that was previously approved by the user (bypasses confirmation check).
+   *  Optionally streams stdout/stderr chunks, status heartbeats, and the exit event
+   *  via callbacks so the UI can show live progress.
+   *
+   *  Listeners MUST be registered before `terminalRunCommand` is invoked — the Rust
+   *  side emits `command-output` / `command-status` while the process runs, and the
+   *  invoke only resolves when it exits. */
+  async runApprovedCommand(
+    command: string,
+    maxTimeSecs?: number,
+    handlers?: {
+      onOutput?: (chunk: string, isStderr: boolean) => void;
+      onStatus?: (elapsedSecs: number, stillRunning: boolean) => void;
+      onExit?: (result: CommandOutput) => void;
+    }
+  ): Promise<string> {
+    let unlistenOutput: (() => void) | undefined;
+    let unlistenStatus: (() => void) | undefined;
+    let unlistenExit: (() => void) | undefined;
+    let active = true;
+    /** Bind to the first event's run_id so concurrent agent commands don't mix. */
+    let boundRunId: string | null = null;
+
+    const matchesRun = (runId: string) => {
+      if (!boundRunId) {
+        boundRunId = runId;
+        return true;
+      }
+      return boundRunId === runId;
+    };
+
+    try {
+      // Subscribe BEFORE starting the process so mid-run chunks are not missed.
+      if (handlers && (handlers.onOutput || handlers.onStatus || handlers.onExit)) {
+        try {
+          unlistenOutput = await listenToCommandOutput((event: CommandOutputEvent) => {
+            if (!active || !matchesRun(event.run_id)) return;
+            if (event.stdout_chunk && handlers.onOutput) {
+              handlers.onOutput(event.stdout_chunk, false);
+            }
+            if (event.stderr_chunk && handlers.onOutput) {
+              handlers.onOutput(event.stderr_chunk, true);
+            }
+          });
+          unlistenStatus = await listenToCommandStatus((event: CommandStatusEvent) => {
+            if (!active || !matchesRun(event.run_id)) return;
+            handlers.onStatus?.(event.elapsed_secs, event.still_running);
+          });
+          unlistenExit = await listenToCommandExit((event: CommandExitEvent) => {
+            if (!active || !matchesRun(event.run_id)) return;
+            handlers.onExit?.({
+              run_id: event.run_id,
+              stdout: '',
+              stderr: '',
+              exit_code: event.exit_code,
+              timed_out: event.timed_out,
+              elapsed_secs: event.elapsed_secs,
+              truncated: false,
+            });
+          });
+        } catch {
+          // Event streaming is best-effort; ignore listener setup failures.
+        }
+      }
+
+      const result = await terminalRunCommand(command, this.workspaceRoot, maxTimeSecs);
+      if (!boundRunId) boundRunId = result.run_id;
+
+      let output = '';
+      if (result.stdout) output += result.stdout;
+      if (result.stderr) {
+        if (output) output += '\n';
+        output += `[stderr] ${result.stderr}`;
+      }
+      if (result.timed_out) {
+        output += `\n\n[Command timed out after ${result.elapsed_secs}s]`;
+      } else if (result.exit_code !== 0) {
+        output += `\n\n[exit ${result.exit_code}]`;
+      } else if (result.elapsed_secs > 0) {
+        output += `\n\n[exit 0 · ${result.elapsed_secs}s]`;
+      }
+      if (result.truncated) {
+        output += '\n[Output truncated at 50KB]';
+      }
+
+      handlers?.onExit?.(result);
+      return output;
+    } catch (err) {
+      return `Error running command: ${err}`;
+    } finally {
+      active = false;
+      unlistenOutput?.();
+      unlistenStatus?.();
+      unlistenExit?.();
+    }
+  }
+
+  /** Run a verification command without user approval. Used by the phase-4
+   *  auto-verification loop after file edits. */
+  async runVerificationCommand(command: string): Promise<string> {
+    try {
+      const result = await terminalRunCommand(command, this.workspaceRoot, 180);
+      let output = '';
+      if (result.stdout) output += result.stdout;
+      if (result.stderr) {
+        if (output) output += '\n';
+        output += `[stderr] ${result.stderr}`;
+      }
+      if (result.exit_code !== 0 && !result.timed_out) {
+        output += `\n\nExit code: ${result.exit_code}`;
+      }
+      if (result.timed_out) {
+        output += `\n\n[Verification timed out after ${result.elapsed_secs}s]`;
+      }
+      return output;
+    } catch (err) {
+      return `Error running verification command: ${err}`;
+    }
+  }
+
+  async acceptEdit(editId: string): Promise<{ success: boolean; lintIssues?: codingTauri.LintIssue[] }> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
+    if (!edit) return { success: false };
+
+    let lintIssues: codingTauri.LintIssue[] | undefined;
+    try {
+      lintIssues = await codingTauri.runLinter(edit.path, this.workspaceRoot);
+    } catch {
+      // non-blocking
+    }
+
+    this.pendingEdits.splice(editIndex, 1);
+    return { success: true, lintIssues };
+  }
+
+  async rejectEdit(editId: string): Promise<boolean> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
+    if (!edit) return false;
+
+    try {
+      await codingTauri.writeWorkspaceFile(edit.path, edit.original, this.workspaceRoot);
+      this.pendingEdits.splice(editIndex, 1);
+      return true;
+    } catch (err) {
+      console.error(`Failed to revert ${edit.path}:`, err);
+      return false;
+    }
+  }
+
+  /**
+   * Reject a single hunk of a pending edit. Re-writes the file with that hunk
+   * undone and updates the pending snapshot. If no change hunks remain, the
+   * edit is removed (fully reverted or fully accepted baseline).
+   */
+  async rejectHunk(
+    editId: string,
+    hunkIndex: number,
+    applyHunk: (original: string, proposed: string, hunkIndex: number) => string,
+    remainingHunkCount: (original: string, proposed: string) => number,
+  ): Promise<boolean> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
+    if (!edit) return false;
+    try {
+      const nextContent = applyHunk(edit.original, edit.proposed, hunkIndex);
+      await codingTauri.writeWorkspaceFile(edit.path, nextContent, this.workspaceRoot);
+      if (nextContent === edit.original || remainingHunkCount(edit.original, nextContent) === 0) {
+        this.pendingEdits.splice(editIndex, 1);
+      } else {
+        const { added, removed } = calculateLineDiffStats(edit.original, nextContent);
+        this.pendingEdits[editIndex] = {
+          ...edit,
+          proposed: nextContent,
+          addedLines: added,
+          removedLines: removed,
+        };
+      }
+      return true;
+    } catch (err) {
+      console.error(`Failed to reject hunk on ${edit?.path}:`, err);
+      return false;
+    }
+  }
+
+  /**
+   * Accept a single hunk: fold it into the baseline original so remaining
+   * reject only undoes other hunks. If no hunks remain after fold, clear pending.
+   */
+  async acceptHunk(
+    editId: string,
+    hunkIndex: number,
+    foldHunk: (original: string, proposed: string, hunkIndex: number) => string,
+    remainingHunkCount: (original: string, proposed: string) => number,
+  ): Promise<boolean> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
+    if (!edit) return false;
+    try {
+      const nextOriginal = foldHunk(edit.original, edit.proposed, hunkIndex);
+      if (nextOriginal === edit.proposed || remainingHunkCount(nextOriginal, edit.proposed) === 0) {
+        this.pendingEdits.splice(editIndex, 1);
+      } else {
+        const { added, removed } = calculateLineDiffStats(nextOriginal, edit.proposed);
+        this.pendingEdits[editIndex] = {
+          ...edit,
+          original: nextOriginal,
+          addedLines: added,
+          removedLines: removed,
+        };
+      }
+      return true;
+    } catch (err) {
+      console.error(`Failed to accept hunk on ${edit?.path}:`, err);
+      return false;
+    }
+  }
+
+  async acceptAllPending(): Promise<number> {
+    let accepted = 0;
+    for (const edit of this.pendingEdits) {
+      if (edit.status === 'accepted') {
+        // Already applied, just count it
+        accepted++;
+      } else if (edit.status === 'pending') {
+        const { success } = await this.acceptEdit(edit.id);
+        if (success) accepted++;
+      }
+    }
+    return accepted;
+  }
+
+  async rejectAllPending(): Promise<number> {
+    const results = await Promise.all(
+      this.pendingEdits
+        .filter((edit) => edit.status === 'pending')
+        .map((edit) => this.rejectEdit(edit.id))
+    );
+    return results.filter(Boolean).length;
+  }
+
+  /**
+   * Locate where `search` occurs in `original`. Tries strategies in order of
+   * strictness:
+   *   1. Exact byte-for-byte match.
+   *   2. Whitespace-normalized match (trailing spaces / CRLF differences).
+   *   3. Indentation-tolerant match: every line's *trimmed* content must match
+   *      exactly, and the leading-whitespace pattern must be consistent (every
+   *      original line is the search line with the same indent prefix added).
+   *
+   * Strategy 3 is safe because all non-whitespace characters must match
+   * verbatim, and the user always sees the diff before applying. Returns
+   * `null` when no strategy matches so the caller can show a helpful error.
+   */
+  private async findSearchMatch(
+    original: string,
+    search: string
+  ): Promise<{ start: number; end: number; indent: string } | null> {
+    // 1. Exact match
+    const idx = original.indexOf(search);
+    if (idx !== -1) {
+      return { start: idx, end: idx + search.length, indent: '' };
+    }
+
+    // 2. Normalize line endings + trailing whitespace per line
+    const normalize = (s: string) =>
+      s.replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n');
+    const origNorm = normalize(original);
+    const searchNorm = normalize(search);
+    const idx2 = origNorm.indexOf(searchNorm);
+    if (idx2 !== -1) {
+      // Map back into the original by matching line offsets
+      const linesBefore = origNorm.slice(0, idx2).split('\n').length - 1;
+      const searchLineCount = searchNorm.split('\n').length;
+      const origLines = original.split('\n');
+      const startOffset = origLines.slice(0, linesBefore).join('\n').length + (linesBefore > 0 ? 1 : 0);
+      const endLine = linesBefore + searchLineCount;
+      const endOffset = origLines.slice(0, endLine).join('\n').length;
+      return { start: startOffset, end: endOffset, indent: '' };
+    }
+
+    // 3. Indentation-tolerant: trimmed lines must match; capture indent prefix
+    const searchLines = search.replace(/\r\n/g, '\n').split('\n');
+    // Skip leading/trailing empty search lines so single-line whitespace
+    // mismatches don't tank the match.
+    const sStart = searchLines.findIndex((l) => l.trim() !== '');
+    const sEnd = searchLines.length - 1 - [...searchLines].reverse().findIndex((l) => l.trim() !== '');
+    if (sStart === -1) return null;
+    const trimmedSearch = searchLines.slice(sStart, sEnd + 1).map((l) => l.trim());
+
+    const origLines = original.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i + trimmedSearch.length <= origLines.length; i++) {
+      let matchOk = true;
+      let indent: string | null = null;
+      for (let j = 0; j < trimmedSearch.length; j++) {
+        const oLine = origLines[i + j];
+        const sLine = trimmedSearch[j];
+        // Empty search line → must be empty (or whitespace-only) in original
+        if (sLine === '') {
+          if (oLine.trim() !== '') { matchOk = false; break; }
+          continue;
+        }
+        const idxInOrig = oLine.indexOf(sLine);
+        if (idxInOrig === -1 || oLine.trim() !== sLine) {
+          matchOk = false;
+          break;
+        }
+        const lineIndent = oLine.slice(0, oLine.length - oLine.trimStart().length);
+        if (indent === null) indent = lineIndent;
+        // Allow other lines to have any indentation — we'll preserve relative
+        // indent from the search block when re-applying.
+      }
+      if (matchOk) {
+        // Compute byte offsets of the matched line range
+        const startOffset = origLines.slice(0, i).join('\n').length + (i > 0 ? 1 : 0);
+        const endOffset = origLines.slice(0, i + trimmedSearch.length).join('\n').length;
+        return { start: startOffset, end: endOffset, indent: indent || '' };
+      }
+    }
+
+    // 4. Whitespace-collapsed: collapse all consecutive whitespace to single spaces
+    const collapseWs = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const searchCollapsed = collapseWs(search);
+    const origCollapsed = collapseWs(original);
+    if (searchCollapsed.length > 10) {
+      const wsIdx = origCollapsed.indexOf(searchCollapsed);
+      if (wsIdx !== -1) {
+        // Find the best indentation from context
+        const prefix = origCollapsed.slice(0, wsIdx);
+        const linesBefore = prefix.split(' ').filter(Boolean).length;
+        if (linesBefore < origLines.length) {
+          const indent = origLines[linesBefore]?.match(/^\s*/)?.[0] || '';
+          return await this.fuzzyFindByAnchors(original, search, indent);
+        }
+      }
+    }
+
+    // 5. Escape-normalized: model sometimes sends \n as literal backslash-n
+    const unescape = (s: string) =>
+      s.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\\\/g, '\\');
+    const searchUnescaped = unescape(search);
+    const idx5 = original.indexOf(searchUnescaped);
+    if (idx5 !== -1) {
+      return { start: idx5, end: idx5 + searchUnescaped.length, indent: '' };
+    }
+
+    // 6. Line-anchored Levenshtein: find the line block with smallest edit distance.
+    // This is the most aggressive fallback — allows character-level differences.
+    return await this.fuzzyFindByLevenshtein(original, search);
+  }
+
+  /**
+   * Re-indent a replacement block so it lines up with the indentation of the
+   * matched region. We compute the search block's "base indent" (smallest
+   * leading-whitespace among non-empty replacement lines) and rewrite each
+   * line's leading whitespace as `targetIndent + (line's indent beyond base)`.
+   * If `targetIndent` is empty (exact match), `replace` is returned untouched.
+   */
+  private reindentReplacement(replace: string, targetIndent: string): string {
+    if (!targetIndent) return replace;
+    const lines = replace.replace(/\r\n/g, '\n').split('\n');
+    const indentOf = (l: string) => l.length - l.trimStart().length;
+    // Find smallest indent among non-empty lines
+    let baseIndent = Infinity;
+    for (const line of lines) {
+      if (line.trim() === '') continue;
+      baseIndent = Math.min(baseIndent, indentOf(line));
+    }
+    if (!isFinite(baseIndent)) baseIndent = 0;
+    return lines
+      .map((line) => {
+        if (line.trim() === '') return line;
+        const stripped = line.slice(Math.min(indentOf(line), baseIndent));
+        return targetIndent + stripped;
+      })
+      .join('\n');
+  }
+
+  /**
+   * Run linter on the given file and return formatted diagnostics string.
+   * Returns empty string if no issues found or linter is unavailable.
+   */
+  private async getLintDiagnostics(relPath: string): Promise<string> {
+    if (!this.lspEnabled) return '';
+    try {
+      const issues = await codingTauri.runLinter(relPath, this.workspaceRoot);
+      if (issues.length === 0) return '';
+      const errors = issues.filter(i => i.severity === 'error');
+      const warnings = issues.filter(i => i.severity === 'warning');
+      const lines: string[] = [`Lint: ${errors.length} error(s), ${warnings.length} warning(s)`];
+      for (const issue of issues) {
+        const loc = issue.line ? `:${issue.line}` : '';
+        lines.push(`  ${issue.severity}${loc} — ${issue.message}`);
+      }
+      return '\n' + lines.join('\n');
+    } catch {
+      return ''; // linter not available for this file type
+    }
+  }
+
+  /**
+   * Whitespace-collapsed fallback: match search lines by their content anchors
+   * (first and last non-empty line tokens) to find the right location, then
+   * use the surrounding indentation.
+   */
+  private async fuzzyFindByAnchors(
+    original: string,
+    search: string,
+    fallbackIndent: string
+  ): Promise<{ start: number; end: number; indent: string } | null> {
+    const origLines = original.replace(/\r\n/g, '\n').split('\n');
+    const searchLines = search.replace(/\r\n/g, '\n').split('\n').filter(l => l.trim());
+    if (searchLines.length === 0) return null;
+
+    const firstAnchor = searchLines[0].trim();
+    const lastAnchor = searchLines[searchLines.length - 1].trim();
+    if (!firstAnchor || !lastAnchor) return null;
+
+    // Find the first anchor
+    const firstIdx = origLines.findIndex(l => l.trim() === firstAnchor);
+    if (firstIdx === -1) return null;
+
+    // Find the last anchor after the first
+    const lastIdx = origLines.findIndex((l, i) => i > firstIdx && l.trim() === lastAnchor);
+    if (lastIdx === -1) return null;
+
+    // The match spans from first anchor line to last anchor line
+    const startLine = firstIdx;
+    const endLine = lastIdx + 1;
+    const indent = origLines[startLine]?.match(/^\s*/)?.[0] || fallbackIndent;
+
+    const startOffset = origLines.slice(0, startLine).join('\n').length + (startLine > 0 ? 1 : 0);
+    const endOffset = origLines.slice(0, endLine).join('\n').length;
+
+    return { start: startOffset, end: endOffset, indent };
+  }
+
+  /**
+   * Most aggressive fallback: find the block of lines with the smallest
+   * Levenshtein edit distance to the search lines.
+   */
+  private async fuzzyFindByLevenshtein(
+    original: string,
+    search: string
+  ): Promise<{ start: number; end: number; indent: string } | null> {
+    const origLines = original.replace(/\r\n/g, '\n').split('\n');
+    let searchLines = search.replace(/\r\n/g, '\n').split('\n');
+
+    // Trim leading/trailing empty lines from search
+    const sStart = searchLines.findIndex(l => l.trim() !== '');
+    const sEnd = searchLines.length - 1 - [...searchLines].reverse().findIndex(l => l.trim() !== '');
+    if (sStart === -1 || sEnd < sStart) return null;
+    searchLines = searchLines.slice(sStart, sEnd + 1);
+    if (searchLines.length === 0) return null;
+
+    const slen = searchLines.length;
+    let bestScore = Infinity;
+    let bestStart = -1;
+    let bestIndent = '';
+
+    // Compute Levenshtein distance between two strings
+    const levenshteinDist = (a: string, b: string): number => {
+      // Truncate long lines to avoid O(n*m) blowup
+      const MAX_LEN = 200;
+      if (a.length > MAX_LEN) a = a.slice(0, MAX_LEN);
+      if (b.length > MAX_LEN) b = b.slice(0, MAX_LEN);
+      const matrix: number[] = [];
+      for (let i = 0; i <= b.length; i++) matrix[i] = i;
+      for (let i = 1; i <= a.length; i++) {
+        let prev = i;
+        for (let j = 1; j <= b.length; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          const val = Math.min(
+            matrix[j] + 1,       // deletion
+            prev + 1,             // insertion
+            matrix[j - 1] + cost  // substitution
+          );
+          matrix[j - 1] = prev;
+          prev = val;
+        }
+        matrix[b.length] = prev;
+      }
+      return matrix[b.length];
+    };
+
+    for (let i = 0; i + slen <= origLines.length; i++) {
+      let totalScore = 0;
+      let matchedAll = true;
+      for (let j = 0; j < slen; j++) {
+        const orig = origLines[i + j].trim();
+        const searchLine = searchLines[j].trim();
+        // Minimum length check: lines must be at least 3 chars or both empty
+        if (orig.length < 3 && searchLine.length < 3) continue;
+        const maxLen = Math.max(orig.length, searchLine.length);
+        const dist = levenshteinDist(orig, searchLine);
+        // Allow at most 30% edit distance
+        if (dist > maxLen * 0.3) { matchedAll = false; break; }
+        totalScore += dist;
+      }
+      if (matchedAll && totalScore < bestScore) {
+        bestScore = totalScore;
+        bestStart = i;
+        bestIndent = origLines[i]?.match(/^\s*/)?.[0] || '';
+      }
+    }
+
+    if (bestStart === -1) return null;
+
+    const startOffset = origLines.slice(0, bestStart).join('\n').length + (bestStart > 0 ? 1 : 0);
+    const endOffset = origLines.slice(0, bestStart + slen).join('\n').length;
+    return { start: startOffset, end: endOffset, indent: bestIndent };
+  }
+
+  // ── Background process tool handlers ───────────────────────────────────
+
+  private async startProcessTool(id: string, command: string): Promise<{ result: string }> {
+    if (!id || !command) {
+      return { result: 'Error: start_process requires "id" and "command" arguments.' };
+    }
+    try {
+      await terminalStartProcess(id, command, this.workspaceRoot, this.currentRunId ?? undefined);
+      return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
+    } catch (err) {
+      return { result: `Error starting process: ${err}` };
+    }
+  }
+
+  private async readProcessOutputTool(id: string): Promise<{ result: string }> {
+    if (!id) {
+      return { result: 'Error: read_process_output requires "id" argument.' };
+    }
+    try {
+      const output = await terminalReadProcessOutput(id);
+      if (output.includes('[running]')) {
+        return { result: `${output} — Server started successfully. Do NOT poll again. Proceed with your next task.` };
+      }
+      return { result: output };
+    } catch (err) {
+      return { result: `Error reading process output: ${err}` };
+    }
+  }
+
+  private async killProcessTool(id: string): Promise<{ result: string }> {
+    if (!id) {
+      return { result: 'Error: kill_process requires "id" argument.' };
+    }
+    try {
+      await terminalKillProcess(id);
+      return { result: `Process ${id} killed.` };
+    } catch (err) {
+      return { result: `Error killing process: ${err}` };
+    }
+  }
+
+  private async listProcessesTool(): Promise<{ result: string }> {
+    try {
+      const ids = await terminalListProcesses();
+      if (ids.length === 0) {
+        return { result: '[list_processes] No running background processes.' };
+      }
+      return { result: `[list_processes] Running processes (${ids.length}):\n${ids.map((id) => `  - ${id}`).join('\n')}` };
+    } catch (err) {
+      return { result: `Error listing processes: ${err}` };
+    }
+  }
+}

@@ -587,6 +587,7 @@ impl LicenseManager {
 
     fn increment_usage(&self, feature: &str) -> Result<(), String> {
         let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        ensure_license_tables(&conn)?;
         let period_start = get_month_start();
 
         conn.execute(
@@ -599,6 +600,56 @@ impl LicenseManager {
         Ok(())
     }
 
+}
+
+/// Ensure the license/usage tables exist. Called at startup and defensively
+/// before every usage increment so the database self-heals on older installs.
+pub fn ensure_license_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS licenses_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key_hash TEXT NOT NULL UNIQUE,
+            tier TEXT NOT NULL CHECK(tier IN ('free', 'pro', 'team', 'enterprise')),
+            email TEXT,
+            license_type TEXT NOT NULL DEFAULT 'subscription',
+            activated_at INTEGER NOT NULL,
+            expires_at INTEGER,
+            offline_until INTEGER,
+            seat_limit INTEGER DEFAULT 1,
+            metadata TEXT
+        )",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_licenses_v2_key_hash ON licenses_v2(key_hash)",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_licenses_v2_expires ON licenses_v2(expires_at)",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS usage_counts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feature TEXT NOT NULL,
+            period_start INTEGER NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(feature, period_start)
+        )",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_usage_lookup ON usage_counts(feature, period_start)",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

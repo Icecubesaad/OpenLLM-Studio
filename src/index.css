@@ -146,6 +146,15 @@ code {
 * {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
+}
+
+/* Scope the scrollbar reveal animation to actual scroll containers so it
+   doesn't animate the scrollbar on every element reflow/hover (which caused
+   sidebar scrollbar flicker during agent runs). */
+.scroll-area,
+.overflow-y-auto,
+.overflow-x-auto,
+.overflow-auto {
   transition: scrollbar-color 250ms ease;
 }
 

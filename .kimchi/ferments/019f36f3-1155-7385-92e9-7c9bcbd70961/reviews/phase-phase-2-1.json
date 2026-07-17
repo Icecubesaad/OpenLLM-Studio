@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f36f3-1155-7385-92e9-7c9bcbd70961",
+  "phaseId": "phase-2",
+  "phaseName": "Phase 2: Right Sidebar Wiring",
+  "attempt": 1,
+  "timestamp": "2026-07-06T12:59:18.134Z",
+  "goal": "Make Sources, Plan, Review, and Command panels fully functional and non-disruptive.",
+  "summary": "Phase 2 complete: Sources panel wired with contextFiles and remove action; Plan panel auto-refreshes on plan file edits; Review panel accept/reject/refresh buttons wired with per-edit actions; event routing is non-disruptive with badge counts; Command view converted to a command history list with split-pane UI.",
+  "stepSummaries": "  1. Wire SourcesPanel with contextFiles and onRemoveContextFile [verified]\n  2. Add planRefreshKey and trigger it on plan file edits [verified]\n  3. Wire ReviewPanel accept/reject/refresh buttons [verified]\n  4. Implement non-disruptive event routing with badges [verified]\n  5. Convert command view to commandHistory list [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All 5 steps had real verification. Steps 1-2, 4-5 used npx tsc --noEmit plus targeted tests for step 5. Step 3 used npx tsc --noEmit. No step relied solely on proxy/sentinel verification.",
+      "evidence": "Step 5 report: 22 vitest tests passed; tsc ran for all steps"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase goal met: Sources, Plan, Review, and Command panels are functional and non-disruptive. Final code in AgentInspector.tsx and AgentTab.tsx integrates all step outputs.",
+      "evidence": "AgentInspector.tsx contains SourcesPanel, PlanPanel with planRefreshKey, ReviewPanel with accept/reject/refresh, CommandHistoryPanel, and badge row counts; AgentTab.tsx wires contextFiles, planRefreshKey, commandHistory, and non-disruptive handleToolEvent"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred; all 5 steps completed and verified.",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 2,
+        "timedOut": false
+      }
+    ]
+  }
+}

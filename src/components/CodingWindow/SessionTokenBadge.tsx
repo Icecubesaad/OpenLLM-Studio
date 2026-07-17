@@ -1,0 +1,55 @@
+import type { ChatSession } from '../../lib/coding/types';
+
+interface SessionTokenBadgeProps {
+  session: ChatSession | undefined;
+  /** Tokens currently in the context window (already shown by ContextStatusBar). */
+  contextTokens: number;
+  /** Rough per-token cost in USD — used to display an estimated spend. */
+  costPerKToken?: number;
+}
+
+/**
+ * Small token-usage badge that lives next to the ContextStatusBar.
+ *
+ * Shows two numbers:
+ *   • Context:   X / Y tokens currently in the model's window.
+ *   • Session:   cumulative tokens used by this session (in + out).
+ *   • Cost:      estimated spend, derived from cumulativeTokens * costPerKToken / 1000.
+ *
+ * Drop into AgentChatPanel.tsx just above the existing ContextStatusBar:
+ *
+ *   import { SessionTokenBadge } from './SessionTokenBadge';
+ *
+ *   <SessionTokenBadge
+ *     session={sessions.find(s => s.id === activeSessionId)}
+ *     contextTokens={tokens}
+ *     costPerKToken={0.002}
+ *   />
+ */
+export function SessionTokenBadge({ session, contextTokens, costPerKToken = 0.002 }: SessionTokenBadgeProps) {
+  const cumulative = session?.cumulativeTokens ?? 0;
+  const cost = (cumulative / 1000) * costPerKToken;
+
+  return (
+    <div className="flex items-center gap-3 px-3 py-1.5 text-[10px] font-mono text-[#8FA1B8] border-b border-[rgba(250,249,245,0.06)] bg-[#0A0A0A]">
+      <span className="flex items-center gap-1">
+        <span className="text-[#6c6a64]">ctx</span>
+        <span>{contextTokens.toLocaleString()}</span>
+      </span>
+      <span className="text-[#2A2A28]">·</span>
+      <span className="flex items-center gap-1" title="Cumulative input + output tokens used by this session">
+        <span className="text-[#6c6a64]">sess</span>
+        <span>{cumulative.toLocaleString()}</span>
+      </span>
+      {cumulative > 0 && (
+        <>
+          <span className="text-[#2A2A28]">·</span>
+          <span className="flex items-center gap-1" title="Estimated spend (in + out) at default cost">
+            <span className="text-[#6c6a64]">~</span>
+            <span>${cost.toFixed(4)}</span>
+          </span>
+        </>
+      )}
+    </div>
+  );
+}

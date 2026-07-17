@@ -1,0 +1,501 @@
+/**
+ * Browser-only mocks for Tauri commands so the UI can be developed with
+ * `npm run dev` without the Rust backend running. These are intentionally
+ * lightweight: they keep projects/sessions/messages/files in localStorage and
+ * return plausible git output. Real model inference still requires the Tauri
+ * backend (or a real API call made elsewhere).
+ */
+
+import type {
+  AgentSession,
+  AgentMessageRow,
+  Project,
+} from './coding/tauri';
+
+// Local type shapes matching the command wrappers.
+interface FileNode {
+  name: string;
+  path: string;
+  type: 'file' | 'directory';
+  children: FileNode[];
+}
+
+interface GlobMatch {
+  path: string;
+  size: number;
+  is_dir: boolean;
+}
+
+interface LintIssue {
+  path: string;
+  line: number | null;
+  message: string;
+  severity: string;
+}
+
+interface SearchResult {
+  path: string;
+  line: number;
+  content: string;
+}
+
+interface TestRunResult {
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+  detected_framework: string;
+}
+
+interface MockStore {
+  projects: Project[];
+  sessions: Record<string, AgentSession[]>;
+  messages: Record<string, AgentMessageRow[]>;
+  files: Record<string, Record<string, string>>;
+  permissions: Record<string, Record<string, string>>;
+}
+
+const STORAGE_KEY = 'openllm-studio-mock';
+
+function isBrowser(): boolean {
+  return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+}
+
+function loadStore(): MockStore {
+  if (!isBrowser()) {
+    return { projects: [], sessions: {}, messages: {}, files: {}, permissions: {} };
+  }
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      return JSON.parse(raw) as MockStore;
+    }
+  } catch {
+    // ignore
+  }
+  return { projects: [], sessions: {}, messages: {}, files: {}, permissions: {} };
+}
+
+function saveStore(store: MockStore): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore
+  }
+}
+
+function uuid(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, '/');
+}
+
+function baseName(p: string): string {
+  const normalized = normalizePath(p).replace(/\/$/, '');
+  const idx = normalized.lastIndexOf('/');
+  return idx === -1 ? normalized : normalized.slice(idx + 1);
+}
+
+const store = loadStore();
+
+function ensureSessions(root: string): AgentSession[] {
+  store.sessions[root] = store.sessions[root] ?? [];
+  return store.sessions[root];
+}
+
+function ensureMessages(sessionId: string): AgentMessageRow[] {
+  store.messages[sessionId] = store.messages[sessionId] ?? [];
+  return store.messages[sessionId];
+}
+
+function ensureFiles(root: string): Record<string, string> {
+  store.files[root] = store.files[root] ?? {};
+  return store.files[root];
+}
+
+export const mockHandlers: Record<
+  string,
+  (args: Record<string, unknown>) => unknown | Promise<unknown>
+> = {
+  open_folder_dialog: async () => {
+    if (typeof window === 'undefined') return null;
+    const path = window.prompt('Browser dev mode: enter a workspace path', '/mock/project');
+    return path;
+  },
+
+  check_ollama_health: async () => ({ version: 'dev' }),
+  list_models: async () => [],
+  get_loaded_model: async () => null,
+  fetch_release_manifest: async () => ({
+    version: '0.0.0',
+    notes: '',
+    pub_date: new Date().toISOString(),
+    platforms: {},
+  }),
+
+  list_projects: async () => {
+    return store.projects.slice().sort(
+      (a, b) => new Date(b.last_opened_at).getTime() - new Date(a.last_opened_at).getTime()
+    );
+  },
+
+  upsert_project: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const name = String(args.name ?? baseName(workspaceRoot));
+    const existing = store.projects.find((p) => p.workspace_root === workspaceRoot);
+    if (existing) {
+      existing.name = name;
+      existing.last_opened_at = now();
+    } else {
+      store.projects.push({
+        workspace_root: workspaceRoot,
+        name,
+        last_opened_at: now(),
+      });
+    }
+    saveStore(store);
+    return store.projects.find((p) => p.workspace_root === workspaceRoot)!;
+  },
+
+  delete_project: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    store.projects = store.projects.filter((p) => p.workspace_root !== workspaceRoot);
+    delete store.sessions[workspaceRoot];
+    delete store.files[workspaceRoot];
+    delete store.permissions[workspaceRoot];
+    saveStore(store);
+    return undefined;
+  },
+
+  list_agent_sessions: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    return ensureSessions(workspaceRoot);
+  },
+
+  get_conversations: async () => [],
+  get_messages: async () => [],
+
+  create_agent_session: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const title = String(args.title ?? 'New Chat');
+    const modelName = String(args.modelName ?? '');
+    const session: AgentSession = {
+      id: uuid(),
+      title,
+      model_name: modelName,
+      workspace_root: workspaceRoot,
+      created_at: now(),
+      updated_at: now(),
+    };
+    ensureSessions(workspaceRoot).push(session);
+    saveStore(store);
+    return session;
+  },
+
+  get_agent_messages: async (args: Record<string, unknown>) => {
+    const sessionId = String(args.sessionId ?? '');
+    return ensureMessages(sessionId);
+  },
+
+  save_agent_message: async (args: Record<string, unknown>) => {
+    const sessionId = String(args.sessionId ?? '');
+    const role = String(args.role ?? 'user');
+    const content = String(args.content ?? '');
+    const toolCallsJson = args.toolCallsJson ? String(args.toolCallsJson) : null;
+    const id = args.id ? String(args.id) : uuid();
+    const createdAt = args.createdAt ? String(args.createdAt) : now();
+    const list = ensureMessages(sessionId);
+    const existingIdx = list.findIndex((m) => m.id === id);
+    const message: AgentMessageRow = {
+      id,
+      session_id: sessionId,
+      role,
+      content,
+      tool_calls_json: toolCallsJson,
+      created_at: createdAt,
+      attachment_name: args.attachmentName != null ? String(args.attachmentName) : null,
+    };
+    if (existingIdx >= 0) {
+      // Upsert: preserve original created_at when re-saving the same id
+      message.created_at = list[existingIdx].created_at;
+      list[existingIdx] = message;
+    } else {
+      list.push(message);
+    }
+    saveStore(store);
+    return message;
+  },
+
+  rename_agent_session: async (args: Record<string, unknown>) => {
+    const sessionId = String(args.sessionId ?? '');
+    const title = String(args.title ?? '');
+    for (const list of Object.values(store.sessions)) {
+      const session = list.find((s) => s.id === sessionId);
+      if (session) {
+        session.title = title;
+        session.updated_at = now();
+        break;
+      }
+    }
+    saveStore(store);
+    return undefined;
+  },
+
+  delete_agent_session: async (args: Record<string, unknown>) => {
+    const sessionId = String(args.sessionId ?? '');
+    for (const root of Object.keys(store.sessions)) {
+      store.sessions[root] = store.sessions[root].filter((s) => s.id !== sessionId);
+    }
+    delete store.messages[sessionId];
+    saveStore(store);
+    return undefined;
+  },
+
+  detect_hardware: async () => ({
+    cpu: { brand: 'Mock CPU', cores: 4 },
+    gpus: [],
+    ram_gb: 8,
+    vram_gb: 0,
+  }),
+
+  get_optimization_settings: async () => ({
+    quantize_downloads: true,
+    prefer_vulkan: true,
+  }),
+  save_optimization_settings: async () => undefined,
+  get_models_root_path: async () => '',
+  set_models_root_path: async () => undefined,
+  get_external_model_paths: async () => [],
+  add_external_model_path: async (args: Record<string, unknown>) => ({
+    id: 1,
+    path: String(args.path ?? ''),
+    label: String(args.label ?? ''),
+  }),
+  remove_external_model_path: async () => undefined,
+  get_model_recommendations: async () => ({
+    recommended: [],
+    fallback: [],
+  }),
+  set_clipboard_text: async () => undefined,
+
+  run_git_command: async (args: Record<string, unknown>) => {
+    const gitArgs = (args.args ?? []) as string[];
+    const command = gitArgs.join(' ');
+
+    if (command === 'status --porcelain=v1 -b') {
+      return '## main...origin/main\n';
+    }
+    if (command === 'rev-parse --abbrev-ref HEAD') {
+      return 'main\n';
+    }
+    if (command === 'branch -vv') {
+      return '* main                abc1234 [origin/main] latest commit\n';
+    }
+    if (command === 'remote -v') {
+      return 'origin\thttps://github.com/user/repo.git (fetch)\norigin\thttps://github.com/user/repo.git (push)\n';
+    }
+    if (command === 'init') {
+      return 'Initialized empty Git repository\n';
+    }
+    if (command === 'add -A') {
+      return '';
+    }
+    if (command.startsWith('commit -m ')) {
+      const message = gitArgs.slice(2).join(' ').replace(/^["']|["']$/g, '');
+      return `[main ${Math.random().toString(36).slice(2, 10)}] ${message}\n`;
+    }
+    if (command === 'push' || command === 'pull') {
+      return '';
+    }
+    throw new Error(`Mock git command not supported: ${command}`);
+  },
+
+  read_workspace_file: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const filePath = String(args.path ?? '');
+    const files = ensureFiles(workspaceRoot);
+    if (filePath in files) {
+      return files[filePath];
+    }
+    throw new Error(`File not found: ${filePath}`);
+  },
+
+  write_workspace_file: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const filePath = String(args.path ?? '');
+    const content = String(args.content ?? '');
+    ensureFiles(workspaceRoot)[filePath] = content;
+    saveStore(store);
+    return undefined;
+  },
+
+  list_workspace_files: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const dir = normalizePath(String(args.dir ?? ''));
+    const files = ensureFiles(workspaceRoot);
+    const seen = new Set<string>();
+    const nodes: FileNode[] = [];
+    for (const relativePath of Object.keys(files)) {
+      const normalized = normalizePath(relativePath);
+      if (!normalized.startsWith(dir === '' ? '' : dir + '/')) continue;
+      const tail = dir === '' ? normalized : normalized.slice(dir.length + 1);
+      const name = tail.split('/')[0];
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      nodes.push({
+        name,
+        path: dir === '' ? name : `${dir}/${name}`,
+        type: tail.includes('/') ? 'directory' : 'file',
+        children: [],
+      });
+    }
+    return nodes;
+  },
+
+  start_workspace_watch: async () => undefined,
+  stop_workspace_watch: async () => undefined,
+
+  load_permissions: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    return store.permissions[workspaceRoot] ?? {};
+  },
+
+  save_permission: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const toolName = String(args.toolName ?? '');
+    const permission = String(args.permission ?? '');
+    store.permissions[workspaceRoot] = store.permissions[workspaceRoot] ?? {};
+    store.permissions[workspaceRoot][toolName] = permission;
+    saveStore(store);
+    return undefined;
+  },
+
+  search_code: async () => [] as SearchResult[],
+  glob_search: async () => [] as GlobMatch[],
+  run_linter: async () => [] as LintIssue[],
+  run_tests: async (): Promise<TestRunResult> => ({
+    command: '',
+    exit_code: 0,
+    stdout: '',
+    stderr: '',
+    timed_out: false,
+    detected_framework: '',
+  }),
+
+  apply_diff: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const path = String(args.path ?? '');
+    const search = String(args.search ?? '');
+    const replace = String(args.replace ?? '');
+    const files = ensureFiles(workspaceRoot);
+    const current = files[path];
+    if (typeof current !== 'string') {
+      throw new Error(`File not found: ${path}`);
+    }
+    if (!current.includes(search)) {
+      throw new Error(`Search text not found in ${path}`);
+    }
+    files[path] = current.replace(search, replace);
+    saveStore(store);
+    return files[path];
+  },
+
+  coding_agent_chat: async () => ({
+    content:
+      'This is a browser-dev mock response. Run `npm run tauri dev` to use the real local runtime.',
+    tool_calls: [],
+    finish_reason: 'stop',
+  }),
+
+  // Global skills catalog (in-memory for browser dev)
+  list_global_skills: async () => {
+    const storeAny = store as { globalSkills?: Record<string, { id: string; name: string; description: string; content: string }> };
+    storeAny.globalSkills = storeAny.globalSkills ?? {};
+    return Object.values(storeAny.globalSkills).map((s) => ({
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      category: '',
+    }));
+  },
+  create_global_skill: async (args: Record<string, unknown>) => {
+    const storeAny = store as { globalSkills?: Record<string, { id: string; name: string; description: string; content: string }> };
+    storeAny.globalSkills = storeAny.globalSkills ?? {};
+    const id = String(args.skillId || args.skill_id || 'skill')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!id) throw new Error('Invalid skill id');
+    if (storeAny.globalSkills[id]) throw new Error(`Skill '${id}' already exists`);
+    const name = String(args.name || id);
+    const description = String(args.description || '');
+    const content = args.content != null
+      ? String(args.content)
+      : `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\n${description}\n`;
+    storeAny.globalSkills[id] = { id, name, description, content };
+    saveStore(store);
+    return id;
+  },
+  read_global_skill: async (args: Record<string, unknown>) => {
+    const storeAny = store as { globalSkills?: Record<string, { content: string }> };
+    const id = String(args.skillId || args.skill_id || '');
+    const skill = storeAny.globalSkills?.[id];
+    if (!skill) throw new Error(`Skill not found: ${id}`);
+    return skill.content;
+  },
+  global_skills_dir: async () => '(browser mock) global skills',
+  add_global_skill_to_project: async (args: Record<string, unknown>) => {
+    const skillId = String(args.skillId || args.skill_id || '');
+    const workspaceRoot = String(args.workspaceRoot || args.workspace_root || '');
+    const storeAny = store as { globalSkills?: Record<string, { content: string }> };
+    const skill = storeAny.globalSkills?.[skillId];
+    if (!skill) throw new Error(`Skill not found: ${skillId}`);
+    const path = `.openllm/skills/${skillId}/SKILL.md`;
+    ensureFiles(workspaceRoot)[path] = skill.content;
+    saveStore(store);
+    return path;
+  },
+  import_skill_from_path: async () => 'imported-skill',
+  migrate_legacy_skills: async () => 0,
+
+  web_fetch: async () => '',
+  web_search: async () => [],
+  agent_log: async () => undefined,
+
+  mcp_list_servers: async () => [],
+  mcp_list_tools: async () => [],
+  mcp_get_config: async () => ({ servers: [] }),
+  mcp_get_project_overrides: async () => [],
+  mcp_import_from_claude_cursor: async () => [],
+  mcp_encrypt_secret: async (args: any) => `__OPENLLM_ENC__:mock${args?.plain ?? ''}`,
+  mcp_decrypt_secret: async (args: any) => (args?.token ?? '').replace('__OPENLLM_ENC__:mock', ''),
+  set_telemetry_opt_in: async () => undefined,
+  get_telemetry_opt_in: async () => false,
+  get_telemetry_summary: async () => ({ opt_in: false, server_starts: {} }),
+  mcp_save_config: async () => undefined,
+  mcp_start_all: async () => ({ started: [], failed: [] }),
+  mcp_start_server: async () => undefined,
+  mcp_stop_server: async () => undefined,
+  mcp_test_connection: async () => undefined,
+  mcp_call_tool: async () => '',
+
+  runtime_bench: async () => ({ prompt_tok_s: 0, model_tok_s: 0, raw: '' }),
+  runtime_version: async () => 'mock-0.0.0',
+
+  git_checkpoint: async () => undefined,
+  git_undo_checkpoint: async () => undefined,
+
+  create_workspace_directory: async () => undefined,
+  delete_workspace_path: async () => undefined,
+  rename_workspace_path: async () => undefined,
+  duplicate_workspace_path: async (args: Record<string, unknown>) =>
+    `${args.path ?? ''}.copy`,
+};

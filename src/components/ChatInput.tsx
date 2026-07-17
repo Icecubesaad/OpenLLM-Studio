@@ -1,5 +1,5 @@
 import { useState, KeyboardEvent, useRef, useEffect } from 'react';
-import { parseDocument } from '../lib/tauri';
+import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../lib/attachments';
 import { ModelMenu } from './ModelMenu';
 import type { ModelOption } from '../lib/modelOptions';
 
@@ -8,10 +8,7 @@ interface QuickAction {
   prompt: string;
 }
 
-export interface Attachment {
-  name: string;
-  text: string;
-}
+export type Attachment = ChatAttachment;
 
 interface ChatInputProps {
   onSend: (content: string, attachment?: Attachment) => void;
@@ -69,9 +66,13 @@ export function ChatInput({
     setAttaching(true);
     setAttachError(null);
     try {
-      const buffer = await file.arrayBuffer();
-      const text = await parseDocument(file.name, new Uint8Array(buffer));
-      setAttachment({ name: file.name, text });
+      const att = await readAttachmentFile(file);
+      setAttachment(att);
+      if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
+        setAttachError(`Cannot extract text from ${file.name} — the model will be told it is unreadable.`);
+      } else if (att.text.startsWith('[Attachment "') && att.text.includes('failed to read')) {
+        setAttachError(`Could not fully read ${file.name} — a note will still be sent to the model.`);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setAttachError(`Error reading ${file.name}: ${msg}`);
@@ -162,7 +163,7 @@ export function ChatInput({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.yaml,.yml,.toml"
+                accept={ATTACHMENT_ACCEPT}
                 onChange={handleAttach}
                 className="hidden"
               />

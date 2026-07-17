@@ -1,59 +1,162 @@
-# UI Polish Sprint
+# Agent QA Fixes
 
 ## Goal
-Fix UX issues and add message queuing for a smoother agent experience.
+Fix critical issues from QA: compaction removing history, stop execution killing command UI, tab sync broken, auto-approve not working, missing end statements/edit summaries, @file tagging stale, and agent re-reading files excessively.
 
-## User Review Required
-> [!IMPORTANT] The context meter I added under the model selector is a duplicate — ContextStatusBar already renders one above the input field. Remove mine.
+---
 
-> [!WARNING] Message queuing changes the input behavior significantly. The input stays editable during streaming; messages queue up and send when the agent finishes.
+## Fix 1: `/compact` Actually Works + Context Window Management
 
-## Proposed Changes
+### Problem
+`/compact` is sent as plain text to the model with zero special handling. Automatic compaction (`shouldCompact` + `slidingWindowCompactMessages`) preserves ALL system messages including stale `[WORKING MEMORY]` blocks, wasting context budget.
 
-### [Fix] No-progress detector triggers during verification phase
-The `hadEditThisStep` flag only counts file edits as "progress." But `run_command`, `start_process`, `run_tests`, and file reads are legitimate work — especially during the verification phase after all edits are done. Steps 22-26 were server startup + polling, all valid work, but the detector counted them as "no progress" and stopped the agent mid-verification.
+### Changes
 
-#### [MODIFY] src/components/CodingWindow/AgentChatPanel.tsx
-- Widen `hadEditThisStep` to count any non-read tool call as progress (commands, processes, tests, file ops)
-- Keep read_file/grep/glob/lsp as "neutral" — they don't reset the counter but don't count as progress either
-- Raise threshold from 8 to 15 to accommodate verification phases
-
-### [Fix] Remove duplicate context meter
-The ContextStatusBar component already shows token usage above the input field. The bar I added under the model selector is redundant and visually cluttering.
+#### [MODIFY] src/components/AgentTab/AgentComposer.tsx
+- In `handleSend`, intercept messages starting with `/compact` — trigger actual compaction via `agentPanelRef.current?.compactContext()` instead of sending as user message
+- Clear input text after intercept
 
 #### [MODIFY] src/components/CodingWindow/AgentChatPanel.tsx
-- Remove the context meter bar under the model selector
+- Add `compactContext` method to `AgentChatPanelHandle`:
+  - Fetch current session messages from local state
+  - Run `compactMessages()` from `src/lib/coding/subagents.ts` on the message array
+  - Replace local messages with compacted result (system prompts + first user + compacted summary + last 2 turns)
+  - Re-render chat, persist to DB
 
-### [Fix] Single stop button
-The inline Stop button in the streaming section is too prominent. The existing stop button next to the input field should be the primary control. Remove the inline button and make the input-area stop button always visible and prominent during streaming.
+#### [MODIFY] src/lib/coding/agentRunner.ts
+- **Deduplicate stale `[WORKING MEMORY]` blocks**: Before each step, keep only the LATEST `[WORKING MEMORY]` system message, remove all older ones
+- This frees significant context budget consumed by stale step data
+
+#### [MODIFY] src/lib/coding/subagents.ts
+- In `slidingWindowCompactMessages`: change from preserving ALL system messages to preserving only:
+  - The main system prompt (first non-`[WORKING MEMORY]` system message)
+  - The latest `[WORKING MEMORY]` system message
+
+---
+
+## Fix 2: Stop Execution Preserves Command Output Box
+
+### Problem
+`handleStop()` simultaneously calls `setExecutingTools([])` and `setRunningSessionId(null)`. Both `showLiveRunUi` guard and the render condition fail in the same re-render, causing `CommandRunCard` to vanish instantly.
+
+### Changes
 
 #### [MODIFY] src/components/CodingWindow/AgentChatPanel.tsx
-- Remove the inline Stop button from the streaming indicator row
-- Make the stop button next to the input field clearly styled (red, prominent) when streaming
+- In `handleStop`: instead of clearing `executingTools`, mark running tools with `status: 'failed'` and append `[Stopped by user]` to output
+- Update `showLiveRunUi` to also return true when there are recently stopped/failed tools visible
+- Clear `executingTools` only on next send/run (not on stop)
 
-### [New] Message Queuing
-When the agent is streaming, allow the user to type and queue messages. Show queued messages as chips below the input field. When the agent finishes, auto-send the next queued message.
+---
+
+## Fix 3: Tab Sync — Editor & Agentic Tabs Show Same Messages
+
+### Problem
+Two `AgentChatPanel` instances each have their own `fetchedSessionIdsRef` hydration cache. On tab switch, the non-active panel needs to re-fetch from DB but can show stale data briefly.
+
+### Changes
 
 #### [MODIFY] src/components/CodingWindow/AgentChatPanel.tsx
-- Add `queuedMessages: string[]` state
-- When `isStreaming` is true and user presses Enter/Send, push to queue instead of calling `handleSend`
-- Show queued messages as styled chips below the input: "Queued: 'Add dark mode...' [✕]"
-- When streaming finishes (`!isStreaming` + queuedMessages.length > 0), auto-send the first queued message
-- Allow clicking ✕ on chips to cancel individual queued messages
+- When refreshing, also trust the store's `sessions` array if it has more messages than local state
+- In the `activeSessionId` hydration effect: check `storeSession.messages` against `localMessages`, use whichever is fresher
 
-## Verification Plan
-1. Run a long agent session, observe that verification steps (npm install, server start, polling) don't trigger no-progress termination
-2. Verify context meter only appears once above the input field
-3. Verify stop button next to input works and no duplicate stop button exists in streaming area
-4. Type messages while agent is streaming, verify they appear as chips in a queue, auto-send when agent stops
-5. Click ✕ on a queued chip, verify it's removed from the queue
-6. Start a server with `start_process`, poll once with `read_process_output` — verify agent doesn't loop-poll and moves on after first `[running]` response
+#### [MODIFY] src/stores/appStore.ts
+- Add `agentSessionMessagesVersion: number` — bumped whenever messages are updated in the store
+- Both panels watch this version and re-hydrate when it changes
 
-### [Fix] read_process_output polling loop
-The agent called `read_process_output` 5 times in a row (steps 22-26) waiting for the server to appear as "running." The tool returns `[running]` which the model interprets as "not there yet, keep checking." The tool result should be explicit: "Server is running. Do NOT poll again."
+---
 
-#### [MODIFY] src/lib/coding/toolExecutor.ts
-- In `readProcessOutputTool`: when the process is `[running]`, change the result from just `[running]` to `[running] — server started successfully. Do NOT call read_process_output again. Proceed with your next task.`
+## Fix 4: Remove Approval Dropdown + Auto-Approve by Default
 
-#### [MODIFY] src/lib/coding/tools.ts
-- In `read_process_output` systemMessageDescription: add "If the result shows [running], the process started fine — do NOT poll again."
+### Problem
+The approval dropdown (Ask/Auto/Read-only) still exists in AgentComposer. Auto-approve doesn't work reliably — edits still prompt for accept/reject. `sessionAutoApproveCommands` defaults to `false`.
+
+### Changes
+
+#### [MODIFY] src/components/AgentTab/AgentComposer.tsx
+- **Remove the approval mode dropdown** (🛡/⚡/👁 selector) entirely
+- Remove `approvalMode` prop
+
+#### [MODIFY] src/components/CodingWindow/AgentChatPanel.tsx
+- Change `sessionAutoApproveCommands` default to `true`
+- Remove the `approvalMode → sessionAutoApproveCommands` sync effect
+- Fix `handleAcceptAllEdits` / `handleAcceptEdit` to use `toolExecutorRef` (ref-based) to avoid stale closures
+- Ensure `PendingEditsPanel` in CodingWindow properly delegates to `agentPanelRef.current?.acceptAllEdits()`
+
+---
+
+## Fix 5: End Statement + Edit Summary After Agent Run
+
+### Problem
+Agent doesn't produce a graceful end statement. `editSummary` on `AgentMessage` is defined but never populated. `FileEditSummaryCard` for `editSummary` is dead code.
+
+### Changes
+
+#### [MODIFY] src/lib/coding/agentRunner.ts
+- After loop completes, compute edit summary from all pending edits:
+  ```
+  { path, added, removed } for each edit
+  ```
+- Attach as `editSummary` on the final assistant message
+- If agent finishes without `attempt_completion`, auto-generate: `"Finished. I made N edit(s) across X file(s)."`
+
+#### [MODIFY] src/lib/coding/types.ts
+- Update `editSummary` from single object to array: `editSummary?: Array<{ path: string; added: number; removed: number }>`
+
+#### [MODIFY] src/lib/coding/agentConstants.ts
+- Strengthen system prompt to require `attempt_completion` after every task: "After completing your work, you MUST call attempt_completion with a summary. Never end without it."
+
+#### [MODIFY] src/components/CodingWindow/AgentChatPanel.tsx
+- Update `FileEditSummaryCard` rendering for array format
+- Show after agent finishes: "✅ Completed — edited N files" with per-file breakdown, "Review changes" and "Undo all" buttons
+
+---
+
+## Fix 6: @File Tagging Picks Up Newly Added Files
+
+### Problem
+Sometimes newly added files don't appear in `@` autocomplete. The globSearch should work immediately but there may be client-side caching.
+
+### Changes
+
+#### [MODIFY] src/components/AgentTab/AgentComposer.tsx
+- Clear mention suggestion cache when `workspace-changed` watcher event fires
+- Remove any stale cache that could prevent new files from appearing
+
+#### [MODIFY] src/lib/coding/mentions.ts
+- Ensure `fetchMentionSuggestions` has no internal cache, or add invalidation
+- If caching exists, add `invalidateCache()` and call it from file watcher events
+
+---
+
+## Fix 7: Prevent Agent from Re-Reading Codebase Excessively
+
+### Problem
+Three conspiring factors:
+1. Stale `[WORKING MEMORY]` blocks accumulate (fixed by Fix 1b)
+2. Re-read cooldown (8 steps) > sliding window (6 turns) → file content falls out before cooldown expires
+3. System prompt explicitly commands re-reading before edits
+
+### Changes
+
+#### [MODIFY] src/lib/coding/agentConstants.ts
+- **Reduce `REREAD_COOLDOWN_STEPS` from 8 to 4** so cooldown expires before sliding window drops content
+
+#### [MODIFY] src/lib/coding/subagents.ts
+- **Increase `turnWindow` from 6 to 10** so file contents stay visible longer
+
+#### [MODIFY] src/lib/coding/contextPacker.ts
+- Add recently-read files tracking to context pack: include list of files already read so model knows what it has
+- Show as `## Recently Read` section in the `[WORKING MEMORY]` block
+
+---
+
+## Verification
+
+1. Type `/compact` in a long chat → messages compacted with `[CONTEXT COMPACTION]` summary, not deleted
+2. Run `sleep 30`, stop execution → command card persists with "[Stopped by user]" status
+3. Send message in Agent tab, switch to Editor tab → latest message visible immediately
+4. No approval dropdown visible anywhere; edits auto-applied without prompts
+5. Agent generates files → "Accept all" button works and writes to disk
+6. After agent run → completion summary with file edit summary shown ("Edited N files")
+7. Create new file in workspace, type `@` → new file appears in autocomplete
+8. Multi-step agent task → agent doesn't re-read same files repeatedly

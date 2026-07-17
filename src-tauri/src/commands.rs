@@ -203,7 +203,7 @@ fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
         .join("models")
 }
 
-fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
 
@@ -212,6 +212,16 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     let mut has_speculative_decoding = false;
     let mut has_prompt_caching = false;
     let mut has_model_download_path = false;
+    let mut has_brave_api_key = false;
+    let mut has_cache_type_k = false;
+    let mut has_cache_type_v = false;
+    let mut has_use_fit = false;
+    let mut has_n_cpu_moe = false;
+    let mut has_ubatch_size = false;
+    let mut has_web_search_provider = false;
+    let mut has_tavily_api_key = false;
+    let mut has_tinyfish_api_key = false;
+    let mut has_firecrawl_api_key = false;
     let mut pragma_stmt = conn
         .prepare("PRAGMA table_info(optimization_settings)")
         .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
@@ -228,6 +238,16 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
             "speculative_decoding" => has_speculative_decoding = true,
             "prompt_caching" => has_prompt_caching = true,
             "model_download_path" => has_model_download_path = true,
+            "brave_api_key" => has_brave_api_key = true,
+            "cache_type_k" => has_cache_type_k = true,
+            "cache_type_v" => has_cache_type_v = true,
+            "use_fit" => has_use_fit = true,
+            "n_cpu_moe" => has_n_cpu_moe = true,
+            "ubatch_size" => has_ubatch_size = true,
+            "web_search_provider" => has_web_search_provider = true,
+            "tavily_api_key" => has_tavily_api_key = true,
+            "tinyfish_api_key" => has_tinyfish_api_key = true,
+            "firecrawl_api_key" => has_firecrawl_api_key = true,
             _ => {}
         }
     }
@@ -250,6 +270,24 @@ fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> 
     if !has_model_download_path {
         conn.execute_batch(include_str!("../migrations/011_model_download_path.sql"))
             .map_err(|e| format!("Failed to add model_download_path column: {}", e))?;
+    }
+
+    // These columns are required by the SELECT in db::get_optimization_settings.
+    // Missing columns make conn.prepare() throw "no such column" and break the
+    // entire settings read — so ensure each exists before any read.
+    if !has_brave_api_key {
+        conn.execute_batch(include_str!("../migrations/008_brave_api_key.sql"))
+            .map_err(|e| format!("Failed to add brave_api_key column: {}", e))?;
+    }
+
+    if !has_cache_type_k || !has_cache_type_v || !has_use_fit || !has_n_cpu_moe || !has_ubatch_size {
+        conn.execute_batch(include_str!("../migrations/010_l1_kv_fit_moe.sql"))
+            .map_err(|e| format!("Failed to add L1 kv/fit/moe columns: {}", e))?;
+    }
+
+    if !has_web_search_provider || !has_tavily_api_key || !has_tinyfish_api_key || !has_firecrawl_api_key {
+        conn.execute_batch(include_str!("../migrations/013_web_search_providers.sql"))
+            .map_err(|e| format!("Failed to add web search provider columns: {}", e))?;
     }
 
     Ok(())
@@ -397,13 +435,13 @@ pub async fn detect_hardware_cached(db_path: String) -> Result<crate::models::Ha
         ],
     ).map_err(|e| format!("Failed to cache hardware info: {}", e))?;
 
-    // Also derive and persist optimization settings so that downstream
-    // commands (coding_agent_chat, ollama_chat, etc.) read correct values
-    // (e.g. num_gpu = 0 for CPU-only) instead of stale hardcoded fallbacks.
-    let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+    // Seed optimization settings only when missing — do not clobber user prefs.
     ensure_optimization_settings_schema(&conn)?;
-    db::save_optimization_settings(&conn, &opt_settings)
-        .map_err(|e| format!("Failed to save optimization settings: {}", e))?;
+    if db::get_optimization_settings(&conn).is_err() {
+        let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+        db::save_optimization_settings(&conn, &opt_settings)
+            .map_err(|e| format!("Failed to save optimization settings: {}", e))?;
+    }
 
     Ok(info)
 }
@@ -512,20 +550,8 @@ pub async fn get_conversations(db_path: String) -> Result<Vec<Conversation>, Str
     
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
-    // Verify the conversations table exists
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
-        [],
-        |row| row.get(0)
-    ).unwrap_or(false);
-    
-    if !table_exists {
-        println!("[CMD] conversations table does not exist, creating schema...");
-        conn.execute_batch(include_str!("../migrations/001_initial_schema.sql"))
-            .map_err(|e| format!("Failed to create schema: {}", e))?;
-    }
-    
+
+    // Schema is guaranteed by ensure_all_schema() at startup.
     db::get_conversations(&conn)
         .map_err(|e| e.to_string())
 }
@@ -910,10 +936,10 @@ pub async fn send_chat_message(
             .collect()
         };
 
-    // Gate cloud providers behind Pro tier
-    if is_openrouter || is_openai || is_claude {
-        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
-    }
+    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
+    // if is_openrouter || is_openai || is_claude {
+    //     license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    // }
 
     let mut token_count = 0u64;
     let conv_id = conversation_id.clone();
@@ -1068,6 +1094,27 @@ pub async fn stop_chat_generation(
         .stop_generation()
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Built-in inference bench (plan §9). Runs `llama-bench` against a GGUF model
+/// and returns prompt/generation throughput. Requires the `llama-bench` tool
+/// next to the llama-server binary.
+#[tauri::command]
+pub async fn runtime_bench(
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    model: String,
+    pp: u32,
+    tg: u32,
+) -> Result<crate::local_runtime::BenchResult, String> {
+    runtime_manager.run_bench(model, pp, tg).await
+}
+
+/// L2.3: report the llama.cpp server binary version for diagnostics.
+#[tauri::command]
+pub async fn runtime_version(
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+) -> Result<String, String> {
+    runtime_manager.runtime_version().map_err(|e| e.to_string())
 }
 
 /// Delete a model from the model store
@@ -1479,18 +1526,32 @@ pub async fn detect_hardware(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Persist derived optimization settings so that downstream commands read
-    // correct values (e.g. num_gpu = 0 for CPU-only) instead of stale defaults.
+    // Seed optimization settings only when none exist yet. Never overwrite a
+    // user's Context Length / GPU Mode / Flash Attention choices on redetect.
     if let Ok(conn) = Connection::open(&db_path) {
-        let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
         let _ = ensure_optimization_settings_schema(&conn);
-        let _ = db::save_optimization_settings(&conn, &opt_settings);
+        match db::get_optimization_settings(&conn) {
+            Ok(existing) => {
+                let spawn_params =
+                    crate::optimization::OptimizationCalculator::spawn_params_from_settings(
+                        &existing,
+                        Some(&info),
+                    );
+                runtime_manager.set_spawn_params(spawn_params).await;
+            }
+            Err(_) => {
+                let opt_settings = crate::optimization::OptimizationCalculator::calculate(&info);
+                let _ = db::save_optimization_settings(&conn, &opt_settings);
+                let spawn_params =
+                    crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
+                runtime_manager.set_spawn_params(spawn_params).await;
+            }
+        }
+    } else {
+        let spawn_params =
+            crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
+        runtime_manager.set_spawn_params(spawn_params).await;
     }
-
-    // Push spawn params to RuntimeManager so GPU users get GPU on first load
-    // without having to open Settings and save.
-    let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&info);
-    runtime_manager.set_spawn_params(spawn_params).await;
 
     Ok(info)
 }
@@ -1689,8 +1750,11 @@ pub async fn get_optimization_settings(
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
-    ensure_optimization_settings_schema(&conn)?;
-    
+    // Schema-ensure is best-effort: on a DB whose schema already drifted, an
+    // ALTER collision must NOT abort the read. Other call sites already swallow
+    // this; doing the same here guarantees the settings panel always loads.
+    let _ = ensure_optimization_settings_schema(&conn);
+
     db::get_optimization_settings(&conn)
         .map_err(|e| e.to_string())
 }
@@ -1719,50 +1783,56 @@ pub async fn save_optimization_settings(
 
     ensure_optimization_settings_schema(&conn)?;
 
-    // Read hardware info to compute spawn params
-    if let Ok(hw_info) = conn.query_row(
-        "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
-        [],
-        |row| {
-            let backend_str: String = row.get(1)?;
-            let backend = match backend_str.as_str() {
-                "nvidia" => crate::models::GpuBackend::Nvidia,
-                "amd" => crate::models::GpuBackend::Amd,
-                "intel" => crate::models::GpuBackend::Intel,
-                "apple_metal" => crate::models::GpuBackend::AppleMetal,
-                _ => crate::models::GpuBackend::CpuOnly,
-            };
-            let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
-            let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
-                &backend,
-                row.get(2)?,
-                is_shared_memory.unwrap_or(false),
-            );
-            Ok(crate::models::HardwareInfo {
-                gpu_name: row.get(0)?,
-                gpu_backend: backend,
-                vram_gb: row.get(2)?,
-                ram_gb: row.get(3)?,
-                cpu_cores: row.get(4)?,
-                os: Some(std::env::consts::OS.to_string()),
-                cpu_name: None,
-                cpu_vendor: None,
-                available_ram_gb: None,
-                usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
-                    row.get(3)?,
-                    None,
-                )),
-                usable_vram_gb: Some(usable_vram_gb),
-                disk_space_gb: row.get(5)?,
-                is_shared_memory,
-                selected_gpu_name: None,
-                available_gpus: None,
-            })
-        },
-    ) {
-        let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&hw_info);
-        runtime_manager.set_spawn_params(spawn_params).await;
-    }
+    // Apply user-saved optimization settings as the live spawn profile so
+    // Context Length / GPU Mode / Flash Attention are not ignored on load.
+    let hw_info = conn
+        .query_row(
+            "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
+            [],
+            |row| {
+                let backend_str: String = row.get(1)?;
+                let backend = match backend_str.as_str() {
+                    "nvidia" => crate::models::GpuBackend::Nvidia,
+                    "amd" => crate::models::GpuBackend::Amd,
+                    "intel" => crate::models::GpuBackend::Intel,
+                    "apple_metal" => crate::models::GpuBackend::AppleMetal,
+                    _ => crate::models::GpuBackend::CpuOnly,
+                };
+                let is_shared_memory = row.get::<_, Option<bool>>(6).ok().flatten();
+                let usable_vram_gb = crate::hardware::estimate_usable_vram_gb_for_runtime(
+                    &backend,
+                    row.get(2)?,
+                    is_shared_memory.unwrap_or(false),
+                );
+                Ok(crate::models::HardwareInfo {
+                    gpu_name: row.get(0)?,
+                    gpu_backend: backend,
+                    vram_gb: row.get(2)?,
+                    ram_gb: row.get(3)?,
+                    cpu_cores: row.get(4)?,
+                    os: Some(std::env::consts::OS.to_string()),
+                    cpu_name: None,
+                    cpu_vendor: None,
+                    available_ram_gb: None,
+                    usable_ram_gb: Some(crate::hardware::estimate_usable_ram_gb_for_runtime(
+                        row.get(3)?,
+                        None,
+                    )),
+                    usable_vram_gb: Some(usable_vram_gb),
+                    disk_space_gb: row.get(5)?,
+                    is_shared_memory,
+                    selected_gpu_name: None,
+                    available_gpus: None,
+                })
+            },
+        )
+        .ok();
+
+    let spawn_params = crate::optimization::OptimizationCalculator::spawn_params_from_settings(
+        &settings,
+        hw_info.as_ref(),
+    );
+    runtime_manager.set_spawn_params(spawn_params).await;
 
     db::save_optimization_settings(&conn, &settings)
         .map_err(|e| e.to_string())
@@ -1952,6 +2022,7 @@ pub async fn ollama_chat(
         flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
         speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
         prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+        ..Default::default()
     };
     
     let result = runtime_manager

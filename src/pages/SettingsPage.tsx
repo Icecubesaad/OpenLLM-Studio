@@ -4,6 +4,7 @@ import { HardwareInfoSection } from '../components/HardwareInfoSection';
 import { OptimizationSettingsSection } from '../components/OptimizationSettingsSection';
 import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
+import { WebSearchSettingsSection } from '../components/WebSearchSettingsSection';
 import { RuntimeSection } from '../components/RuntimeSection';
 import { ModelStorageSection } from '../components/ModelStorageSection';
 import { ExternalModelsSection } from '../components/ExternalModelsSection';
@@ -201,7 +202,6 @@ export function SettingsPage() {
     openRouterModel, setOpenRouterModel,
     claudeModel, setClaudeModel,
     openAiModel, setOpenAiModel,
-    teamConnection, setTeamConnection,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -211,9 +211,6 @@ export function SettingsPage() {
   const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState(openAiApiKey || '');
   const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [hostAddress, setHostAddress] = useState('');
-  const [hostToken, setHostToken] = useState('');
-  const [connecting, setConnecting] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [profileEmail, setProfileEmail] = useState('');
   const [proxyHttp, setProxyHttp] = useState('');
@@ -647,7 +644,7 @@ export function SettingsPage() {
 
                 {/* User Profile */}
                 <SectionCard>
-                  <SectionTitle hint="Your display name and email for team features">User Profile</SectionTitle>
+                  <SectionTitle hint="Your display name and email">User Profile</SectionTitle>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <SettingsInput label="Name" value={profileName} onChange={setProfileName} placeholder="Your name" />
                     <SettingsInput label="Email" type="email" value={profileEmail} onChange={setProfileEmail} placeholder="you@example.com" />
@@ -928,6 +925,12 @@ export function SettingsPage() {
                   </div>
                 </SectionCard>
 
+                {currentSettings && (
+                  <WebSearchSettingsSection
+                    settings={currentSettings}
+                    onChange={handleSettingsChange}
+                  />
+                )}
                 <EnvironmentVariablesSection />
               </>
             )}

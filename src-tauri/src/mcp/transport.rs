@@ -1,9 +1,10 @@
 use crate::mcp::config::McpServerConfig;
 use crate::mcp::protocol::{JsonRpcRequest, JsonRpcResponse};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -11,53 +12,94 @@ fn next_id() -> u64 {
     NEXT_REQ_ID.fetch_add(1, Ordering::SeqCst)
 }
 
-pub enum McpTransport {
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct McpTransport {
+    inner: McpTransportInner,
+    request_timeout: Duration,
+}
+
+enum McpTransportInner {
     Stdio(StdioTransport),
     Sse(SseTransport),
 }
 
 impl McpTransport {
     pub fn connect(config: &McpServerConfig) -> Result<Self, String> {
-        match config.transport.as_str() {
-            "stdio" => {
-                let transport = StdioTransport::spawn(config)?;
-                Ok(McpTransport::Stdio(transport))
+        let request_timeout = DEFAULT_REQUEST_TIMEOUT;
+
+        let inner = match config.transport.as_str() {
+            "stdio" => McpTransportInner::Stdio(StdioTransport::spawn(config)?),
+            "sse" => McpTransportInner::Sse(SseTransport::new(config)?),
+            other => {
+                return Err(format!(
+                    "Unknown MCP transport: {}. Supported: stdio, sse",
+                    other
+                ))
             }
-            "sse" => {
-                let transport = SseTransport::new(config)?;
-                Ok(McpTransport::Sse(transport))
-            }
-            other => Err(format!("Unknown MCP transport: {}. Supported: stdio, sse", other)),
-        }
+        };
+
+        Ok(Self {
+            inner,
+            request_timeout,
+        })
     }
 
     pub async fn send_request(&mut self, method: &str, params: Option<serde_json::Value>) -> Result<JsonRpcResponse, String> {
         let id = next_id();
         let request = JsonRpcRequest::new(id, method, params);
-        match self {
-            McpTransport::Stdio(t) => {
-                let json = serde_json::to_string(&request)
-                    .map_err(|e| format!("Failed to serialize request: {}", e))?;
-                // Use block_in_place for blocking I/O on non-Send types
-                tokio::task::block_in_place(|| t.send_blocking(&json))
+        let timeout = self.request_timeout;
+
+        let result = tokio::time::timeout(timeout, async {
+            match &mut self.inner {
+                McpTransportInner::Stdio(t) => {
+                    let json = serde_json::to_string(&request)
+                        .map_err(|e| format!("Failed to serialize request: {}", e))?;
+                    t.send_async(json).await
+                }
+                McpTransportInner::Sse(t) => t.send(request.clone()).await,
             }
-            McpTransport::Sse(t) => t.send(request).await,
+        }).await;
+
+        match result {
+            Ok(response) => response,
+            Err(_) => {
+                // The blocking stdio read may outlive the timeout; kill the
+                // transport so the request cannot stall the agent indefinitely.
+                self.shutdown().await;
+                Err(format!("MCP request timed out after {:?}", timeout))
+            }
         }
     }
 
     pub async fn send_raw(&mut self, json: String) {
-        match self {
-            McpTransport::Stdio(t) => {
-                tokio::task::block_in_place(|| t.send_raw_blocking(&json));
+        match &mut self.inner {
+            McpTransportInner::Stdio(t) => {
+                t.send_raw_async(json).await;
             }
-            McpTransport::Sse(t) => t.send_raw(json).await,
+            McpTransportInner::Sse(t) => t.send_raw(json.clone()).await,
         }
     }
 
     pub async fn shutdown(&mut self) {
-        match self {
-            McpTransport::Stdio(t) => t.shutdown(),
-            McpTransport::Sse(t) => t.shutdown().await,
+        match &mut self.inner {
+            McpTransportInner::Stdio(t) => t.shutdown(),
+            McpTransportInner::Sse(t) => t.shutdown().await,
+        }
+    }
+
+    /// M0: snapshot of captured stderr from the stdio child (no-op for SSE).
+    pub fn take_stderr_log(&self) -> Vec<String> {
+        match &self.inner {
+            McpTransportInner::Stdio(t) => t.take_stderr_log(),
+            McpTransportInner::Sse(_) => Vec::new(),
+        }
+    }
+
+    /// M0: clear captured stderr from the stdio child (no-op for SSE).
+    pub fn clear_stderr_log(&self) {
+        if let McpTransportInner::Stdio(t) = &self.inner {
+            t.clear_stderr_log();
         }
     }
 }
@@ -66,9 +108,10 @@ impl McpTransport {
 
 pub struct StdioTransport {
     process: Option<Child>,
-    /// Mutex-wrapped for interior mutability — blocking I/O calls need &mut on stdin/stdout.
-    stdin: Mutex<ChildStdin>,
-    stdout: Mutex<BufReader<std::process::ChildStdout>>,
+    stdin: std::sync::Arc<Mutex<ChildStdin>>,
+    stdout: std::sync::Arc<Mutex<BufReader<std::process::ChildStdout>>>,
+    // M0: per-server stderr ring buffer (newest lines appended, capped).
+    stderr_log: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
 impl StdioTransport {
@@ -118,12 +161,47 @@ impl StdioTransport {
             .ok_or_else(|| "Failed to capture stdin of MCP process".to_string())?;
         let stdout = process.stdout.take()
             .ok_or_else(|| "Failed to capture stdout of MCP process".to_string())?;
+        let stderr = process.stderr.take()
+            .ok_or_else(|| "Failed to capture stderr of MCP process".to_string())?;
+
+        // M0: drain stderr into a bounded ring buffer on a dedicated thread so
+        // the transport read loop stays responsive.
+        let stderr_log: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log_for_thread = stderr_log.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut buf) = log_for_thread.lock() {
+                    buf.push(line);
+                    const CAP: usize = 200;
+                    if buf.len() > CAP {
+                        let overflow = buf.len() - CAP;
+                        buf.drain(0..overflow);
+                    }
+                }
+            }
+        });
 
         Ok(Self {
             process: Some(process),
-            stdin: Mutex::new(stdin),
-            stdout: Mutex::new(BufReader::new(stdout)),
+            stdin: std::sync::Arc::new(Mutex::new(stdin)),
+            stdout: std::sync::Arc::new(Mutex::new(BufReader::new(stdout))),
+            stderr_log,
         })
+    }
+
+    /// Take a snapshot of captured stderr lines (M0 per-server diagnostics).
+    pub fn take_stderr_log(&self) -> Vec<String> {
+        self.stderr_log.lock().map(|b| b.clone()).unwrap_or_default()
+    }
+
+    /// Clear captured stderr lines (call after surfacing them so the UI doesn't
+    /// accumulate stale diagnostics across restarts).
+    pub fn clear_stderr_log(&self) {
+        if let Ok(mut buf) = self.stderr_log.lock() {
+            buf.clear();
+        }
     }
 
     fn try_spawn_command(config: &McpServerConfig, use_shell: bool) -> std::io::Result<Child> {
@@ -140,10 +218,15 @@ impl StdioTransport {
 
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            // M0: capture stderr into a per-server log buffer instead of
+            // inheriting it (inherited output is invisible to the UI and
+            // impossible to surface for diagnostics).
+            .stderr(Stdio::piped());
 
         for (key, val) in &config.env {
-            cmd.env(key, val);
+            // M3.1: decrypt any vault-encrypted secret before passing to child.
+            let resolved = crate::secret_vault::decrypt(val).unwrap_or_else(|_| val.clone());
+            cmd.env(key, resolved);
         }
 
         #[cfg(target_os = "windows")]
@@ -155,39 +238,67 @@ impl StdioTransport {
         cmd.spawn()
     }
 
-    fn send_blocking(&self, request_json: &str) -> Result<JsonRpcResponse, String> {
-        // Write
-        {
-            let mut stdin = self.stdin.lock().map_err(|e| format!("Lock error: {}", e))?;
-            writeln!(stdin, "{}", request_json)
-                .map_err(|e| format!("Failed to write to MCP server stdin: {}", e))?;
-            stdin.flush()
-                .map_err(|e| format!("Failed to flush MCP server stdin: {}", e))?;
-        }
+    pub async fn send_async(&self, request_json: String) -> Result<JsonRpcResponse, String> {
+        let stdin_arc = self.stdin.clone();
+        let stdout_arc = self.stdout.clone();
 
-        // Read response
-        let mut stdout = self.stdout.lock().map_err(|e| format!("Lock error: {}", e))?;
-        let mut line = String::new();
-        stdout.read_line(&mut line)
-            .map_err(|e| format!("Failed to read MCP server response: {}", e))?;
+        tokio::task::spawn_blocking(move || {
+            // Write
+            {
+                let mut stdin = stdin_arc.lock().map_err(|e| format!("Lock error: {}", e))?;
+                use std::io::Write;
+                writeln!(stdin, "{}", request_json)
+                    .map_err(|e| format!("Failed to write to MCP server stdin: {}", e))?;
+                stdin.flush()
+                    .map_err(|e| format!("Failed to flush MCP server stdin: {}", e))?;
+            }
 
-        drop(stdout);
-
-        if line.is_empty() {
-            return Err("MCP server closed connection".to_string());
-        }
-
-        let response: JsonRpcResponse = serde_json::from_str(&line)
-            .map_err(|e| format!("Failed to parse MCP server response '{}': {}", line.trim(), e))?;
-
-        Ok(response)
+            // Read response — robust framing (M0 hardening):
+            //  - skip blank / non-JSON lines (noisy servers)
+            //  - support both newline-delimited JSON and Content-Length framing
+            let mut stdout = stdout_arc.lock().map_err(|e| format!("Lock error: {}", e))?;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if stdout.read_line(&mut line).map_err(|e| format!("Failed to read MCP server response: {e}"))? == 0 {
+                    return Err("MCP server closed connection".to_string());
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                // Content-Length framed body follows the header line.
+                if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                    let len: usize = match rest.trim().parse() {
+                        Ok(n) => n,
+                        Err(_) => continue, // malformed header; keep scanning
+                    };
+                    let mut body = vec![0u8; len];
+                    if stdout.read_exact(&mut body).is_err() {
+                        return Err("MCP server closed connection while reading framed body".to_string());
+                    }
+                    let response: JsonRpcResponse = serde_json::from_slice(&body)
+                        .map_err(|e| format!("Failed to parse framed MCP response: {}", e))?;
+                    return Ok(response);
+                }
+                // Newline-delimited JSON: parse; skip noise lines that aren't valid JSON-RPC.
+                match serde_json::from_str::<JsonRpcResponse>(trimmed) {
+                    Ok(response) => return Ok(response),
+                    Err(_) => continue, // log-worthy noise — ignore and keep reading
+                }
+            }
+        }).await.map_err(|e| format!("spawn_blocking error: {}", e))?
     }
 
-    fn send_raw_blocking(&self, json: &str) {
-        if let Ok(mut stdin) = self.stdin.lock() {
-            let _ = writeln!(stdin, "{}", json);
-            let _ = stdin.flush();
-        }
+    pub async fn send_raw_async(&self, json: String) {
+        let stdin_arc = self.stdin.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut stdin) = stdin_arc.lock() {
+                use std::io::Write;
+                let _ = writeln!(stdin, "{}", json);
+                let _ = stdin.flush();
+            }
+        }).await;
     }
 
     fn shutdown(&mut self) {
@@ -195,6 +306,30 @@ impl StdioTransport {
             let _ = process.kill();
             let _ = process.wait();
         }
+    }
+
+    /// Returns true if the underlying child process is still running.
+    #[cfg(test)]
+    fn is_process_running(&mut self) -> bool {
+        if let Some(process) = self.process.as_mut() {
+            matches!(process.try_wait(), Ok(None))
+        } else {
+            false
+        }
+    }
+
+    /// Create a transport around an already-spawned child. Test-only.
+    #[cfg(test)]
+    fn from_child(mut process: Child) -> Result<Self, String> {
+        let stdin = process.stdin.take()
+            .ok_or_else(|| "child has no stdin".to_string())?;
+        let stdout = process.stdout.take()
+            .ok_or_else(|| "child has no stdout".to_string())?;
+        Ok(Self {
+            process: Some(process),
+            stdin: std::sync::Arc::new(Mutex::new(stdin)),
+            stdout: std::sync::Arc::new(Mutex::new(BufReader::new(stdout))),
+        })
     }
 }
 
@@ -306,4 +441,67 @@ impl SseTransport {
     }
 
     async fn shutdown(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    /// A mock MCP server that never responds. Verifies that send_request times
+    /// out and kills the child instead of hanging.
+    #[tokio::test]
+    async fn mcp_transport_timeout() {
+        #[cfg(unix)]
+        let mut child = Command::new("sleep")
+            .arg("3600")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn mock server");
+        #[cfg(windows)]
+        let mut child = Command::new("cmd.exe")
+            .arg("/C")
+            .arg("timeout /t 3600 /nobreak > nul")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn mock server");
+
+        let stdio = StdioTransport::from_child(child)
+            .expect("wrap child");
+        let mut transport = McpTransport {
+            inner: McpTransportInner::Stdio(stdio),
+            request_timeout: Duration::from_millis(300),
+        };
+
+        let start = std::time::Instant::now();
+        let result = transport
+            .send_request("tools/list", None)
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(
+            result.is_err() && result.unwrap_err().contains("timed out"),
+            "expected timeout error"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "request should return quickly on timeout, got {:?}",
+            elapsed
+        );
+
+        // Give the kernel a moment to reap the process after kill.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        match &mut transport.inner {
+            McpTransportInner::Stdio(t) => {
+                assert!(
+                    !t.is_process_running(),
+                    "mock server should be killed after timeout"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
 }
