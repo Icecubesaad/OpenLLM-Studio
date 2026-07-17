@@ -48,6 +48,7 @@ export interface ToolCall {
   id: string;
   tool: string;
   args: Record<string, unknown>;
+  /** Final tool result text (set when status is completed/failed). */
   result?: string;
   status: 'pending' | 'executing' | 'completed' | 'failed';
 }
@@ -60,6 +61,18 @@ export interface ToolResultItem {
   args?: Record<string, unknown>;
 }
 
+/** Snapshot of a file before an agent edit — enables per-message revert. */
+export interface FileChangeSnapshot {
+  path: string;
+  /** Content before the agent's change (empty string for new files). */
+  original: string;
+  /** Content after the change (optional; used for diffs). */
+  proposed?: string;
+  added?: number;
+  removed?: number;
+  kind?: 'create' | 'edit';
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
@@ -67,8 +80,34 @@ export interface AgentMessage {
   toolCalls?: ToolCall[];
   toolResults?: ToolResultItem[];
   pendingEdits?: PendingEdit[];
-  editSummary?: { path: string; added: number; removed: number };
+  editSummary?: Array<{ path: string; added: number; removed: number; kind?: 'create' | 'edit' }>;
+  /**
+   * Files this assistant turn modified, with pre-edit content so the user can
+   * "Revert to here" and restore disk state.
+   */
+  fileSnapshots?: FileChangeSnapshot[];
+  /** Name of a user-attached file (PDF, txt, …) for this message, if any. */
+  attachmentName?: string;
   createdAt: string;
+}
+
+/** Leading marker written into user message content when a file is attached. */
+export const ATTACHED_FILE_MARKER = /^\[Attached:\s*([^\]]+)\]\s*\n*/;
+
+/** Resolve which file was attached to a message (DB column or content marker). */
+export function resolveAttachmentName(msg: {
+  attachmentName?: string | null;
+  content?: string;
+}): string | undefined {
+  const fromField = msg.attachmentName?.trim();
+  if (fromField) return fromField;
+  const m = msg.content?.match(ATTACHED_FILE_MARKER);
+  return m?.[1]?.trim() || undefined;
+}
+
+/** Body text without the `[Attached: name]` prefix. */
+export function stripAttachmentMarker(content: string): string {
+  return content.replace(ATTACHED_FILE_MARKER, '').trim();
 }
 
 export interface ChatSession {
@@ -106,7 +145,8 @@ export type InspectorView =
   | { type: 'diff'; path: string; oldText: string; newText: string }
   | { type: 'diff'; path: string; oldPath?: string }
   | { type: 'command'; selectedCommandId?: string }
-  | { type: 'database' };
+  | { type: 'database' }
+  | { type: 'tasks' };
 
 export function getLanguageFromPath(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase() || '';

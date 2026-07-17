@@ -230,9 +230,9 @@ describe('AgentInspector', () => {
     });
   });
 
-  it('calls onAcceptEdit and onRejectEdit from the review panel', async () => {
-    const onAcceptEdit = vi.fn();
+  it('opens a diff from the review list with Undo only (no accept gate)', async () => {
     const onRejectEdit = vi.fn();
+    const onUndoAll = vi.fn();
     const edits: PendingEdit[] = [
       {
         id: 'edit-1',
@@ -244,7 +244,7 @@ describe('AgentInspector', () => {
         addedLines: 1,
         removedLines: 1,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       },
     ];
 
@@ -253,33 +253,33 @@ describe('AgentInspector', () => {
         workspaceRoot="/workspace"
         defaultView={{ type: 'review' }}
         pendingEdits={edits}
-        onAcceptEdit={onAcceptEdit}
+        turnChanges={edits}
         onRejectEdit={onRejectEdit}
+        onUndoAll={onUndoAll}
       />
     );
 
     await waitFor(() => {
-      expect(screen.getByText('foo.ts')).toBeInTheDocument();
+      expect(screen.getByText(/foo\.ts|src\/foo\.ts/)).toBeInTheDocument();
     });
 
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Keep all' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Undo all/i })).toBeInTheDocument();
+
     act(() => {
-      screen.getByText('foo.ts').click();
+      screen.getByText(/foo\.ts|src\/foo\.ts/).click();
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument();
+      expect(screen.getByTestId('diff-viewer')).toBeInTheDocument();
     });
 
     act(() => {
-      screen.getByRole('button', { name: 'Accept' }).click();
+      screen.getByRole('button', { name: /Undo this file/i }).click();
     });
-    expect(onAcceptEdit).toHaveBeenCalledWith('edit-1');
-    expect(onRejectEdit).not.toHaveBeenCalled();
-
-    act(() => {
-      screen.getByRole('button', { name: 'Reject' }).click();
-    });
-    expect(onRejectEdit).toHaveBeenCalledWith('edit-1');
+    // Path-based diffs call undo-all for the turn when no editId is present.
+    expect(onUndoAll).toHaveBeenCalled();
   });
 
   it('renders a command output row with a badge and opens the command view on click', async () => {
@@ -418,7 +418,8 @@ describe('AgentInspector', () => {
     expect(runGitCommand).toHaveBeenCalledWith('/workspace', ['show', 'HEAD:src/index.ts']);
     expect(readWorkspaceFile).toHaveBeenCalledWith('src/index.ts', '/workspace');
     expect(screen.getByText('old content')).toBeInTheDocument();
-    expect(screen.getByText('new content')).toBeInTheDocument();
+    // Syntax highlighting may split text across spans
+    expect(screen.getByText((_, el) => el?.textContent === 'new content')).toBeInTheDocument();
   });
 
   it('opens a diff view when a GitStatusCard file row is clicked', async () => {
@@ -450,8 +451,7 @@ describe('AgentInspector', () => {
     });
   });
 
-  it('accepts a pending edit from the review panel diff view', async () => {
-    const onAcceptEdit = vi.fn();
+  it('lists multiple turn files in review without accept buttons', async () => {
     const edits: PendingEdit[] = [
       {
         id: 'edit-a',
@@ -463,7 +463,7 @@ describe('AgentInspector', () => {
         addedLines: 1,
         removedLines: 0,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       },
       {
         id: 'edit-b',
@@ -475,7 +475,7 @@ describe('AgentInspector', () => {
         addedLines: 1,
         removedLines: 0,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       },
     ];
 
@@ -484,28 +484,17 @@ describe('AgentInspector', () => {
         workspaceRoot="/workspace"
         defaultView={{ type: 'review' }}
         pendingEdits={edits}
-        onAcceptEdit={onAcceptEdit}
+        turnChanges={edits}
+        onUndoAll={vi.fn()}
       />
     );
 
     await waitFor(() => {
-      expect(screen.getByText('a.ts')).toBeInTheDocument();
+      expect(screen.getByText(/a\.ts|src\/a\.ts/)).toBeInTheDocument();
     });
-
-    act(() => {
-      screen.getByText('a.ts').click();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument();
-    });
-
-    act(() => {
-      screen.getByRole('button', { name: 'Accept' }).click();
-    });
-
-    expect(onAcceptEdit).toHaveBeenCalledTimes(1);
-    expect(onAcceptEdit).toHaveBeenCalledWith('edit-a');
+    expect(screen.getByText(/b\.ts|src\/b\.ts/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Undo all/i })).toBeInTheDocument();
   });
 
   it('renders the Database panel and lists stored sessions', async () => {

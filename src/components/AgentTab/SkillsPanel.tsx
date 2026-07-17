@@ -14,9 +14,24 @@ interface SkillsPanelProps {
   /** Skill ids the user has turned OFF. All other discovered skills are active. */
   disabledIds: string[];
   onToggleSkill?: (id: string) => void;
+  /** Bump this (e.g. after creating/adding/importing a skill) to force a
+   *  re-discovery. Without it, the panel only refreshes when `workspaceRoot`
+   *  changes — so a skill created in the same workspace would be invisible. */
+  refreshKey?: number;
+  /** Open the global skills browser (import / create / add to project). */
+  onBrowseGlobalSkills?: () => void;
+  /** Open the new-skill authoring dialog. */
+  onNewSkill?: () => void;
 }
 
-export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: SkillsPanelProps) {
+export function SkillsPanel({
+  workspaceRoot,
+  disabledIds,
+  onToggleSkill,
+  refreshKey,
+  onBrowseGlobalSkills,
+  onNewSkill,
+}: SkillsPanelProps) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +84,7 @@ export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: Skill
     return () => {
       cancelled = true;
     };
-  }, [workspaceRoot]);
+  }, [workspaceRoot, refreshKey]);
 
   if (loading) {
     return (
@@ -103,11 +118,31 @@ export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: Skill
         <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
           <SkillsIcon className="w-5 h-5 text-[#4a4844]" />
         </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">No skills found.</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[200px]">
-          Add skill directories with a <span className="font-mono text-[#6c6a64]">SKILL.md</span> under{' '}
-          <span className="font-mono text-[#6c6a64]">.openllm/skills</span>.
+        <p className="text-[13px] text-[#6c6a64] mb-1.5">No skills in this project.</p>
+        <p className="text-[11px] text-[#4a4844] max-w-[220px] mb-3">
+          Create or import global skills, then add them to the project. Prompt with{' '}
+          <span className="font-mono text-[#6c6a64]">use the skill-id skill to…</span>
         </p>
+        <div className="flex flex-col gap-1.5 w-full max-w-[200px]">
+          {onBrowseGlobalSkills && (
+            <button
+              type="button"
+              onClick={onBrowseGlobalSkills}
+              className="px-3 py-1.5 rounded-lg text-[11px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] border border-[#C15F3C]/20 hover:bg-[#C15F3C]/25"
+            >
+              Browse / import skills
+            </button>
+          )}
+          {onNewSkill && (
+            <button
+              type="button"
+              onClick={onNewSkill}
+              className="px-3 py-1.5 rounded-lg text-[11px] font-medium bg-[rgba(250,249,245,0.06)] text-[#a09d96] border border-[rgba(250,249,245,0.08)] hover:bg-[rgba(250,249,245,0.10)]"
+            >
+              + New skill
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -116,6 +151,28 @@ export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: Skill
 
   return (
     <div className="h-full overflow-y-auto p-2">
+      {(onBrowseGlobalSkills || onNewSkill) && (
+        <div className="flex gap-1.5 mb-2 px-1">
+          {onBrowseGlobalSkills && (
+            <button
+              type="button"
+              onClick={onBrowseGlobalSkills}
+              className="flex-1 px-2 py-1 rounded-md text-[10px] font-medium bg-[rgba(250,249,245,0.05)] text-[#a09d96] border border-[rgba(250,249,245,0.08)] hover:text-[#e8e4dc]"
+            >
+              Import / browse
+            </button>
+          )}
+          {onNewSkill && (
+            <button
+              type="button"
+              onClick={onNewSkill}
+              className="flex-1 px-2 py-1 rounded-md text-[10px] font-medium bg-[#C15F3C]/12 text-[#C15F3C] border border-[#C15F3C]/20"
+            >
+              + New
+            </button>
+          )}
+        </div>
+      )}
       {hasLegacySkills && (
         <div className="px-2 py-1.5 mb-1 text-[11px] text-[#E0A85F] bg-[rgba(224,168,95,0.08)] rounded-lg leading-[1.4]">
           Found skills in the old <span className="font-mono">.kimchi/skills</span>. Move them to{' '}

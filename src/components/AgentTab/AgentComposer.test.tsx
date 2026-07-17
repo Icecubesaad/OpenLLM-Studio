@@ -89,3 +89,18 @@ describe('AgentComposer model dropdown', () => {
     expect(screen.getByRole('option', { name: 'llama3' })).toHaveAttribute('aria-selected', 'false');
   });
 });
+
+describe('AgentComposer context chips', () => {
+  it('renders the project name as a non-interactive label (not a button)', () => {
+    renderComposer({ projectName: 'my-cool-project', hasMessages: false });
+    const label = screen.getByText('my-cool-project');
+    expect(label).toBeInTheDocument();
+    // The chip must not be a clickable button (it used to open the folder dialog).
+    expect(label.closest('button')).toBeNull();
+  });
+
+  it('keeps the branch pill interactive', () => {
+    renderComposer({ projectName: 'p', branchName: 'feature-x', workspaceRoot: '/some/path', hasMessages: false });
+    expect(screen.getByText('feature-x').closest('button')).not.toBeNull();
+  });
+});

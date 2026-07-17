@@ -55,9 +55,34 @@ export interface GlobalSkill {
   category: string;
 }
 
-/** List the user's globally-installed Hermes skills (outside the workspace). */
+/** List the user's globally-installed OpenLLM skills (outside the workspace). */
 export async function listGlobalSkills(): Promise<GlobalSkill[]> {
   return await invoke<GlobalSkill[]>('list_global_skills');
+}
+
+/** Create a skill under the global OpenLLM skills directory. Returns skill id. */
+export async function createGlobalSkill(
+  skillId: string,
+  name: string,
+  description: string,
+  content?: string,
+): Promise<string> {
+  return await invoke<string>('create_global_skill', {
+    skillId,
+    name,
+    description,
+    content: content ?? null,
+  });
+}
+
+/** Read SKILL.md for a global skill id. */
+export async function readGlobalSkill(skillId: string): Promise<string> {
+  return await invoke<string>('read_global_skill', { skillId });
+}
+
+/** Absolute path of the global skills root (for UI hints). */
+export async function globalSkillsDir(): Promise<string> {
+  return await invoke<string>('global_skills_dir');
 }
 
 /** Copy a global skill into the current project's .openllm/skills/<name>. */
@@ -127,6 +152,7 @@ export async function codingAgentChat(
   provider?: string | null,
   forceGrammar?: boolean,
   signal?: AbortSignal,
+  streamId?: string,
 ): Promise<ChatCompletionResult> {
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
@@ -135,6 +161,7 @@ export async function codingAgentChat(
     apiKey: apiKey ?? null,
     provider: provider ?? null,
     forceGrammar: forceGrammar ?? false,
+    streamId: streamId ?? null,
   });
   if (!signal) return invokePromise;
   return new Promise<ChatCompletionResult>((resolve, reject) => {
@@ -193,6 +220,7 @@ export interface AgentMessageRow {
   content: string;
   tool_calls_json: string | null;
   created_at: string;
+  attachment_name: string | null;
 }
 
 export async function createAgentSession(title: string, modelName: string, workspaceRoot: string): Promise<AgentSession> {
@@ -215,8 +243,15 @@ export async function listAgentSessions(workspaceRoot: string): Promise<AgentSes
   return await invoke<AgentSession[]>('list_agent_sessions', { workspaceRoot });
 }
 
-export async function getAgentMessages(sessionId: string): Promise<AgentMessageRow[]> {
-  return await invoke<AgentMessageRow[]>('get_agent_messages', { sessionId });
+export async function getAgentMessages(
+  sessionId: string,
+  opts?: { limit?: number; beforeId?: string },
+): Promise<AgentMessageRow[]> {
+  return await invoke<AgentMessageRow[]>('get_agent_messages', {
+    sessionId,
+    limit: opts?.limit ?? null,
+    beforeId: opts?.beforeId ?? null,
+  });
 }
 
 export interface SaveAgentMessageOptions {
@@ -231,16 +266,21 @@ export async function saveAgentMessage(
   role: string,
   content: string,
   toolCallsJson?: string,
-  options?: SaveAgentMessageOptions,
+  options?: SaveAgentMessageOptions & { attachmentName?: string | null },
 ): Promise<AgentMessageRow> {
   return await invoke<AgentMessageRow>('save_agent_message', {
     sessionId,
     role,
     content,
     toolCallsJson: toolCallsJson ?? null,
+    attachmentName: options?.attachmentName ?? null,
     id: options?.id ?? null,
     createdAt: options?.createdAt ?? null,
   });
+}
+
+export async function clearAgentMessages(sessionId: string): Promise<void> {
+  return await invoke<void>('clear_agent_messages', { sessionId });
 }
 
 export async function renameAgentSession(sessionId: string, title: string): Promise<void> {
@@ -253,6 +293,14 @@ export async function deleteAgentSession(sessionId: string): Promise<void> {
 
 export async function createWorkspaceDirectory(path: string, workspaceRoot: string): Promise<void> {
   return await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+}
+
+export async function ensureWorkspaceDir(path: string, workspaceRoot: string): Promise<void> {
+  try {
+    await createWorkspaceDirectory(path, workspaceRoot);
+  } catch (e) {
+    // Ignore error if directory already exists
+  }
 }
 
 export async function deleteWorkspacePath(path: string, workspaceRoot: string): Promise<void> {

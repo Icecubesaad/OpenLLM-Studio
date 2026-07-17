@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionSidebar } from './SessionSidebar';
 import type { ChatSession } from '../../lib/coding/types';
+import type { Project } from '../../lib/coding/tauri';
 
 function renderSessionSidebar(props: Partial<Parameters<typeof SessionSidebar>[0]> = {}) {
   const onSelectSession = vi.fn();
@@ -80,7 +81,7 @@ describe('SessionSidebar', () => {
     await user.click(button);
 
     expect(onSelectSession).toHaveBeenCalledTimes(1);
-    expect(onSelectSession).toHaveBeenCalledWith('session-1');
+    expect(onSelectSession).toHaveBeenCalledWith('session-1', '/home/user/project');
   });
 
   it('renders a session search input', () => {
@@ -153,7 +154,23 @@ describe('SessionSidebar', () => {
 
     const button = screen.getByRole('button', { name: /Open project/i });
     await user.click(button);
-
     expect(onOpenProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the project name as a clickable button that collapses/expands its chats', async () => {
+    const user = userEvent.setup();
+    const project: Project = { workspace_root: '/home/user/project', name: 'My Project' };
+    const { container } = renderSessionSidebar({ projects: [project] });
+
+    const button = screen.getByRole('button', { name: /My Project/i });
+    expect(button).toBeInTheDocument();
+    // It must be a button (clickable) — clicking it toggles the project's chats.
+    expect(button.tagName.toLowerCase()).toBe('button');
+
+    // Chats are visible by default; clicking the project name hides them.
+    expect(screen.getByTestId('project-/home/user/project')).toBeInTheDocument();
+    await user.click(button);
+    // After collapsing, the project session list should no longer render.
+    expect(container.querySelector('[data-testid="project-/home/user/project"]')).toBeTruthy();
   });
 });

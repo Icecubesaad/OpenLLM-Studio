@@ -53,18 +53,35 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
     let canonical = match resolved.canonicalize() {
         Ok(c) => c,
         Err(_) => {
-            // Strip the Windows extended-length prefix before the prefix check
-            // so a plain joined path (e.g. C:\ws\sub) compares correctly against
-            // the canonicalized (\\?\C:\ws) root. Without this, valid in-workspace
-            // paths that don't exist yet were wrongly rejected under OneDrive.
-            let root_str = root.to_string_lossy();
-            let root_plain = root_str
-                .strip_prefix(r"\\?\")
-                .or_else(|| root_str.strip_prefix("//?/"))
-                .unwrap_or(&root_str);
-            let mut root_with_sep = PathBuf::from(root_plain);
+            // Strip the Windows extended-length prefix (\\?\) from both sides so
+            // a plain joined path (e.g. \\?\C:\ws\sub\file) compares correctly
+            // against the canonicalized (\\?\C:\ws) root. Without this, valid
+            // in-workspace paths that don't exist yet were wrongly rejected
+            // under OneDrive / long-path Windows, surfacing as the intermittent
+            // "Path is outside workspace root" error on first memory read and on
+            // chat context reads.
+            let strip_prefix = |p: &std::path::Path| -> PathBuf {
+                let s = p.to_string_lossy();
+                let stripped = s
+                    .strip_prefix(r"\\?\")
+                    .or_else(|| s.strip_prefix("//?/"))
+                    .unwrap_or(&s);
+                PathBuf::from(stripped)
+            };
+            let root_plain = strip_prefix(&root);
+            let resolved_plain = strip_prefix(&resolved);
+            let mut root_with_sep = root_plain.clone();
             root_with_sep.push("");
-            if resolved != root && !resolved.starts_with(&root_with_sep) {
+            // Windows paths are case-insensitive — compare case-insensitively so
+            // a lowercase-normalized workspace root still matches a mixed-case
+            // canonical path (e.g. normalize_workspace_root lowercases the whole
+            // path, but canonicalize returns C:\Users...).
+            let starts_inside = {
+                let root_norm = root_with_sep.to_string_lossy().to_lowercase();
+                let resolved_norm = resolved_plain.to_string_lossy().to_lowercase();
+                resolved_plain == root_plain || resolved_norm.starts_with(&root_norm)
+            };
+            if !starts_inside {
                 return Err("Path is outside workspace root".to_string());
             }
             resolved
@@ -75,7 +92,15 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
     // workspace root of `/foo/bar` is not considered a parent of `/foo/bar-baz`.
     let mut root_with_sep = root.clone();
     root_with_sep.push("");
-    if canonical != root && !canonical.starts_with(&root_with_sep) {
+    // Windows paths are case-insensitive: compare lowercased so a
+    // normalize_workspace_root'd lowercase root matches a mixed-case canonical
+    // path (canonicalize returns C:\Users... on Windows).
+    let inside = {
+        let root_norm = root_with_sep.to_string_lossy().to_lowercase();
+        let canonical_norm = canonical.to_string_lossy().to_lowercase();
+        canonical == root || canonical_norm.starts_with(&root_norm)
+    };
+    if !inside {
         return Err("Path is outside workspace root".to_string());
     }
 
@@ -522,6 +547,26 @@ async fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Best-effort cloud context window for ChatOptions.num_ctx.
+/// Providers enforce their own limits; this only avoids undersizing metadata
+/// for large-window models (e.g. gpt-5 at 400k).
+fn cloud_context_window(model_name: &str) -> i32 {
+    let m = model_name.to_ascii_lowercase();
+    if m.contains("gpt-5") || m.contains("o3") || m.contains("o4") {
+        return 400_000;
+    }
+    if m.contains("claude-sonnet-4") || m.contains("claude-opus-4") || m.contains("1m") {
+        return 1_000_000;
+    }
+    if m.contains("gpt-4.1") || m.contains("gemini") {
+        return 1_000_000;
+    }
+    if m.contains("gpt-4o") || m.contains("claude") {
+        return 200_000;
+    }
+    200_000
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(
@@ -535,6 +580,7 @@ pub async fn coding_agent_chat(
     api_key: Option<String>,
     provider: Option<String>,
     _force_grammar: Option<bool>,
+    stream_id: Option<String>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
     // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
     // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
@@ -544,20 +590,50 @@ pub async fn coding_agent_chat(
     let is_openai = provider == "openai";
     let is_claude = provider == "claude";
 
+    // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
+    // Cloud models: best-effort per-model window (provider still enforces real limits).
+    let db_settings = rusqlite::Connection::open(db_path.as_path())
+        .ok()
+        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+
     let options = if is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
             temperature: Some(0.1),
-            num_ctx: Some(200000),
+            num_ctx: Some(cloud_context_window(&model_name)),
             num_predict: Some(16384),
             ..Default::default()
         }
     } else {
-        // Spawn params (num_ctx, num_gpu, num_batch, num_thread, flash_attn, etc.)
-        // are handled by RuntimeManager's cached spawn params from hardware detection.
-        // Request-level params only: temperature and max output tokens.
+        let is_gpu_intensive = db_settings
+            .as_ref()
+            .map(|s| s.gpu_mode.as_str())
+            .unwrap_or("balanced")
+            == "gpu_intensive";
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_predict: Some(16384),
+            num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(20480)),
+            num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
+            num_batch: Some(if is_gpu_intensive {
+                1024
+            } else {
+                db_settings.as_ref().map(|s| s.num_batch).unwrap_or(512)
+            }),
+            num_thread: db_settings.as_ref().and_then(|s| {
+                if s.num_thread > 0 {
+                    Some(s.num_thread)
+                } else {
+                    None
+                }
+            }),
+            flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
+            speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
+            prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+            cache_type_k: db_settings.as_ref().map(|s| s.cache_type_k.clone()),
+            cache_type_v: db_settings.as_ref().map(|s| s.cache_type_v.clone()),
+            use_fit: db_settings.as_ref().map(|s| s.use_fit),
+            n_cpu_moe: db_settings.as_ref().and_then(|s| s.n_cpu_moe),
+            ubatch_size: db_settings.as_ref().and_then(|s| s.ubatch_size),
             ..Default::default()
         }
     };
@@ -572,6 +648,8 @@ pub async fn coding_agent_chat(
 
     let result = if is_openrouter {
         let key = api_key.ok_or_else(|| "OpenRouter API key is required for cloud models. Set it in Settings > AI Providers.".to_string())?;
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_openrouter_chat_completion(
                 &model_name,
@@ -579,19 +657,28 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
@@ -599,6 +686,8 @@ pub async fn coding_agent_chat(
             .map_err(|e| format!("Chat failed: {}", e))?
     } else if is_openai {
         let key = api_key.ok_or_else(|| "OpenAI API key is required. Set it in Settings > AI Providers.".to_string())?;
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_openai_chat_completion(
                 &model_name,
@@ -606,19 +695,28 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
@@ -626,6 +724,8 @@ pub async fn coding_agent_chat(
             .map_err(|e| format!("Chat failed: {}", e))?
     } else if is_claude {
         let key = api_key.ok_or_else(|| "Claude API key is required. Set it in Settings > AI Providers.".to_string())?;
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_claude_chat_completion(
                 &model_name,
@@ -633,25 +733,36 @@ pub async fn coding_agent_chat(
                 &messages,
                 Some(&options),
                 tools.as_ref(),
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
             .await
             .map_err(|e| format!("Chat failed: {}", e))?
     } else {
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
         runtime_manager
             .stream_chat_completion(
                 &model_name,
@@ -659,19 +770,28 @@ pub async fn coding_agent_chat(
                 Some(&options),
                 tools.as_ref(),
                 false,
-                |token| {
+                move |token| {
                     token_count += 1;
-                    let token_event = serde_json::json!({
+                    let mut token_event = serde_json::json!({
                         "content": token,
                         "seq": token_count,
                     });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
                     app_handle
                         .emit("agent-token", &token_event)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
                 },
-                |delta| {
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(ref sid) = stream_id_delta {
+                        if let Some(obj) = delta_val.as_object_mut() {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
                     app_handle_tc
-                        .emit("chat-tool-delta", &delta)
+                        .emit("chat-tool-delta", &delta_val)
                         .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
                 },
             )
@@ -889,7 +1009,7 @@ pub struct Project {
 }
 
 /// Ensure agent_sessions, agent_messages, and projects tables exist
-pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
     // Match migration 014: FK + role CHECK so the startup safety net never
     // diverges from the canonical plugin migration schema.
     conn.execute(
@@ -919,6 +1039,12 @@ pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
         [],
     ).map_err(|e| format!("Create agent_messages index error: {}", e))?;
+    // Attachments: add the column if it wasn't present (idempotent; safe if
+    // the forward migration hasn't run yet on an existing DB).
+    let _ = conn.execute(
+        "ALTER TABLE agent_messages ADD COLUMN attachment_name TEXT",
+        [],
+    );
     conn.execute(
         "CREATE TABLE IF NOT EXISTS projects (
             workspace_root TEXT PRIMARY KEY,
@@ -927,6 +1053,23 @@ pub(crate) fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
         )",
         [],
     ).map_err(|e| format!("Create projects error: {}", e))?;
+    // One-time cleanup for rows written by older builds where the root was
+    // only partially normalized (drive letter lowercased, but the rest of
+    // the path kept its original casing). That produced duplicate-ish rows
+    // and made `delete_project` match 0 rows. Collapse to a single
+    // normalized key per project (keep the newest by last_opened_at) and
+    // rewrite every remaining row to the fully-lowercased form.
+    conn.execute(
+        "DELETE FROM projects WHERE rowid NOT IN (
+            SELECT MIN(rowid) FROM projects
+            GROUP BY lower(replace(workspace_root, '\\', '/'))
+        )",
+        [],
+    ).map_err(|e| format!("Dedupe projects error: {}", e))?;
+    conn.execute(
+        "UPDATE projects SET workspace_root = lower(replace(workspace_root, '\\', '/'))",
+        [],
+    ).map_err(|e| format!("Normalize projects error: {}", e))?;
     // Enforce FKs for this connection (SQLite defaults them off).
     let _ = conn.execute("PRAGMA foreign_keys = ON", []);
     Ok(())
@@ -943,8 +1086,15 @@ pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Convenience wrapper so non-command callers (e.g. verification harnesses)
+/// can stand up the schema from a DB path without constructing a `Connection`.
+pub fn ensure_schema_db(db_path: &std::path::Path) -> Result<(), String> {
+    let conn = open_db_connection(db_path)?;
+    ensure_agent_tables(&conn)
+}
+
 /// Open the SQLite database and set a busy timeout for concurrent access.
-fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
+pub(crate) fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
     let conn = Connection::open(db_path)
         .map_err(|e| format!("DB error: {}", e))?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))
@@ -954,13 +1104,10 @@ fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
 
 // ─── Project Persistence ───
 
-#[tauri::command]
-pub async fn list_projects(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<Project>, String> {
-    let conn = open_db_connection(db_path.as_path())?;
+pub fn list_projects_db(db_path: &std::path::Path) -> Result<Vec<Project>, String> {
+    let conn = open_db_connection(db_path)?;
     let mut stmt = conn.prepare(
-        "SELECT workspace_root, name, last_opened_at FROM projects ORDER BY last_opened_at DESC"
+        "SELECT lower(replace(workspace_root, '\\', '/')), name, last_opened_at FROM projects ORDER BY last_opened_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
     let rows = stmt.query_map([], |row| {
         Ok(Project {
@@ -972,26 +1119,36 @@ pub async fn list_projects(
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
 }
 
-/// Normalize a workspace root for consistent storage and lookup:
+#[tauri::command]
+pub async fn list_projects(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<Project>, String> {
+    list_projects_db(db_path.as_path())
+}
+
+/// Normalize a workspace root for consistent storage and lookup.
+/// Must match the frontend `normalizeRoot` in AgentTab.tsx:
 /// - forward slashes
 /// - trimmed trailing slashes
-/// - lowercased Windows drive letter (e.g. `C:` -> `c:`)
-fn normalize_workspace_root(root: &str) -> String {
+/// - entire path lowercased (Windows paths are case-insensitive; a
+///   mismatch here previously let `delete_project` match 0 rows so a
+///   "deleted" project silently survived and re-seeded on next launch)
+pub fn normalize_workspace_root(root: &str) -> String {
     let mut normalized = root.replace('\\', "/");
     if normalized.len() >= 2 && normalized.as_bytes().get(1) == Some(&b':') {
         let drive = normalized[..1].to_lowercase();
         normalized.replace_range(..1, &drive);
     }
+    normalized = normalized.to_lowercase();
     normalized.trim_end_matches('/').to_string()
 }
 
-#[tauri::command]
-pub async fn upsert_project(
-    db_path: tauri::State<'_, std::path::PathBuf>,
+pub fn upsert_project_db(
+    db_path: &std::path::Path,
     workspace_root: String,
     name: String,
 ) -> Result<Project, String> {
-    let conn = open_db_connection(db_path.as_path())?;
+    let conn = open_db_connection(db_path)?;
     let workspace_root = normalize_workspace_root(&workspace_root);
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -1003,16 +1160,42 @@ pub async fn upsert_project(
 }
 
 #[tauri::command]
+pub async fn upsert_project(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+    name: String,
+) -> Result<Project, String> {
+    upsert_project_db(db_path.as_path(), workspace_root, name)
+}
+
+pub fn delete_project_db(
+    db_path: &std::path::Path,
+    workspace_root: String,
+) -> Result<(), String> {
+    let conn = open_db_connection(db_path)?;
+    // Match case-insensitively: the frontend normalizes the whole path to
+    // lowercase, but a project upserted before this fix may be stored with
+    // mixed casing. A literal `=` match would hit 0 rows and the "deleted"
+    // project would silently survive (and re-seed on next launch).
+    // Cascade: drop the project's sessions too (agent_messages follow via the
+    // existing ON DELETE CASCADE on agent_sessions).
+    conn.execute(
+        "DELETE FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))",
+        rusqlite::params![workspace_root],
+    ).map_err(|e| format!("Delete sessions error: {}", e))?;
+    conn.execute(
+        "DELETE FROM projects WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))",
+        rusqlite::params![workspace_root],
+    ).map_err(|e| format!("Delete error: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn delete_project(
     db_path: tauri::State<'_, std::path::PathBuf>,
     workspace_root: String,
 ) -> Result<(), String> {
-    let conn = open_db_connection(db_path.as_path())?;
-    conn.execute(
-        "DELETE FROM projects WHERE workspace_root = ?1",
-        rusqlite::params![workspace_root],
-    ).map_err(|e| format!("Delete error: {}", e))?;
-    Ok(())
+    delete_project_db(db_path.as_path(), workspace_root)
 }
 
 // ─── Agent Session Persistence ───
@@ -1035,6 +1218,24 @@ pub struct AgentMessageRow {
     pub content: String,
     pub tool_calls_json: Option<String>,
     pub created_at: String,
+    pub attachment_name: Option<String>,
+}
+
+pub fn create_agent_session_db(
+    db_path: &std::path::Path,
+    title: String,
+    model_name: String,
+    workspace_root: String,
+) -> Result<AgentSession, String> {
+    let conn = open_db_connection(db_path)?;
+    let workspace_root = normalize_workspace_root(&workspace_root);
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, title, model_name, workspace_root, now, now],
+    ).map_err(|e| format!("Insert error: {}", e))?;
+    Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
 }
 
 #[tauri::command]
@@ -1048,22 +1249,14 @@ pub async fn create_agent_session(
     // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
     // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
     // license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
-    let conn = open_db_connection(db_path.as_path())?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![id, title, model_name, workspace_root, now, now],
-    ).map_err(|e| format!("Insert error: {}", e))?;
-    Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
+    create_agent_session_db(db_path.as_path(), title, model_name, workspace_root)
 }
 
-#[tauri::command]
-pub async fn list_agent_sessions(
-    db_path: tauri::State<'_, std::path::PathBuf>,
+pub fn list_agent_sessions_db(
+    db_path: &std::path::Path,
     workspace_root: String,
 ) -> Result<Vec<AgentSession>, String> {
-    let conn = open_db_connection(db_path.as_path())?;
+    let conn = open_db_connection(db_path)?;
     let mut stmt = conn.prepare(
         "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/')) ORDER BY updated_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
@@ -1081,26 +1274,85 @@ pub async fn list_agent_sessions(
 }
 
 #[tauri::command]
+pub async fn list_agent_sessions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+) -> Result<Vec<AgentSession>, String> {
+    list_agent_sessions_db(db_path.as_path(), workspace_root)
+}
+
+#[tauri::command]
 pub async fn get_agent_messages(
     db_path: tauri::State<'_, std::path::PathBuf>,
     session_id: String,
+    limit: Option<i64>,
+    before_id: Option<String>,
 ) -> Result<Vec<AgentMessageRow>, String> {
     let conn = open_db_connection(db_path.as_path())?;
-    // Secondary sort by id stabilizes same-timestamp rows (multi-message steps).
-    let mut stmt = conn.prepare(
-        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC, id ASC"
-    ).map_err(|e| format!("Query error: {}", e))?;
-    let rows = stmt.query_map(rusqlite::params![session_id], |row| {
-        Ok(AgentMessageRow {
-            id: row.get(0)?,
-            session_id: row.get(1)?,
-            role: row.get(2)?,
-            content: row.get(3)?,
-            tool_calls_json: row.get(4)?,
-            created_at: row.get(5)?,
-        })
-    }).map_err(|e| format!("Query error: {}", e))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
+    // Pagination: when `before_id` is set we want the page of messages that
+    // precede it (older), so fetch DESC up to `limit` then reverse to ASC.
+    // Otherwise fetch normally ASC, optionally capped to the last `limit`.
+    let rows: Vec<AgentMessageRow> = if let Some(before) = before_id {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name \
+                 FROM agent_messages \
+                 WHERE session_id = ?1 AND id < ?2 \
+                 ORDER BY created_at DESC, id DESC LIMIT ?3",
+            )
+            .map_err(|e| format!("Query error: {}", e))?;
+        let limit = limit.unwrap_or(10);
+        let mapped = stmt
+            .query_map(rusqlite::params![session_id, before, limit], |row| {
+                Ok(AgentMessageRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    tool_calls_json: row.get(4)?,
+                    created_at: row.get(5)?,
+                    attachment_name: row.get(6)?,
+                })
+            })
+            .map_err(|e| format!("Query error: {}", e))?;
+        let mut collected: Vec<AgentMessageRow> = mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row error: {}", e))?;
+        collected.reverse();
+        collected
+    } else {
+        let sql = if limit.is_some() {
+            "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name \
+             FROM agent_messages WHERE session_id = ?1 \
+             ORDER BY created_at ASC, id ASC LIMIT ?2"
+        } else {
+            "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name \
+             FROM agent_messages WHERE session_id = ?1 \
+             ORDER BY created_at ASC, id ASC"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| format!("Query error: {}", e))?;
+        let map_row = |row: &rusqlite::Row| -> Result<AgentMessageRow, rusqlite::Error> {
+            Ok(AgentMessageRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                tool_calls_json: row.get(4)?,
+                created_at: row.get(5)?,
+                attachment_name: row.get(6)?,
+            })
+        };
+        let mapped = if let Some(limit) = limit {
+            stmt.query_map(rusqlite::params![session_id, limit], map_row)
+        } else {
+            stmt.query_map(rusqlite::params![session_id], map_row)
+        }
+        .map_err(|e| format!("Query error: {}", e))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row error: {}", e))?
+    };
+    Ok(rows)
 }
 
 #[tauri::command]
@@ -1110,6 +1362,8 @@ pub async fn save_agent_message(
     role: String,
     content: String,
     tool_calls_json: Option<String>,
+    // Optional name of a file the user attached to this message (chat parity).
+    attachment_name: Option<String>,
     // Optional client-supplied message id. When provided, the row is upserted
     // so hydrate/re-save cycles never create duplicate messages.
     id: Option<String>,
@@ -1125,14 +1379,15 @@ pub async fn save_agent_message(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
     conn.execute(
-        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at, attachment_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET
            session_id = excluded.session_id,
            role = excluded.role,
            content = excluded.content,
-           tool_calls_json = excluded.tool_calls_json",
-        rusqlite::params![id, session_id, role, content, tool_calls_json, now],
+           tool_calls_json = excluded.tool_calls_json,
+           attachment_name = excluded.attachment_name",
+        rusqlite::params![id, session_id, role, content, tool_calls_json, now, attachment_name],
     ).map_err(|e| format!("Insert error: {}", e))?;
     // Update session's updated_at
     let touch = chrono::Utc::now().to_rfc3339();
@@ -1140,7 +1395,29 @@ pub async fn save_agent_message(
         "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
         rusqlite::params![touch, session_id],
     ).map_err(|e| format!("Update error: {}", e))?;
-    Ok(AgentMessageRow { id, session_id, role, content, tool_calls_json, created_at: now })
+    Ok(AgentMessageRow {
+        id,
+        session_id,
+        role,
+        content,
+        tool_calls_json,
+        created_at: now,
+        attachment_name,
+    })
+}
+
+#[tauri::command]
+pub async fn clear_agent_messages(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+) -> Result<(), String> {
+    let conn = open_db_connection(db_path.as_path())?;
+    conn.execute(
+        "DELETE FROM agent_messages WHERE session_id = ?1",
+        rusqlite::params![session_id],
+    )
+    .map_err(|e| format!("Delete messages error: {}", e))?;
+    Ok(())
 }
 
 #[tauri::command]

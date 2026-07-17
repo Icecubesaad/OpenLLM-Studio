@@ -6,6 +6,7 @@ use crate::models::{
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 #[cfg(target_os = "windows")]
@@ -15,6 +16,9 @@ use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+/// How many recent llama-server stderr lines to keep for startup diagnostics.
+const STDERR_TAIL_CAP: usize = 40;
 
 const DEFAULT_RUNTIME_PORT: u16 = 12434;
 #[cfg(target_os = "windows")]
@@ -1035,7 +1039,7 @@ ws ::= [ \t\n]*"#
         model_path: &Path,
         options: Option<&ChatOptions>,
         port: u16,
-    ) -> Result<Child, AppError> {
+    ) -> Result<(Child, Arc<Mutex<VecDeque<String>>>), AppError> {
         let server_binary = self.resolve_server_binary()?;
         let num_ctx = options.and_then(|opts| opts.num_ctx).unwrap_or(8192);
         let num_gpu_layers = options.and_then(|opts| opts.num_gpu).unwrap_or(-1);
@@ -1114,10 +1118,12 @@ ws ::= [ \t\n]*"#
             .arg(num_threads.to_string())
             .arg("--jinja")
             .arg("--no-warmup")
+            // Prefer modern --reasoning off over deprecated chat-template-kwargs
+            // {"enable_thinking": false} (removed/renamed on recent llama-server builds).
+            .arg("--reasoning")
+            .arg("off")
             .arg("--reasoning-format")
             .arg("none")
-            .arg("--chat-template-kwargs")
-            .arg("{\"enable_thinking\": false}")
             // KV cache type adapts to hardware: f16 for high VRAM, q8_0 balanced, q4_0 for low RAM.
             // L1.2: honors user-selected KV type when not "auto".
             .arg("--cache-type-k")
@@ -1172,27 +1178,21 @@ ws ::= [ \t\n]*"#
                 }
             }
         }
+        // Prompt-cache CLI changed in recent llama.cpp server builds:
+        // --prompt-cache / --prompt-cache-all / --cache-idle-slots were removed.
+        // Current flags: --cache-prompt / --no-cache-prompt and -cram/--cache-ram.
+        // Passing the old flags makes llama-server exit immediately with code 1.
         if prompt_caching {
-            use std::hash::{Hash, Hasher};
-            let cache_dir = self.runtime_root.join(".cache");
-            let _ = std::fs::create_dir_all(&cache_dir);
-            // Key cache by model path + ctx size so different models or
-            // different context lengths don't share a stale cache file.
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            model_path.hash(&mut hasher);
-            num_ctx.hash(&mut hasher);
-            let hash = hasher.finish();
-            let cache_path = cache_dir.join(format!("prompt_cache_{:016x}.bin", hash));
-            // L3.2: persist idle slots' KV into the prompt cache so the
-            // stable system-prefix stays warm across agent steps (no server
-            // restart between steps). Requires cache-ram; README: cache-idle-slots.
             command
-                .arg("--prompt-cache")
-                .arg(&cache_path)
-                .arg("--prompt-cache-all")
-                .arg("--cache-idle-slots")
+                .arg("--cache-prompt")
+                // Soft cap on in-memory prompt cache (MiB). Default in server is 8192.
                 .arg("--cache-ram")
                 .arg("8192");
+        } else {
+            command
+                .arg("--no-cache-prompt")
+                .arg("--cache-ram")
+                .arg("0");
         }
 
         // L0.2: single parallel slot — coding agent is one user; reserving KV
@@ -1204,9 +1204,6 @@ ws ::= [ \t\n]*"#
             command.arg("--no-mmap");
         }
 
-        command
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
         command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
@@ -1224,8 +1221,12 @@ ws ::= [ \t\n]*"#
             ))
         })?;
 
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_CAP)));
+
         if let Some(stderr) = child.stderr.take() {
             let metrics = self.last_metrics.clone();
+            let stderr_tail = stderr_tail.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stderr).lines();
                 let re_prompt = Regex::new(r"prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens").unwrap();
@@ -1236,6 +1237,13 @@ ws ::= [ \t\n]*"#
                 let mut last_eval: Option<(f64, u32)> = None;
 
                 while let Ok(Some(line)) = reader.next_line().await {
+                    {
+                        let mut buf = stderr_tail.lock().await;
+                        if buf.len() >= STDERR_TAIL_CAP {
+                            buf.pop_front();
+                        }
+                        buf.push_back(line.clone());
+                    }
                     if line.contains("Chat format:") {
                         println!("[llama-server] [INFO] {}", line);
                     }
@@ -1272,7 +1280,7 @@ ws ::= [ \t\n]*"#
             });
         }
 
-        Ok(child)
+        Ok((child, stderr_tail))
     }
 
     async fn wait_for_runtime(
@@ -1280,6 +1288,7 @@ ws ::= [ \t\n]*"#
         child: &mut Child,
         port: u16,
         max_iterations: u32,
+        stderr_tail: &Arc<Mutex<VecDeque<String>>>,
     ) -> Result<(), AppError> {
         let url = format!("http://127.0.0.1:{}/v1/models", port);
         let start = std::time::Instant::now();
@@ -1287,11 +1296,33 @@ ws ::= [ \t\n]*"#
         for i in 0..max_iterations {
             // Process died during startup — surface immediately instead of waiting full timeout
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(AppError::RuntimeError(format!(
-                    "llama-server exited during startup (code {:?}). \
-                     Likely cause: insufficient VRAM/RAM for the requested context size or batch.",
-                    status.code()
-                )));
+                // Give the stderr reader a moment to flush the exit reason.
+                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                let detail = Self::format_startup_stderr(stderr_tail).await;
+                let hint = if detail.to_lowercase().contains("invalid argument") {
+                    "The llama-server binary rejected a CLI flag (binary may be newer/older than this app expects)."
+                } else if detail.to_lowercase().contains("out of memory")
+                    || detail.to_lowercase().contains("failed to allocate")
+                    || detail.to_lowercase().contains("insufficient")
+                {
+                    "Likely cause: insufficient VRAM/RAM for the requested context size or batch."
+                } else {
+                    "Check llama-server logs above for the exact failure."
+                };
+                return Err(AppError::RuntimeError(if detail.is_empty() {
+                    format!(
+                        "llama-server exited during startup (code {:?}). {}",
+                        status.code(),
+                        hint
+                    )
+                } else {
+                    format!(
+                        "llama-server exited during startup (code {:?}). {}: {}",
+                        status.code(),
+                        hint,
+                        detail
+                    )
+                }));
             }
             match self.client.get(&url).send().await {
                 Ok(response) if response.status().is_success() => {
@@ -1314,6 +1345,34 @@ ws ::= [ \t\n]*"#
         ))
     }
 
+    async fn format_startup_stderr(stderr_tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+        let buf = stderr_tail.lock().await;
+        // Prefer the most relevant error line; fall back to the last few lines.
+        let interesting: Vec<&String> = buf
+            .iter()
+            .filter(|l| {
+                let lower = l.to_lowercase();
+                lower.contains("error")
+                    || lower.contains("invalid argument")
+                    || lower.contains("failed")
+                    || lower.contains("fatal")
+            })
+            .collect();
+        if let Some(line) = interesting.last() {
+            return line.trim().to_string();
+        }
+        buf.iter()
+            .rev()
+            .take(3)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
     /// Spawn the runtime and wait for it to become ready.
     /// `max_wait_ms` caps how long we poll (e.g. shorter for CPU fallback).
     /// Returns the Child process on success.
@@ -1324,8 +1383,10 @@ ws ::= [ \t\n]*"#
         port: u16,
         max_wait_iters: u32,
     ) -> Result<Child, AppError> {
-        let mut child = self.spawn_runtime_process(model_path, options, port).await?;
-        self.wait_for_runtime(&mut child, port, max_wait_iters).await?;
+        let (mut child, stderr_tail) =
+            self.spawn_runtime_process(model_path, options, port).await?;
+        self.wait_for_runtime(&mut child, port, max_wait_iters, &stderr_tail)
+            .await?;
         Ok(child)
     }
 

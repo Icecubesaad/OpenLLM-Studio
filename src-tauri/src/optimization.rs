@@ -59,6 +59,59 @@ impl OptimizationCalculator {
         }
     }
 
+    /// Build spawn params from user-saved Optimization Settings so the
+    /// Context Length / GPU Mode / Flash Attention toggles actually apply
+    /// on the next model load (not only hardware auto-detect defaults).
+    pub fn spawn_params_from_settings(
+        settings: &OptimizationSettings,
+        hardware: Option<&HardwareInfo>,
+    ) -> RuntimeSpawnParams {
+        let is_dedicated_gpu = hardware
+            .map(|h| {
+                !h.is_shared_memory.unwrap_or(false)
+                    && h.vram_gb > 2.0
+                    && h.gpu_backend != GpuBackend::CpuOnly
+            })
+            .unwrap_or(settings.num_gpu != 0);
+
+        let num_gpu = if settings.gpu_mode == "gpu_intensive" && is_dedicated_gpu {
+            -1
+        } else if settings.num_gpu != 0 && is_dedicated_gpu {
+            settings.num_gpu
+        } else if is_dedicated_gpu {
+            -1
+        } else {
+            0
+        };
+
+        let num_batch = if settings.gpu_mode == "gpu_intensive" {
+            settings.num_batch.max(1024)
+        } else {
+            settings.num_batch.max(1)
+        };
+
+        RuntimeSpawnParams {
+            num_ctx: settings.num_ctx.max(2048),
+            num_gpu,
+            num_batch,
+            num_thread: if settings.num_thread > 0 {
+                settings.num_thread
+            } else {
+                hardware.map(|h| h.cpu_cores as i32).unwrap_or(4)
+            },
+            use_flash_attention: settings.flash_attention,
+            use_speculative_decoding: settings.speculative_decoding,
+            use_prompt_caching: settings.prompt_caching,
+            use_no_mmap: is_dedicated_gpu,
+            parallel_slots: 1,
+            cache_type_k: settings.cache_type_k.clone(),
+            cache_type_v: settings.cache_type_v.clone(),
+            use_fit: settings.use_fit,
+            n_cpu_moe: settings.n_cpu_moe,
+            ubatch_size: settings.ubatch_size,
+        }
+    }
+
     /// Calculate optimal settings based on detected hardware
     pub fn calculate(hardware: &HardwareInfo) -> OptimizationSettings {
         let num_ctx = Self::calculate_context_window(hardware);

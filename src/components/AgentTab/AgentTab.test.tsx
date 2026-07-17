@@ -67,6 +67,7 @@ vi.mock('../../lib/coding/tauri', () => ({
   upsertProject: vi.fn().mockResolvedValue(undefined),
   renameAgentSession: vi.fn().mockResolvedValue(undefined),
   deleteAgentSession: vi.fn().mockResolvedValue(undefined),
+  deleteProject: vi.fn().mockResolvedValue(undefined),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
 }));
@@ -267,12 +268,14 @@ describe('AgentTab inspector width persistence', () => {
     expect(agentInspectorProps.view).toEqual({ type: 'sources' });
   });
 
-  it('auto-switches to command view for command events when currently on environment', async () => {
+  it('does not auto-open command inspector for command events (badge only)', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
     await waitFor(() => {
       expect(agentChatPanelProps.onToolEvent).toBeDefined();
     });
+
+    const viewBefore = agentInspectorProps.view;
 
     act(() => {
       agentChatPanelProps.onToolEvent?.({
@@ -283,13 +286,14 @@ describe('AgentTab inspector width persistence', () => {
     });
 
     await waitFor(() => {
-      expect(agentInspectorProps.view).toMatchObject({ type: 'command' });
-      expect(agentInspectorProps.view.selectedCommandId).toEqual(expect.any(String));
-      expect(agentInspectorProps.commandHistory[0].id).toBe(agentInspectorProps.view.selectedCommandId);
+      expect(agentInspectorProps.commandBadgeCount).toBe(1);
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
     });
+    // Stay on the same inspector view — commands must not hijack the sidebar.
+    expect(agentInspectorProps.view).toEqual(viewBefore);
   });
 
-  it('only auto-switches to review for edit events when currently on environment', async () => {
+  it('does not auto-switch to review for edit events', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
     await waitFor(() => {

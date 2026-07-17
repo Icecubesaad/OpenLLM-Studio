@@ -2,7 +2,13 @@ import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { discoverSkills, loadSkill, formatSkillDefinitions } from './skills';
+import {
+  deriveSkillId,
+  discoverSkills,
+  loadSkill,
+  formatSkillDefinitions,
+  loadSkillFromRaw,
+} from './skills';
 
 describe('skills', () => {
   let tempDir: string;
@@ -71,7 +77,7 @@ describe('skills', () => {
     expect(skill.content).toContain('More details follow.');
   });
 
-  it('formats skill definitions', () => {
+  it('formats skill definitions with usage instructions', () => {
     const result = formatSkillDefinitions([
       {
         id: 'a',
@@ -89,6 +95,7 @@ describe('skills', () => {
 
     expect(result).toContain('<skills>');
     expect(result).toContain('</skills>');
+    expect(result).toMatch(/use the X skill|skill tool|skill_id/i);
     expect(result).toContain('## a');
     expect(result).toContain('Name: Skill A');
     expect(result).toContain('Description: Does A.');
@@ -96,8 +103,40 @@ describe('skills', () => {
     expect(result).toContain('## b');
   });
 
+  it('loadSkillFromRaw parses frontmatter', async () => {
+    const skill = await loadSkillFromRaw(
+      'api-conventions',
+      '---\nname: API\ndescription: HTTP style.\n---\n\n# API\n\nBody here.',
+    );
+    expect(skill.id).toBe('api-conventions');
+    expect(skill.name).toBe('API');
+    expect(skill.description).toBe('HTTP style.');
+    expect(skill.content).toContain('Body here');
+  });
+
   it('returns an empty string when formatting no skills', () => {
     expect(formatSkillDefinitions([])).toBe('');
+  });
+
+  it('deriveSkillId uses parent folder for SKILL.md (not the bare filename)', () => {
+    expect(deriveSkillId('.openllm/skills/api-conventions/SKILL.md')).toBe('api-conventions');
+    expect(deriveSkillId('.openllm/skills/foo/skill.md')).toBe('foo');
+    expect(deriveSkillId('docs/react.SKILL.md')).toBe('react');
+    expect(deriveSkillId('.openllm/skills/python.md')).toBe('python');
+  });
+
+  it('discovers NewSkillDialog layout: .openllm/skills/<id>/SKILL.md', async () => {
+    await mkdir(join(tempDir, '.openllm', 'skills', 'api-conventions'), { recursive: true });
+    await writeFile(
+      join(tempDir, '.openllm', 'skills', 'api-conventions', 'SKILL.md'),
+      '---\nname: API Conventions\ndescription: HTTP handler style.\n---\n\nUse consistent error shapes.',
+    );
+
+    const skills = await discoverSkills({ workspaceRoot: tempDir });
+    const api = skills.find((s) => s.id === 'api-conventions');
+    expect(api).toBeDefined();
+    expect(api?.name).toBe('API Conventions');
+    expect(api?.description).toContain('HTTP handler');
   });
 
   it('uses custom patterns when provided', async () => {

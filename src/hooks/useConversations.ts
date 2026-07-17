@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { getConversations, createConversation, updateConversation, deleteConversation } from '../lib/tauri';
 import { useAppStore } from '../store/appStore';
 import { generateDefaultTitle } from '../lib/utils';
@@ -9,9 +9,19 @@ export function useConversations(dbPath: string) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { conversations, setConversations, addToast } = useAppStore();
+  // Track whether the first fetch has completed so later refreshes never
+  // re-enter the full-page loading state (that unmounts ChatInterface).
+  const hasLoadedOnceRef = useRef(false);
 
-  const refreshConversations = useCallback(async () => {
-    setIsLoading(true);
+  const refreshConversations = useCallback(async (opts?: { showLoading?: boolean }) => {
+    // Only flash the full-page loading state on the initial fetch. Background
+    // refreshes (after create/send/delete) must NOT flip isLoading — ChatPage
+    // unmounts ChatInterface while isLoading is true, which aborts in-flight
+    // first messages on the lazy "new chat" composer.
+    const showLoading = opts?.showLoading === true || !hasLoadedOnceRef.current;
+    if (showLoading) {
+      setIsLoading(true);
+    }
     setError(null);
     try {
       const convs = await errorRecovery.withRetry(
@@ -21,13 +31,19 @@ export function useConversations(dbPath: string) {
         }
       );
       setConversations(convs);
+      hasLoadedOnceRef.current = true;
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to load conversations';
       setError(errorMessage);
       console.error('Failed to get conversations:', err);
       addToast(errorMessage, 'error');
+      // Still mark loaded so a failed initial fetch doesn't leave every later
+      // refresh stuck in spinner mode forever.
+      hasLoadedOnceRef.current = true;
     } finally {
-      setIsLoading(false);
+      if (showLoading) {
+        setIsLoading(false);
+      }
     }
   }, [dbPath, setConversations, addToast]);
 

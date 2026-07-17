@@ -343,17 +343,33 @@ async function fetchSymbolSuggestions(
   }
 }
 
+/** Short-lived suggestion cache (invalidated on workspace file changes). */
+const suggestionCache = new Map<string, { at: number; results: MentionSuggestion[] }>();
+const SUGGESTION_CACHE_TTL_MS = 5_000;
+
+/** Drop cached @-mention results so new files show up immediately. */
+export function invalidateMentionCache(): void {
+  suggestionCache.clear();
+}
+
 /** Fetch file, folder and symbol suggestions for the current @-mention query. */
 export async function fetchMentionSuggestions(
   query: string,
   options: MentionSuggestionOptions,
 ): Promise<MentionSuggestion[]> {
+  const cacheKey = `${options.workspaceRoot}\0${query}\0${options.activeFilePath ?? ''}`;
+  const cached = suggestionCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < SUGGESTION_CACHE_TTL_MS) {
+    return cached.results;
+  }
   const [files, folders, symbols] = await Promise.all([
     fetchFileSuggestions(query, options),
     fetchFolderSuggestions(query, options),
     fetchSymbolSuggestions(query, options),
   ]);
-  return [...files, ...folders, ...symbols];
+  const results = [...files, ...folders, ...symbols];
+  suggestionCache.set(cacheKey, { at: Date.now(), results });
+  return results;
 }
 
 export function suggestionLabel(suggestion: MentionSuggestion): string {

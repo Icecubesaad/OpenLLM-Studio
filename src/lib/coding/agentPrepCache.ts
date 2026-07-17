@@ -94,6 +94,9 @@ export const MAX_PINNED_FILES = 6;
 
 /** Fast skill discovery patterns — project OpenLLM skills only (hot path). */
 export const FAST_SKILL_PATTERNS = [
+  '.agents/skills/**/*.md',
+  '.agents/skills/**/SKILL.md',
+  '.agents/skills/**/*.SKILL.md',
   '.openllm/skills/**/*.md',
   '.openllm/skills/**/SKILL.md',
   '.openllm/skills/**/*.SKILL.md',

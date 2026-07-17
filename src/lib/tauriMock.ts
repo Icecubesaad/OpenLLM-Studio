@@ -16,7 +16,7 @@ import type {
 interface FileNode {
   name: string;
   path: string;
-  is_dir: boolean;
+  type: 'file' | 'directory';
   children: FileNode[];
 }
 
@@ -221,6 +221,7 @@ export const mockHandlers: Record<
       content,
       tool_calls_json: toolCallsJson,
       created_at: createdAt,
+      attachment_name: args.attachmentName != null ? String(args.attachmentName) : null,
     };
     if (existingIdx >= 0) {
       // Upsert: preserve original created_at when re-saving the same id
@@ -352,7 +353,7 @@ export const mockHandlers: Record<
       nodes.push({
         name,
         path: dir === '' ? name : `${dir}/${name}`,
-        is_dir: tail.includes('/'),
+        type: tail.includes('/') ? 'directory' : 'file',
         children: [],
       });
     }
@@ -413,6 +414,57 @@ export const mockHandlers: Record<
     tool_calls: [],
     finish_reason: 'stop',
   }),
+
+  // Global skills catalog (in-memory for browser dev)
+  list_global_skills: async () => {
+    const storeAny = store as { globalSkills?: Record<string, { id: string; name: string; description: string; content: string }> };
+    storeAny.globalSkills = storeAny.globalSkills ?? {};
+    return Object.values(storeAny.globalSkills).map((s) => ({
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      category: '',
+    }));
+  },
+  create_global_skill: async (args: Record<string, unknown>) => {
+    const storeAny = store as { globalSkills?: Record<string, { id: string; name: string; description: string; content: string }> };
+    storeAny.globalSkills = storeAny.globalSkills ?? {};
+    const id = String(args.skillId || args.skill_id || 'skill')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!id) throw new Error('Invalid skill id');
+    if (storeAny.globalSkills[id]) throw new Error(`Skill '${id}' already exists`);
+    const name = String(args.name || id);
+    const description = String(args.description || '');
+    const content = args.content != null
+      ? String(args.content)
+      : `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\n${description}\n`;
+    storeAny.globalSkills[id] = { id, name, description, content };
+    saveStore(store);
+    return id;
+  },
+  read_global_skill: async (args: Record<string, unknown>) => {
+    const storeAny = store as { globalSkills?: Record<string, { content: string }> };
+    const id = String(args.skillId || args.skill_id || '');
+    const skill = storeAny.globalSkills?.[id];
+    if (!skill) throw new Error(`Skill not found: ${id}`);
+    return skill.content;
+  },
+  global_skills_dir: async () => '(browser mock) global skills',
+  add_global_skill_to_project: async (args: Record<string, unknown>) => {
+    const skillId = String(args.skillId || args.skill_id || '');
+    const workspaceRoot = String(args.workspaceRoot || args.workspace_root || '');
+    const storeAny = store as { globalSkills?: Record<string, { content: string }> };
+    const skill = storeAny.globalSkills?.[skillId];
+    if (!skill) throw new Error(`Skill not found: ${skillId}`);
+    const path = `.openllm/skills/${skillId}/SKILL.md`;
+    ensureFiles(workspaceRoot)[path] = skill.content;
+    saveStore(store);
+    return path;
+  },
+  import_skill_from_path: async () => 'imported-skill',
+  migrate_legacy_skills: async () => 0,
 
   web_fetch: async () => '',
   web_search: async () => [],

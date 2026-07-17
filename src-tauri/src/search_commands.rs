@@ -18,6 +18,11 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__", "venv", ".venv", ".cache", ".turbo", ".parcel-cache",
 ];
 
+/// Dot-directories that must remain searchable (skills, rules, agent config).
+/// Without this, `name.starts_with('.')` would skip `.openllm/skills` and the
+/// agent would never load project skills.
+const ALLOWED_DOT_DIRS: &[&str] = &[".openllm", ".kimchi", ".claude", ".cursor", ".hermes"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobMatch {
     pub path: String,
@@ -39,6 +44,9 @@ fn validate_root(workspace_root: &str) -> Result<PathBuf, String> {
 }
 
 fn should_skip_dir(name: &str) -> bool {
+    if ALLOWED_DOT_DIRS.iter().any(|d| *d == name) {
+        return false;
+    }
     SKIP_DIRS.iter().any(|d| *d == name) || name.starts_with('.')
 }
 
@@ -68,8 +76,10 @@ pub async fn glob_search(
     let set = builder.build().map_err(|e| format!("Glob build error: {}", e))?;
 
     let mut results = Vec::new();
+    // hidden(false): we apply our own skip list so `.openllm` (skills/rules)
+    // remains visible. The ignore crate's default skips all dot-dirs.
     let walker = WalkBuilder::new(&root)
-        .hidden(true)
+        .hidden(false)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
@@ -130,7 +140,7 @@ pub async fn grep_search(
 
     let mut results = Vec::new();
     let walker = WalkBuilder::new(&root)
-        .hidden(true)
+        .hidden(false)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)

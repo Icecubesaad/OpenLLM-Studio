@@ -50,14 +50,28 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
   const handleAdd = async () => {
     try {
       setError(null);
-      const selected = await openFolderDialog();
-      if (!selected) return;
+      if (!dbPath) {
+        setError('Settings database is not ready yet — please wait a moment and try again');
+        return;
+      }
+      const selectedRaw = await openFolderDialog();
+      if (!selectedRaw) return;
+      // Normalize: drop a trailing path separator so the same directory added
+      // again (e.g. "C:\models\" vs "C:\models") is treated as a duplicate
+      // rather than a confusing "directory does not exist" from the backend.
+      const selected = selectedRaw.replace(/[\\/]+$/, '');
 
       setIsAdding(true);
       await addExternalModelPath(dbPath, selected);
       await loadPaths();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add directory');
+      const message = err instanceof Error ? err.message : 'Failed to add directory';
+      // Surface a friendly message for the UNIQUE-constraint case.
+      if (/unique constraint failed/i.test(message)) {
+        setError('That directory is already registered');
+      } else {
+        setError(message);
+      }
     } finally {
       setIsAdding(false);
     }

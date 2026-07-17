@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { CodingWindow } from '../components/CodingWindow';
-import { MainTabSwitch } from '../components/MainTabSwitch';
 import { useAppStore } from '../store/appStore';
 import { useCloudModels } from '../hooks/useCloudModels';
 import { listProjects } from '../lib/coding/tauri';
@@ -12,7 +11,6 @@ export function CodingPage() {
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
-  const activeMainTab = useAppStore((s) => s.activeMainTab);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
@@ -43,7 +41,10 @@ export function CodingPage() {
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">
-      <CustomTitleBar center={<MainTabSwitch active={activeMainTab} onChange={setActiveMainTab} />} />
+      {/* Title bar no longer exposes the Editor/Agent switch — the agentic
+          tab is the sole workspace. The editor tab code stays mounted in
+          CodingWindow (hidden) for future reuse. */}
+      <CustomTitleBar />
       <div className="flex-1 overflow-hidden">
         <CodingWindow categorizedModels={models} />
       </div>

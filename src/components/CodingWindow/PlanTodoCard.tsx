@@ -39,9 +39,12 @@ interface PlanTodoCardProps {
   rawArgs?: Record<string, unknown>;
   status?: 'pending' | 'executing' | 'completed' | 'failed';
   resultContent?: string;
+  /** Plan lifecycle from the runner (all tasks done / attempt_completion). */
+  planStatus?: 'active' | 'completed';
+  onClick?: () => void;
 }
 
-export function PlanTodoCard({ items, rawArgs, status, resultContent }: PlanTodoCardProps) {
+export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus, onClick }: PlanTodoCardProps) {
   let todoItems: TodoItem[] = [];
 
   if (items && items.length > 0) {
@@ -69,22 +72,41 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent }: PlanTodo
 
   if (todoItems.length === 0) return null;
 
+  // When plan/tasks are marked completed at the runner level, show all items done.
+  if (planStatus === 'completed' && todoItems.length > 0) {
+    todoItems = todoItems.map((t) => ({ ...t, done: true }));
+  }
+
   const doneCount = todoItems.filter((t) => t.done).length;
   const totalCount = todoItems.length;
   const isInProgress = status === 'pending' || status === 'executing';
   const isFailed = status === 'failed';
+  const allDone = planStatus === 'completed' || (totalCount > 0 && doneCount === totalCount);
 
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full">
+    <div 
+      className={`rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full ${onClick ? 'cursor-pointer hover:border-[rgba(250,249,245,0.15)] transition-colors' : ''}`}
+      onClick={onClick}
+    >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.05)] bg-[#1f1e1b]">
         <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
         </svg>
         <span className="text-[11px] font-semibold text-[#e8e4dc]">
-          Plan Todos ({doneCount}/{totalCount} complete)
+          Todos ({doneCount}/{totalCount} complete)
         </span>
+        {allDone && !isFailed && (
+          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[rgba(122,192,144,0.15)] text-[#7AC090]">
+            Done
+          </span>
+        )}
         {isInProgress && <Spinner className="w-3 h-3 text-[#C15F3C] ml-auto" />}
-        {status === 'completed' && !isFailed && (
+        {!isInProgress && allDone && !isFailed && (
+          <svg className="w-3 h-3 text-[#7AC090] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+          </svg>
+        )}
+        {!isInProgress && !allDone && status === 'completed' && !isFailed && (
           <svg className="w-3 h-3 text-[#7AC090] ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>

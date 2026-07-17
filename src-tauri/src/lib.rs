@@ -342,7 +342,22 @@ pub fn run() {
                             })
                         },
                     ) {
-                        let spawn_params = crate::optimization::OptimizationCalculator::compute_spawn_params(&hw_info);
+                        // Prefer user-saved Optimization Settings so Context Length
+                        // and related toggles survive app restarts. Fall back to
+                        // hardware auto-calc when no settings row exists yet.
+                        let spawn_params = match crate::db::get_optimization_settings(&conn) {
+                            Ok(settings) => {
+                                crate::optimization::OptimizationCalculator::spawn_params_from_settings(
+                                    &settings,
+                                    Some(&hw_info),
+                                )
+                            }
+                            Err(_) => {
+                                crate::optimization::OptimizationCalculator::compute_spawn_params(
+                                    &hw_info,
+                                )
+                            }
+                        };
                         println!("[SETUP] Optimization: ctx={} gpu={} batch={} threads={} flash={} speculative={} cache={}",
                             spawn_params.num_ctx, spawn_params.num_gpu, spawn_params.num_batch,
                             spawn_params.num_thread,
@@ -522,6 +537,7 @@ pub fn run() {
             coding_commands::list_agent_sessions,
             coding_commands::get_agent_messages,
             coding_commands::save_agent_message,
+            coding_commands::clear_agent_messages,
             coding_commands::rename_agent_session,
             coding_commands::delete_agent_session,
             coding_commands::create_workspace_directory,
@@ -572,6 +588,9 @@ pub fn run() {
             telemetry::get_telemetry_summary,
             skills_commands::list_global_skills,
             skills_commands::add_global_skill_to_project,
+            skills_commands::create_global_skill,
+            skills_commands::read_global_skill,
+            skills_commands::global_skills_dir,
             skills_commands::migrate_legacy_skills,
             skills_commands::import_skill_from_path,
             lsp::commands::lsp_start_server,

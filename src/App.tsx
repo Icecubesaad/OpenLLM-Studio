@@ -10,9 +10,8 @@ import { fetchReleaseManifest, listModels } from './lib/tauri';
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
-const TeamAdminPage = lazy(() => import('./pages/TeamAdminPage').then(m => ({ default: m.TeamAdminPage })));
 
-type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings' | 'team-admin';
+type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings';
 
 function App() {
   useOllamaHealth();
@@ -105,10 +104,20 @@ function App() {
                 <ModelLibraryPage />
               </Suspense>
             )}
-            {currentPage === 'chat' && (
+            {currentPage === 'chat' ? (
               <Suspense fallback={<PageLoader />}>
                 <ChatPage dbPath={dbPath} />
               </Suspense>
+            ) : (
+              // Keep ChatPage mounted (hidden) so the active conversation survives
+              // navigating to another section and back. State lives in the global
+              // store, so this preserves the open chat without a DB re-read.
+              // It still needs its own Suspense boundary because ChatPage is lazy.
+              <div style={{ display: 'none' }} className="h-full">
+                <Suspense fallback={null}>
+                  <ChatPage dbPath={dbPath} />
+                </Suspense>
+              </div>
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
             <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full">
@@ -117,11 +126,6 @@ function App() {
             {currentPage === 'settings' && (
               <Suspense fallback={<PageLoader />}>
                 <SettingsPage />
-              </Suspense>
-            )}
-            {currentPage === 'team-admin' && (
-              <Suspense fallback={<PageLoader />}>
-                <TeamAdminPage />
               </Suspense>
             )}
           </div>
@@ -161,8 +165,6 @@ function SideNav({
   onNavigate: (p: Page) => void;
   updateAvailable: boolean;
 }) {
-  const licenseTier = useAppStore((s) => s.licenseTier);
-  const isTeamOrAbove = licenseTier === 'team' || licenseTier === 'enterprise';
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
@@ -198,19 +200,6 @@ function SideNav({
   ];
 
   const bottomItems: NavItem[] = [
-    ...(isTeamOrAbove
-      ? [
-          {
-            id: 'team-admin' as Page,
-            label: 'Team',
-            icon: (
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z" />
-              </svg>
-            ),
-          },
-        ]
-      : []),
     {
       id: 'settings',
       label: 'Settings',

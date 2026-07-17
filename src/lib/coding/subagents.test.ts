@@ -182,42 +182,28 @@ describe('slidingWindowCompactMessages', () => {
     expect(result).toEqual(messages);
   });
 
-  it('keeps the last 6 turns and all system messages', () => {
-    const messages = [
+  it('keeps the last 10 turns by default (and the main system prompt)', () => {
+    // 12 user turns → default turnWindow=10 should drop the oldest 2.
+    const messages: Array<{ role: string; content: string; tool_call_id?: string }> = [
       { role: 'system', content: 'system prompt' },
-      { role: 'user', content: 'turn 1 user' },
-      { role: 'assistant', content: 'turn 1 assistant' },
-      { role: 'tool', content: 'turn 1 tool', tool_call_id: 'tc1' },
-      { role: 'user', content: 'turn 2 user' },
-      { role: 'assistant', content: 'turn 2 assistant' },
-      { role: 'tool', content: 'turn 2 tool', tool_call_id: 'tc2' },
-      { role: 'user', content: 'turn 3 user' },
-      { role: 'assistant', content: 'turn 3 assistant' },
-      { role: 'tool', content: 'turn 3 tool', tool_call_id: 'tc3' },
-      { role: 'user', content: 'turn 4 user' },
-      { role: 'assistant', content: 'turn 4 assistant' },
-      { role: 'tool', content: 'turn 4 tool', tool_call_id: 'tc4' },
-      { role: 'user', content: 'turn 5 user' },
-      { role: 'assistant', content: 'turn 5 assistant' },
-      { role: 'tool', content: 'turn 5 tool', tool_call_id: 'tc5' },
-      { role: 'user', content: 'turn 6 user' },
-      { role: 'assistant', content: 'turn 6 assistant' },
-      { role: 'tool', content: 'turn 6 tool', tool_call_id: 'tc6' },
-      { role: 'user', content: 'turn 7 user' },
-      { role: 'assistant', content: 'turn 7 assistant' },
-      { role: 'tool', content: 'turn 7 tool', tool_call_id: 'tc7' },
     ];
+    for (let i = 1; i <= 12; i++) {
+      messages.push({ role: 'user', content: `turn ${i} user` });
+      messages.push({ role: 'assistant', content: `turn ${i} assistant` });
+      messages.push({ role: 'tool', content: `turn ${i} tool`, tool_call_id: `tc${i}` });
+    }
 
     const result = slidingWindowCompactMessages(messages);
 
     // System preserved.
     expect(result[0]).toEqual({ role: 'system', content: 'system prompt' });
-    // First user dropped (outside the 6-turn window).
+    // Oldest turns dropped outside the 10-turn window.
     expect(result.some((m) => m.content === 'turn 1 user')).toBe(false);
-    // Last 6 turns preserved.
-    expect(result.some((m) => m.content === 'turn 2 user')).toBe(true);
-    expect(result.some((m) => m.content === 'turn 7 user')).toBe(true);
-    expect(result.filter((m) => m.role === 'user').length).toBe(6);
+    expect(result.some((m) => m.content === 'turn 2 user')).toBe(false);
+    // Last 10 turns preserved.
+    expect(result.some((m) => m.content === 'turn 3 user')).toBe(true);
+    expect(result.some((m) => m.content === 'turn 12 user')).toBe(true);
+    expect(result.filter((m) => m.role === 'user').length).toBe(10);
   });
 
   it('summarizes tool results outside the last 3 tool results', () => {

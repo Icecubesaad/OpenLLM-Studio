@@ -252,9 +252,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const mutexSessionId = sessionId ?? 'default';
       response = await callWithMutex(async () => {
         if (apiKey) {
-          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal);
+          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, mutexSessionId);
         }
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal);
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, mutexSessionId);
       }, mutexSessionId);
     } catch (err) {
       await executor.rollbackStep();
@@ -618,7 +618,7 @@ export interface SlidingWindowCompactOptions {
  * Deterministic sliding-window compaction.
  *
  * Preserves:
- *   - all system messages
+ *   - the main system prompt + the latest [WORKING MEMORY] system message
  *   - the last `turnWindow` non-system turns (a turn starts with a user/assistant
  *     message and includes any contiguous tool messages that follow it)
  *   - the full content of the last `toolWindow` tool result messages
@@ -631,9 +631,23 @@ export function slidingWindowCompactMessages(
   messages: { role: string; content: string; tool_call_id?: string }[],
   options: SlidingWindowCompactOptions = {},
 ): { role: string; content: string; tool_call_id?: string }[] {
-  const { turnWindow = 6, toolWindow = 3 } = options;
+  const { turnWindow = 10, toolWindow = 3 } = options;
 
-  const systemMessages = messages.filter((m) => m.role === 'system');
+  const allSystemMessages = messages.filter((m) => m.role === 'system');
+  // Preserve only the main system prompt (first non-[WORKING MEMORY] system message)
+  // and the latest [WORKING MEMORY] system message. Older [WORKING MEMORY] blocks
+  // contain stale step data and waste context budget.
+  const mainSystemPrompt = allSystemMessages.find(
+    (m) => !m.content.startsWith('[WORKING MEMORY]'),
+  );
+  const lastWorkingMemory = [...allSystemMessages].reverse().find(
+    (m) => m.content.startsWith('[WORKING MEMORY]'),
+  );
+  const systemMessages = [
+    ...(mainSystemPrompt ? [mainSystemPrompt] : []),
+    ...(lastWorkingMemory ? [lastWorkingMemory] : []),
+  ];
+
   const nonSystem = messages.filter((m) => m.role !== 'system');
 
   if (nonSystem.length === 0) return [...systemMessages];

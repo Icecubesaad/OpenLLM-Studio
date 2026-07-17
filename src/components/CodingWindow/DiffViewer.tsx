@@ -1,3 +1,4 @@
+import { useMemo, type ReactNode } from 'react';
 import { normalizeLineEndings } from '../../lib/coding/diffStats';
 
 type DiffLine = {
@@ -10,13 +11,64 @@ type DiffLine = {
 export interface DiffViewerProps {
   oldText: string;
   newText: string;
+  /** Collapse long unchanged runs (Cursor-style). Default 3 context lines. */
+  contextLines?: number;
+}
+
+/**
+ * Minimal syntax tint for code in diffs — keywords / strings / comments.
+ * Not a full highlighter; enough green/red rows stay readable with structure cues.
+ */
+function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'): ReactNode {
+  const base =
+    tone === 'added' ? 'text-[#86efac]' : tone === 'removed' ? 'text-[#fca5a5]' : 'text-[#B1ADA1]';
+  // Tokenize roughly: strings, comments, keywords, numbers, rest
+  const parts: Array<{ text: string; className: string }> = [];
+  const re =
+    /(\/\/.*$|\/\*[\s\S]*?\*\/|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|new|type|interface|extends|implements|public|private|static|void|null|undefined|true|false|this|try|catch|throw|switch|case|break|continue|default|of|in|as|typeof|keyof|readonly)\b|\b\d+\.?\d*\b)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    if (m.index > last) {
+      parts.push({ text: line.slice(last, m.index), className: base });
+    }
+    const tok = m[0];
+    let cls = base;
+    if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('/*')) {
+      cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#94a3b8]';
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
+      cls = tone === 'added' ? 'text-[#bbf7d0]' : tone === 'removed' ? 'text-[#fecaca]' : 'text-[#c4b5fd]';
+    } else if (/^\d/.test(tok)) {
+      cls = tone === 'added' ? 'text-[#a7f3d0]' : tone === 'removed' ? 'text-[#fbcfe8]' : 'text-[#fcd34d]';
+    } else if (/^[a-z]/.test(tok)) {
+      // keyword
+      cls = tone === 'added' ? 'text-[#4ade80]' : tone === 'removed' ? 'text-[#f87171]' : 'text-[#7dd3fc]';
+    }
+    parts.push({ text: tok, className: cls });
+    last = m.index + tok.length;
+  }
+  if (last < line.length) {
+    parts.push({ text: line.slice(last), className: base });
+  }
+  if (parts.length === 0) {
+    return <span className={base}>{line || ' '}</span>;
+  }
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i} className={p.className}>
+          {p.text}
+        </span>
+      ))}
+    </>
+  );
 }
 
 /**
  * Compute a minimal line-based diff using a simple longest-common-subsequence
  * alignment. Returns a list of unified rows with optional old/new line numbers.
  */
-function computeLineDiff(oldText: string, newText: string): DiffLine[] {
+export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = normalizeLineEndings(oldText).split('\n');
   const newLines = normalizeLineEndings(newText).split('\n');
 
@@ -94,42 +146,179 @@ export function groupDiffIntoHunks(rows: DiffLine[]): DiffLine[][] {
   return hunks;
 }
 
-export function DiffViewer({ oldText, newText }: DiffViewerProps) {
-  const rows = computeLineDiff(oldText, newText);
+/**
+ * Tag each diff row with its hunk index (-1 for unchanged context).
+ * Hunk indices match `groupDiffIntoHunks`.
+ */
+export function annotateDiffHunks(rows: DiffLine[]): Array<DiffLine & { hunkIndex: number }> {
+  let hunkIndex = -1;
+  let inHunk = false;
+  return rows.map((row) => {
+    if (row.type === 'unchanged') {
+      inHunk = false;
+      return { ...row, hunkIndex: -1 };
+    }
+    if (!inHunk) {
+      hunkIndex += 1;
+      inHunk = true;
+    }
+    return { ...row, hunkIndex };
+  });
+}
+
+/**
+ * Rebuild file content from a line diff, treating selected hunks as kept
+ * (proposed side) and the rest as discarded (original side).
+ *
+ * - `keepHunks` = set of hunk indices to take from the proposed/new side
+ * - All other change hunks take the original/old side
+ */
+export function rebuildFromHunkSelection(
+  oldText: string,
+  newText: string,
+  keepHunks: ReadonlySet<number>,
+): string {
+  const rows = annotateDiffHunks(computeLineDiff(oldText, newText));
+  const out: string[] = [];
+  for (const row of rows) {
+    if (row.type === 'unchanged') {
+      out.push(row.content);
+      continue;
+    }
+    const keep = keepHunks.has(row.hunkIndex);
+    if (row.type === 'removed') {
+      // Original line: keep only when we are NOT taking the proposed change.
+      if (!keep) out.push(row.content);
+    } else if (row.type === 'added') {
+      // Proposed line: keep only when we ARE taking the proposed change.
+      if (keep) out.push(row.content);
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * Reject a single hunk: undo that hunk's changes while keeping others.
+ * Returns the new on-disk content (partial proposed).
+ */
+export function rejectHunkContent(
+  original: string,
+  proposed: string,
+  hunkIndex: number,
+): string {
+  const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+  const totalHunks = rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+  if (hunkIndex < 0 || hunkIndex >= totalHunks) return proposed;
+  const keep = new Set<number>();
+  for (let i = 0; i < totalHunks; i++) {
+    if (i !== hunkIndex) keep.add(i);
+  }
+  return rebuildFromHunkSelection(original, proposed, keep);
+}
+
+/**
+ * Accept a single hunk into the baseline: fold that hunk into `original`
+ * so later reject-all only undoes remaining hunks. Returns the new original
+ * baseline (proposed is unchanged / still full file on disk).
+ */
+export function acceptHunkIntoBaseline(
+  original: string,
+  proposed: string,
+  hunkIndex: number,
+): string {
+  const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+  const totalHunks = rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+  if (hunkIndex < 0 || hunkIndex >= totalHunks) return original;
+  // Keep only the accepted hunk from proposed; everything else stays original.
+  return rebuildFromHunkSelection(original, proposed, new Set([hunkIndex]));
+}
+
+type RenderItem =
+  | { kind: 'row'; row: DiffLine; idx: number }
+  | { kind: 'skip'; count: number; key: string };
+
+/** Collapse long unchanged runs, keep `contextLines` around changes. */
+function collapseUnchanged(rows: DiffLine[], contextLines: number): RenderItem[] {
+  const changeIdx = new Set<number>();
+  rows.forEach((r, i) => {
+    if (r.type !== 'unchanged') changeIdx.add(i);
+  });
+  if (changeIdx.size === 0) {
+    return rows.map((row, idx) => ({ kind: 'row' as const, row, idx }));
+  }
+  const keep = new Set<number>();
+  for (const i of changeIdx) {
+    for (let k = Math.max(0, i - contextLines); k <= Math.min(rows.length - 1, i + contextLines); k++) {
+      keep.add(k);
+    }
+  }
+  const out: RenderItem[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    if (keep.has(i)) {
+      out.push({ kind: 'row', row: rows[i], idx: i });
+      i++;
+    } else {
+      let j = i;
+      while (j < rows.length && !keep.has(j)) j++;
+      out.push({ kind: 'skip', count: j - i, key: `skip-${i}` });
+      i = j;
+    }
+  }
+  return out;
+}
+
+export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerProps) {
+  const rows = useMemo(() => computeLineDiff(oldText, newText), [oldText, newText]);
+  const items = useMemo(() => collapseUnchanged(rows, contextLines), [rows, contextLines]);
 
   return (
-    <div className="flex flex-col h-full text-[12px] font-mono bg-[#0A0A0A]" data-testid="diff-viewer">
-      <div className="flex-1 overflow-auto">
+    <div className="flex flex-col h-full min-w-0 text-[12px] font-mono bg-[#0e0e0d] rounded-lg overflow-hidden border border-[rgba(250,249,245,0.06)]" data-testid="diff-viewer">
+      <div className="flex-1 overflow-auto overflow-x-auto min-w-0">
         {rows.length === 0 ? (
           <div className="px-3 py-2 text-[#6c6a64]">No changes</div>
         ) : (
-          rows.map((row, idx) => {
+          items.map((item) => {
+            if (item.kind === 'skip') {
+              return (
+                <div
+                  key={item.key}
+                  className="px-3 py-1 text-[11px] text-[#6c6a64] bg-[rgba(250,249,245,0.02)] border-b border-[rgba(250,249,245,0.04)] text-center"
+                >
+                  {item.count} unmodified line{item.count === 1 ? '' : 's'}
+                </div>
+              );
+            }
+            const { row, idx } = item;
             const isAdded = row.type === 'added';
             const isRemoved = row.type === 'removed';
             return (
               <div
                 key={idx}
-                className={`flex border-b border-[#1A1A1A] ${
+                className={`flex border-b border-[rgba(250,249,245,0.04)] ${
                   isAdded
-                    ? 'bg-[#1e4620]/30 border-l-2 border-l-[#4ade80]'
+                    ? 'bg-[rgba(34,197,94,0.12)] border-l-2 border-l-[#4ade80]'
                     : isRemoved
-                    ? 'bg-[#4a1e1e]/30 border-l-2 border-l-[#f87171]'
-                    : ''
+                    ? 'bg-[rgba(239,68,68,0.12)] border-l-2 border-l-[#f87171]'
+                    : 'border-l-2 border-l-transparent'
                 }`}
                 data-diff-row={row.type}
               >
-                <span className="flex-shrink-0 w-10 text-right px-1.5 py-0.5 text-[#6c6a64] select-none border-r border-[#2A2A2A]">
+                <span className="flex-shrink-0 w-9 text-right px-1 py-0.5 text-[10px] text-[#4a4844] select-none border-r border-[rgba(250,249,245,0.05)]">
                   {row.oldLine ?? ''}
                 </span>
-                <span className="flex-shrink-0 w-10 text-right px-1.5 py-0.5 text-[#6c6a64] select-none border-r border-[#2A2A2A]">
+                <span className="flex-shrink-0 w-9 text-right px-1 py-0.5 text-[10px] text-[#4a4844] select-none border-r border-[rgba(250,249,245,0.05)]">
                   {row.newLine ?? ''}
                 </span>
                 <span
-                  className={`flex-1 px-2 py-0.5 whitespace-pre ${
-                    isAdded ? 'text-[#4ade80]' : isRemoved ? 'text-[#f87171]' : 'text-[#B1ADA1]'
+                  className={`flex-shrink-0 w-4 text-center py-0.5 select-none ${
+                    isAdded ? 'text-[#4ade80]' : isRemoved ? 'text-[#f87171]' : 'text-transparent'
                   }`}
                 >
-                  {row.content}
+                  {isAdded ? '+' : isRemoved ? '−' : ' '}
+                </span>
+                <span className="flex-1 px-2 py-0.5 whitespace-pre overflow-x-auto">
+                  {highlightCodeLine(row.content, isAdded ? 'added' : isRemoved ? 'removed' : 'unchanged')}
                 </span>
               </div>
             );

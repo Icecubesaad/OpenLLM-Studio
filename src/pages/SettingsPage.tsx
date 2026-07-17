@@ -159,7 +159,6 @@ export function SettingsPage() {
     openRouterModel, setOpenRouterModel,
     claudeModel, setClaudeModel,
     openAiModel, setOpenAiModel,
-    teamConnection, setTeamConnection,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -169,47 +168,11 @@ export function SettingsPage() {
   const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState(openAiApiKey || '');
   const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [hostAddress, setHostAddress] = useState('');
-  const [hostToken, setHostToken] = useState('');
-  const [connecting, setConnecting] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [profileEmail, setProfileEmail] = useState('');
   const [proxyHttp, setProxyHttp] = useState('');
   const [proxyHttps, setProxyHttps] = useState('');
   const [proxyNoProxy, setProxyNoProxy] = useState('');
-  const [connectionStatus, setConnectionStatus] = useState<string | null>(null);
-  const isConnected = !!teamConnection;
-
-  const handleConnect = async () => {
-    setConnecting(true);
-    setConnectionStatus(null);
-    try {
-      const resp = await fetch(`${hostAddress.trim()}/v1/validate_token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: hostToken.trim() }),
-      });
-      if (!resp.ok) throw new Error('Host unreachable');
-      const data = await resp.json();
-      if (data.valid) {
-        setTeamConnection({ host: hostAddress.trim(), token: hostToken.trim() });
-        setConnectionStatus(`Connected to team host`);
-      } else {
-        setConnectionStatus('Invalid auth token');
-      }
-    } catch (e) {
-      setConnectionStatus(`Connection failed: ${e}`);
-    } finally {
-      setConnecting(false);
-    }
-  };
-
-  const handleDisconnect = () => {
-    setTeamConnection(null);
-    setHostAddress('');
-    setHostToken('');
-    setConnectionStatus('Disconnected');
-  };
 
   // Load user profile
   useEffect(() => {
@@ -423,7 +386,7 @@ export function SettingsPage() {
 
                 {/* User Profile */}
                 <SectionCard>
-                  <SectionTitle hint="Your display name and email for team features">User Profile</SectionTitle>
+                  <SectionTitle hint="Your display name and email">User Profile</SectionTitle>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <SettingsInput label="Name" value={profileName} onChange={setProfileName} placeholder="Your name" />
                     <SettingsInput label="Email" type="email" value={profileEmail} onChange={setProfileEmail} placeholder="you@example.com" />
@@ -536,32 +499,6 @@ export function SettingsPage() {
                   </div>
                 </SectionCard>
 
-                {/* Team Connection */}
-                <SectionCard>
-                  <SectionTitle hint="Connect to a team host to access shared models, sessions, and prompts.">Team Connection</SectionTitle>
-                  <div className="space-y-4">
-                    <p className="text-xs text-[#6c6a64]">
-                      Enter the address and auth token provided by your team admin to connect to the shared workspace.
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <SettingsInput label="Host Address" value={hostAddress} onChange={setHostAddress} placeholder="http://192.168.1.100:9876" />
-                      <SettingsInput label="Auth Token" type="password" value={hostToken} onChange={setHostToken} placeholder="Paste your team token" />
-                    </div>
-                    <div className="flex gap-2">
-                      <PrimaryButton onClick={handleConnect} disabled={!hostAddress.trim() || !hostToken.trim()}>
-                        {connecting ? 'Connecting...' : 'Connect'}
-                      </PrimaryButton>
-                      {isConnected && (
-                        <SecondaryButton onClick={handleDisconnect}>Disconnect</SecondaryButton>
-                      )}
-                    </div>
-                    {connectionStatus && (
-                      <p className={`text-xs ${connectionStatus.startsWith('Connected') ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {connectionStatus}
-                      </p>
-                    )}
-                  </div>
-                </SectionCard>
                 {currentSettings && (
                   <WebSearchSettingsSection
                     settings={currentSettings}

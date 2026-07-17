@@ -20,6 +20,7 @@ export type PackAgentContextInput = {
   repairAttempts: number;
   projectContext?: ProjectContext | undefined;
   modelTier: ModelCapabilityTier;
+  recentlyReadFiles?: string[];
 };
 
 const DEFAULT_BUDGET = 2048;
@@ -78,6 +79,8 @@ function buildFullText(input: PackAgentContextInput): string {
   lines.push(formatList(input.runningProcesses));
   lines.push(`## Last results`);
   lines.push(formatList(input.lastResults));
+  lines.push(`## Recently Read`);
+  lines.push(formatList(input.recentlyReadFiles ?? []));
   lines.push(`## Project`);
   lines.push(formatProjectContext(input.projectContext));
   return lines.join('\n');
@@ -100,12 +103,13 @@ export function packAgentContext(input: PackAgentContextInput): ContextPack {
   }
 
   // Priority order for trimming: least useful first.
-  const trimmable: Array<keyof Pick<PackAgentContextInput, 'projectContext' | 'runningProcesses' | 'lastResults' | 'verificationResults' | 'editedFiles' | 'todos'>> = [
+  const trimmable: Array<keyof Pick<PackAgentContextInput, 'projectContext' | 'runningProcesses' | 'lastResults' | 'verificationResults' | 'editedFiles' | 'todos' | 'recentlyReadFiles'>> = [
     'projectContext',
     'runningProcesses',
     'lastResults',
     'verificationResults',
     'editedFiles',
+    'recentlyReadFiles',
     'todos',
   ];
 
