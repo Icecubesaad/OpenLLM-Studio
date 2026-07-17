@@ -77,6 +77,7 @@ const mockExecutor = {
   }),
   runApprovedCommand: vi.fn(async () => 'mock command output'),
   runApprovedFileOperation: vi.fn(async () => 'mock file operation'),
+  seedRunReadState: vi.fn(),
   executeToolWithPermission: vi.fn(async (_tool: string, args: Record<string, unknown>) => {
     if (_tool === 'write_file') {
       const edit: PendingEdit = {

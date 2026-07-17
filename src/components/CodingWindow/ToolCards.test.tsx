@@ -133,14 +133,14 @@ describe('CommandRunCard', () => {
         command="npm test"
         workspaceRoot="/workspace"
         status="completed"
-        output="passing"
+        output="passing\n\n[exit 0 · 2s]"
         defaultCollapsed={false}
       />,
     );
 
     expect(screen.getByText('npm test')).toBeInTheDocument();
-    expect(screen.getByText('passing')).toBeInTheDocument();
-    expect(screen.getByText('done')).toBeInTheDocument();
+    expect(screen.getByText(/passing/)).toBeInTheDocument();
+    expect(screen.getByText('exit 0')).toBeInTheDocument();
   });
 
   it('still shows output preview when collapsed', () => {
@@ -157,5 +157,32 @@ describe('CommandRunCard', () => {
     expect(screen.getByText('npm test')).toBeInTheDocument();
     // Compact output box is always visible (preview lines)
     expect(screen.getByText('passing')).toBeInTheDocument();
+  });
+
+  it('marks non-zero exit as failed', () => {
+    render(
+      <CommandRunCard
+        command="npm test"
+        workspaceRoot="/workspace"
+        status="completed"
+        output="FAIL\n\n[exit 1]"
+        defaultCollapsed={false}
+      />,
+    );
+    expect(screen.getByText('exit 1')).toBeInTheDocument();
+  });
+
+  it('strips Command: prefix from runner results', () => {
+    render(
+      <CommandRunCard
+        command="echo hi"
+        workspaceRoot="/workspace"
+        status="completed"
+        output={'Command: echo hi\nhello-output\n\n[exit 0 · 1s]'}
+        defaultCollapsed={false}
+      />,
+    );
+    expect(screen.getByText(/hello-output/)).toBeInTheDocument();
+    expect(screen.queryByText(/Command: echo hi/)).not.toBeInTheDocument();
   });
 });

@@ -1076,10 +1076,10 @@ export function AgentComposer({
 
                 {/* Live context-usage dial — reflects the model's real window,
                     not the hardcoded 20k local floor. */}
-                <div className="flex items-center gap-1.5 pl-0.5" title={`Context budget: ${formatTokens(budget)} tokens`}>
+                <div className="flex items-center gap-1.5 pl-0.5" title={`Context budget: ~${formatTokens(usedTokens)} / ${formatTokens(budget)} estimated tokens (chars÷4)`}>
                   <ContextDial used={usedTokens} budget={budget} size={26} />
                   <span className="text-[10px] font-mono text-[#4a4844] hidden sm:inline">
-                    {formatTokens(usedTokens)}/{formatTokens(budget)}
+                    ~{formatTokens(usedTokens)}/{formatTokens(budget)}
                   </span>
                 </div>
 

@@ -119,17 +119,27 @@ async function runWorkspaceCommand(
   }
 }
 
-const DEFAULT_VERIFICATION_COMMANDS = ['npx tsc --noEmit'];
-
-/** Run a structured verification gate against the workspace.
- *  Defaults to the cheapest type-check command; provided commands are run
- *  in addition. The gate passes only when every command exits cleanly. */
+/**
+ * Run a structured verification gate against the workspace.
+ *
+ * Command selection (in order):
+ * 1. Explicit `commands` when provided
+ * 2. Otherwise language-inferred commands from `paths` (via `inferVerificationCommands`)
+ * 3. If neither yields anything — pass with empty results (do NOT always run tsc)
+ *
+ * The gate passes only when every selected command exits cleanly.
+ */
 export async function runVerificationGate(
   options: VerificationOptions,
 ): Promise<VerificationGateResult> {
   const workspaceRoot = options.workspaceRoot;
   const requestedCommands = options.commands?.length ? options.commands : [];
-  const commands = [...DEFAULT_VERIFICATION_COMMANDS, ...requestedCommands];
+  const inferredCommands =
+    requestedCommands.length === 0 && options.paths?.length
+      ? inferVerificationCommands(options.paths).map((c) => c.command)
+      : [];
+  const commands =
+    requestedCommands.length > 0 ? requestedCommands : inferredCommands;
 
   // Deduplicate while preserving order.
   const seen = new Set<string>();
@@ -138,6 +148,14 @@ export async function runVerificationGate(
     if (seen.has(command)) continue;
     seen.add(command);
     uniqueCommands.push(command);
+  }
+
+  if (uniqueCommands.length === 0) {
+    return {
+      passed: true,
+      results: [],
+      summary: 'No verification commands applicable for edited files.',
+    };
   }
 
   const results: VerificationResult[] = [];

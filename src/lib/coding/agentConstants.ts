@@ -4,7 +4,9 @@
  * so they always stay in sync.
  */
 
-export const MAX_AGENT_STEPS = 40;
+/** Hard ceiling on tool/model turns per agent run. Raised from 40 so longer
+ *  refactors can finish without an artificial wall; still protects against loops. */
+export const MAX_AGENT_STEPS = 80;
 export const MAX_PLAN_STEPS = 20;
 
 /**

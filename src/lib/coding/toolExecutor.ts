@@ -328,16 +328,18 @@ export class ToolExecutor {
     this.availableSkills = new Map(skills.map((skill) => [skill.id, skill]));
   }
 
-  /** Run the structured verification gate on edited files and return a report
-   *  that can be appended to tool results. Errors are swallowed so the gate
-   *  never blocks a successful tool execution. */
-  private async runVerificationReport(paths: string[]): Promise<string> {
+  /**
+   * Optional verification gate (tsc/cargo/etc.). Not awaited on the write/edit
+   * hot path — that made UI cards sit on "Creating…" for several seconds after
+   * the file was already on disk. Kept for explicit batch / opt-in use.
+   */
+  async runVerificationReport(paths: string[]): Promise<string> {
     try {
       const report = await runVerificationOrchestrator({
         workspaceRoot: this.workspaceRoot,
         editedFiles: paths,
       });
-      return '\n\n' + report;
+      return report ? '\n\n' + report : '';
     } catch (err) {
       return `\n\n[verification gate error: ${err}]`;
     }
@@ -720,9 +722,8 @@ export class ToolExecutor {
           results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
         }
 
-        const verificationReport = await this.runVerificationReport(snapshots.map((s) => s.path));
         return {
-          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}${verificationReport}`,
+          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
           pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
         };
       }
@@ -1321,10 +1322,9 @@ export class ToolExecutor {
 
       const relPath = this.relativizePath(path);
       const lintDiag = await this.getLintDiagnostics(relPath);
-      const verificationReport = await this.runVerificationReport([path]);
 
       return {
-        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${verificationReport}\n\n===search===\n${search}\n===replace===\n${replace}`,
+        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}\n\n===search===\n${search}\n===replace===\n${replace}`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -1410,14 +1410,12 @@ export class ToolExecutor {
           removedLines: removed,
           status: 'pending',
         });
-        const verificationReport = await this.runVerificationReport([path]);
         return {
-          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${verificationReport}`,
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
           pendingEdit: edit,
         };
       }
 
-      const verificationReport = await this.runVerificationReport([path]);
       const lineCount = normalizedContent.split('\n').length;
       // New files must also return pendingEdit so chat "Created N files" cards,
       // turn log, and Undo all work the same as edits.
@@ -1434,7 +1432,7 @@ export class ToolExecutor {
       });
 
       return {
-        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}${verificationReport}`,
+        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -1939,10 +1937,9 @@ export class ToolExecutor {
 
     const relPath = this.relativizePath(rawPath);
     const lintDiag = await this.getLintDiagnostics(relPath);
-    const verificationReport = await this.runVerificationReport([rawPath]);
 
     return {
-      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}${verificationReport}\n\n${diff}`,
+      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}\n\n${diff}`,
       pendingEdit: edit,
     };
   }
@@ -2010,7 +2007,11 @@ export class ToolExecutor {
 
   /** Run a command that was previously approved by the user (bypasses confirmation check).
    *  Optionally streams stdout/stderr chunks, status heartbeats, and the exit event
-   *  via callbacks so the UI can show live progress. */
+   *  via callbacks so the UI can show live progress.
+   *
+   *  Listeners MUST be registered before `terminalRunCommand` is invoked — the Rust
+   *  side emits `command-output` / `command-status` while the process runs, and the
+   *  invoke only resolves when it exits. */
   async runApprovedCommand(
     command: string,
     maxTimeSecs?: number,
@@ -2020,19 +2021,27 @@ export class ToolExecutor {
       onExit?: (result: CommandOutput) => void;
     }
   ): Promise<string> {
+    let unlistenOutput: (() => void) | undefined;
+    let unlistenStatus: (() => void) | undefined;
+    let unlistenExit: (() => void) | undefined;
+    let active = true;
+    /** Bind to the first event's run_id so concurrent agent commands don't mix. */
+    let boundRunId: string | null = null;
+
+    const matchesRun = (runId: string) => {
+      if (!boundRunId) {
+        boundRunId = runId;
+        return true;
+      }
+      return boundRunId === runId;
+    };
+
     try {
-      const result = await terminalRunCommand(command, this.workspaceRoot, maxTimeSecs);
-
-      // If the caller asked for streaming, subscribe to events immediately.
-      // We still rely on the final invoke result, but events may have already
-      // been emitted while the command ran.
-      let unlistenOutput: (() => void) | undefined;
-      let unlistenStatus: (() => void) | undefined;
-      let unlistenExit: (() => void) | undefined;
-
+      // Subscribe BEFORE starting the process so mid-run chunks are not missed.
       if (handlers && (handlers.onOutput || handlers.onStatus || handlers.onExit)) {
         try {
           unlistenOutput = await listenToCommandOutput((event: CommandOutputEvent) => {
+            if (!active || !matchesRun(event.run_id)) return;
             if (event.stdout_chunk && handlers.onOutput) {
               handlers.onOutput(event.stdout_chunk, false);
             }
@@ -2041,11 +2050,11 @@ export class ToolExecutor {
             }
           });
           unlistenStatus = await listenToCommandStatus((event: CommandStatusEvent) => {
+            if (!active || !matchesRun(event.run_id)) return;
             handlers.onStatus?.(event.elapsed_secs, event.still_running);
           });
           unlistenExit = await listenToCommandExit((event: CommandExitEvent) => {
-            // onExit is signalled once; the invoke Promise already carries the
-            // same result so we just forward the lightweight event here.
+            if (!active || !matchesRun(event.run_id)) return;
             handlers.onExit?.({
               run_id: event.run_id,
               stdout: '',
@@ -2061,6 +2070,9 @@ export class ToolExecutor {
         }
       }
 
+      const result = await terminalRunCommand(command, this.workspaceRoot, maxTimeSecs);
+      if (!boundRunId) boundRunId = result.run_id;
+
       let output = '';
       if (result.stdout) output += result.stdout;
       if (result.stderr) {
@@ -2069,18 +2081,24 @@ export class ToolExecutor {
       }
       if (result.timed_out) {
         output += `\n\n[Command timed out after ${result.elapsed_secs}s]`;
+      } else if (result.exit_code !== 0) {
+        output += `\n\n[exit ${result.exit_code}]`;
+      } else if (result.elapsed_secs > 0) {
+        output += `\n\n[exit 0 · ${result.elapsed_secs}s]`;
       }
       if (result.truncated) {
         output += '\n[Output truncated at 50KB]';
       }
 
-      unlistenOutput?.();
-      unlistenStatus?.();
-      unlistenExit?.();
-
+      handlers?.onExit?.(result);
       return output;
     } catch (err) {
       return `Error running command: ${err}`;
+    } finally {
+      active = false;
+      unlistenOutput?.();
+      unlistenStatus?.();
+      unlistenExit?.();
     }
   }
 
@@ -2131,10 +2149,77 @@ export class ToolExecutor {
     try {
       await codingTauri.writeWorkspaceFile(edit.path, edit.original, this.workspaceRoot);
       this.pendingEdits.splice(editIndex, 1);
-      console.log(`[revert] Reverted ${edit.path} to original state`);
       return true;
     } catch (err) {
       console.error(`Failed to revert ${edit.path}:`, err);
+      return false;
+    }
+  }
+
+  /**
+   * Reject a single hunk of a pending edit. Re-writes the file with that hunk
+   * undone and updates the pending snapshot. If no change hunks remain, the
+   * edit is removed (fully reverted or fully accepted baseline).
+   */
+  async rejectHunk(
+    editId: string,
+    hunkIndex: number,
+    applyHunk: (original: string, proposed: string, hunkIndex: number) => string,
+    remainingHunkCount: (original: string, proposed: string) => number,
+  ): Promise<boolean> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
+    if (!edit) return false;
+    try {
+      const nextContent = applyHunk(edit.original, edit.proposed, hunkIndex);
+      await codingTauri.writeWorkspaceFile(edit.path, nextContent, this.workspaceRoot);
+      if (nextContent === edit.original || remainingHunkCount(edit.original, nextContent) === 0) {
+        this.pendingEdits.splice(editIndex, 1);
+      } else {
+        const { added, removed } = calculateLineDiffStats(edit.original, nextContent);
+        this.pendingEdits[editIndex] = {
+          ...edit,
+          proposed: nextContent,
+          addedLines: added,
+          removedLines: removed,
+        };
+      }
+      return true;
+    } catch (err) {
+      console.error(`Failed to reject hunk on ${edit?.path}:`, err);
+      return false;
+    }
+  }
+
+  /**
+   * Accept a single hunk: fold it into the baseline original so remaining
+   * reject only undoes other hunks. If no hunks remain after fold, clear pending.
+   */
+  async acceptHunk(
+    editId: string,
+    hunkIndex: number,
+    foldHunk: (original: string, proposed: string, hunkIndex: number) => string,
+    remainingHunkCount: (original: string, proposed: string) => number,
+  ): Promise<boolean> {
+    const editIndex = this.pendingEdits.findIndex((e) => e.id === editId);
+    const edit = editIndex === -1 ? undefined : this.pendingEdits[editIndex];
+    if (!edit) return false;
+    try {
+      const nextOriginal = foldHunk(edit.original, edit.proposed, hunkIndex);
+      if (nextOriginal === edit.proposed || remainingHunkCount(nextOriginal, edit.proposed) === 0) {
+        this.pendingEdits.splice(editIndex, 1);
+      } else {
+        const { added, removed } = calculateLineDiffStats(nextOriginal, edit.proposed);
+        this.pendingEdits[editIndex] = {
+          ...edit,
+          original: nextOriginal,
+          addedLines: added,
+          removedLines: removed,
+        };
+      }
+      return true;
+    } catch (err) {
+      console.error(`Failed to accept hunk on ${edit?.path}:`, err);
       return false;
     }
   }

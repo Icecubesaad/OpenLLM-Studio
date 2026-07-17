@@ -64,18 +64,13 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
   }, [workspaceRoot]);
 
   useEffect(() => {
-    // eslint-disable-next-line no-console
-    console.log('[GitStatusCard] mount/refresh', { workspaceRoot, gitRefreshKey });
     refreshStatus();
   }, [refreshStatus, gitRefreshKey]);
 
   const handleCommit = useCallback(async () => {
-    // eslint-disable-next-line no-console
-    console.log('[GitStatusCard] handleCommit', { workspaceRoot, commitMessage });
     const message = commitMessage.trim();
     if (!message) {
       setInlineError('Please enter a commit message.');
-      console.warn('Commit attempted with empty message');
       return;
     }
 
@@ -97,8 +92,6 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
   }, [commitMessage, refreshStatus, workspaceRoot, addToast]);
 
   const handlePush = useCallback(async () => {
-    // eslint-disable-next-line no-console
-    console.log('[GitStatusCard] handlePush', { workspaceRoot });
     setPushing(true);
     try {
       await runGitCommand(workspaceRoot, ['push']);

@@ -68,7 +68,7 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
  * Compute a minimal line-based diff using a simple longest-common-subsequence
  * alignment. Returns a list of unified rows with optional old/new line numbers.
  */
-function computeLineDiff(oldText: string, newText: string): DiffLine[] {
+export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = normalizeLineEndings(oldText).split('\n');
   const newLines = normalizeLineEndings(newText).split('\n');
 
@@ -144,6 +144,93 @@ export function groupDiffIntoHunks(rows: DiffLine[]): DiffLine[][] {
     hunks.push(current);
   }
   return hunks;
+}
+
+/**
+ * Tag each diff row with its hunk index (-1 for unchanged context).
+ * Hunk indices match `groupDiffIntoHunks`.
+ */
+export function annotateDiffHunks(rows: DiffLine[]): Array<DiffLine & { hunkIndex: number }> {
+  let hunkIndex = -1;
+  let inHunk = false;
+  return rows.map((row) => {
+    if (row.type === 'unchanged') {
+      inHunk = false;
+      return { ...row, hunkIndex: -1 };
+    }
+    if (!inHunk) {
+      hunkIndex += 1;
+      inHunk = true;
+    }
+    return { ...row, hunkIndex };
+  });
+}
+
+/**
+ * Rebuild file content from a line diff, treating selected hunks as kept
+ * (proposed side) and the rest as discarded (original side).
+ *
+ * - `keepHunks` = set of hunk indices to take from the proposed/new side
+ * - All other change hunks take the original/old side
+ */
+export function rebuildFromHunkSelection(
+  oldText: string,
+  newText: string,
+  keepHunks: ReadonlySet<number>,
+): string {
+  const rows = annotateDiffHunks(computeLineDiff(oldText, newText));
+  const out: string[] = [];
+  for (const row of rows) {
+    if (row.type === 'unchanged') {
+      out.push(row.content);
+      continue;
+    }
+    const keep = keepHunks.has(row.hunkIndex);
+    if (row.type === 'removed') {
+      // Original line: keep only when we are NOT taking the proposed change.
+      if (!keep) out.push(row.content);
+    } else if (row.type === 'added') {
+      // Proposed line: keep only when we ARE taking the proposed change.
+      if (keep) out.push(row.content);
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * Reject a single hunk: undo that hunk's changes while keeping others.
+ * Returns the new on-disk content (partial proposed).
+ */
+export function rejectHunkContent(
+  original: string,
+  proposed: string,
+  hunkIndex: number,
+): string {
+  const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+  const totalHunks = rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+  if (hunkIndex < 0 || hunkIndex >= totalHunks) return proposed;
+  const keep = new Set<number>();
+  for (let i = 0; i < totalHunks; i++) {
+    if (i !== hunkIndex) keep.add(i);
+  }
+  return rebuildFromHunkSelection(original, proposed, keep);
+}
+
+/**
+ * Accept a single hunk into the baseline: fold that hunk into `original`
+ * so later reject-all only undoes remaining hunks. Returns the new original
+ * baseline (proposed is unchanged / still full file on disk).
+ */
+export function acceptHunkIntoBaseline(
+  original: string,
+  proposed: string,
+  hunkIndex: number,
+): string {
+  const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+  const totalHunks = rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+  if (hunkIndex < 0 || hunkIndex >= totalHunks) return original;
+  // Keep only the accepted hunk from proposed; everything else stays original.
+  return rebuildFromHunkSelection(original, proposed, new Set([hunkIndex]));
 }
 
 type RenderItem =

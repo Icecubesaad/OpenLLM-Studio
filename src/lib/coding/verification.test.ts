@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inferVerificationCommands, VERIFICATION_COMMANDS } from './verification';
+import { inferVerificationCommands, runVerificationGate, VERIFICATION_COMMANDS } from './verification';
 import type { ProjectContext } from './projectDetector';
 
 function ctx(partial: Partial<ProjectContext> = {}): ProjectContext {
@@ -79,5 +79,25 @@ describe('VERIFICATION_COMMANDS', () => {
     expect(VERIFICATION_COMMANDS['.rs'](ctx({ language: 'Rust' }))).toBe('cargo check');
     expect(VERIFICATION_COMMANDS['.py'](ctx({ language: 'Python' }))).toBe('pytest');
     expect(VERIFICATION_COMMANDS['.go'](ctx({ language: 'Go' }))).toBe('go build');
+  });
+});
+
+describe('runVerificationGate command selection', () => {
+  it('skips verification entirely when paths have no inferable commands (no default tsc)', async () => {
+    const result = await runVerificationGate({
+      workspaceRoot: process.cwd(),
+      paths: ['README.md', 'docs/notes.txt'],
+    });
+    expect(result.passed).toBe(true);
+    expect(result.results).toEqual([]);
+    expect(result.summary).toMatch(/No verification commands applicable/i);
+  });
+
+  it('does not run anything when neither paths nor commands are provided', async () => {
+    const result = await runVerificationGate({
+      workspaceRoot: process.cwd(),
+    });
+    expect(result.passed).toBe(true);
+    expect(result.results).toEqual([]);
   });
 });

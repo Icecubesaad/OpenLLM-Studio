@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { cn } from '../../lib/utils';
 
@@ -485,6 +485,7 @@ export interface CommandRunCardProps {
   status: 'pending' | 'executing' | 'completed' | 'failed';
   output?: string;
   elapsedSecs?: number;
+  exitCode?: number | null;
   isPendingApproval?: boolean;
   onRun?: () => void;
   onSkip?: () => void;
@@ -494,6 +495,43 @@ export interface CommandRunCardProps {
   defaultCollapsed?: boolean;
 }
 
+/** Parse exit code markers written by runApprovedCommand / historical results. */
+export function parseCommandExitCode(output?: string): number | null {
+  if (!output) return null;
+  const m =
+    output.match(/\[exit\s+(-?\d+)/i) ||
+    output.match(/Exit code:\s*(-?\d+)/i) ||
+    output.match(/\bexit(?:ed)?\s+(?:with\s+)?code\s+(-?\d+)/i);
+  if (!m) {
+    if (/\[Command timed out/i.test(output)) return null;
+    if (/^Error running command:/m.test(output) || output.includes('skipped by user')) return 1;
+    return null;
+  }
+  return Number(m[1]);
+}
+
+/** True when command output should be treated as a failure in the UI. */
+export function isCommandOutputFailed(output?: string, status?: string): boolean {
+  if (status === 'failed') return true;
+  if (!output) return false;
+  if (output.trimStart().startsWith('Error') || /skipped by user/i.test(output)) return true;
+  if (/\[Command timed out/i.test(output)) return true;
+  const code = parseCommandExitCode(output);
+  return code !== null && code !== 0;
+}
+
+/** Strip the leading `Command: …\n` prefix the runner wraps around results. */
+export function stripCommandResultPrefix(output?: string, command?: string): string {
+  if (!output) return '';
+  let text = output;
+  if (command && text.startsWith(`Command: ${command}\n`)) {
+    text = text.slice(`Command: ${command}\n`.length);
+  } else if (/^Command:\s.+\n/.test(text)) {
+    text = text.replace(/^Command:\s.+\n/, '');
+  }
+  return text;
+}
+
 /** Terminal-style command card: header + always-visible compact output box. */
 export function CommandRunCard({
   command,
@@ -501,6 +539,7 @@ export function CommandRunCard({
   status,
   output,
   elapsedSecs,
+  exitCode: exitCodeProp,
   isPendingApproval,
   onRun,
   onSkip,
@@ -508,8 +547,13 @@ export function CommandRunCard({
   onSelect,
   defaultCollapsed,
 }: CommandRunCardProps) {
-  const isFailed = status === 'failed';
-  const isDone = status === 'completed';
+  const cleanOutput = stripCommandResultPrefix(output, command);
+  const parsedExit = exitCodeProp ?? parseCommandExitCode(cleanOutput) ?? parseCommandExitCode(output);
+  const isFailed =
+    status === 'failed' ||
+    isCommandOutputFailed(output, status) ||
+    (parsedExit !== null && parsedExit !== 0);
+  const isDone = status === 'completed' && !isFailed;
   const isInProgress = status === 'executing';
   const isPending = status === 'pending';
   // Expanded = taller output (full log). Collapsed still shows a small preview box.
@@ -517,36 +561,58 @@ export function CommandRunCard({
     defaultCollapsed === false || isPending || isInProgress,
   );
   const [showFullOutput, setShowFullOutput] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (isPending || isInProgress) setExpanded(true);
   }, [isPending, isInProgress]);
 
-  const PREVIEW_LINES = 6;
-  const MAX_DISPLAY_LINES = 120;
-  const outputLines = output ? output.split('\n') : [];
+  // Auto-scroll live output to bottom.
+  useEffect(() => {
+    if (!isInProgress || !scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [cleanOutput, isInProgress]);
+
+  const PREVIEW_LINES = 8;
+  const MAX_DISPLAY_LINES = 200;
+  const outputLines = cleanOutput ? cleanOutput.split('\n') : [];
   const lineCap = expanded
     ? showFullOutput
       ? outputLines.length
       : MAX_DISPLAY_LINES
     : PREVIEW_LINES;
   const truncated = outputLines.length > lineCap;
+  // Live runs: show the latest lines (tail). Expanded full view: from start when showFullOutput.
   const displayOutput = truncated
-    ? outputLines.slice(-lineCap).join('\n')
-    : output;
+    ? (isInProgress || !showFullOutput
+        ? outputLines.slice(-lineCap).join('\n')
+        : outputLines.slice(0, lineCap).join('\n'))
+    : cleanOutput;
 
-  const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleCopyCmd = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!command) return;
     navigator.clipboard.writeText(command).catch(() => {});
   };
 
+  const handleCopyOutput = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!cleanOutput) return;
+    navigator.clipboard.writeText(cleanOutput).catch(() => {});
+  };
+
   const statusLabel = isFailed
-    ? 'failed'
+    ? parsedExit !== null && parsedExit !== 0
+      ? `exit ${parsedExit}`
+      : 'failed'
     : isDone
-      ? 'done'
+      ? parsedExit === 0
+        ? 'exit 0'
+        : 'done'
       : isPending
-        ? 'waiting'
+        ? isPendingApproval
+          ? 'waiting'
+          : 'starting'
         : 'running';
   const statusClass = isFailed
     ? 'text-red-400 bg-red-400/10'
@@ -558,11 +624,13 @@ export function CommandRunCard({
     <div
       className="my-1.5 max-w-full rounded-lg border border-[rgba(250,249,245,0.08)] bg-[#161614] overflow-hidden"
       title={workspaceRoot}
+      data-testid="command-run-card"
     >
       {/* Header row */}
       <div
         role="button"
         tabIndex={0}
+        aria-label={command ? `Command: ${command}` : 'Command'}
         onClick={() => {
           setExpanded((v) => !v);
           onSelect?.();
@@ -599,20 +667,35 @@ export function CommandRunCard({
         {isInProgress && <Spinner className="w-3 h-3 text-amber-400 flex-shrink-0" />}
         <button
           type="button"
-          onClick={handleCopy}
-          className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100"
+          onClick={handleCopyCmd}
+          className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#5B6D86]"
           title="Copy command"
+          aria-label="Copy command"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
             <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
           </svg>
         </button>
+        {cleanOutput ? (
+          <button
+            type="button"
+            onClick={handleCopyOutput}
+            className="click-scale text-[#5B6D86] hover:text-white transition-colors flex-shrink-0 opacity-70 group-hover:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#5B6D86]"
+            title="Copy output"
+            aria-label="Copy output"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+          </button>
+        ) : null}
         <svg
           className={cn('w-3 h-3 flex-shrink-0 text-[#5B6D86] transition-transform', expanded && 'rotate-180')}
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
+          aria-hidden
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
         </svg>
@@ -655,21 +738,25 @@ export function CommandRunCard({
 
       {/* Always-visible compact output box */}
       <div
+        ref={scrollRef}
         className={cn(
-          'bg-[#0c0c0b] px-2.5 py-1.5 overflow-y-auto',
-          expanded ? 'max-h-56' : 'max-h-[5.5rem]',
+          'bg-[#0c0c0b] px-2.5 py-1.5 overflow-y-auto scroll-smooth',
+          expanded ? 'max-h-64' : 'max-h-[6.5rem]',
         )}
       >
-        {isInProgress && !output && (
+        {isInProgress && !cleanOutput && (
           <div className="flex items-center gap-1.5 text-[10px] text-[#D4A843]">
             <Spinner className="w-3 h-3" />
             Running{elapsedSecs !== undefined ? ` (${elapsedSecs}s)` : ''}…
           </div>
         )}
-        {isPending && !isPendingApproval && !output && (
+        {isPending && !isPendingApproval && !cleanOutput && (
+          <div className="text-[10px] text-[#5B6D86]">Starting…</div>
+        )}
+        {isPending && isPendingApproval && !cleanOutput && (
           <div className="text-[10px] text-[#5B6D86]">Waiting for approval…</div>
         )}
-        {(output || isFailed) && (
+        {(cleanOutput || isFailed) && (
           <pre
             className={cn(
               'text-[11px] font-mono whitespace-pre-wrap break-words leading-relaxed m-0',
@@ -679,7 +766,7 @@ export function CommandRunCard({
             {displayOutput || (isFailed ? 'Command failed or was skipped' : '')}
           </pre>
         )}
-        {!output && !isInProgress && !isPending && !isFailed && (
+        {!cleanOutput && !isInProgress && !isPending && !isFailed && (
           <div className="text-[10px] text-[#4a4844] font-mono">No output</div>
         )}
         {truncated && (

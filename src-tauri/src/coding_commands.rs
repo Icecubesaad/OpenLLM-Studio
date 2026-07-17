@@ -547,6 +547,26 @@ async fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Best-effort cloud context window for ChatOptions.num_ctx.
+/// Providers enforce their own limits; this only avoids undersizing metadata
+/// for large-window models (e.g. gpt-5 at 400k).
+fn cloud_context_window(model_name: &str) -> i32 {
+    let m = model_name.to_ascii_lowercase();
+    if m.contains("gpt-5") || m.contains("o3") || m.contains("o4") {
+        return 400_000;
+    }
+    if m.contains("claude-sonnet-4") || m.contains("claude-opus-4") || m.contains("1m") {
+        return 1_000_000;
+    }
+    if m.contains("gpt-4.1") || m.contains("gemini") {
+        return 1_000_000;
+    }
+    if m.contains("gpt-4o") || m.contains("claude") {
+        return 200_000;
+    }
+    200_000
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(
@@ -571,7 +591,7 @@ pub async fn coding_agent_chat(
     let is_claude = provider == "claude";
 
     // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
-    // Cloud models: large context/window defaults; provider enforces real limits.
+    // Cloud models: best-effort per-model window (provider still enforces real limits).
     let db_settings = rusqlite::Connection::open(db_path.as_path())
         .ok()
         .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
@@ -579,7 +599,7 @@ pub async fn coding_agent_chat(
     let options = if is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
             temperature: Some(0.1),
-            num_ctx: Some(200000),
+            num_ctx: Some(cloud_context_window(&model_name)),
             num_predict: Some(16384),
             ..Default::default()
         }

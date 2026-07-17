@@ -48,6 +48,7 @@ export interface ToolCall {
   id: string;
   tool: string;
   args: Record<string, unknown>;
+  /** Final tool result text (set when status is completed/failed). */
   result?: string;
   status: 'pending' | 'executing' | 'completed' | 'failed';
 }

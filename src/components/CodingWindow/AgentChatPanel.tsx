@@ -22,6 +22,7 @@ import {
 import { loadPermissions, READONLY_DENIED_TOOLS, type TrustLevel } from '../../lib/coding/permissions';
 import {
   buildApiChatHistoryWithCompact,
+  estimateAgentMessagesTokens,
   estimateMessagesTokens,
   isContextCompactNotice,
   type ApiChatMessage,
@@ -246,7 +247,19 @@ export type { AgentToolEvent } from '../../lib/coding/agentRunner';
 import { parsePlanFromMarkdown } from '../AgentTab/PlanPanel';
 import { PlanTodoCard } from './PlanTodoCard';
 import { PlanMarkdownCard } from './PlanMarkdownCard';
-import { Spinner, UnifiedToolCard, CommandRunCard } from './ToolCards';
+import {
+  Spinner,
+  UnifiedToolCard,
+  CommandRunCard,
+  isCommandOutputFailed,
+} from './ToolCards';
+import { SessionTokenBadge } from './SessionTokenBadge';
+import {
+  acceptHunkIntoBaseline,
+  annotateDiffHunks,
+  computeLineDiff,
+  rejectHunkContent,
+} from './DiffViewer';
 import { isPlanMarkdownPath, type PlanState as LivePlanState } from '../../lib/coding/agentRunner';
 
 // Mid-file imports above are kept adjacent to UI helpers that use them.
@@ -302,15 +315,15 @@ function ContextStatusBar({
     <div className="w-full mt-1 mb-2 px-1 flex items-center gap-2">
       <div 
         className="h-[2px] flex-1 bg-[rgba(250,249,245,0.05)] rounded-full overflow-hidden" 
-        title={`${tokens.toLocaleString()} / ${budget.toLocaleString()} tokens`}
+        title={`~${tokens.toLocaleString()} / ${budget.toLocaleString()} estimated tokens (chars÷4)`}
       >
         <div 
           className={`h-full ${danger ? 'bg-[#E07070]' : warn ? 'bg-[#D4A843]' : 'bg-[#C15F3C]'}`} 
           style={{ width: `${pct}%` }} 
         />
       </div>
-      <span className={`text-[9px] font-mono shrink-0 ${tokenColor}`}>
-        {tokens.toLocaleString()} / {budget.toLocaleString()}
+      <span className={`text-[9px] font-mono shrink-0 ${tokenColor}`} title="Estimate: character count ÷ 4">
+        ~{tokens.toLocaleString()} / {budget.toLocaleString()}
       </span>
     </div>
   );
@@ -2598,16 +2611,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           }
           updateSessionMessages(sessionId, (prev) => [...prev, message]);
           dbSaveMessage(sessionId, message);
-          // Tools finished for this step — clear live "Creating…" cards so they
-          // don't stick until the next model turn.
+          // Historical tool cards now own the display — drop live duplicates.
           if (message.toolResults?.length) {
-            setExecutingTools((prev) =>
-              prev.map((t) =>
-                t.status === 'pending' || t.status === 'executing'
-                  ? { ...t, status: 'completed' as const }
-                  : t,
-              ),
-            );
+            setExecutingTools([]);
           }
           // Since we persisted the text as part of this tool message, clear the
           // streaming content so it doesn't get duplicated in runProseChunks.
@@ -2645,14 +2651,112 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         onToolDelta: (tools) => {
           if (runGenerationRef.current !== generation) return;
           setPrepStatus(null);
-          setExecutingTools(
-            tools.map((t) => ({
-              id: t.id,
-              name: t.tool,
-              args: t.args,
-              status: t.status,
-            })),
-          );
+          // Merge so live command output / elapsed time survive tool-list refreshes.
+          // Empty delta means "step tools finished" — keep completed cards until the
+          // assistant message with toolResults lands (avoids command card flash-away).
+          setExecutingTools((prev) => {
+            if (tools.length === 0) {
+              return prev.map((t) =>
+                t.status === 'pending' || t.status === 'executing'
+                  ? { ...t, status: 'completed' as const }
+                  : t,
+              );
+            }
+            const prevById = new Map(prev.map((t) => [t.id, t]));
+            return tools.map((t) => {
+              const prior = prevById.get(t.id);
+              const fromResult =
+                typeof (t as { result?: string }).result === 'string'
+                  ? (t as { result?: string }).result
+                  : undefined;
+              const output = prior?.output || fromResult;
+              let status = t.status;
+              if (
+                status === 'completed' &&
+                (t.tool === 'run_command' || t.tool === 'run_tests') &&
+                isCommandOutputFailed(output)
+              ) {
+                status = 'failed';
+              }
+              return {
+                id: t.id,
+                name: t.tool,
+                args: t.args,
+                status,
+                output,
+                elapsedSecs: prior?.elapsedSecs,
+              };
+            });
+          });
+        },
+        onCommandOutput: (chunk, _isStderr, toolCallId) => {
+          if (runGenerationRef.current !== generation) return;
+          setExecutingTools((prev) => {
+            if (prev.length === 0) return prev;
+            let idx = -1;
+            if (toolCallId) {
+              idx = prev.findIndex(
+                (t) =>
+                  t.id === toolCallId &&
+                  (t.name === 'run_command' || t.name === 'run_tests'),
+              );
+            }
+            if (idx < 0) {
+              for (let i = prev.length - 1; i >= 0; i--) {
+                const t = prev[i];
+                if (
+                  (t.name === 'run_command' || t.name === 'run_tests') &&
+                  (t.status === 'executing' || t.status === 'pending')
+                ) {
+                  idx = i;
+                  break;
+                }
+              }
+            }
+            if (idx < 0) return prev;
+            const next = prev.slice();
+            const cur = next[idx];
+            next[idx] = {
+              ...cur,
+              status: cur.status === 'pending' ? 'executing' : cur.status,
+              output: (cur.output || '') + chunk,
+            };
+            return next;
+          });
+        },
+        onCommandStatus: (elapsedSecs, toolCallId) => {
+          if (runGenerationRef.current !== generation) return;
+          setExecutingTools((prev) => {
+            if (prev.length === 0) return prev;
+            let idx = -1;
+            if (toolCallId) {
+              idx = prev.findIndex(
+                (t) =>
+                  t.id === toolCallId &&
+                  (t.name === 'run_command' || t.name === 'run_tests'),
+              );
+            }
+            if (idx < 0) {
+              for (let i = prev.length - 1; i >= 0; i--) {
+                const t = prev[i];
+                if (
+                  (t.name === 'run_command' || t.name === 'run_tests') &&
+                  (t.status === 'executing' || t.status === 'pending')
+                ) {
+                  idx = i;
+                  break;
+                }
+              }
+            }
+            if (idx < 0) return prev;
+            const next = prev.slice();
+            next[idx] = {
+              ...next[idx],
+              status: next[idx].status === 'pending' ? 'executing' : next[idx].status,
+              elapsedSecs,
+            };
+            return next;
+          });
         },
         // Primary inspector path: durable events from the runner (not the
         // pending-only onToolDelta list).
@@ -2982,11 +3086,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (trimmedInput.startsWith('/')) {
         const lcCmd = trimmedInput.split(/\s+/, 1)[0].toLowerCase();
         const arg = trimmedInput.split(/\s+/)[1]?.toLowerCase();
-        let handled = false;
         let feedbackText = '';
         let newState: boolean | null = null;
         if (lcCmd === '/lsp' || lcCmd === '/lint') {
-          handled = true;
           if (arg === 'on') {
             newState = true;
             feedbackText = '✅ LSP/linter diagnostics enabled. Errors and warnings will appear after every edit.';
@@ -3002,7 +3104,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             feedbackText = `Unknown /lsp argument: "${arg}". Usage: /lsp [on|off|status]`;
           }
         } else if (lcCmd === '/compact') {
-          handled = true;
           const sid = resolveSessionId(activeSessionId);
           const session =
             sessions.find((s) => s.id === sid || s.id === activeSessionId) ||
@@ -3066,15 +3167,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             }
           }
         } else if (lcCmd === '/help') {
-          handled = true;
           feedbackText =
             'Available commands:\n  /compact — shrink model context (dial drops; chat history stays)\n  /mcp — pick an MCP server (like /skills)\n  /skills — pick a skill\n  /lsp [on|off|status] — linter diagnostics\n  /help — this help';
         } else if (lcCmd === '/mcp' || lcCmd === '/skills' || lcCmd === '/plan' || lcCmd === '/build' || lcCmd === '/auto') {
           // Incomplete composer pickers / mode switches — ignore if they leak here.
-          handled = true;
           feedbackText = '';
         } else {
-          handled = true;
           feedbackText = `Unknown command: ${lcCmd}. Try /help.`;
         }
 
@@ -3256,6 +3354,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         dbSaveMessage(newId, userMessage);
       } catch (err) {
         console.error('Failed to create db session', err);
+        const message = err instanceof Error ? err.message : String(err);
+        onDbError?.(`Failed to create chat session: ${message}`);
         isStreamingRef.current = false;
         setIsStreaming(false);
         setPrepStatus(null);
@@ -3636,22 +3736,60 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     [onRejectEdit]
   );
 
-  // Hunk-level accept/reject stubs: for now treat a hunk action as a whole-edit
-  // action. Partial application is out of scope for this step.
+  const countRemainingHunks = useCallback((original: string, proposed: string) => {
+    const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+    return rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+  }, []);
+
   const handleAcceptHunk = useCallback(
-    (editId: string, _hunkIndex: number) => {
-      onAcceptEdit(editId);
+    async (editId: string, hunkIndex: number) => {
+      const exec = toolExecutorRef.current;
+      const ok = await exec.acceptHunk(
+        editId,
+        hunkIndex,
+        acceptHunkIntoBaseline,
+        countRemainingHunks,
+      );
+      if (ok) {
+        onEditsUpdate(exec.getPendingEdits());
+        const edit = exec.getAllEdits().find((e) => e.id === editId);
+        if (edit) onFileModified?.(edit.path);
+        else {
+          // Fully accepted — parent accept path may still track the id.
+          onAcceptEdit(editId);
+        }
+      }
       setShowAcceptMenu(false);
     },
-    [onAcceptEdit]
+    [countRemainingHunks, onAcceptEdit, onEditsUpdate, onFileModified],
   );
 
   const handleRejectHunk = useCallback(
-    (editId: string, _hunkIndex: number) => {
-      onRejectEdit(editId);
+    async (editId: string, hunkIndex: number) => {
+      const exec = toolExecutorRef.current;
+      const before = exec.getAllEdits().find((e) => e.id === editId);
+      const ok = await exec.rejectHunk(
+        editId,
+        hunkIndex,
+        rejectHunkContent,
+        countRemainingHunks,
+      );
+      if (ok) {
+        onEditsUpdate(exec.getPendingEdits());
+        if (before) {
+          onFileModified?.(before.path);
+          onFileExplorerRefresh();
+        }
+        // If the edit was fully removed (last hunk rejected), notify parent reject.
+        if (!exec.getAllEdits().some((e) => e.id === editId && e.status === 'pending')) {
+          if (!exec.getAllEdits().some((e) => e.id === editId)) {
+            onRejectEdit(editId);
+          }
+        }
+      }
       setShowAcceptMenu(false);
     },
-    [onRejectEdit]
+    [countRemainingHunks, onEditsUpdate, onFileExplorerRefresh, onFileModified, onRejectEdit],
   );
 
   const activeDiffEdit = useMemo(() => {
@@ -3992,6 +4130,41 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 {msg.content && (
                   <div className="text-[#e8e4dc] text-[13px] leading-relaxed select-text">
                     <MarkdownContent content={stripToolCallsFromText(msg.content)} />
+                    {msg.content.startsWith('Error:') && !isStreaming && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-[#E07070]/90">
+                          {/401|unauthorized|api key|invalid.*key/i.test(msg.content)
+                            ? 'Auth / API key issue'
+                            : /network|fetch failed|ECONN|timeout|timed out/i.test(msg.content)
+                              ? 'Network error'
+                              : /no model|model.*not|unknown model/i.test(msg.content)
+                                ? 'Model unavailable'
+                                : 'Generation failed'}
+                        </span>
+                        <button
+                          type="button"
+                          className="click-scale px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#C15F3C]/20 hover:bg-[#C15F3C]/30 text-[#E8A090] transition-all"
+                          onClick={() => {
+                            // Re-send the previous user message if present.
+                            const sess = sessions.find((s) => s.id === resolveSessionId(activeSessionId));
+                            const msgs = sess?.messages ?? [];
+                            const idx = msgs.findIndex((m) => m.id === msg.id);
+                            let priorUser: string | undefined;
+                            for (let i = idx - 1; i >= 0; i--) {
+                              if (msgs[i].role === 'user') {
+                                priorUser = stripAttachmentMarker(msgs[i].content || '');
+                                break;
+                              }
+                            }
+                            if (priorUser?.trim()) {
+                              void handleSend(priorUser);
+                            }
+                          }}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
                 {(() => {
@@ -4065,12 +4238,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 {msg.toolResults && msg.toolResults.length > 0 && (
                   <div className="space-y-1 mt-1">
                     {msg.toolResults.map((tr) =>
-                      tr.toolName === 'run_command' ? (
+                      tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
                         <CommandRunCard
                           key={tr.toolCallId}
-                          command={String(tr.args?.command || '')}
+                          command={
+                            String(
+                              tr.args?.command ||
+                                (tr.toolName === 'run_tests' ? 'run_tests' : '') ||
+                                '',
+                            )
+                          }
                           workspaceRoot={workspaceRoot}
-                          status={tr.content.trimStart().startsWith('Error') || tr.content.includes('skipped') ? 'failed' : 'completed'}
+                          status={isCommandOutputFailed(tr.content) ? 'failed' : 'completed'}
                           output={tr.content}
                           onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
                           defaultCollapsed={true}
@@ -4199,11 +4378,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     <Spinner className="w-3 h-3 text-[#C15F3C]" />
                     <span className="text-[11px] text-[#8FA1B8]">Preparing tool call…</span>
                   </div>
-                ) : tool.name === 'run_command' ? (
+                ) : tool.name === 'run_command' || tool.name === 'run_tests' ? (
                   <CommandRunCard
-                    command={String(tool.args.command || '')}
+                    command={String(tool.args.command || (tool.name === 'run_tests' ? 'run_tests' : '') || '')}
                     workspaceRoot={workspaceRoot}
-                    status={tool.status}
+                    status={
+                      tool.status === 'completed' && isCommandOutputFailed(tool.output)
+                        ? 'failed'
+                        : tool.status
+                    }
                     output={tool.output}
                     elapsedSecs={tool.elapsedSecs}
                     isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
@@ -4371,7 +4554,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
       {/* Input — hidden in minimal mode so AgentComposer owns input. */}
       <div className={`px-3 py-3 bg-[#111110] border-t border-[rgba(250,249,245,0.04)] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
-        {/* N6 token counter + A4 auto-context chips minimal bar */}
+        {/* N6 token counter + session spend badge */}
+        <SessionTokenBadge
+          session={sessions.find((s) => s.id === resolveSessionId(activeSessionId))}
+          contextTokens={estimateAgentMessagesTokens(activeMessages)}
+        />
         <ContextStatusBar
           messages={activeMessages}
           activeFilePath={activeFilePath}

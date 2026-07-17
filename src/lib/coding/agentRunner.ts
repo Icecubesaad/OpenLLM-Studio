@@ -286,9 +286,9 @@ export interface AgentRunnerCallbacks {
   /** Called when a command/file operation needs interactive approval. Return true to approve. */
   onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<boolean>;
   /** Streamed stdout/stderr chunk from an approved command. */
-  onCommandOutput?: (chunk: string, isStderr: boolean) => void;
+  onCommandOutput?: (chunk: string, isStderr: boolean, toolCallId?: string) => void;
   /** Status heartbeat from an approved command (elapsed seconds). */
-  onCommandStatus?: (elapsedSecs: number) => void;
+  onCommandStatus?: (elapsedSecs: number, toolCallId?: string) => void;
   /** Called when the runner detects that the agent is (or is no longer) stuck. */
   onStuck?: (stuck: boolean) => void;
   /** The runner stopped (normally or on request). */
@@ -876,14 +876,73 @@ export class AgentRunner {
         const pendingEditByToolCallId = new Map<string, PendingEdit>();
         const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
 
-        callbacks.onToolDelta?.(
-          toolCalls.map((call) => ({
-            id: call.id || `tool-${Date.now()}`,
-            tool: call.function.name,
-            args: this.safeParseArgs(call.function.arguments),
-            status: 'executing' as const,
-          })),
+        // Live tool-card state for this step. Updated as each tool finishes so
+        // cards flip to "Created"/"Edited" immediately instead of staying on
+        // "Creating…" until the next model turn.
+        const liveToolStatus = new Map<
+          string,
+          { status: 'pending' | 'executing' | 'completed' | 'failed'; result?: string; args?: Record<string, unknown> }
+        >();
+        // Stable ids for the whole step (avoid Date.now() drift between emits).
+        const toolCallIds = toolCalls.map(
+          (call, i) => call.id || `tool-step${step}-${i}`,
         );
+        const idForCall = (call: ToolCallResult): string => {
+          if (call.id) {
+            const byId = toolCalls.findIndex((c) => c.id === call.id);
+            if (byId >= 0) return toolCallIds[byId];
+            return call.id;
+          }
+          const idx = toolCalls.indexOf(call);
+          if (idx >= 0) return toolCallIds[idx];
+          return `tool-step${step}-orphan`;
+        };
+        const emitLiveToolDelta = () => {
+          callbacks.onToolDelta?.(
+            toolCalls.map((call, i) => {
+              const id = toolCallIds[i];
+              const live = liveToolStatus.get(id);
+              return {
+                id,
+                tool: call.function.name,
+                args: live?.args ?? this.safeParseArgs(call.function.arguments),
+                status: live?.status ?? 'executing',
+                result: live?.result,
+              };
+            }),
+          );
+        };
+        for (let i = 0; i < toolCalls.length; i++) {
+          liveToolStatus.set(toolCallIds[i], {
+            status: 'executing',
+            args: this.safeParseArgs(toolCalls[i].function.arguments),
+          });
+        }
+        emitLiveToolDelta();
+
+        const markToolDone = (
+          call: ToolCallResult,
+          content: string,
+          pendingEdit?: PendingEdit,
+        ) => {
+          const id = idForCall(call);
+          const failed = /^\s*(error|\[[^\]]*error)/i.test(content);
+          const baseArgs = this.safeParseArgs(call.function.arguments);
+          const args = pendingEdit
+            ? {
+                ...baseArgs,
+                __diffAdded: pendingEdit.addedLines,
+                __diffRemoved: pendingEdit.removedLines,
+                __editKind: pendingEdit.kind,
+              }
+            : baseArgs;
+          liveToolStatus.set(id, {
+            status: failed ? 'failed' : 'completed',
+            result: content,
+            args,
+          });
+          emitLiveToolDelta();
+        };
 
         const READ_ONLY_TOOLS = new Set([
           'read_file',
@@ -990,11 +1049,13 @@ export class AgentRunner {
             );
             if (alreadyDone && search) {
               sequentialCalls = sequentialCalls.filter((c) => c.id !== call.id);
+              const skipContent = `Skipped: You already edited ${path} with the same search string in a previous step. Try a different search string or use write_file to replace the whole file. If the task is complete, call attempt_completion.`;
               toolResultMessages.push({
                 role: 'tool',
-                content: `Skipped: You already edited ${path} with the same search string in a previous step. Try a different search string or use write_file to replace the whole file. If the task is complete, call attempt_completion.`,
+                content: skipContent,
                 tool_call_id: call.id,
               });
+              markToolDone(call, skipContent);
               const failCount = (failedEditsPerFile.get(path) || 0) + 1;
               failedEditsPerFile.set(path, failCount);
               if (failCount >= FAILED_EDIT_THRESHOLD) {
@@ -1018,10 +1079,9 @@ export class AgentRunner {
           needsRefresh?: boolean;
         }> => {
           if (this.stopRequested) {
-            return {
-              toolCallId: call.id,
-              content: 'Skipped: generation stopped by user',
-            };
+            const content = 'Skipped: generation stopped by user';
+            markToolDone(call, content);
+            return { toolCallId: call.id, content };
           }
           let args: Record<string, unknown> = {};
           try {
@@ -1033,10 +1093,9 @@ export class AgentRunner {
             const truncationHint = looksTruncated
               ? ' Your output was likely TRUNCATED — the JSON is incomplete.'
               : ' Make sure your arguments are valid JSON.';
-            return {
-              toolCallId: call.id,
-              content: `Error: Could not parse tool arguments for ${call.function.name}.${truncationHint} First 200 chars: ${rawArgs.slice(0, 200)}`,
-            };
+            const content = `Error: Could not parse tool arguments for ${call.function.name}.${truncationHint} First 200 chars: ${rawArgs.slice(0, 200)}`;
+            markToolDone(call, content);
+            return { toolCallId: call.id, content };
           }
 
           if (call.function.name === 'attempt_completion') {
@@ -1057,7 +1116,9 @@ export class AgentRunner {
               this.currentPlan = { ...this.currentPlan, status: 'active' };
               emitPlanChange();
             }
-            return { toolCallId: call.id, content: `__COMPLETION__: ${completionSummary}` };
+            const content = `__COMPLETION__: ${completionSummary}`;
+            markToolDone(call, content);
+            return { toolCallId: call.id, content };
           }
 
           const filePath = String(args.path || '');
@@ -1070,20 +1131,18 @@ export class AgentRunner {
             const sessionAlreadyRead = filesRead.has(filePath) || executor.hasSessionRead(filePath);
             // Cross-turn: if this chat already read the file and nothing edited it, skip.
             if (sessionAlreadyRead && !wasEditedSinceRead) {
-              return {
-                toolCallId: call.id,
-                content: `Skipped: You already read "${filePath}" earlier in this chat and it hasn't been edited since. Use that knowledge — do not re-read. Proceed with edit_file/write_file/search as needed.`,
-              };
+              const content = `Skipped: You already read "${filePath}" earlier in this chat and it hasn't been edited since. Use that knowledge — do not re-read. Proceed with edit_file/write_file/search as needed.`;
+              markToolDone(call, content);
+              return { toolCallId: call.id, content };
             }
             if (
               lastReadStep !== undefined &&
               step - lastReadStep < REREAD_COOLDOWN_STEPS &&
               !wasEditedSinceRead
             ) {
-              return {
-                toolCallId: call.id,
-                content: `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know — call edit_file with the next change.`,
-              };
+              const content = `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know — call edit_file with the next change.`;
+              markToolDone(call, content);
+              return { toolCallId: call.id, content };
             }
             filesRead.add(filePath);
             recentReads.set(cooldownKey, step);
@@ -1101,10 +1160,9 @@ export class AgentRunner {
             !filesRead.has(filePath) &&
             !executor.hasSessionRead(filePath)
           ) {
-            return {
-              toolCallId: call.id,
-              content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first.`,
-            };
+            const content = `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first.`;
+            markToolDone(call, content);
+            return { toolCallId: call.id, content };
           }
 
           if (
@@ -1176,9 +1234,15 @@ export class AgentRunner {
                 resultContent = approvedOut.result;
                 approvedPendingEdit = approvedOut.pendingEdit;
               } else {
-                output = await executor.runApprovedCommand(cmd, undefined, {
-                  onOutput: callbacks.onCommandOutput,
-                  onStatus: (elapsedSecs, _stillRunning) => callbacks.onCommandStatus?.(elapsedSecs),
+                const maxTime =
+                  typeof args.max_time_secs === 'number' && Number.isFinite(args.max_time_secs)
+                    ? Math.max(1, Math.floor(args.max_time_secs as number))
+                    : undefined;
+                output = await executor.runApprovedCommand(cmd, maxTime, {
+                  onOutput: (chunk, isStderr) =>
+                    callbacks.onCommandOutput?.(chunk, isStderr, call.id),
+                  onStatus: (elapsedSecs) =>
+                    callbacks.onCommandStatus?.(elapsedSecs, call.id),
                 });
                 resultContent = `Command: ${cmd}\n${output}`;
               }
@@ -1222,6 +1286,7 @@ export class AgentRunner {
             } else {
               emitToolEventForCall(call.function.name, args, resultContent);
             }
+            markToolDone(call, resultContent, approvedPendingEdit);
             return { toolCallId: call.id, content: resultContent, pendingEdit: approvedPendingEdit };
           }
 
@@ -1250,14 +1315,19 @@ export class AgentRunner {
             this.advancePlanForTool(call.function.name, args);
           }
           emitToolEventForCall(call.function.name, args, toolResult, pendingEdit);
+          markToolDone(call, toolResult, pendingEdit);
           return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
         };
 
         if (parallelCalls.length > 0) {
-          const parallelResults = await Promise.all(parallelCalls.map((c) => executeOneToolCall(c)));
-          for (const r of parallelResults) {
-            toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
-          }
+          // Settle one-by-one so each card can flip to completed as it finishes
+          // (Promise.all alone would leave every card "executing" until the slowest).
+          await Promise.all(
+            parallelCalls.map(async (c) => {
+              const r = await executeOneToolCall(c);
+              toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+            }),
+          );
         }
 
         const stagger = sequentialCalls.length > 1 ? 180 : 0;
@@ -1303,24 +1373,9 @@ export class AgentRunner {
           break;
         }
 
-        // Mark tools completed/failed so UI watchers and cards update correctly
-        // before the list is cleared.
-        callbacks.onToolDelta?.(
-          toolCalls.map((call) => {
-            const resultMsg = toolResultMessages.find((r) => r.tool_call_id === call.id);
-            const failed = resultMsg
-              ? /^\s*(error|\[[^\]]*error)/i.test(resultMsg.content)
-              : false;
-            return {
-              id: call.id || `tool-${Date.now()}`,
-              tool: call.function.name,
-              args: this.safeParseArgs(call.function.arguments),
-              status: (failed ? 'failed' : 'completed') as 'failed' | 'completed',
-              result: resultMsg?.content,
-            };
-          }),
-        );
-        callbacks.onToolDelta?.([]);
+        // Final snapshot for any tool skipped/stopped mid-batch. Completed cards
+        // stay visible until the assistant message with toolResults is committed.
+        emitLiveToolDelta();
 
         const resultMap = new Map(toolResultMessages.map((r) => [r.tool_call_id, r]));
         for (const call of toolCalls) {
