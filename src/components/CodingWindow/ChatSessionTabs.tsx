@@ -145,7 +145,7 @@ export function ChatSessionTabs({
                   )}
                   {/* Pin indicator */}
                   {session.pinned && (
-                    <svg className="w-2.5 h-2.5 text-[#C15F3C] flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" title="Pinned">
+                    <svg className="w-2.5 h-2.5 text-[#C15F3C] flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-label="Pinned">
                       <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/>
                     </svg>
                   )}
@@ -262,6 +262,7 @@ export function ChatSessionTabs({
 
       {/* New session button */}
       <button
+        data-testid="agent-new-session-btn"
         onClick={onCreateSession}
         className="p-1.5 text-[#a09d96] hover:text-white hover:bg-[#252320] rounded transition-all ml-1 flex-shrink-0"
         title="New Chat (Ctrl+Shift+N)"

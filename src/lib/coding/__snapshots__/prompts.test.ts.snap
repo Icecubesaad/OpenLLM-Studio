@@ -1,0 +1,17 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`prompt golden snapshots > returns an empty string for empty memory > memory-block-empty 1`] = `""`;
+
+exports[`prompt golden snapshots > snapshots the memory block prompt format > memory-block 1`] = `
+"<project_memory>
+### Entry abc
+Timestamp: 2026-07-03T12:00:00.000Z
+Tags: preference, language
+User prefers TypeScript for all new code.
+
+### Entry def
+Timestamp: 2026-07-03T12:01:00.000Z
+Tags: testing
+Project uses vitest for unit tests.
+</project_memory>"
+`;

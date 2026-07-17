@@ -4,6 +4,8 @@
 pub mod app_logging;
 pub mod coding_commands;
 pub mod commands;
+pub mod secret_vault;
+pub mod telemetry;
 pub mod document_parser;
 pub mod d1_client;
 pub mod db;
@@ -22,7 +24,9 @@ pub mod models;
 pub mod model_store;
 pub mod optimization;
 pub mod permissions;
+pub mod policy;
 pub mod search_commands;
+pub mod skills_commands;
 pub mod team_client;
 pub mod team_host;
 pub mod usage_tracker;
@@ -155,6 +159,66 @@ pub fn run() {
                             sql: include_str!("../migrations/012_external_model_paths.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 13,
+                            description: "add web search provider and per-provider api key columns to optimization_settings",
+                            sql: include_str!("../migrations/013_web_search_providers.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 14,
+                            description: "create agent_sessions and agent_messages tables",
+                            sql: include_str!("../migrations/014_agent_sessions.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 15,
+                            description: "add edited_at and metadata columns to messages",
+                            sql: include_str!("../migrations/015_message_metadata.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 16,
+                            description: "create licenses_v2 table",
+                            sql: include_str!("../migrations/016_licenses_v2.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 17,
+                            description: "create usage_counts table",
+                            sql: include_str!("../migrations/017_usage_counts.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 18,
+                            description: "create audit_events table",
+                            sql: include_str!("../migrations/018_audit_events.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 19,
+                            description: "create team collaboration tables",
+                            sql: include_str!("../migrations/019_team_tables.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 20,
+                            description: "create enterprise_config table",
+                            sql: include_str!("../migrations/020_enterprise_config.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 21,
+                            description: "create usage_metrics table",
+                            sql: include_str!("../migrations/021_usage_metrics.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
+                        tauri_plugin_sql::Migration {
+                            version: 22,
+                            description: "create user_profile table",
+                            sql: include_str!("../migrations/022_user_profile.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),
@@ -187,7 +251,9 @@ pub fn run() {
             
             // Enable WAL mode for better concurrency and crash resilience
             if let Ok(conn) = rusqlite::Connection::open(&db_path) {
-                let _ = conn.execute("PRAGMA journal_mode=WAL;", []);
+                let _ = conn.pragma_update(None, "journal_mode", "WAL");
+                let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+                let _ = crate::coding_commands::ensure_all_schema(&conn);
             }
             
             let model_root = app_data_dir.join("models");
@@ -349,34 +415,13 @@ pub fn run() {
             // Create file watcher manager for instant workspace sync
             app.manage(file_watcher::FileWatcherManager::new());
 
-            // Create MCP manager for external tool integration
+            // Workspace root state used by backend scope guards.
+            app.manage(crate::policy::WorkspaceState::new());
+
+            // Create MCP manager for external tool integration.
+            // Servers are started lazily on the first tool call or tools/list request.
             let mcp_manager = mcp::McpManager::new();
             app.manage(mcp_manager);
-            
-            // Start MCP servers in background — don't block the window from opening.
-            // A hung or slow server used to stall the entire Tauri setup via block_on.
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                // Brief delay so the webview can render before MCP startup work
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                
-                let manager = app_handle.state::<mcp::McpManager>();
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    manager.start_all(),
-                ).await {
-                    Ok(result) => {
-                        println!("[MCP] Auto-start complete: {} started, {} failed",
-                            result.started.len(), result.failed.len());
-                        for f in &result.failed {
-                            println!("[MCP] Failed to start '{}': {}", f.name, f.error);
-                        }
-                    }
-                    Err(_) => {
-                        println!("[MCP] Auto-start timed out after 30s — servers will start on demand");
-                    }
-                }
-            });
 
             // Create LSP manager for code intelligence
             app.manage(lsp::LspManager::new());
@@ -437,6 +482,8 @@ pub fn run() {
             commands::pull_model_with_retry,
             commands::send_chat_message,
             commands::stop_chat_generation,
+            commands::runtime_bench,
+            commands::runtime_version,
             commands::delete_model,
             commands::save_message,
             commands::detect_hardware,
@@ -463,6 +510,7 @@ pub fn run() {
             commands::download_binary,
             commands::is_binary_installed,
             coding_commands::open_folder_dialog,
+            coding_commands::open_file_dialog,
             coding_commands::read_workspace_file,
             coding_commands::write_workspace_file,
             coding_commands::list_workspace_files,
@@ -482,7 +530,11 @@ pub fn run() {
             coding_commands::duplicate_workspace_path,
             coding_commands::git_checkpoint,
             coding_commands::git_undo_checkpoint,
+            coding_commands::run_git_command,
             coding_commands::agent_log,
+            coding_commands::list_projects,
+            coding_commands::upsert_project,
+            coding_commands::delete_project,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,
@@ -506,10 +558,22 @@ pub fn run() {
             mcp::commands::mcp_start_all,
             mcp::commands::mcp_start_server,
             mcp::commands::mcp_stop_server,
+            mcp::commands::mcp_test_connection,
             mcp::commands::mcp_list_tools,
             mcp::commands::mcp_call_tool,
             mcp::commands::mcp_get_config,
+            mcp::commands::mcp_get_project_overrides,
+            mcp::commands::mcp_import_from_claude_cursor,
+            mcp::commands::mcp_encrypt_secret,
+            mcp::commands::mcp_decrypt_secret,
             mcp::commands::mcp_save_config,
+            telemetry::set_telemetry_opt_in,
+            telemetry::get_telemetry_opt_in,
+            telemetry::get_telemetry_summary,
+            skills_commands::list_global_skills,
+            skills_commands::add_global_skill_to_project,
+            skills_commands::migrate_legacy_skills,
+            skills_commands::import_skill_from_path,
             lsp::commands::lsp_start_server,
             lsp::commands::lsp_stop_server,
             lsp::commands::lsp_go_to_definition,

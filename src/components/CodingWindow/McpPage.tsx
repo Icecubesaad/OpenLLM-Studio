@@ -3,6 +3,7 @@ import { McpInstalledTab, type McpInstalledTabProps } from './McpInstalledTab';
 import { McpMarketplaceTab, buildPrefillFromEntry } from './McpMarketplaceTab';
 import { mcpGetConfig } from '../../lib/coding/tauri';
 import type { McpMarketplaceEntry } from '../../lib/coding/mcpMarketplace';
+import { useAppStore } from '../../store/appStore';
 
 export type McpPageTab = 'installed' | 'discover';
 
@@ -20,6 +21,7 @@ interface Toast {
 let toastSeq = 0;
 
 export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
+  const workspaceRoot = useAppStore((s) => s.workspaceRoot) || undefined;
   const [tab, setTab] = useState<McpPageTab>(initialTab);
   const [pendingPrefill, setPendingPrefill] = useState<McpInstalledTabProps['pendingPrefill']>(null);
   const [installedNames, setInstalledNames] = useState<Set<string>>(new Set());
@@ -158,6 +160,7 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
             onPrefillConsumed={handlePrefillConsumed}
             onShowToast={showToast}
             onConfigChanged={handleConfigChanged}
+            workspaceRoot={workspaceRoot}
           />
         ) : (
           <McpMarketplaceTab installedNames={installedNames} onInstall={handleInstall} />

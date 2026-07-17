@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2a74-5541-714b-b2c9-09af13d8ee14",
+  "phaseId": "phase-4",
+  "phaseName": "Checkpoint/rollback",
+  "attempt": 1,
+  "timestamp": "2026-07-04T02:32:37.467Z",
+  "goal": "Prevent half-finished edits from persisting on failure in main loop and subagents.",
+  "summary": "Phase 4 completed. ToolExecutor exposes beginStep/endStep/rollbackStep lifecycle APIs. Main loop in AgentChatPanel wires rollback at terminal break points and endStep at success/continuation points. Subagent runSubagent loop similarly wires beginStep/endStep/rollbackStep. Tests verify rollback on abort and lifecycle behavior. TypeScript is clean.",
+  "stepSummaries": "  1. Add rollbackStep/endStep API to ToolExecutor [verified]\n  2. Wire rollback into AgentChatPanel on stall/error/stop [verified]\n  3. Wire rollback into runSubagent on failure [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All three steps used real verification: unit tests, grep, and tsc. No proxy-only verification.",
+      "evidence": "Steps verified with npx vitest run (38, 17 tests passing) and npx tsc --noEmit --skipLibCheck."
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Combined output delivers the phase goal: both main loop and subagents track per-step edits and can rollback on failure, stall, abort, or error.",
+      "evidence": "toolExecutor.ts has lifecycle APIs; AgentChatPanel.tsx and subagents.ts call beginStep/endStep/rollbackStep at all relevant control-flow points."
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in this phase; all three steps are done and verified.",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 2,
+        "timedOut": false
+      }
+    ]
+  }
+}

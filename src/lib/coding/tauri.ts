@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {
@@ -12,6 +12,17 @@ export async function openFolderDialog(): Promise<string | null> {
     return selected.slice(4);
   }
 
+  return selected;
+}
+
+export async function openFileDialog(): Promise<string | null> {
+  const selected = await invoke<string | null>('open_file_dialog');
+  if (!selected) {
+    return null;
+  }
+  if (selected.startsWith('\\\\?\\')) {
+    return selected.slice(4);
+  }
   return selected;
 }
 
@@ -35,6 +46,62 @@ export async function listWorkspaceFiles(
   workspaceRoot: string
 ): Promise<FileNode[]> {
   return await invoke<FileNode[]>('list_workspace_files', { dir, workspaceRoot });
+}
+
+export interface GlobalSkill {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+}
+
+/** List the user's globally-installed Hermes skills (outside the workspace). */
+export async function listGlobalSkills(): Promise<GlobalSkill[]> {
+  return await invoke<GlobalSkill[]>('list_global_skills');
+}
+
+/** Copy a global skill into the current project's .openllm/skills/<name>. */
+export async function addGlobalSkillToProject(
+  skillId: string,
+  workspaceRoot: string
+): Promise<string> {
+  return await invoke<string>('add_global_skill_to_project', {
+    skillId,
+    workspaceRoot,
+  });
+}
+
+/** S1 #12: one-shot non-destructive migration of legacy ~/.kimchi/skills. */
+export async function migrateLegacySkills(): Promise<number> {
+  return await invoke<number>('migrate_legacy_skills');
+}
+
+/** S1 #11: import a skill folder (Claude/Hermes/generic) into global skills. */
+export async function importSkillFromPath(sourcePath: string): Promise<string> {
+  return await invoke<string>('import_skill_from_path', { sourcePath });
+}
+
+/** Result of a `llama-bench` run (plan §9). */
+export interface BenchResult {
+  model: string;
+  pp: number;
+  tg: number;
+  prompt_tok_s: number | null;
+  model_tok_s: number | null;
+  raw: string;
+}
+
+/** Built-in inference bench: run llama-bench for the given model. */
+export async function runtimeBench(
+  model: string,
+  pp: number,
+  tg: number
+): Promise<BenchResult> {
+  return await invoke<BenchResult>('runtime_bench', { model, pp, tg });
+}
+
+export async function runtimeVersion(): Promise<string> {
+  return await invoke<string>('runtime_version');
 }
 
 export async function applyDiff(
@@ -113,6 +180,12 @@ export interface AgentSession {
   updated_at: string;
 }
 
+export interface Project {
+  workspace_root: string;
+  name: string;
+  last_opened_at: string;
+}
+
 export interface AgentMessageRow {
   id: string;
   session_id: string;
@@ -126,6 +199,18 @@ export async function createAgentSession(title: string, modelName: string, works
   return await invoke<AgentSession>('create_agent_session', { title, modelName, workspaceRoot });
 }
 
+export async function upsertProject(workspaceRoot: string, name: string): Promise<Project> {
+  return await invoke<Project>('upsert_project', { workspaceRoot, name });
+}
+
+export async function listProjects(): Promise<Project[]> {
+  return await invoke<Project[]>('list_projects');
+}
+
+export async function deleteProject(workspaceRoot: string): Promise<void> {
+  return await invoke<void>('delete_project', { workspaceRoot });
+}
+
 export async function listAgentSessions(workspaceRoot: string): Promise<AgentSession[]> {
   return await invoke<AgentSession[]>('list_agent_sessions', { workspaceRoot });
 }
@@ -134,8 +219,28 @@ export async function getAgentMessages(sessionId: string): Promise<AgentMessageR
   return await invoke<AgentMessageRow[]>('get_agent_messages', { sessionId });
 }
 
-export async function saveAgentMessage(sessionId: string, role: string, content: string, toolCallsJson?: string): Promise<AgentMessageRow> {
-  return await invoke<AgentMessageRow>('save_agent_message', { sessionId, role, content, toolCallsJson: toolCallsJson ?? null });
+export interface SaveAgentMessageOptions {
+  /** Client-supplied message id — enables idempotent upserts (no hydrate duplicates). */
+  id?: string;
+  /** Client-supplied created_at (RFC3339) to preserve ordering. */
+  createdAt?: string;
+}
+
+export async function saveAgentMessage(
+  sessionId: string,
+  role: string,
+  content: string,
+  toolCallsJson?: string,
+  options?: SaveAgentMessageOptions,
+): Promise<AgentMessageRow> {
+  return await invoke<AgentMessageRow>('save_agent_message', {
+    sessionId,
+    role,
+    content,
+    toolCallsJson: toolCallsJson ?? null,
+    id: options?.id ?? null,
+    createdAt: options?.createdAt ?? null,
+  });
 }
 
 export async function renameAgentSession(sessionId: string, title: string): Promise<void> {
@@ -168,6 +273,14 @@ export async function gitCheckpoint(workspaceRoot: string, message: string): Pro
 
 export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
   return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
+}
+
+export async function runGitCommand(workspaceRoot: string, args: string[]): Promise<string> {
+  return invoke<string>('run_git_command', { workspaceRoot, args });
+}
+
+export async function createBranch(workspaceRoot: string, branchName: string): Promise<void> {
+  await runGitCommand(workspaceRoot, ['checkout', '-b', branchName]);
 }
 
 export async function agentLog(message: string): Promise<void> {
@@ -241,8 +354,8 @@ export async function webFetch(url: string, maxChars?: number): Promise<string> 
   return await invoke<string>('web_fetch', { url, maxChars: maxChars ?? null });
 }
 
-export async function webSearch(query: string, count?: number): Promise<WebSearchResult[]> {
-  return await invoke<WebSearchResult[]>('web_search', { query, count: count ?? null });
+export async function webSearch(query: string, count?: number, provider?: string): Promise<WebSearchResult[]> {
+  return await invoke<WebSearchResult[]>('web_search', { query, count: count ?? null, provider: provider ?? null });
 }
 
 // ─── LSP Commands ───
@@ -357,6 +470,16 @@ export interface McpRegistryEntry {
   env_schema?: { key: string; label: string; required: boolean; secret: boolean; placeholder?: string; help_url?: string }[];
 }
 
+export interface McpServerStatus {
+  name: string;
+  transport: string;
+  running: boolean;
+  tool_count: number;
+  error: string | null;
+  // M0: most recent captured stderr (joined)
+  last_log: string | null;
+}
+
 export async function mcpListServers(): Promise<McpServerStatus[]> {
   return await invoke<McpServerStatus[]>('mcp_list_servers');
 }
@@ -373,6 +496,10 @@ export async function mcpStopServer(name: string): Promise<void> {
   return await invoke<void>('mcp_stop_server', { name });
 }
 
+export async function mcpTestConnection(name: string, workspaceRoot?: string): Promise<void> {
+  return await invoke<void>('mcp_test_connection', { name, workspaceRoot });
+}
+
 export async function mcpListTools(): Promise<McpDiscoveredTool[]> {
   return await invoke<McpDiscoveredTool[]>('mcp_list_tools');
 }
@@ -381,8 +508,41 @@ export async function mcpCallTool(serverName: string, toolName: string, argument
   return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
 }
 
-export async function mcpGetConfig(): Promise<{ servers: McpConfigServer[] }> {
-  return await invoke('mcp_get_config');
+export async function mcpGetConfig(workspaceRoot?: string): Promise<{ servers: McpConfigServer[] }> {
+  return await invoke('mcp_get_config', { workspaceRoot });
+}
+
+export async function mcpGetProjectOverrides(workspaceRoot?: string): Promise<string[]> {
+  return await invoke<string[]>('mcp_get_project_overrides', { workspaceRoot });
+}
+
+export async function mcpImportFromClaudeCursor(sourcePath: string): Promise<string[]> {
+  return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath });
+}
+
+export async function mcpEncryptSecret(plain: string): Promise<string> {
+  return await invoke<string>('mcp_encrypt_secret', { plain });
+}
+
+export async function mcpDecryptSecret(token: string): Promise<string> {
+  return await invoke<string>('mcp_decrypt_secret', { token });
+}
+
+export async function setTelemetryOptIn(optIn: boolean): Promise<void> {
+  return await invoke<void>('set_telemetry_opt_in', { optIn });
+}
+
+export async function getTelemetryOptIn(): Promise<boolean> {
+  return await invoke<boolean>('get_telemetry_opt_in');
+}
+
+export interface TelemetrySummary {
+  opt_in: boolean;
+  server_starts: Record<string, [number, number]>;
+}
+
+export async function getTelemetrySummary(): Promise<TelemetrySummary> {
+  return await invoke<TelemetrySummary>('get_telemetry_summary');
 }
 
 export async function mcpSaveConfig(config: unknown): Promise<void> {

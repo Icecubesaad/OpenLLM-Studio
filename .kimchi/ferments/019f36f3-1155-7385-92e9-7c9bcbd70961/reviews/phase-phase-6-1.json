@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f36f3-1155-7385-92e9-7c9bcbd70961",
+  "phaseId": "phase-6",
+  "phaseName": "Phase 6: UX Polish",
+  "attempt": 1,
+  "timestamp": "2026-07-06T20:05:48.432Z",
+  "goal": "Clean composer, tool card accordion, phase indicator, and session search.",
+  "summary": "Phase 6 UX Polish completed: inline composer is borderless and hides context-pill control row once conversation starts; historical tool cards default collapsed; phase indicator appears in AgentTab header while running; SessionSidebar has a working session search input with tests. All four steps verified via tsc and targeted tests.",
+  "stepSummaries": "  1. Clean inline composer styling and remove residual control row [verified]\n  2. Default tool cards collapsed for historical messages [verified]\n  3. Add phase indicator in AgentTab header [verified]\n  4. Add session search input in SessionSidebar [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Each step had real test verification; last two steps used linked Fixer/Builder workers with completed reports.",
+      "evidence": "Step completion reports and command outputs"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "All phase 6 deliverables implemented and tested: composer styling, tool card accordion, phase indicator, session search.",
+      "evidence": "AgentComposer, AgentChatPanel, ToolCards, AgentTab, SessionSidebar changes and tests"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred in phase 6.",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 3,
+        "timedOut": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2a08-c140-734f-9d10-3562e33b509d",
+  "phaseId": "phase-1",
+  "phaseName": "Title bar + Editor/Agent tabs",
+  "attempt": 1,
+  "timestamp": "2026-07-03T23:17:01.680Z",
+  "goal": "Make CustomTitleBar contextual and move the Editor/Agent tab switch into it",
+  "summary": "Phase 1 completed: CustomTitleBar now accepts contextual children via a `center` prop, CodingPage owns the Editor/Agent tab state and renders the tab switch in the title bar, and CodingWindow no longer contains an inline Editor/Agent tab switch — it only uses the store-driven activeMainTab for conditional content rendering. TypeScript compiles cleanly and CustomTitleBar tests pass.",
+  "stepSummaries": "  1. Add a center children prop to CustomTitleBar while preserving the drag region and window controls. [verified]\n  2. Lift activeMainTab wiring from CodingWindow into CodingPage and pass the tab switch into CustomTitleBar. [verified]\n  3. Remove the inline Editor/Agent tab switch from CodingWindow body. [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "Step 1 verified with CustomTitleBar test run (5 passed); Steps 2 and 3 verified with tsc --noEmit exit 0",
+      "evidence": "CustomTitleBar.test.tsx 5/5 passed; tsc --noEmit exit 0 in steps 2 and 3"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "CustomTitleBar center prop exists, CodingPage renders MainTabSwitch in center slot, CodingWindow body no longer renders its own main tab switch",
+      "evidence": "src/components/CustomTitleBar.tsx; src/pages/CodingPage.tsx; src/components/MainTabSwitch.tsx; src/components/CodingWindow/CodingWindow.tsx"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "No work deferred in this phase; all three steps completed",
+      "evidence": "Steps 1-3 all marked done"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 7,
+        "timedOut": false
+      }
+    ]
+  }
+}

@@ -1,8 +1,29 @@
 import type { ProjectContext } from './projectDetector';
+import { terminalRunCommand } from './terminal';
 
 export interface VerificationCommand {
   command: string;
   description?: string;
+}
+
+export interface VerificationResult {
+  passed: boolean;
+  command: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+export interface VerificationGateResult {
+  passed: boolean;
+  results: VerificationResult[];
+  summary: string;
+}
+
+export interface VerificationOptions {
+  workspaceRoot: string;
+  paths?: string[];
+  commands?: string[];
 }
 
 export type CommandResolver = (ctx?: ProjectContext) => string | null;
@@ -60,4 +81,104 @@ export function inferVerificationCommands(
   }
 
   return commands;
+}
+
+/** Run a single shell command in the workspace and capture structured output.
+ *  Uses the existing Tauri terminal_run_command channel when available,
+ *  otherwise falls back to a Node child_process exec (useful in tests or
+ *  non-Tauri environments). */
+async function runWorkspaceCommand(
+  command: string,
+  workspaceRoot: string,
+): Promise<Omit<VerificationResult, 'command' | 'passed'>> {
+  try {
+    const output = await terminalRunCommand(command, workspaceRoot, 120);
+    return {
+      stdout: output.stdout ?? '',
+      stderr: output.stderr ?? '',
+      exitCode: output.exit_code ?? 0,
+    };
+  } catch {
+    // Non-Tauri / test environment fallback.
+    const { exec } = await import('child_process');
+    return await new Promise<{ stdout: string; stderr: string; exitCode: number }>(
+      (resolve) => {
+        exec(
+          command,
+          { cwd: workspaceRoot, maxBuffer: 10 * 1024 * 1024 },
+          (error, stdout, stderr) => {
+            resolve({
+              stdout: stdout.toString(),
+              stderr: stderr.toString(),
+              exitCode: error?.code ?? 0,
+            });
+          },
+        );
+      },
+    );
+  }
+}
+
+const DEFAULT_VERIFICATION_COMMANDS = ['npx tsc --noEmit'];
+
+/** Run a structured verification gate against the workspace.
+ *  Defaults to the cheapest type-check command; provided commands are run
+ *  in addition. The gate passes only when every command exits cleanly. */
+export async function runVerificationGate(
+  options: VerificationOptions,
+): Promise<VerificationGateResult> {
+  const workspaceRoot = options.workspaceRoot;
+  const requestedCommands = options.commands?.length ? options.commands : [];
+  const commands = [...DEFAULT_VERIFICATION_COMMANDS, ...requestedCommands];
+
+  // Deduplicate while preserving order.
+  const seen = new Set<string>();
+  const uniqueCommands: string[] = [];
+  for (const command of commands) {
+    if (seen.has(command)) continue;
+    seen.add(command);
+    uniqueCommands.push(command);
+  }
+
+  const results: VerificationResult[] = [];
+  for (const command of uniqueCommands) {
+    const { stdout, stderr, exitCode } = await runWorkspaceCommand(
+      command,
+      workspaceRoot,
+    );
+    results.push({
+      command,
+      passed: exitCode === 0,
+      stdout,
+      stderr,
+      exitCode,
+    });
+  }
+
+  const passed = results.every((r) => r.passed);
+  const summary = passed
+    ? `All ${results.length} verification command(s) passed.`
+    : `${results.filter((r) => !r.passed).length} of ${results.length} verification command(s) failed.`;
+
+  return { passed, results, summary };
+}
+
+/** Format a verification gate result as a tagged block for agent consumption. */
+export function formatVerificationResults(
+  result: VerificationGateResult,
+): string {
+  const lines = [
+    '<verification_results>',
+    `passed: ${result.passed}`,
+    `summary: ${result.summary}`,
+  ];
+  for (const r of result.results) {
+    lines.push(`- ${r.command}`);
+    lines.push(`  passed: ${r.passed}`);
+    lines.push(`  exitCode: ${r.exitCode}`);
+    if (r.stdout) lines.push(`  stdout: ${r.stdout.trim()}`);
+    if (r.stderr) lines.push(`  stderr: ${r.stderr.trim()}`);
+  }
+  lines.push('</verification_results>');
+  return lines.join('\n');
 }

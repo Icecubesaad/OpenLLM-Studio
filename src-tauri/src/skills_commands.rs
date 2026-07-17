@@ -1,0 +1,290 @@
+//! Global skills browser commands.
+//!
+//! These let the frontend list the user's GLOBALLY installed OpenLLM skills
+//! (typically `%APPDATA%/openllm/skills` on Windows,
+//! `~/Library/Application Support/openllm/skills` on macOS, or
+//! `~/.local/share/openllm/skills` on Linux) and copy a chosen skill into
+//! the current project's `.openllm/skills/<name>` directory so the agent
+//! loader (see `skills.ts` / `SkillsPanel.tsx`) picks it up.
+//!
+//! Every path operation is guarded to the global skills root so a malicious
+//! skill name cannot escape the directory.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Description of a single globally-installed skill.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalSkill {
+    /// Skill id (the skill directory name).
+    pub id: String,
+    /// Human name parsed from the SKILL.md frontmatter, or the id.
+    pub name: String,
+    /// Description parsed from the SKILL.md frontmatter.
+    pub description: String,
+    /// Category directory the skill lives under (top-level skills use "").
+    pub category: String,
+}
+
+/// Resolve the global OpenLLM skills root, e.g. `%APPDATA%/openllm/skills`.
+fn global_skills_root() -> PathBuf {
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("openllm").join("skills")
+}
+
+/// Parse the `name`/`description` fields out of a SKILL.md frontmatter block.
+fn parse_skill_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    // Find the `---` delimited block at the top of the file.
+    let start = match content.find("---\n") {
+        Some(i) => i + 4,
+        None => return (None, None),
+    };
+    let rest = &content[start..];
+    let end = match rest.find("\n---") {
+        Some(i) => i,
+        None => return (None, None),
+    };
+    let block = &rest[..end];
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+    for line in block.lines() {
+        let line = line.trim();
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let value = v.trim().trim_matches('"').trim_matches('\'').to_string();
+            if key == "name" && name.is_none() {
+                name = Some(value);
+            } else if key == "description" && description.is_none() {
+                description = Some(value);
+            }
+        }
+    }
+    (name, description)
+}
+
+/// Read the SKILL.md inside a skill directory and extract name/description.
+fn skill_meta(skill_dir: &Path) -> (String, String) {
+    let skill_md = skill_dir.join("SKILL.md");
+    if let Ok(content) = std::fs::read_to_string(&skill_md) {
+        let (name, desc) = parse_skill_frontmatter(&content);
+        let id = skill_dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return (name.unwrap_or(id.clone()), desc.unwrap_or_default());
+    }
+    let id = skill_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    (id.clone(), String::new())
+}
+
+/// Is `candidate` a skill directory (contains SKILL.md)?
+fn is_skill_dir(dir: &Path) -> bool {
+    dir.join("SKILL.md").is_file()
+}
+
+/// List all globally-installed skills (recursing one level under category dirs).
+#[tauri::command]
+pub fn list_global_skills() -> Result<Vec<GlobalSkill>, String> {
+    let root = global_skills_root();
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut skills: Vec<GlobalSkill> = Vec::new();
+
+    let entries = std::fs::read_dir(&root)
+        .map_err(|e| format!("Failed to read global skills dir: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_skill_dir(&path) {
+            let (skill_name, desc) = skill_meta(&path);
+            skills.push(GlobalSkill {
+                id: name.clone(),
+                name: skill_name,
+                description: desc,
+                category: String::new(),
+            });
+        } else {
+            // Treat as a category directory containing skill subdirs.
+            let sub = std::fs::read_dir(&path).map_err(|e| format!("Failed to read {name}: {e}"))?;
+            for s in sub.flatten() {
+                let sp = s.path();
+                if sp.is_dir() && is_skill_dir(&sp) {
+                    let (skill_name, desc) = skill_meta(&sp);
+                    let sub_name = s.file_name().to_string_lossy().to_string();
+                    skills.push(GlobalSkill {
+                        id: format!("{name}/{sub_name}"),
+                        name: skill_name,
+                        description: desc,
+                        category: name.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(skills)
+}
+
+/// Resolve a global skill id (which may be `category/skill`) to an absolute path,
+/// guarding against traversal outside the global skills root.
+fn resolve_global_skill_dir(id: &str) -> Result<PathBuf, String> {
+    let root = global_skills_root();
+    let cleaned = id.trim_matches('/').replace("\\", "/");
+    // Reject any component that looks like traversal.
+    for part in cleaned.split('/') {
+        if part == ".." || part.is_empty() {
+            return Err(format!("Invalid skill id: {id}"));
+        }
+    }
+    let candidate = root.join(&cleaned);
+    let candidate = candidate
+        .canonicalize()
+        .map_err(|_| format!("Skill not found: {id}"))?;
+    if !candidate.starts_with(root.canonicalize().unwrap_or(root.clone())) {
+        return Err(format!("Skill not found: {id}"));
+    }
+    if !is_skill_dir(&candidate) {
+        return Err(format!("Not a skill directory: {id}"));
+    }
+    Ok(candidate)
+}
+
+/// Copy a global skill (its SKILL.md and any sibling .md files) into the
+/// project's `.openllm/skills/<name>` directory. Returns the destination path.
+#[tauri::command]
+pub fn add_global_skill_to_project(
+    skill_id: String,
+    workspace_root: String,
+) -> Result<String, String> {
+    if workspace_root.trim().is_empty() {
+        return Err("No workspace open".to_string());
+    }
+    let src = resolve_global_skill_dir(&skill_id)?;
+
+    // Destination: <workspace>/.openllm/skills/<name>
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .ok_or_else(|| "Invalid skill name".to_string())?;
+    let dest = PathBuf::from(&workspace_root)
+        .join(".openllm")
+        .join("skills")
+        .join(&name);
+
+    std::fs::create_dir_all(&dest)
+        .map_err(|e| format!("Failed to create skill dir: {e}"))?;
+
+    let mut copied = 0;
+    let entries =
+        std::fs::read_dir(&src).map_err(|e| format!("Failed to read skill source: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        // Copy documentation + skill definition files; skip internal/curator files.
+        if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt") {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if file_name.starts_with('.') {
+                continue;
+            }
+            let content =
+                std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {file_name}: {e}"))?;
+            std::fs::write(dest.join(&file_name), content)
+                .map_err(|e| format!("Failed to write {file_name}: {e}"))?;
+            copied += 1;
+        }
+    }
+
+    if copied == 0 {
+        return Err("Skill contained no copyable files".to_string());
+    }
+
+    let dest_str = dest.to_string_lossy().to_string();
+    Ok(dest_str)
+}
+
+/// Recursively copy a directory tree, failing on IO errors (non-destructive:
+/// never deletes in the destination). Used by both import and migrate.
+fn copy_dir_all(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dest.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// S1 #12: One-shot non-destructive migration of legacy `~/.kimchi/skills`
+/// into the global OpenLLM skills root. Idempotent — existing destination
+/// skill dirs are left untouched. Returns the count of skills migrated.
+#[tauri::command]
+pub fn migrate_legacy_skills() -> Result<usize, String> {
+    let legacy = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".kimchi")
+        .join("skills");
+    if !legacy.is_dir() {
+        return Ok(0);
+    }
+    let root = global_skills_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create skills root: {e}"))?;
+
+    let mut migrated = 0usize;
+    for entry in std::fs::read_dir(&legacy).map_err(|e| format!("Failed to read legacy skills: {e}"))? {
+        let entry = entry.map_err(|e| format!("Read error: {e}"))?;
+        let path = entry.path();
+        if !path.is_dir() || !is_skill_dir(&path) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let dest = root.join(&name);
+        if dest.exists() {
+            continue; // non-destructive: don't clobber
+        }
+        copy_dir_all(&path, &dest).map_err(|e| format!("Failed to migrate '{name}': {e}"))?;
+        migrated += 1;
+    }
+    Ok(migrated)
+}
+
+/// S1 #11: Import a skill folder (from Claude/Hermes/generic sources) into the
+/// global OpenLLM skills root. The source must contain a SKILL.md. Returns the
+/// installed global skill id.
+#[tauri::command]
+pub fn import_skill_from_path(source_path: String) -> Result<String, String> {
+    let src = PathBuf::from(&source_path);
+    if !src.is_dir() {
+        return Err(format!("Not a directory: {source_path}"));
+    }
+    if !is_skill_dir(&src) {
+        return Err(format!("No SKILL.md found in: {source_path}"));
+    }
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .ok_or_else(|| "Invalid skill name".to_string())?;
+    let root = global_skills_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create skills root: {e}"))?;
+    let dest = root.join(&name);
+    if dest.exists() {
+        return Err(format!("Skill '{name}' already exists in OpenLLM skills"));
+    }
+    copy_dir_all(&src, &dest).map_err(|e| format!("Failed to import '{name}': {e}"))?;
+    Ok(name)
+}

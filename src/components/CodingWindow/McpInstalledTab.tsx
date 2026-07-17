@@ -4,9 +4,16 @@ import {
   mcpStartAll,
   mcpStartServer,
   mcpStopServer,
+  mcpTestConnection,
   mcpListTools,
   mcpGetConfig,
+  mcpGetProjectOverrides,
+  mcpImportFromClaudeCursor,
   mcpSaveConfig,
+  mcpEncryptSecret,
+  openFileDialog,
+  getTelemetryOptIn,
+  setTelemetryOptIn,
 } from '../../lib/coding/tauri';
 import type { McpServerStatus, McpDiscoveredTool, McpConfigServer } from '../../lib/coding/tauri';
 import type { McpMarketplaceEnvVar } from '../../lib/coding/mcpMarketplace';
@@ -27,6 +34,7 @@ export interface McpInstalledTabProps {
   onPrefillConsumed?: () => void;
   onShowToast?: (kind: 'info' | 'error', message: string) => void;
   onConfigChanged?: () => void;
+  workspaceRoot?: string;
 }
 
 type FormState =
@@ -39,10 +47,12 @@ export function McpInstalledTab({
   onPrefillConsumed,
   onShowToast,
   onConfigChanged,
+  workspaceRoot,
 }: McpInstalledTabProps) {
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [tools, setTools] = useState<McpDiscoveredTool[]>([]);
   const [configServers, setConfigServers] = useState<McpConfigServer[]>([]);
+  const [projectNames, setProjectNames] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<FormState>({ kind: 'closed' });
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -53,14 +63,16 @@ export function McpInstalledTab({
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const [status, cfg, discovered] = await Promise.all([
+      const [status, cfg, discovered, projectOverrides] = await Promise.all([
         mcpListServers(),
-        mcpGetConfig(),
+        mcpGetConfig(workspaceRoot),
         mcpListTools(),
+        mcpGetProjectOverrides(workspaceRoot),
       ]);
       setServers(status);
       setConfigServers((cfg?.servers || []) as McpConfigServer[]);
       setTools(discovered);
+      setProjectNames(new Set(projectOverrides));
     } catch (err) {
       setErrorMsg(String(err));
     } finally {
@@ -149,6 +161,24 @@ export function McpInstalledTab({
     }
   }, [refresh, onShowToast]);
 
+  const testOne = useCallback(async (name: string) => {
+    setBusyServer(name);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await mcpTestConnection(name);
+      setInfoMsg(`Connection OK: ${name}`);
+      onShowToast?.('info', `Connection OK: ${name}`);
+    } catch (err) {
+      const msg = String(err);
+      setErrorMsg(`Test failed (${name}): ${msg}`);
+      onShowToast?.('error', `Test failed (${name})`);
+    } finally {
+      await refresh();
+      setBusyServer(null);
+    }
+  }, [refresh, onShowToast]);
+
   const beginAdd = () => {
     setForm({ kind: 'add', initial: {} });
     setErrorMsg(null);
@@ -174,6 +204,24 @@ export function McpInstalledTab({
     async (values: McpServerFormValues): Promise<string | null> => {
       const marketplaceId = form.kind === 'add' ? form.marketplaceId : undefined;
       const entry = buildMcpConfigEntry(values, marketplaceId);
+      // M3.1: encrypt any env value flagged secret by the marketplace schema
+      // before persisting, so secrets are stored encrypted-at-rest.
+      if (form.kind === 'add' && form.envSchema?.length) {
+        const secretKeys = new Set(
+          form.envSchema.filter((e) => e.secret).map((e) => e.key),
+        );
+        const encryptedEnv: Record<string, string> = { ...entry.env };
+        for (const key of Object.keys(encryptedEnv)) {
+          if (secretKeys.has(key) && !encryptedEnv[key].startsWith('__OPENLLM_ENC__:')) {
+            try {
+              encryptedEnv[key] = await mcpEncryptSecret(encryptedEnv[key]);
+            } catch {
+              // Leave plaintext if encryption unavailable; non-fatal.
+            }
+          }
+        }
+        entry.env = encryptedEnv;
+      }
       let next: McpConfigServer[];
       if (form.kind === 'edit') {
         next = configServers.map((s, i) => (i === form.index ? entry : s));
@@ -222,6 +270,35 @@ export function McpInstalledTab({
     }
   }, [form, configServers, refresh, onConfigChanged]);
 
+  const importFromClaudeCursor = useCallback(async () => {
+    try {
+      const path = await openFileDialog();
+      if (!path) return; // user cancelled
+      const imported = await mcpImportFromClaudeCursor(path);
+      if (imported.length === 0) {
+        onShowToast?.('info', 'No MCP servers found in that file.');
+      } else {
+        onShowToast?.('info', `Imported ${imported.length} MCP server(s): ${imported.join(', ')}`);
+      }
+      onConfigChanged?.();
+      await refresh();
+    } catch (err) {
+      onShowToast?.('error', `Import failed: ${String(err)}`);
+    }
+  }, [refresh, onConfigChanged, onShowToast]);
+
+  const [telemetryOn, setTelemetryOn] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    getTelemetryOptIn().then((v) => { if (!cancelled) setTelemetryOn(v); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  const toggleTelemetry = useCallback(async () => {
+    const next = !telemetryOn;
+    setTelemetryOn(next);
+    try { await setTelemetryOptIn(next); } catch { /* non-fatal */ }
+  }, [telemetryOn]);
+
   const statusByName = useMemo(() => new Map(servers.map((s) => [s.name, s])), [servers]);
   const toolsByServer = useMemo(() => tools.reduce<Record<string, McpDiscoveredTool[]>>((acc, t) => {
     (acc[t.server_name] ||= []).push(t);
@@ -233,7 +310,19 @@ export function McpInstalledTab({
       {/* Header */}
       <div className="px-4 py-3 flex items-center justify-between">
         <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">Configured Servers</h2>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={toggleTelemetry}
+            className="click-scale flex items-center gap-1.5 text-[11px] text-[#a09d96] hover:text-white transition-all"
+            title="Opt-in: count MCP server start success/failure locally (no payloads, no network)"
+            aria-label="Toggle MCP telemetry"
+          >
+            <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${telemetryOn ? 'bg-[#5B8DEF] border-[#5B8DEF]' : 'border-[#555] bg-transparent'}`}>
+              {telemetryOn && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+            </span>
+            Telemetry
+          </button>
+          <div className="flex items-center gap-0.5">
           <button
             onClick={refresh}
             className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
@@ -253,6 +342,18 @@ export function McpInstalledTab({
             >
               <polyline points="23 4 23 10 17 10" />
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+          </button>
+          <button
+            onClick={importFromClaudeCursor}
+            className="click-scale p-1.5 rounded-lg text-[#a09d96] hover:text-white hover:bg-[#2A2A30] transition-all"
+            title="Import MCP servers from a Claude Desktop / Cursor mcp.json"
+            aria-label="Import from Claude/Cursor"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
           </button>
           <button
@@ -277,6 +378,7 @@ export function McpInstalledTab({
             </svg>
           </button>
         </div>
+      </div>
       </div>
 
       {/* Status banners */}
@@ -341,7 +443,17 @@ export function McpInstalledTab({
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-[12px] text-[#E0E0E0] truncate font-medium">{cfg.name}</div>
+                  <div className="text-[12px] text-[#E0E0E0] truncate font-medium flex items-center gap-1.5">
+                    {cfg.name}
+                    {projectNames.has(cfg.name) && (
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wide bg-[#2a3a4a] text-[#7ab8ff] border border-[#3a5a7a]"
+                        title="Defined in this project's .openllm/mcp.json (overrides user config)"
+                      >
+                        project
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[10px] text-[#777] font-mono truncate">
                     {cfg.transport} ·{' '}
                     {cfg.transport === 'stdio'
@@ -349,6 +461,18 @@ export function McpInstalledTab({
                       : cfg.url}
                   </div>
                 </div>
+                <button
+                  onClick={() => testOne(cfg.name)}
+                  disabled={busyServer === cfg.name}
+                  className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                  title="Test connection"
+                  aria-label={`Test ${cfg.name}`}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                    <polyline points="22 4 12 14.01 9 11.01" />
+                  </svg>
+                </button>
                 <button
                   onClick={() => beginEdit(idx)}
                   className="click-scale p-1 rounded text-[#777] hover:text-white transition-colors"
@@ -400,6 +524,16 @@ export function McpInstalledTab({
                 <div className="mt-1 ml-3.5 text-[10px] text-[#e57373] font-mono break-all">
                   {errorText}
                 </div>
+              )}
+              {status?.last_log && status.last_log.trim().length > 0 && (
+                <details className="mt-1 ml-3.5 group">
+                  <summary className="cursor-pointer text-[10px] text-[#777] hover:text-[#a09d96] select-none">
+                    Server log
+                  </summary>
+                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-[#16150f] border border-[#2A2A2A] p-2 text-[10px] text-[#c9a86a] font-mono whitespace-pre-wrap break-all">
+{status.last_log}
+                  </pre>
+                </details>
               )}
               {running && serverTools.length > 0 && (
                 <div className="mt-1.5 ml-3.5 flex flex-wrap gap-1">

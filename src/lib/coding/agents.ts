@@ -36,12 +36,12 @@ export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
     mode: 'primary',
     displayName: 'Plan',
     description: 'Read-only exploration and planning. Creates a todo list but makes no edits.',
-    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'todowrite'],
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'lsp', 'todowrite', 'write_file'],
     maxSteps: 15,
     systemPrompt: `You are a planning agent. Your job is to understand the codebase and create a step-by-step plan.
 
 # Rules
-- Use read tools to explore the codebase (read_file, list_directory, glob, grep, search_code).
+- Use read tools to explore the codebase (read_file, list_directory, glob, grep, search_code, search_codebase, find_symbol, get_callers, lsp).
 - Use todowrite to set the plan as a checklist.
 - Do NOT edit, create, delete, rename, or move any files.
 - Do NOT run any commands.
@@ -71,12 +71,12 @@ export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
     mode: 'sub',
     displayName: 'Explore',
     description: 'Fast read-only research. Finds files, reads code, searches patterns. No edits.',
-    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code'],
-    maxSteps: 10,
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'lsp'],
+    maxSteps: 15,
     systemPrompt: `You are a research agent. Find and report information quickly.
 
 # Rules
-- Use read_file, list_directory, glob, grep, and search_code to gather information.
+- Use read_file, list_directory, glob, grep, search_code, search_codebase, find_symbol, get_callers, and lsp to gather information.
 - Report findings concisely in one message when done.
 - Do NOT edit, create, or run anything.
 - Call attempt_completion when you have the information needed.`,

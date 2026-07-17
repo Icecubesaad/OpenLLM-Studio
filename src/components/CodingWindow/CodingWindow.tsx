@@ -1,14 +1,14 @@
 import { useState, useCallback, useEffect, useRef, useLayoutEffect } from 'react';
 import { FileExplorer, FileExplorerHandle } from './FileExplorer';
 import { FileIcon } from '../../lib/coding/fileIcons';
-import { PendingEditsList } from './PendingEditsList';
+import { PendingEditsPanel } from './PendingEditsPanel';
 import { CodeEditor } from './CodeEditor';
-import { DiffViewer } from './DiffViewer';
 import { AgentChatPanel, type AgentChatPanelHandle } from './AgentChatPanel';
 import { InlineEditModal } from './InlineEditModal';
 import { TerminalPanel } from './TerminalPanel';
 import { SearchPanel } from './SearchPanel';
 import { ConfigPanel } from './ConfigPanel';
+import { AgentTab } from '../AgentTab/AgentTab';
 import { McpPage } from './McpPage';
 import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
@@ -27,11 +27,14 @@ interface CodingWindowProps {
 
 export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const activeMainTab = useAppStore((s) => s.activeMainTab);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
-  const [activeFile, setActiveFile] = useState<string | null>(null);
+  const activeFile = useAppStore((s) => s.activeFile);
+  const setActiveFile = useAppStore((s) => s.setActiveFile);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string>('');
-  const [pendingEdits, setPendingEdits] = useState<PendingEdit[]>([]);
+  const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
+  const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
   // streamingWritePath tracks which file is being live-written so we can
   // clear the preview once the tool call finishes.
@@ -51,7 +54,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   const [editorZoom, setEditorZoom] = useState(0);
   const [showShortcuts, setShowShortcuts] = useState(false);
   // A4: current editor selection — surfaced to the agent for auto-context.
-  const [editorSelection, setEditorSelection] = useState<string>('');
+  const editorSelection = useAppStore((s) => s.editorSelection) ?? '';
+  const setEditorSelection = useAppStore((s) => s.setEditorSelection);
   // A2: Cmd+K inline edit modal.
   const [inlineEditOpen, setInlineEditOpen] = useState(false);
   const [savedFile, setSavedFile] = useState<string | null>(null);
@@ -304,24 +308,6 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     if (selectedEditId === id) setSelectedEditId(null);
   }, [selectedEditId]);
 
-  const handleSelectEdit = useCallback((edit: PendingEdit) => {
-    setSelectedEditId(edit.id);
-    setActiveFile(edit.path);
-    if (!openFiles.includes(edit.path)) {
-      setOpenFiles((prev) => [...prev, edit.path]);
-    }
-  }, [openFiles]);
-
-  const handleAcceptAllEdits = useCallback(async () => {
-    await agentPanelRef.current?.acceptAllEdits();
-    setSelectedEditId(null);
-  }, []);
-
-  const handleRejectAllEdits = useCallback(async () => {
-    await agentPanelRef.current?.rejectAllEdits();
-    setSelectedEditId(null);
-  }, []);
-
   const handleEditsUpdate = useCallback((edits: PendingEdit[]) => {
     setPendingEdits(edits);
   }, []);
@@ -547,454 +533,447 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal]);
 
   return (
-    <div className="flex h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
+    <div className="flex flex-col h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
 
-      {/* Main Content Area */}
-      {/* Activity Bar — compact, Zed-inspired */}
-      {workspaceRoot && (
-        <div className="w-[44px] flex-shrink-0 flex flex-col items-center gap-2 z-10 pt-3 shadow-[inset_-1px_0_0_rgba(250,249,245,0.04)] bg-[#1a1a18]">
-          <button
-            title="Explorer"
-            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'explorer' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-            onClick={() => {
-              setMcpPageOpen(false);
-              setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer');
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          </button>
-          <button
-            title="Search (Ctrl+Shift+F)"
-            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'search' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-            onClick={() => {
-              setMcpPageOpen(false);
-              setActiveActivity(prev => prev === 'search' ? '' : 'search');
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.35-4.35" />
-            </svg>
-          </button>
-          <button
-            title="MCP Servers (Ctrl+Shift+M)"
-            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-            onClick={() => setMcpPageOpen((prev) => !prev)}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="3" width="7" height="7" rx="1" />
-              <rect x="3" y="14" width="7" height="7" rx="1" />
-              <rect x="14" y="14" width="7" height="7" rx="1" />
-            </svg>
-          </button>
-          {/* Spacer pushes back button to bottom */}
-          <div className="flex-1" />
-          {/* Config / settings panel */}
-          <button
-            title="Config"
-            className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'config' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-            onClick={() => {
-              setMcpPageOpen(false);
-              setActiveActivity(prev => prev === 'config' ? '' : 'config');
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="4" y1="6" x2="20" y2="6" />
-              <line x1="4" y1="12" x2="20" y2="12" />
-              <line x1="4" y1="18" x2="20" y2="18" />
-              <circle cx="8" cy="6" r="1.5" fill="currentColor" stroke="none" />
-              <circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" />
-              <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
-            </svg>
-          </button>
-          {/* Back to projects button */}
-          <button
-            title="Close project"
-            className="click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
-            onClick={() => {
-              setWorkspaceRoot(null);
-              setActiveFile(null);
-              setOpenFiles([]);
-              setFileContent('');
-              setPendingEdits([]);
-              setUnsavedChanges({});
-              setStreamingWritePath(null);
-              setShowTerminal(false);
-              setActiveActivity('');
-              setMcpPageOpen(false);
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M19 12H5" />
-              <path d="M12 19l-7-7 7-7" />
-            </svg>
-          </button>
-        </div>
-      )}
-
-        {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
-        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
-          <>
-            <div ref={explorerPanelRef} style={{ width: Math.max(safePanelWidths.explorerWidth, MIN_EXPLORER_WIDTH), maxWidth: Math.max(safePanelWidths.explorerWidth, MIN_EXPLORER_WIDTH) }} className="flex-shrink-0 min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
-              {activeActivity === 'explorer' && (
-                <FileExplorer
-                  ref={fileExplorerRef}
-                  workspaceRoot={workspaceRoot}
-                  activeFile={activeFile}
-                  onFileSelect={handleFileSelect}
-                  onFolderOpen={handleFolderOpen}
-                />
-              )}
-              {activeActivity === 'search' && (
-                <SearchPanel
-                  workspaceRoot={workspaceRoot}
-                  onFileSelect={handleFileSelect}
-                />
-              )}
-              {activeActivity === 'config' && (
-                <ConfigPanel workspaceRoot={workspaceRoot} />
-              )}
-            </div>
-
-            {/* Side panel resize handle */}
-            <div
-              className="w-[12px] flex-shrink-0 bg-transparent cursor-col-resize transition-colors relative group"
-              onMouseDown={handleExplorerDragStart}
+      {activeMainTab === 'agent' ? (
+        <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
+      ) : (
+        <div className="flex-1 flex overflow-hidden relative">
+        {/* Main Content Area */}
+        {/* Activity Bar — compact, Zed-inspired */}
+        {workspaceRoot && (
+          <div className="w-[44px] flex-shrink-0 flex flex-col items-center gap-2 z-10 pt-3 shadow-[inset_-1px_0_0_rgba(250,249,245,0.04)] bg-[#1a1a18]">
+            <button
+              title="Explorer"
+              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'explorer' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+              onClick={() => {
+                setMcpPageOpen(false);
+                setActiveActivity(prev => prev === 'explorer' ? '' : 'explorer');
+              }}
             >
-              <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent group-hover:bg-[#C15F3C] transition-colors" />
-            </div>
-          </>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            </button>
+            <button
+              title="Search (Ctrl+Shift+F)"
+              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'search' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+              onClick={() => {
+                setMcpPageOpen(false);
+                setActiveActivity(prev => prev === 'search' ? '' : 'search');
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.35-4.35" />
+              </svg>
+            </button>
+            <button
+              title="MCP Servers (Ctrl+Shift+M)"
+              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+              onClick={() => setMcpPageOpen((prev) => !prev)}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="3" width="7" height="7" rx="1" />
+                <rect x="3" y="14" width="7" height="7" rx="1" />
+                <rect x="14" y="14" width="7" height="7" rx="1" />
+              </svg>
+            </button>
+            {/* Spacer pushes back button to bottom */}
+            <div className="flex-1" />
+            {/* Config / settings panel */}
+            <button
+              title="Config"
+              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'config' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
+              onClick={() => {
+                setMcpPageOpen(false);
+                setActiveActivity(prev => prev === 'config' ? '' : 'config');
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="4" y1="6" x2="20" y2="6" />
+                <line x1="4" y1="12" x2="20" y2="12" />
+                <line x1="4" y1="18" x2="20" y2="18" />
+                <circle cx="8" cy="6" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+            {/* Back to projects button */}
+            <button
+              title="Close project"
+              className="click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
+              onClick={() => {
+                setWorkspaceRoot(null);
+                setActiveFile(null);
+                setOpenFiles([]);
+                setFileContent('');
+                setPendingEdits([]);
+                setUnsavedChanges({});
+                setStreamingWritePath(null);
+                setShowTerminal(false);
+                setActiveActivity('');
+                setMcpPageOpen(false);
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M19 12H5" />
+                <path d="M12 19l-7-7 7-7" />
+              </svg>
+            </button>
+          </div>
         )}
-
-        {/* Main editor area — replaced by McpPage when MCP full-page is open */}
-        <div className="flex-1 flex flex-col min-w-0 bg-[#1a1a18]" ref={editorAreaRef}>
-          {mcpPageOpen ? (
-            <McpPage onClose={() => setMcpPageOpen(false)} />
-          ) : (
-          <>
-        {/* Editor + Terminal (vertical split) + Agent Panel (horizontal split) */}
-        <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
-          {/* Left: Editor + Terminal stacked vertically */}
-          <div className="flex-1 flex flex-col min-w-[200px] overflow-hidden">
-            {/* Tab bar — compact, VS Code-inspired. Hidden on project selection screen. */}
-            {workspaceRoot && (
-              <div className="flex items-center h-9 bg-[#0A0A0A] overflow-x-auto border-b border-[rgba(250,249,245,0.06)]">
-                {/* File tabs */}
-                <div className="flex items-center flex-shrink-0">
-                  {openFiles.map((filePath) => {
-                    const baseName = filePath.split(/[\\/]/).pop() || filePath;
-                    const isActive = filePath === activeFile;
-                    const isUnsaved = unsavedChanges[filePath] !== undefined;
-                    const hasPendingDiff = pendingEdits.some((edit) => {
-                      const normalize = (p: string) => p.replace(/\\/g, '/');
-                      return normalize(edit.path) === normalize(filePath) && edit.status === 'pending';
-                    });
-                    const tabName = hasPendingDiff ? `Diff ${baseName}` : baseName;
-                    return (
-                      <div
-                        key={filePath}
-                        className={`group flex items-center gap-2 pl-3 pr-2 py-2 text-[12px] cursor-pointer transition-colors duration-100 relative border-r border-[rgba(250,249,245,0.05)] min-w-[100px] max-w-[180px] ${
-                          isActive
-                            ? 'bg-[#141414] text-[#faf9f5]'
-                            : 'bg-[#0A0A0A] text-[#888888] hover:bg-[#111111] hover:text-[#D4D4D4]'
-                        }`}
-                        onClick={() => handleFileSelect(filePath)}
-                        title={filePath}
-                      >
-                        {isActive && (
-                          <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#C15F3C]" />
-                        )}
-                        <FileIcon name={baseName} size={14} />
-                        <span className="truncate flex-1">{tabName}</span>
-                        {isUnsaved && <span className="w-[6px] h-[6px] rounded-full bg-[#C15F3C] flex-shrink-0" />}
-                        {savedFile === filePath && !isUnsaved && (
-                          <svg className="w-3 h-3 text-[#7AC090] animate-fade-in-soft flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                          </svg>
-                        )}
-                        <button
-                          onClick={(e) => { e.stopPropagation(); handleCloseTab(filePath); }}
-                          className={`flex-shrink-0 rounded-md p-0.5 transition-all ${
-                            isActive
-                              ? 'text-[#888888] hover:text-white hover:bg-[#2A2A2A] opacity-100'
-                              : 'text-[#888888] hover:text-white hover:bg-[#2A2A2A] opacity-0 group-hover:opacity-100'
-                          }`}
-                        >
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="flex-1" />
-
-                {/* Terminal toggle */}
-                <button
-                  onClick={() => setShowTerminal(prev => !prev)}
-                  className={`click-scale p-1.5 rounded-lg transition-all mr-1 ${
-                    showTerminal
-                      ? 'text-[#C15F3C] bg-[#1C1C1C]'
-                      : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
-                  }`}
-                  title={showTerminal ? 'Hide Terminal (Ctrl+`)' : 'Show Terminal (Ctrl+`)'}
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} viewBox="0 0 24 24">
-                    <rect x="2" y="4" width="20" height="16" rx="2" />
-                    <path d="M6 8l4 4-4 4" />
-                    <path d="M12 16h6" />
-                  </svg>
-                </button>
-
-                {/* Agent toggle — only show when a project/workspace is selected */}
-                <button
-                  onClick={() => setShowAgentPanel(!showAgentPanel)}
-                  className={`click-scale p-1.5 rounded-lg transition-all ${
-                    showAgentPanel
-                      ? 'text-[#C15F3C] bg-[#1C1C1C]'
-                      : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
-                  }`}
-                  title={showAgentPanel ? 'Hide Agent Panel' : 'Show Agent Panel'}
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} viewBox="0 0 24 24">
-                    <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" />
-                  </svg>
-                </button>
-              </div>
-            )}
-
-            {/* Breadcrumbs — show path relative to workspace root, with the project folder as the first crumb */}
-            {activeFile && (() => {
-              const normalize = (p: string) => p.replace(/\\/g, '/');
-              const stripPrefix = (p: string) => p.replace(/^[/\\]+[?][/\\]+/, '');
-              const fileNorm = stripPrefix(normalize(activeFile));
-              const rootNorm = workspaceRoot ? stripPrefix(normalize(workspaceRoot)).replace(/\/+$/, '') : '';
-              const projectName = rootNorm ? (rootNorm.split('/').pop() || rootNorm) : '';
-              let relSegments: string[];
-              if (rootNorm && fileNorm.toLowerCase().startsWith(rootNorm.toLowerCase() + '/')) {
-                const rel = fileNorm.slice(rootNorm.length + 1);
-                relSegments = [projectName, ...rel.split('/').filter(Boolean)];
-              } else {
-                relSegments = fileNorm.split('/').filter(Boolean);
-              }
-              return (
-                <div className="flex items-center h-8 px-3 bg-[#0A0A0A] border-b border-[rgba(250,249,245,0.06)] text-[11px] gap-2 overflow-x-auto">
-                  {relSegments.map((segment, i, arr) => {
-                    const isLast = i === arr.length - 1;
-                    return (
-                      <span key={i} className="flex items-center gap-1 flex-shrink-0">
-                        <button
-                          className={`px-1.5 py-0.5 rounded transition-colors duration-150 ${
-                            isLast
-                              ? 'text-[#faf9f5] font-medium hover:bg-[#1f1f1f]'
-                              : 'text-[#777777] hover:text-[#B1ADA1] hover:bg-[#1f1f1f] cursor-pointer'
-                          }`}
-                          title={isLast ? activeFile : undefined}
-                        >
-                          {segment}
-                        </button>
-                        {!isLast && (
-                          <svg className="w-3 h-3 text-[#555555] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                          </svg>
-                        )}
-                      </span>
-                    );
-                  })}
-                  <div className="flex-1" />
-                  {activeFile && (
-                    <button
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(activeFile);
-                        } catch { /* ignore */ }
-                      }}
-                      className="text-[#777777] hover:text-[#B1ADA1] p-1 rounded hover:bg-[#1f1f1f] transition-colors"
-                      title="Copy full path"
-                    >
-                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                      </svg>
-                    </button>
-                  )}
-                  {wordWrap && (
-                    <span className="text-[10px] text-[#C15F3C] font-medium flex-shrink-0">Wrapping</span>
-                  )}
-                </div>
-              );
-            })()}
-            {/* Code editor or Welcome Screen */}
-            <div className="flex-1 min-h-0">
-              {!workspaceRoot ? (
-                <div className="flex items-center justify-center h-full bg-[#141413] relative overflow-hidden">
-                  {/* Subtle warm radial glow behind the hero copy */}
-                  <div
-                    aria-hidden="true"
-                    className="absolute inset-0 pointer-events-none"
-                    style={{
-                      background:
-                        'radial-gradient(600px 400px at 50% 38%, rgba(193,95,60,0.08) 0%, transparent 65%), radial-gradient(900px 600px at 50% 100%, rgba(250,249,245,0.025) 0%, transparent 70%)',
-                    }}
+  
+          {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
+          {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
+            <>
+              <div ref={explorerPanelRef} style={{ width: Math.max(safePanelWidths.explorerWidth, MIN_EXPLORER_WIDTH), maxWidth: Math.max(safePanelWidths.explorerWidth, MIN_EXPLORER_WIDTH) }} className="flex-shrink-0 min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
+                {activeActivity === 'explorer' && (
+                  <FileExplorer
+                    ref={fileExplorerRef}
+                    workspaceRoot={workspaceRoot}
+                    activeFile={activeFile}
+                    onFileSelect={handleFileSelect}
+                    onFolderOpen={handleFolderOpen}
                   />
-                  <div className="max-w-[520px] w-full px-6 flex flex-col items-center relative z-10 animate-fade-in-soft">
-                    <img
-                      src="/animation-logo.gif"
-                      alt="OpenLLM Studio"
-                      className="w-14 h-14 mb-6 rounded-xl object-contain"
-                    />
-                    <h1 className="font-display text-[44px] leading-[1.05] text-[#faf9f5] tracking-display-tight text-center mb-3">
-                      Open a project to begin
-                    </h1>
-                    <p className="text-[14px] text-[#a09d96] text-center mb-10 max-w-[380px] leading-relaxed">
-                      Choose a folder on your machine. Your code stays local —
-                      the agent reads, edits, and runs it in place.
-                    </p>
-
-                    <button
-                      onClick={handleOpenProjectClick}
-                      className="click-scale group relative w-full py-3.5 px-5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-[10px] font-medium transition-all duration-200 ease-editorial mb-8 text-[14px] shadow-[0_8px_24px_-8px_rgba(193,95,60,0.55)] hover:shadow-[0_12px_32px_-8px_rgba(193,95,60,0.65)] focus:outline-none"
-                    >
-                      <span className="flex items-center justify-center gap-2">
-                        <svg className="w-[16px] h-[16px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.69a1.5 1.5 0 0 1 1.06.44l1.81 1.81a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 10.19V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V7.5z" />
-                        </svg>
-                        Open a folder
-                      </span>
-                    </button>
-
-                    {recentProjects.length > 0 && (
-                      <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-[12px] overflow-hidden shadow-lift">
-                        <div className="px-4 py-3 text-[10px] font-semibold text-[#a09d96] tracking-[0.15em] uppercase border-b border-[rgba(250,249,245,0.07)] flex items-center gap-2">
-                          <span className="w-1 h-1 rounded-full bg-[#C15F3C]" />
-                          Recent projects
+                )}
+                {activeActivity === 'search' && (
+                  <SearchPanel
+                    workspaceRoot={workspaceRoot}
+                    onFileSelect={handleFileSelect}
+                  />
+                )}
+                {activeActivity === 'config' && (
+                  <ConfigPanel workspaceRoot={workspaceRoot} />
+                )}
+              </div>
+  
+              {/* Side panel resize handle */}
+              <div
+                className="w-[12px] flex-shrink-0 bg-transparent cursor-col-resize transition-colors relative group"
+                onMouseDown={handleExplorerDragStart}
+              >
+                <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent group-hover:bg-[#C15F3C] transition-colors" />
+              </div>
+            </>
+          )}
+  
+          {/* Main editor area — replaced by McpPage when MCP full-page is open */}
+          <div className="flex-1 flex flex-col min-w-0 bg-[#1a1a18]" ref={editorAreaRef}>
+            {mcpPageOpen ? (
+              <McpPage onClose={() => setMcpPageOpen(false)} />
+            ) : (
+            <>
+          {/* Editor + Terminal (vertical split) + Agent Panel (horizontal split) */}
+          <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+            {/* Left: Editor + Terminal stacked vertically */}
+            <div className="flex-1 flex flex-col min-w-[200px] overflow-hidden">
+              {/* Tab bar — compact, VS Code-inspired. Hidden on project selection screen. */}
+              {workspaceRoot && (
+                <div className="flex items-center h-9 bg-[#0A0A0A] overflow-x-auto border-b border-[rgba(250,249,245,0.06)]">
+                  {/* File tabs */}
+                  <div className="flex items-center flex-shrink-0">
+                    {openFiles.map((filePath) => {
+                      const baseName = filePath.split(/[\\/]/).pop() || filePath;
+                      const isActive = filePath === activeFile;
+                      const isUnsaved = unsavedChanges[filePath] !== undefined;
+                      const hasPendingDiff = pendingEdits.some((edit) => {
+                        const normalize = (p: string) => p.replace(/\\/g, '/');
+                        return normalize(edit.path) === normalize(filePath) && edit.status === 'pending';
+                      });
+                      const tabName = hasPendingDiff ? `Diff ${baseName}` : baseName;
+                      return (
+                        <div
+                          key={filePath}
+                          className={`group flex items-center gap-2 pl-3 pr-2 py-2 text-[12px] cursor-pointer transition-colors duration-100 relative border-r border-[rgba(250,249,245,0.05)] min-w-[100px] max-w-[180px] ${
+                            isActive
+                              ? 'bg-[#141414] text-[#faf9f5]'
+                              : 'bg-[#0A0A0A] text-[#888888] hover:bg-[#111111] hover:text-[#D4D4D4]'
+                          }`}
+                          onClick={() => handleFileSelect(filePath)}
+                          title={filePath}
+                        >
+                          {isActive && (
+                            <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#C15F3C]" />
+                          )}
+                          <FileIcon name={baseName} size={14} />
+                          <span className="truncate flex-1">{tabName}</span>
+                          {isUnsaved && <span className="w-[6px] h-[6px] rounded-full bg-[#C15F3C] flex-shrink-0" />}
+                          {savedFile === filePath && !isUnsaved && (
+                            <svg className="w-3 h-3 text-[#7AC090] animate-fade-in-soft flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                            </svg>
+                          )}
+                          <button
+                            onClick={(e) => { e.stopPropagation(); handleCloseTab(filePath); }}
+                            className={`flex-shrink-0 rounded-md p-0.5 transition-all ${
+                              isActive
+                                ? 'text-[#888888] hover:text-white hover:bg-[#2A2A2A] opacity-100'
+                                : 'text-[#888888] hover:text-white hover:bg-[#2A2A2A] opacity-0 group-hover:opacity-100'
+                            }`}
+                          >
+                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
                         </div>
-                        <div className="flex flex-col">
-                          {recentProjects.slice(0, 5).map((proj) => {
-                            const name = proj.split(/[\\/]/).pop() || proj;
-                            return (
-                              <button
-                                key={proj}
-                                onClick={() => handleFolderOpen(proj)}
-                                className="click-scale flex items-center justify-between px-4 py-3 hover:bg-[#252320] transition-colors duration-150 text-left group border-b border-[rgba(250,249,245,0.04)] last:border-0 focus:outline-none focus:bg-[#252320]"
-                              >
-                                <span className="flex items-center gap-2.5 min-w-0">
-                                  <svg className="w-3.5 h-3.5 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.69a1.5 1.5 0 0 1 1.06.44l1.81 1.81a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 10.19V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V7.5z" />
-                                  </svg>
-                                  <span className="text-[#faf9f5] font-medium text-[13px] truncate">{name}</span>
-                                </span>
-                                <span className="text-[#6c6a64] text-[11px] font-mono truncate max-w-[55%] group-hover:text-[#a09d96] transition-colors ml-3">{proj}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    <p className="text-[11px] text-[#6c6a64] mt-8 font-mono">
-                      <kbd className="px-1.5 py-0.5 rounded border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] text-[#a09d96]">Ctrl</kbd>
-                      {' + '}
-                      <kbd className="px-1.5 py-0.5 rounded border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] text-[#a09d96]">/</kbd>
-                      {' for shortcuts'}
-                    </p>
+                      );
+                    })}
                   </div>
+                  <div className="flex-1" />
+  
+                  {/* Terminal toggle */}
+                  <button
+                    onClick={() => setShowTerminal(prev => !prev)}
+                    className={`click-scale p-1.5 rounded-lg transition-all mr-1 ${
+                      showTerminal
+                        ? 'text-[#C15F3C] bg-[#1C1C1C]'
+                        : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
+                    }`}
+                    title={showTerminal ? 'Hide Terminal (Ctrl+`)' : 'Show Terminal (Ctrl+`)'}
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} viewBox="0 0 24 24">
+                      <rect x="2" y="4" width="20" height="16" rx="2" />
+                      <path d="M6 8l4 4-4 4" />
+                      <path d="M12 16h6" />
+                    </svg>
+                  </button>
+  
+                  {/* Agent toggle — only show when a project/workspace is selected */}
+                  <button
+                    onClick={() => setShowAgentPanel(!showAgentPanel)}
+                    className={`click-scale p-1.5 rounded-lg transition-all ${
+                      showAgentPanel
+                        ? 'text-[#C15F3C] bg-[#1C1C1C]'
+                        : 'text-[#B1ADA1] hover:text-white hover:bg-[#2A2A2A]'
+                    }`}
+                    title={showAgentPanel ? 'Hide Agent Panel' : 'Show Agent Panel'}
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} viewBox="0 0 24 24">
+                      <path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" />
+                    </svg>
+                  </button>
                 </div>
-              ) : activePendingEdit ? (
-                <div className="flex flex-1 min-h-0">
-                  {pendingEditsList.length > 1 && (
-                    <div className="w-[280px] flex-shrink-0">
-                      <PendingEditsList
-                        edits={pendingEditsList}
-                        activeEditId={activePendingEdit.id}
-                        onSelect={handleSelectEdit}
-                        onAccept={handleAcceptEdit}
-                        onReject={handleRejectEdit}
-                        onAcceptAll={handleAcceptAllEdits}
-                        onRejectAll={handleRejectAllEdits}
+              )}
+  
+              {/* Breadcrumbs — show path relative to workspace root, with the project folder as the first crumb */}
+              {activeFile && (() => {
+                const normalize = (p: string) => p.replace(/\\/g, '/');
+                const stripPrefix = (p: string) => p.replace(/^[/\\]+[?][/\\]+/, '');
+                const fileNorm = stripPrefix(normalize(activeFile));
+                const rootNorm = workspaceRoot ? stripPrefix(normalize(workspaceRoot)).replace(/\/+$/, '') : '';
+                const projectName = rootNorm ? (rootNorm.split('/').pop() || rootNorm) : '';
+                let relSegments: string[];
+                if (rootNorm && fileNorm.toLowerCase().startsWith(rootNorm.toLowerCase() + '/')) {
+                  const rel = fileNorm.slice(rootNorm.length + 1);
+                  relSegments = [projectName, ...rel.split('/').filter(Boolean)];
+                } else {
+                  relSegments = fileNorm.split('/').filter(Boolean);
+                }
+                return (
+                  <div className="flex items-center h-8 px-3 bg-[#0A0A0A] border-b border-[rgba(250,249,245,0.06)] text-[11px] gap-2 overflow-x-auto">
+                    {relSegments.map((segment, i, arr) => {
+                      const isLast = i === arr.length - 1;
+                      return (
+                        <span key={i} className="flex items-center gap-1 flex-shrink-0">
+                          <button
+                            className={`px-1.5 py-0.5 rounded transition-colors duration-150 ${
+                              isLast
+                                ? 'text-[#faf9f5] font-medium hover:bg-[#1f1f1f]'
+                                : 'text-[#777777] hover:text-[#B1ADA1] hover:bg-[#1f1f1f] cursor-pointer'
+                            }`}
+                            title={isLast ? activeFile : undefined}
+                          >
+                            {segment}
+                          </button>
+                          {!isLast && (
+                            <svg className="w-3 h-3 text-[#555555] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                            </svg>
+                          )}
+                        </span>
+                      );
+                    })}
+                    <div className="flex-1" />
+                    {activeFile && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(activeFile);
+                          } catch { /* ignore */ }
+                        }}
+                        className="text-[#777777] hover:text-[#B1ADA1] p-1 rounded hover:bg-[#1f1f1f] transition-colors"
+                        title="Copy full path"
+                      >
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                      </button>
+                    )}
+                    {wordWrap && (
+                      <span className="text-[10px] text-[#C15F3C] font-medium flex-shrink-0">Wrapping</span>
+                    )}
+                  </div>
+                );
+              })()}
+              {/* Code editor or Welcome Screen */}
+              <div className="flex-1 min-h-0">
+                {!workspaceRoot ? (
+                  <div className="flex items-center justify-center h-full bg-[#141413] relative overflow-hidden">
+                    {/* Subtle warm radial glow behind the hero copy */}
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 pointer-events-none"
+                      style={{
+                        background:
+                          'radial-gradient(600px 400px at 50% 38%, rgba(193,95,60,0.08) 0%, transparent 65%), radial-gradient(900px 600px at 50% 100%, rgba(250,249,245,0.025) 0%, transparent 70%)',
+                      }}
+                    />
+                    <div className="max-w-[520px] w-full px-6 flex flex-col items-center relative z-10 animate-fade-in-soft">
+                      <img
+                        src="/animation-logo.gif"
+                        alt="OpenLLM Studio"
+                        className="w-14 h-14 mb-6 rounded-xl object-contain"
                       />
+                      <h1 className="font-display text-[44px] leading-[1.05] text-[#faf9f5] tracking-display-tight text-center mb-3">
+                        Open a project to begin
+                      </h1>
+                      <p className="text-[14px] text-[#a09d96] text-center mb-10 max-w-[380px] leading-relaxed">
+                        Choose a folder on your machine. Your code stays local —
+                        the agent reads, edits, and runs it in place.
+                      </p>
+  
+                      <button
+                        onClick={handleOpenProjectClick}
+                        className="click-scale group relative w-full py-3.5 px-5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-[10px] font-medium transition-all duration-200 ease-editorial mb-8 text-[14px] shadow-[0_8px_24px_-8px_rgba(193,95,60,0.55)] hover:shadow-[0_12px_32px_-8px_rgba(193,95,60,0.65)] focus:outline-none"
+                      >
+                        <span className="flex items-center justify-center gap-2">
+                          <svg className="w-[16px] h-[16px]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.69a1.5 1.5 0 0 1 1.06.44l1.81 1.81a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 10.19V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V7.5z" />
+                          </svg>
+                          Open a folder
+                        </span>
+                      </button>
+  
+                      {recentProjects.length > 0 && (
+                        <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-[12px] overflow-hidden shadow-lift">
+                          <div className="px-4 py-3 text-[10px] font-semibold text-[#a09d96] tracking-[0.15em] uppercase border-b border-[rgba(250,249,245,0.07)] flex items-center gap-2">
+                            <span className="w-1 h-1 rounded-full bg-[#C15F3C]" />
+                            Recent projects
+                          </div>
+                          <div className="flex flex-col">
+                            {recentProjects.slice(0, 5).map((proj) => {
+                              const name = proj.split(/[\\/]/).pop() || proj;
+                              return (
+                                <button
+                                  key={proj}
+                                  onClick={() => handleFolderOpen(proj)}
+                                  className="click-scale flex items-center justify-between px-4 py-3 hover:bg-[#252320] transition-colors duration-150 text-left group border-b border-[rgba(250,249,245,0.04)] last:border-0 focus:outline-none focus:bg-[#252320]"
+                                >
+                                  <span className="flex items-center gap-2.5 min-w-0">
+                                    <svg className="w-3.5 h-3.5 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.69a1.5 1.5 0 0 1 1.06.44l1.81 1.81a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 10.19V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V7.5z" />
+                                    </svg>
+                                    <span className="text-[#faf9f5] font-medium text-[13px] truncate">{name}</span>
+                                  </span>
+                                  <span className="text-[#6c6a64] text-[11px] font-mono truncate max-w-[55%] group-hover:text-[#a09d96] transition-colors ml-3">{proj}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+  
+                      <p className="text-[11px] text-[#6c6a64] mt-8 font-mono">
+                        <kbd className="px-1.5 py-0.5 rounded border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] text-[#a09d96]">Ctrl</kbd>
+                        {' + '}
+                        <kbd className="px-1.5 py-0.5 rounded border border-[rgba(250,249,245,0.10)] bg-[#1f1e1b] text-[#a09d96]">/</kbd>
+                        {' for shortcuts'}
+                      </p>
                     </div>
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <DiffViewer
-                      edit={activePendingEdit}
+                  </div>
+                ) : activePendingEdit ? (
+                  <div className="flex flex-1 min-h-0">
+                    <PendingEditsPanel
+                      edits={pendingEditsList}
                       onAccept={handleAcceptEdit}
                       onReject={handleRejectEdit}
+                      onAcceptHunk={handleAcceptEdit}
+                      onRejectHunk={handleRejectEdit}
                     />
                   </div>
+                ) : (
+                  <CodeEditor
+                    content={fileContent}
+                    path={activeFile || ''}
+                    onChange={handleContentChange}
+                    onSelectionChange={setEditorSelection}
+                    wordWrap={wordWrap}
+                    zoom={editorZoom}
+                    readOnly={streamingWritePath !== null}
+                  />
+                )}
+              </div>
+  
+              {/* Terminal resize handle */}
+              {workspaceRoot && (
+                <div
+                  className="h-[3px] flex-shrink-0 bg-[rgba(250,249,245,0.06)] hover:bg-[#C15F3C] cursor-row-resize transition-colors duration-200 relative group"
+                  onMouseDown={handleTerminalDragStart}
+                >
+                  <div className="absolute inset-x-0 -top-2 -bottom-2" />
                 </div>
-              ) : (
-                <CodeEditor
-                  content={fileContent}
-                  path={activeFile || ''}
-                  onChange={handleContentChange}
-                  onSelectionChange={setEditorSelection}
-                  wordWrap={wordWrap}
-                  zoom={editorZoom}
-                  readOnly={streamingWritePath !== null}
-                />
+              )}
+  
+              {/* Terminal panel — slide up/down with spring transition */}
+              {workspaceRoot && (
+                <div
+                  style={{ height: showTerminal ? terminalHeight : 0 }}
+                  className="flex-shrink-0 overflow-hidden"
+                >
+                  <div className="h-full">
+                    <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
+                  </div>
+                </div>
               )}
             </div>
-
-            {/* Terminal resize handle */}
-            {workspaceRoot && (
+  
+            {/* Agent resize handle */}
+            {showAgentPanel && workspaceRoot && (
               <div
-                className="h-[3px] flex-shrink-0 bg-[rgba(250,249,245,0.06)] hover:bg-[#C15F3C] cursor-row-resize transition-colors duration-200 relative group"
-                onMouseDown={handleTerminalDragStart}
+                className="w-[12px] flex-shrink-0 bg-transparent cursor-col-resize transition-colors relative group"
+                onMouseDown={handleAgentDragStart}
               >
-                <div className="absolute inset-x-0 -top-2 -bottom-2" />
+                <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent group-hover:bg-[#C15F3C] transition-colors" />
               </div>
             )}
-
-            {/* Terminal panel — slide up/down with spring transition */}
-            {workspaceRoot && (
-              <div
-                style={{ height: showTerminal ? terminalHeight : 0 }}
-                className="flex-shrink-0 overflow-hidden"
-              >
-                <div className="h-full">
-                  <TerminalPanel workspaceRoot={workspaceRoot} visible={showTerminal} />
+  
+              {/* Agent Chat Panel — slide in/out with transition */}
+              {showAgentPanel && workspaceRoot && !mcpPageOpen && (
+                <div ref={agentPanelDivRef} style={{ width: Math.max(safePanelWidths.agentWidth, MIN_AGENT_WIDTH), maxWidth: Math.max(safePanelWidths.agentWidth, MIN_AGENT_WIDTH) }} className="flex-shrink-0 min-w-0 bg-[#141413] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden">
+                  <AgentChatPanel
+                    ref={agentPanelRef}
+                    workspaceRoot={workspaceRoot}
+                    categorizedModels={categorizedModels}
+                    pendingEdits={pendingEdits}
+                    onAcceptEdit={handleAcceptEdit}
+                    onRejectEdit={handleRejectEdit}
+                    onEditsUpdate={handleEditsUpdate}
+                    onFileSelect={handleFileSelect}
+                    onFileExplorerRefresh={() => fileExplorerRef.current?.refresh()}
+                    onStreamingWrite={handleStreamingWrite}
+                    onStreamingWriteDone={handleStreamingWriteDone}
+                    onFileModified={handleFileModified}
+                    activeFilePath={activeFile}
+                    activeSelection={editorSelection}
+                  />
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Agent resize handle */}
-          {showAgentPanel && workspaceRoot && (
-            <div
-              className="w-[12px] flex-shrink-0 bg-transparent cursor-col-resize transition-colors relative group"
-              onMouseDown={handleAgentDragStart}
-            >
-              <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent group-hover:bg-[#C15F3C] transition-colors" />
+              )}
             </div>
-          )}
-
-            {/* Agent Chat Panel — slide in/out with transition */}
-            {showAgentPanel && workspaceRoot && !mcpPageOpen && (
-              <div ref={agentPanelDivRef} style={{ width: Math.max(safePanelWidths.agentWidth, MIN_AGENT_WIDTH), maxWidth: Math.max(safePanelWidths.agentWidth, MIN_AGENT_WIDTH) }} className="flex-shrink-0 min-w-0 bg-[#141413] border-l border-[rgba(250,249,245,0.06)] relative flex flex-col overflow-hidden">
-                <AgentChatPanel
-                  ref={agentPanelRef}
-                  workspaceRoot={workspaceRoot}
-                  categorizedModels={categorizedModels}
-                  pendingEdits={pendingEdits}
-                  onAcceptEdit={handleAcceptEdit}
-                  onRejectEdit={handleRejectEdit}
-                  onEditsUpdate={handleEditsUpdate}
-                  onFileSelect={handleFileSelect}
-                  onFileExplorerRefresh={() => fileExplorerRef.current?.refresh()}
-                  onStreamingWrite={handleStreamingWrite}
-                  onStreamingWriteDone={handleStreamingWriteDone}
-                  onFileModified={handleFileModified}
-                  activeFilePath={activeFile}
-                  activeSelection={editorSelection}
-                />
-              </div>
+            </>
             )}
           </div>
-          </>
-          )}
         </div>
+      )}
 
       {/* A2: Inline Edit (Ctrl+K) */}
       {inlineEditOpen && activeFile && workspaceRoot && (

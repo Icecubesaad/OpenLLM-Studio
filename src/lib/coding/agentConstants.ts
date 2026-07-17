@@ -7,6 +7,17 @@
 export const MAX_AGENT_STEPS = 40;
 export const MAX_PLAN_STEPS = 20;
 
+/**
+ * Effective context-window budget used for token-based compaction in the agent
+ * loop. MUST match the Rust floor the local runtime actually spawns with:
+ * `OptimizationCalculator::calculate` returns num_ctx = 20480 on a typical
+ * dedicated-GPU setup (see optimization.rs `test_full_calculation`), and the
+ * server is launched with `-c <that value>`. If this constant is higher
+ * than the real `-c`, compaction never triggers in time and the server silently
+ * truncates context (L3.5: align EFFECTIVE_CTX with actual `-c`).
+ */
+export const EFFECTIVE_CTX = 20480;
+
 export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous capabilities. You have access to tools for reading, writing, and editing files in the user's workspace.
 
 # When To Use Tools vs When To Just Respond
@@ -102,10 +113,10 @@ export const FAILED_EDIT_THRESHOLD = 2;
  * §4.3 Tool output limits. Truncate the middle of a long tool result so the
  * model still sees the head + tail (most useful parts).
  */
-export function applyOutputLimit(text: string): string {
-  const cap = 15000;
-  if (text.length <= cap) return text;
-  const half = Math.floor((cap - 60) / 2);
+export function applyOutputLimit(text: string, cap?: number): string {
+  const limit = cap ?? 15000;
+  if (text.length <= limit) return text;
+  const half = Math.floor((limit - 60) / 2);
   const head = text.slice(0, half);
   const tail = text.slice(-half);
   const omitted = text.length - head.length - tail.length;
