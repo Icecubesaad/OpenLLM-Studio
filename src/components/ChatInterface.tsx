@@ -78,7 +78,7 @@ export function ChatInterface({
   const selectedModel =
     conversation.id === NEW_CHAT_ID
       ? (draftModelName || conversation.model_name || availableModels[0] || '')
-      : conversation.model_name;
+      : (conversation.model_name || availableModels[0] || '');
 
   // Prefer parent-provided messages once we are on a real conversation; fall
   // back to local optimistic rows for the transient composer.
@@ -458,8 +458,11 @@ export function ChatInterface({
   );
 }
 
-function toFriendlyChatError(message: string): string {
-  const normalized = message.toLowerCase();
+function toFriendlyChatError(message: string | null | undefined): string {
+  if (message == null || message === '') {
+    return 'Something went wrong. Please try again.';
+  }
+  const normalized = String(message).toLowerCase();
 
   if (normalized.includes('timed out') || normalized.includes('timeout')) {
     return 'The model took too long to respond. Try a smaller model or send the message again.';

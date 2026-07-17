@@ -1771,7 +1771,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       void applyAccessPermissions(toolExecutorsRef.current[sessionId], _trustLevel);
     }
     // Forward API key so subagent `task` tool works with cloud models
-    const detectProvider = (modelId: string): string => {
+    const detectProvider = (modelId: string | null | undefined): string => {
+      if (!modelId) return 'openrouter';
       if (modelId.includes('/')) return 'openrouter';
       if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
       if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-')) return 'openai';
@@ -4596,7 +4597,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
         {/* A5: Skills picker dropdown */}
         {skillQuery !== null && availableSkills.length > 0 && (() => {
-          const filteredSkills = availableSkills.filter(s => s.name.toLowerCase().includes(skillQuery.toLowerCase()) || s.id.toLowerCase().includes(skillQuery.toLowerCase()));
+          const filteredSkills = availableSkills.filter(s =>
+            (s.name ?? '').toLowerCase().includes(skillQuery.toLowerCase()) ||
+            (s.id ?? '').toLowerCase().includes(skillQuery.toLowerCase()),
+          );
           if (filteredSkills.length === 0) return null;
           return (
             <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
@@ -4750,7 +4754,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
                     // Skills picker keyboard nav
                     if (skillQuery !== null) {
-                      const filteredSkills = availableSkills.filter(s => s.name.toLowerCase().includes(skillQuery.toLowerCase()) || s.id.toLowerCase().includes(skillQuery.toLowerCase()));
+                      const filteredSkills = availableSkills.filter(s =>
+                        (s.name ?? '').toLowerCase().includes(skillQuery.toLowerCase()) ||
+                        (s.id ?? '').toLowerCase().includes(skillQuery.toLowerCase()),
+                      );
                       
                       if (filteredSkills.length > 0) {
                         if (e.key === 'ArrowDown') {

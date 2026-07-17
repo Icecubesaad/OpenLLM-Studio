@@ -154,7 +154,8 @@ export const COMPLETION_PATTERNS = [
 /**
  * Detect if a user message is clearly a coding/building task (vs conversational).
  */
-export function looksLikeCodingTask(userMessage: string): boolean {
+export function looksLikeCodingTask(userMessage: string | null | undefined): boolean {
+  if (!userMessage) return false;
   const lower = userMessage.toLowerCase();
   const codingKeywords = [
     // Action verbs

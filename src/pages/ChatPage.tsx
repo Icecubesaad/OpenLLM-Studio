@@ -126,7 +126,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
       opts.push({
         id: selectedId,
         name: selectedId,
-        provider: detectProvider(selectedId),
+        provider: detectProvider(selectedId || ''),
         description: getCloudModelDescription(selectedId) ?? undefined,
       });
     }

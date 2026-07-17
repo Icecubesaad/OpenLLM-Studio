@@ -281,11 +281,12 @@ export function AgentComposer({
   }, [workspaceRoot, onBranchChange]);
 
   const selectedModelDisplayName = (() => {
+    if (!selectedModel) return DEFAULT_MODEL;
     if (selectedModel === DEFAULT_MODEL) return DEFAULT_MODEL;
     if (categorizedModels.local.includes(selectedModel)) return selectedModel;
     for (const provider of ['openrouter', 'openai', 'claude'] as const) {
       const found = categorizedModels[provider].find((m) => m.id === selectedModel);
-      if (found) return found.name;
+      if (found) return found.name || selectedModel;
     }
     return selectedModel || DEFAULT_MODEL;
   })();
@@ -464,7 +465,10 @@ export function AgentComposer({
 
     // Skills picker keyboard nav
     if (skillQuery !== null) {
-      const filteredSkills = availableSkills.filter(s => s.name.toLowerCase().includes(skillQuery.toLowerCase()) || s.id.toLowerCase().includes(skillQuery.toLowerCase()));
+      const filteredSkills = availableSkills.filter(s =>
+        (s.name ?? '').toLowerCase().includes(skillQuery.toLowerCase()) ||
+        (s.id ?? '').toLowerCase().includes(skillQuery.toLowerCase()),
+      );
       
       if (filteredSkills.length > 0) {
         if (e.key === 'ArrowDown') {
@@ -494,7 +498,7 @@ export function AgentComposer({
     if (mcpQuery !== null) {
       const q = mcpQuery.toLowerCase();
       const filteredMcps = availableMcps.filter(
-        (s) => s.name.toLowerCase().includes(q) || s.transport.toLowerCase().includes(q),
+        (s) => (s.name ?? '').toLowerCase().includes(q) || (s.transport ?? '').toLowerCase().includes(q),
       );
       if (filteredMcps.length > 0) {
         if (e.key === 'ArrowDown') {
@@ -765,7 +769,10 @@ export function AgentComposer({
 
             {/* Skills picker dropdown */}
             {skillQuery !== null && availableSkills.length > 0 && (() => {
-              const filteredSkills = availableSkills.filter(s => s.name.toLowerCase().includes(skillQuery.toLowerCase()) || s.id.toLowerCase().includes(skillQuery.toLowerCase()));
+              const filteredSkills = availableSkills.filter(s =>
+                (s.name ?? '').toLowerCase().includes(skillQuery.toLowerCase()) ||
+                (s.id ?? '').toLowerCase().includes(skillQuery.toLowerCase()),
+              );
               if (filteredSkills.length === 0) return null;
               return (
                 <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
@@ -793,7 +800,7 @@ export function AgentComposer({
             {mcpQuery !== null && (() => {
               const q = mcpQuery.toLowerCase();
               const filteredMcps = availableMcps.filter(
-                (s) => s.name.toLowerCase().includes(q) || s.transport.toLowerCase().includes(q),
+                (s) => (s.name ?? '').toLowerCase().includes(q) || (s.transport ?? '').toLowerCase().includes(q),
               );
               return (
                 <div className="absolute left-2 bottom-full mb-1 min-w-[260px] max-w-[340px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[220px]">

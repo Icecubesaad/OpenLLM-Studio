@@ -39,6 +39,9 @@ const mockStore = vi.hoisted(() => {
     setAgentContextFiles: vi.fn(),
     agentCommandHistory: [],
     setAgentCommandHistory: vi.fn(),
+    clearAgentTurnChanges: vi.fn(),
+    agentRefreshNonce: 0,
+    agentTurnChanges: [],
   };
   return state;
 });
@@ -161,7 +164,9 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
       { workspace_root: root, name: 'OnlyProject', last_opened_at: new Date().toISOString() },
     ]);
 
-    render(<AgentTab workspaceRoot={root} categorizedModels={categorizedModels} />);
+    const { rerender } = render(
+      <AgentTab workspaceRoot={root} categorizedModels={categorizedModels} />,
+    );
 
     const row = await waitFor(() => projectRow('c:/users/saadq/onlyproject'));
     act(() => {
@@ -173,8 +178,13 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
     });
 
     await waitFor(() => {
-      expect(setWorkspaceRoot).toHaveBeenCalledWith('');
+      expect(setWorkspaceRoot).toHaveBeenCalledWith(null);
     });
+    // Parent (CodingWindow) re-renders AgentTab with workspaceRoot=null from the
+    // store. Simulate that handoff so the empty-state path still runs hooks
+    // cleanly (no fewer-hooks-than-expected crash).
+    rerender(<AgentTab workspaceRoot={null} categorizedModels={categorizedModels} />);
+    expect(screen.getByText('Open a project to start')).toBeInTheDocument();
   });
 
   it('does not re-seed a deleted project (deleteProject is called exactly once for one delete)', async () => {

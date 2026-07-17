@@ -67,7 +67,7 @@ export function ModelMenu({
     }, 120);
   };
 
-  const selected = options.find((m) => m.id === selectedModelId);
+  const selected = selectedModelId ? options.find((m) => m.id === selectedModelId) : undefined;
   const selectedLabel = selected
     ? getModelDisplayName(selected.id)
     : getModelDisplayName(selectedModelId) || 'Select model';

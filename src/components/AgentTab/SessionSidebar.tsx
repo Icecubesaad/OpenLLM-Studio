@@ -33,14 +33,16 @@ interface SessionSidebarProps {
 /** Maximum sessions shown per project before collapsing behind "View all". */
 const MAX_SESSIONS_PER_PROJECT = 5;
 
-function normalizeRoot(root: string | null): string | null {
-  if (!root) return null;
-  let normalized = root.replace(/\\/g, '/').replace(/\/+$/, '');
+function normalizeRoot(root: string | null | undefined): string | null {
+  if (root == null || typeof root !== 'string') return null;
+  const trimmed = root.trim();
+  if (!trimmed) return null;
+  let normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
   // Lowercase the entire path: Windows filesystem paths are case-insensitive,
   // and OneDrive/backend canonicalization can yield different casing, which
   // previously let the same project appear twice (duplicate highlighted tabs).
   normalized = normalized.toLowerCase();
-  return normalized || root;
+  return normalized || null;
 }
 
 function formatRelativeTime(date?: Date | string): string {
@@ -237,7 +239,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   const filterSessions = (sessionList: ChatSession[]) => {
     if (!searchQuery.trim()) return sessionList;
     const q = searchQuery.toLowerCase();
-    return sessionList.filter((s) => s.title.toLowerCase().includes(q));
+    return sessionList.filter((s) => (s.title ?? '').toLowerCase().includes(q));
   };
 
   return (
@@ -609,9 +611,9 @@ function SessionList({
                 >
                   <span
                     className={`text-[12px] block ${isActive ? 'font-medium' : ''}`}
-                    title={thread.title}
+                    title={thread.title || 'Untitled'}
                   >
-                    {thread.title}
+                    {thread.title || 'Untitled'}
                   </span>
                 </button>
               )}

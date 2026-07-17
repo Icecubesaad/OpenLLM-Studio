@@ -40,8 +40,8 @@ const CONTEXT_WINDOW_BY_MODEL: Record<string, number> = {
   'deepseek': 65536,
 };
 
-function normalizeModelId(modelName: string): string {
-  return modelName.toLowerCase().replace(/[_:/]/g, '-');
+function normalizeModelId(modelName: string | null | undefined): string {
+  return (modelName ?? '').toLowerCase().replace(/[_:/]/g, '-');
 }
 
 /**

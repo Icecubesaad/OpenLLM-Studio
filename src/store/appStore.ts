@@ -572,9 +572,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Persist the last active workspace so the "Code" entry point can recall it
     // (UX plan §1 Path A) and re-seed the project selector pill without making
     // the user re-open a folder each launch.
-    const normalized = path
-      ? path.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([A-Za-z]):/, (m) => m.toLowerCase())
-      : path;
+    // Empty string and whitespace are treated as "no project" (null) so callers
+    // that pass '' after deleting the last project still land on a clean empty state.
+    const normalized =
+      path && typeof path === 'string' && path.trim()
+        ? path
+            .replace(/\\/g, '/')
+            .replace(/\/+$/, '')
+            .replace(/^([A-Za-z]):/, (m) => m.toLowerCase())
+        : null;
     if (normalized) {
       localStorage.setItem('openllm-last-workspace-root', normalized);
     } else {

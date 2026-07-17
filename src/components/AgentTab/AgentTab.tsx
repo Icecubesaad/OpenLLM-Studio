@@ -29,14 +29,16 @@ interface AgentTabProps {
   categorizedModels: CategorizedModels;
 }
 
-function normalizeRoot(root: string | null): string | null {
-  if (!root) return null;
-  let normalized = root.replace(/\\/g, '/').replace(/\/+$/, '');
+function normalizeRoot(root: string | null | undefined): string | null {
+  if (root == null || typeof root !== 'string') return null;
+  const trimmed = root.trim();
+  if (!trimmed) return null;
+  let normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
   // Lowercase the entire path: Windows filesystem paths are case-insensitive,
   // and OneDrive/backend canonicalization can yield different casing, which
   // previously let the same project appear twice (duplicate highlighted tabs).
   normalized = normalized.toLowerCase();
-  return normalized || root;
+  return normalized || null;
 }
 
 function dedupeProjects(projects: Project[]): Project[] {
@@ -231,9 +233,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
             const sessions = await listAgentSessions(p.workspace_root);
             sessionsMap.set(p.workspace_root, sessions.map((s) => ({
               id: s.id,
-              title: s.title,
+              title: s.title || 'New Chat',
               messages: [],
-              modelName: s.model_name,
+              modelName: s.model_name || '',
               createdAt: s.created_at,
               lastActiveAt: s.updated_at,
             })));
@@ -328,9 +330,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         }
         const loaded: ChatSession[] = dbSessions.map((s) => ({
           id: s.id,
-          title: s.title,
+          title: s.title || 'New Chat',
           messages: [],
-          modelName: s.model_name,
+          modelName: s.model_name || '',
           createdAt: s.created_at,
           lastActiveAt: s.updated_at,
         }));
@@ -512,8 +514,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       setGitRefreshKey((k) => k + 1);
       // Do not auto-open Review (no accept/reject gates). User opens via the chat card.
       const planFiles = ['plan.md', 'task.md', '.openllm/plan.md', 'PLAN.md', 'TODO.md'];
-      const lower = event.path.toLowerCase();
-      if (planFiles.some((p) => lower.endsWith(p.toLowerCase()))) {
+      const lower = (event.path ?? '').toLowerCase();
+      if (lower && planFiles.some((p) => lower.endsWith(p.toLowerCase()))) {
         setPlanRefreshKey((k) => k + 1);
       }
     } else if (event.type === 'contextFile') {
@@ -758,45 +760,53 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       addToast(`Delete project failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       return;
     }
-    setProjects((prev) => prev.filter((p) => normalizeRoot(p.workspace_root) !== normalized));
+
+    // Compute remaining from the pre-delete list so we can fall back without a
+    // stale closure on setState, then prune local caches.
+    const remaining = projects.filter((p) => normalizeRoot(p.workspace_root) !== normalized);
+    setProjects(remaining);
     setProjectSessions((prev) => {
       const next = new Map(prev);
       next.delete(normalized);
+      // Also drop any alternate-casing keys that normalize to the same root.
+      for (const key of Array.from(next.keys())) {
+        if (normalizeRoot(key) === normalized) next.delete(key);
+      }
       return next;
     });
     // Clear this project's pinned context (both store map + localStorage).
     const map = loadProjectContextMap();
     delete map[normalized];
     saveProjectContextMap(map);
+
     // If we just deleted the open project, switch back to the most recent one
     // (or to a clean Welcome state if none remain).
     if (normalizeRoot(workspaceRoot) === normalized) {
-      const remaining = projects.filter((p) => normalizeRoot(p.workspace_root) !== normalized);
       if (remaining.length > 0) {
-        handleSelectProject(normalizedWorkspaceRootSafe(remaining[0].workspace_root));
+        const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
+        handleSelectProject(nextRoot);
       } else {
-        // No projects left — reset to a clean Welcome state with a temp session
-        // so the chat panel always has a valid session ID to work with.
-        const tempId = `temp-${Date.now()}`;
-        const tempSession: ChatSession = {
-          id: tempId,
-          title: 'New Chat',
-          messages: [],
-          modelName: selectedModel,
-          createdAt: new Date().toISOString(),
-          lastActiveAt: new Date().toISOString(),
-        };
-        setWorkspaceRoot('');
-        setSessions([tempSession]);
-        setActiveSessionId(tempId);
+        // No projects left — clear workspace and sessions so the empty-state
+        // UI renders. Do not leave a temp session attached to a null root.
+        setWorkspaceRoot(null);
+        setSessions([]);
+        setActiveSessionId('');
         setHasActiveConversation(false);
+        setContextFiles([]);
+        setPendingEdits([]);
       }
     }
-  }, [addToast, deleteProject, projects, workspaceRoot, setWorkspaceRoot, setSessions, setActiveSessionId, handleSelectProject, selectedModel]);
-
-  // Small helper so the delete-fallback can reuse the same normalized-root
-  // logic as handleSelectProject without re-declaring it inline.
-  const normalizedWorkspaceRootSafe = (root: string) => normalizeRoot(root) ?? root;
+  }, [
+    addToast,
+    projects,
+    workspaceRoot,
+    setWorkspaceRoot,
+    setSessions,
+    setActiveSessionId,
+    handleSelectProject,
+    setContextFiles,
+    setPendingEdits,
+  ]);
 
   const handleNewSessionInProject = useCallback(async (root: string) => {
     // When switching to a *different* project, load that project's pinned
@@ -1039,6 +1049,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     if (edits) setPendingEdits(edits);
   }, [agentRefreshNonce, workspaceRoot]);
 
+  // Must run unconditionally (Rules of Hooks) — used only when a workspace is open,
+  // but deleting the last project used to crash here by skipping this hook on the
+  // empty-state early return.
+  const activeSessionTitle = useMemo(() => {
+    return sessions.find((s) => s.id === activeSessionId)?.title || 'New Session';
+  }, [sessions, activeSessionId]);
+
   /* ────────────────────────────────────────────────────────
     No workspace — Show sidebar + empty state with project open
      ──────────────────────────────────────────────────────── */
@@ -1064,6 +1081,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           onDeleteSession={handleDeleteSession}
           onRenameProject={handleRenameProject}
           onDeleteProject={handleDeleteProject}
+          isLoadingProjects={isLoadingProjects}
         />
         <div className="flex-1 flex items-center justify-center relative overflow-hidden">
           {/* Subtle ambient glow — Hermes-inspired */}
@@ -1086,13 +1104,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }
 
 
-  const projectName = workspaceRoot
-    ? workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workspaceRoot
-    : 'this project';
-
-  const activeSessionTitle = useMemo(() => {
-    return sessions.find((s) => s.id === activeSessionId)?.title || 'New Session';
-  }, [sessions, activeSessionId]);
+  const projectName = workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workspaceRoot;
 
   const chatPanel = (
     <AgentChatPanel

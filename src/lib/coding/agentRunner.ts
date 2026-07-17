@@ -1922,7 +1922,8 @@ export class AgentRunner {
     }
   }
 
-  private detectProvider(modelId: string): string {
+  private detectProvider(modelId: string | null | undefined): string {
+    if (!modelId) return 'openrouter';
     if (modelId.includes('/')) return 'openrouter';
     if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
     if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-'))
@@ -1930,7 +1931,7 @@ export class AgentRunner {
     return 'openrouter';
   }
 
-  private selectApiKey(modelName: string): string | undefined {
+  private selectApiKey(modelName: string | null | undefined): string | undefined {
     const prov = this.detectProvider(modelName);
     if (prov === 'openai') return this.options.apiKeys.openai;
     if (prov === 'claude') return this.options.apiKeys.claude;

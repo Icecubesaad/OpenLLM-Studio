@@ -148,7 +148,8 @@ export type InspectorView =
   | { type: 'database' }
   | { type: 'tasks' };
 
-export function getLanguageFromPath(path: string): string {
+export function getLanguageFromPath(path: string | null | undefined): string {
+  if (!path) return 'plaintext';
   const ext = path.split('.').pop()?.toLowerCase() || '';
   const langMap: Record<string, string> = {
     ts: 'typescript',
@@ -193,7 +194,8 @@ export function getLanguageFromPath(path: string): string {
   return langMap[ext] || 'plaintext';
 }
 
-export function getFileIcon(name: string): string {
+export function getFileIcon(name: string | null | undefined): string {
+  if (!name) return 'FILE';
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const iconMap: Record<string, string> = {
     ts: 'TS', tsx: 'TSX', js: 'JS', jsx: 'JSX',
@@ -207,7 +209,8 @@ export function getFileIcon(name: string): string {
   return iconMap[ext] || 'FILE';
 }
 
-export function getFileColor(name: string): { bg: string; text: string } {
+export function getFileColor(name: string | null | undefined): { bg: string; text: string } {
+  if (!name) return { bg: '#8C8C8C', text: '#fff' };
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const colorMap: Record<string, { bg: string; text: string }> = {
     ts:   { bg: '#3178C6', text: '#fff' },
