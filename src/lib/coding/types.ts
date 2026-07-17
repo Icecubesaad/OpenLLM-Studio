@@ -77,12 +77,36 @@ export interface ChatSession {
   messages: AgentMessage[];
   modelName: string;
   createdAt: string;
+  updatedAt?: string;
   lastActiveAt: string;
   /** Pinned sessions are kept open and shown first in the tab strip. */
   pinned?: boolean;
   /** Cumulative input + output tokens used by this session. */
   cumulativeTokens?: number;
 }
+
+export interface CommandHistoryItem {
+  id: string;
+  command: string;
+  output: string;
+  timestamp: number;
+}
+
+export type InspectorView =
+  | { type: 'git' }
+  | { type: 'environment' }
+  | { type: 'review' }
+  | { type: 'plan' }
+  | { type: 'sources' }
+  | { type: 'skills' }
+  | { type: 'rules' }
+  | { type: 'memory' }
+  | { type: 'file'; path: string; content?: string }
+  | { type: 'diff'; editId: string; path: string }
+  | { type: 'diff'; path: string; oldText: string; newText: string }
+  | { type: 'diff'; path: string; oldPath?: string }
+  | { type: 'command'; selectedCommandId?: string }
+  | { type: 'database' };
 
 export function getLanguageFromPath(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase() || '';

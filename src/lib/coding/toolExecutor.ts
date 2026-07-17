@@ -4,13 +4,129 @@ import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExit
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
-import type { PermissionsMap, ToolPermission } from './permissions';
-import { checkPermission } from './permissions';
+import { getOutputCapForModel } from './modelTiers';
+import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
+import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
 import { runSubagent } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
+import type { Skill } from './skills';
+import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
+import { runVerificationOrchestrator } from './verificationOrchestrator';
+import { clearSearchCodebase } from './codebaseIndex';
+import { getHybridIndex, clearHybridIndex } from './hybridIndex';
+import { runTests } from './testRunner';
+import { createCheckpoint, undoCheckpoint } from './checkpoint';
+import { CodeGraph } from './codeGraph';
+import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
+import { redactSecrets } from './safety';
+import { autoReviewEscalation } from './autoReview';
+import { MemoryStore, getMemoryStore } from './memoryStore';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/** Risk classification for built-in coding tools. */
+export type ToolRiskClass =
+  | 'read-only'
+  | 'workspace-write'
+  | 'destructive'
+  | 'terminal'
+  | 'network';
+
+const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
+  // read-only
+  read_file: 'read-only',
+  list_directory: 'read-only',
+  search_code: 'read-only',
+  search_codebase: 'read-only',
+  find_symbol: 'read-only',
+  get_callers: 'read-only',
+  get_callees: 'read-only',
+  get_implementations: 'read-only',
+  blast_radius: 'read-only',
+  glob: 'read-only',
+  grep: 'read-only',
+  git_status: 'read-only',
+  git_diff: 'read-only',
+  read_process_output: 'read-only',
+  list_processes: 'read-only',
+  skill: 'read-only',
+  attempt_completion: 'read-only',
+  todowrite: 'read-only',
+  memory_recall: 'read-only',
+
+  // workspace-write
+  write_file: 'workspace-write',
+  edit_file: 'workspace-write',
+  apply_patch: 'workspace-write',
+  batch_patch: 'workspace-write',
+  create_directory: 'workspace-write',
+  rename_path: 'workspace-write',
+  memory_store: 'workspace-write',
+  lsp: 'workspace-write',
+  git_branch: 'workspace-write',
+  create_checkpoint: 'workspace-write',
+  undo_checkpoint: 'workspace-write',
+
+  // destructive
+  delete_path: 'destructive',
+  memory_forget: 'destructive',
+
+  // terminal
+  run_command: 'terminal',
+  run_tests: 'terminal',
+  start_process: 'terminal',
+  kill_process: 'terminal',
+
+  // network
+  webfetch: 'network',
+  websearch: 'network',
+  task: 'network',
+  git_commit: 'network',
+};
+
+/** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
+export function getToolRiskClass(toolName: string): ToolRiskClass {
+  return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
+}
+
+/** Whether a path points to a plan/TODO markdown file. */
+function isPlanMarkdownFile(path: string): boolean {
+  const basename = path.split(/[\\/]/).pop() || '';
+  const lower = basename.toLowerCase();
+  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
+}
+
+/** Mutating MCP tool name patterns. Case-insensitive substring match. */
+const MCP_MUTATING_PATTERNS = [
+  'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
+  'insert', 'drop', 'commit', 'push', 'deploy',
+];
+
+/** Returns true when the MCP tool name looks mutating based on simple verbs. */
+function isMutatingMcpTool(toolName: string): boolean {
+  const lower = toolName.toLowerCase();
+  return MCP_MUTATING_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+/** Load the effective MCP tool permission from durable storage.
+ *  Falls back through namespaced key, server key, then tool name key. */
+async function checkPermission(
+  serverName: string,
+  toolName: string,
+  workspaceRoot: string,
+): Promise<'allowed' | 'denied' | 'prompt'> {
+  const permissions = await codingTauri.loadPermissions(workspaceRoot);
+  const namespacedTool = `mcp_${serverName}__${toolName}`;
+  const value =
+    permissions[namespacedTool] ??
+    permissions[`mcp_${serverName}`] ??
+    permissions[toolName];
+  if (value === 'allow') return 'allowed';
+  if (value === 'deny') return 'denied';
+  // 'ask' or any unknown value requires a prompt
+  return 'prompt';
+}
 
 export class ToolExecutor {
   private workspaceRoot: string;
@@ -49,8 +165,20 @@ export class ToolExecutor {
    *  names in the `task` tool beyond the built-in definitions. */
   private customAgents: AgentDefinition[] = [];
 
+  /** Skills discovered from SKILL.md files, keyed by skill id. */
+  private availableSkills: Map<string, Skill> = new Map();
+
   /** Registry that tracks every file mutation performed by the agent. */
   public fileRegistry: SessionFileRegistry = new SessionFileRegistry();
+
+  /** Lazily-built code graph for deep code understanding. */
+  private codeGraph: CodeGraph | null = null;
+
+  /** Sandbox for command risk classification. */
+  private sandbox: Sandbox;
+
+  /** Long-term memory store for this workspace. */
+  private memoryStore: MemoryStore | null = null;
 
   /** Step number of the current agent turn; used when recording file events. */
   private currentStepNumber: number = 0;
@@ -103,6 +231,8 @@ export class ToolExecutor {
   constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
+    this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
+    this.memoryStore = getMemoryStore(workspaceRoot);
   }
 
   /** Set the current agent step number so file events can be tagged. */
@@ -115,8 +245,36 @@ export class ToolExecutor {
     return this.currentStepNumber;
   }
 
+  /** Lazily build or return the memory store for the current workspace. */
+  private memoryStoreTool(): MemoryStore {
+    if (!this.memoryStore) {
+      this.memoryStore = getMemoryStore(this.workspaceRoot);
+    }
+    return this.memoryStore;
+  }
+
+  /** Lazily build or return the code graph for the current workspace. */
+  private async getCodeGraph(): Promise<CodeGraph> {
+    if (!this.codeGraph) {
+      this.codeGraph = new CodeGraph(this.workspaceRoot);
+      await this.codeGraph.build();
+    }
+    return this.codeGraph;
+  }
+
   setPermissions(perms: PermissionsMap): void {
     this.permissions = perms;
+  }
+
+  /** Set the trust tier for this executor, which expands or restricts the
+   *  default permission map applied to every tool call. */
+  setTrustLevel(level: TrustLevel): void {
+    const trustMap = getPermissionsForTrustLevel(level);
+    const perms: PermissionsMap = {};
+    for (const [tool, perm] of Object.entries(trustMap)) {
+      perms[tool] = perm.allow ? (perm.confirm ? 'ask' : 'allow') : 'deny';
+    }
+    this.setPermissions(perms);
   }
 
   setApiKey(key: string | null): void {
@@ -127,9 +285,29 @@ export class ToolExecutor {
     this.customAgents = agents;
   }
 
+  /** Store skills discovered from SKILL.md files for lookup by the `skill` tool. */
+  setAvailableSkills(skills: Skill[]): void {
+    this.availableSkills = new Map(skills.map((skill) => [skill.id, skill]));
+  }
+
+  /** Run the structured verification gate on edited files and return a report
+   *  that can be appended to tool results. Errors are swallowed so the gate
+   *  never blocks a successful tool execution. */
+  private async runVerificationReport(paths: string[]): Promise<string> {
+    try {
+      const report = await runVerificationOrchestrator({
+        workspaceRoot: this.workspaceRoot,
+        editedFiles: paths,
+      });
+      return '\n\n' + report;
+    } catch (err) {
+      return `\n\n[verification gate error: ${err}]`;
+    }
+  }
+
   /** Returns the effective permission for a tool. */
-  private getToolPermission(toolName: string): ToolPermission {
-    return checkPermission(toolName, this.permissions);
+  private getToolPermission(toolName: string): ToolPermissionValue {
+    return checkToolPermission(toolName, this.permissions);
   }
 
   setModelName(name: string): void {
@@ -147,8 +325,15 @@ export class ToolExecutor {
     }
   }
 
-  /** A7: revert any edits created during the current step. Returns count. */
-  async rollbackCurrentStepEdits(): Promise<number> {
+  /** Finalize the current step by clearing per-step edit tracking. The edits
+   *  remain in history (and pendingEdits, if applicable) as accepted work. */
+  endStep(): void {
+    this.currentStepEditIds.clear();
+  }
+
+  /** A7: revert any edits created during the current step and clear tracking.
+   *  Returns the number of edits successfully reverted. */
+  async rollbackStep(): Promise<number> {
     const ids = Array.from(this.currentStepEditIds);
     this.currentStepEditIds.clear();
     let reverted = 0;
@@ -235,32 +420,11 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
-    // Plan mode guard: only plan.md writes are allowed
-    if (this.planModeActive) {
-      const planOnlyTools = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'todowrite', 'start_process', 'read_process_output', 'kill_process', 'list_processes', 'read_process_output']);
-      if (!planOnlyTools.has(toolName)) {
-        if (toolName === 'write_file') {
-          const targetPath = (args.path as string) || '';
-          const basename = targetPath.split(/[\\/]/).pop() || '';
-          const isPlanFile = basename.toLowerCase().includes('plan') && basename.endsWith('.md');
-          if (!isPlanFile) {
-            return { result: `Error: In plan mode, you can only write to plan markdown files (e.g. plan.md, plan-frontend.md). Blocked: ${targetPath}.` };
-          }
-        } else if (toolName === 'attempt_completion') {
-          const summary = (args.summary as string) || (args.result as string) || 'Plan complete';
-          return { result: `__COMPLETION__: ${summary}` };
-        } else {
-          return { result: `Error: In plan mode, that tool is not available. Use plan_mode_response to discuss the plan, write_file to plan.md to document it, and read-only tools to explore.` };
-        }
-      }
-    }
-
     // Resolve relative paths to absolute paths within the workspace
     const rawPath = args.path as string | undefined;
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
 
     switch (toolName) {
-      case 'read_file':
       case 'read_file': {
         if (resolvedPath) this.trackFileRead(resolvedPath);
         return this.readFile(resolvedPath!, args.offset as number | undefined, args.limit as number | undefined);
@@ -334,6 +498,34 @@ export class ToolExecutor {
           args.file_pattern as string | undefined
         );
 
+      case 'search_codebase':
+        return this.searchCodebaseTool(
+          args.query as string,
+          typeof args.limit === 'number' ? (args.limit as number) : undefined,
+        );
+
+      case 'find_symbol':
+        return this.findSymbolTool(
+          args.query as string,
+          typeof args.top_k === 'number' ? (args.top_k as number) : undefined,
+        );
+
+      case 'get_callers':
+        return this.getCallersTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'get_callees':
+        return this.getCalleesTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'get_implementations':
+        return this.getImplementationsTool(args.symbol_id as string | undefined, args.name as string | undefined);
+
+      case 'blast_radius':
+        return this.blastRadiusTool(
+          args.symbol_ids as string | undefined,
+          args.names as string | undefined,
+          typeof args.depth === 'number' ? (args.depth as number) : undefined,
+        );
+
       case 'run_command':
         return this.runCommand(args.command as string);
 
@@ -364,7 +556,8 @@ export class ToolExecutor {
 
       case 'run_tests':
         return this.runTestsTool(
-          typeof args.timeout_secs === 'number' ? (args.timeout_secs as number) : undefined,
+          typeof args.filter === 'string' ? (args.filter as string) : undefined,
+          typeof args.timeoutSecs === 'number' ? (args.timeoutSecs as number) : undefined,
         );
 
       case 'lsp':
@@ -374,7 +567,7 @@ export class ToolExecutor {
         return this.webFetchTool(args.url as string, args.max_chars as number | undefined);
 
       case 'websearch':
-        return this.webSearchTool(args.query as string, args.count as number | undefined);
+        return this.webSearchTool(args.query as string, args.count as number | undefined, args.provider as string | undefined);
 
       case 'apply_patch':
         return this.applyPatch(
@@ -487,8 +680,9 @@ export class ToolExecutor {
           results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
         }
 
+        const verificationReport = await this.runVerificationReport(snapshots.map((s) => s.path));
         return {
-          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
+          result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}${verificationReport}`,
           pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
         };
       }
@@ -546,6 +740,117 @@ export class ToolExecutor {
         };
       }
 
+      case 'skill': {
+        const skillId = (args.skill_id as string) || '';
+        if (!skillId) {
+          return { result: 'Error: skill requires a "skill_id" argument.' };
+        }
+
+        let parameters: Record<string, unknown> = {};
+        const rawParameters = args.parameters;
+        if (rawParameters !== undefined && rawParameters !== null) {
+          if (typeof rawParameters === 'string') {
+            try {
+              const parsed = JSON.parse(rawParameters);
+              parameters = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
+            } catch {
+              return { result: `Error: skill "${skillId}" received invalid JSON parameters: ${rawParameters}` };
+            }
+          } else if (typeof rawParameters === 'object') {
+            parameters = rawParameters as Record<string, unknown>;
+          }
+        }
+
+        const skill = this.availableSkills.get(skillId);
+        if (!skill) {
+          const availableIds = Array.from(this.availableSkills.keys()).join(', ') || '(none loaded)';
+          return { result: `Error: Unknown skill "${skillId}". Available skills: ${availableIds}` };
+        }
+
+        const paramsNote = Object.keys(parameters).length > 0
+          ? `\n\nParameters:\n${JSON.stringify(parameters, null, 2)}`
+          : '';
+        return { result: `[skill: ${skill.id}]\nName: ${skill.name}\nDescription: ${skill.description}\n\n${skill.content}${paramsNote}` };
+      }
+
+      case 'git_status': {
+        const statusOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['status', '--porcelain=v1', '-b']);
+        const status = parseGitStatus(statusOutput);
+        return { result: formatGitStatus(status) };
+      }
+
+      case 'git_diff': {
+        const filePath = typeof args.file_path === 'string' ? args.file_path : '';
+        const diffArgs = filePath ? ['diff', filePath] : ['diff'];
+        const diffOutput = await codingTauri.runGitCommand(this.workspaceRoot, diffArgs);
+        return { result: formatGitDiff(diffOutput) };
+      }
+
+      case 'git_commit': {
+        const message = sanitizeCommitMessage(String(args.message || ''));
+        if (!message) return { result: 'Error: commit requires a non-empty message' };
+        await codingTauri.runGitCommand(this.workspaceRoot, ['add', '-A']);
+        const commitOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['commit', '-m', message]);
+        return { result: commitOutput || 'Committed changes.' };
+      }
+
+      case 'git_branch': {
+        const branchName = typeof args.name === 'string' ? args.name.trim() : '';
+        if (branchName) {
+          await codingTauri.runGitCommand(this.workspaceRoot, ['checkout', '-b', branchName]);
+          return { result: `Created and checked out branch ${branchName}` };
+        }
+        const branchOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['branch', '-vv']);
+        return { result: branchOutput };
+      }
+
+      case 'create_checkpoint':
+        return this.createCheckpointTool();
+
+      case 'undo_checkpoint':
+        return this.undoCheckpointTool(args);
+
+      case 'memory_store': {
+        const entity = (args.entity as string) || '';
+        const relation = (args.relation as string) || '';
+        const observation = (args.observation as string) || '';
+        const tagsRaw = (args.tags as string) || '';
+        if (!entity || !relation || !observation) {
+          return { result: 'Error: memory_store requires entity, relation, and observation.' };
+        }
+        const tags = tagsRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const fact = await this.memoryStoreTool().addObservation(entity, relation, observation, tags);
+        return { result: `Stored memory [${fact.id}]: ${fact.entity} ${fact.relation} ${fact.observation}` };
+      }
+
+      case 'memory_recall': {
+        const query = (args.query as string) || '';
+        const limit = typeof args.limit === 'number' ? (args.limit as number) : 10;
+        if (!query) {
+          return { result: 'Error: memory_recall requires a query.' };
+        }
+        const facts = await this.memoryStoreTool().recall(query, limit);
+        return { result: this.memoryStoreTool().formatRecallBlock(facts) || 'No matching memories found.' };
+      }
+
+      case 'memory_forget': {
+        const tagsRaw = (args.tags as string) || '';
+        const tags = tagsRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const removed = await this.memoryStoreTool().forget({
+          entity: (args.entity as string) || undefined,
+          relation: (args.relation as string) || undefined,
+          observation: (args.observation as string) || undefined,
+          tags: tags.length > 0 ? tags : undefined,
+        });
+        return { result: `Forgot ${removed} memory fact(s).` };
+      }
+
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
@@ -560,20 +865,92 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    // Redact any secrets that may have leaked into tool results before they enter context/logs.
+    const redact = (r: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }) => ({
+      ...r,
+      result: redactSecrets(r.result),
+    });
+
     // Check permission first
-    const perm = this.getToolPermission(toolName);
+    let perm = this.getToolPermission(toolName);
+
+    // In plan mode, writing to plan/TODO markdown files should never prompt —
+    // the whole point of plan mode is to produce those files.
+    if (
+      this.planModeActive &&
+      (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
+    ) {
+      const targetPath = String(args.path || (args.file as string) || '');
+      if (isPlanMarkdownFile(targetPath)) {
+        perm = 'allow';
+      }
+    }
+
     if (perm === 'deny') {
-      return { result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` };
+      return redact({ result: `Error: Tool '${toolName}' is denied by project permissions. Change permissions in .openllm/permissions.json to allow it.` });
     }
 
-    // For 'allow' permissions, bypass approval for tools that normally require it
-    if (perm === 'allow') {
-      const bypassResult = await this.tryBypassApproval(toolName, args);
-      if (bypassResult) return bypassResult;
+    const riskClass = getToolRiskClass(toolName);
+
+    // Read-only tools bypass permission checks entirely.
+    if (riskClass === 'read-only') {
+      const out = await this.executeTool(toolName, args);
+      return redact(this.postProcessToolOutput(out, toolName));
     }
 
-    // Normal flow (perm === 'ask' or tool doesn't have special approval handling)
-    const out = await this.executeTool(toolName, args);
+    // Risky tools with 'ask' permission require interactive approval.
+    if (perm === 'ask') {
+      // For terminal tools, run the sandbox check first so obviously dangerous
+      // commands are blocked instead of being presented for approval.
+      if (riskClass === 'terminal') {
+        const decision = this.sandbox.evaluate(args.command as string);
+        if (!decision.allowed && !decision.needsApproval) {
+          return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
+        }
+      }
+
+      const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+      const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
+      const review = autoReviewEscalation({
+        toolName,
+        command: approval.command,
+        path: args.path as string | undefined,
+        risk: reviewRisk,
+      });
+      if (review.verdict === 'deny') {
+        return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
+      }
+      return redact(approval);
+    }
+
+    // perm === 'allow': execute the risky tool directly.
+    const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+    const out = await this.executeApprovedTool(toolName, args, approval.command);
+    return redact(this.postProcessToolOutput(out, toolName));
+  }
+
+  /** Execute a single tool call with an explicit permission override. Used by
+   *  the agent runner to replay an approved tool without mutating the stored
+   *  permission map. */
+  async executeToolWithPermission(
+    toolName: string,
+    args: Record<string, unknown>,
+    permission: ToolPermissionValue,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    const saved = this.permissions;
+    this.permissions = { ...saved, [toolName]: permission };
+    try {
+      return await this.executeToolWithLimits(toolName, args);
+    } finally {
+      this.permissions = saved;
+    }
+  }
+
+  /** Shared post-execution bookkeeping: edit tracking and output truncation. */
+  private postProcessToolOutput(
+    out: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string },
+    toolName: string,
+  ): { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } {
     if (out.pendingEdit) {
       this.currentStepEditIds.add(out.pendingEdit.id);
     }
@@ -583,67 +960,80 @@ export class ToolExecutor {
       if (toolName === 'edit_file' && out.result.startsWith('Error:')) {
         return out;
       }
-      out.result = applyOutputLimit(out.result);
+      out.result = applyOutputLimit(out.result, getOutputCapForModel(this.modelName));
     }
     return out;
   }
 
-  /** When a tool is 'allow', bypass the approval prompt for tools that normally
-   *  require it (run_command, delete_path, rename_path). Returns null if the
-   *  tool doesn't need special bypass handling — let the normal flow run. */
-  private async tryBypassApproval(
+  /** Build the approval payload for a risky tool. The returned `command` is the
+   *  encoded operation the UI will approve; for run_command/delete_path/rename_path
+   *  it matches the legacy format, and for other tools it uses `__TOOL__<name>`. */
+  private async buildApprovalResponse(
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } | null> {
+    _riskClass: ToolRiskClass,
+  ): Promise<{ result: string; needsApproval: true; command: string }> {
+    switch (toolName) {
+      case 'run_command': {
+        const cmd = args.command as string;
+        return { result: `Command requires user approval: ${cmd}`, needsApproval: true, command: cmd };
+      }
+      case 'delete_path': {
+        const rawPath = args.path as string | undefined;
+        if (!rawPath) {
+          return { result: 'Error: delete_path requires a path', needsApproval: true, command: '' };
+        }
+        const resolved = this.resolvePath(rawPath);
+        const isDir = await codingTauri.listWorkspaceFiles(resolved, this.workspaceRoot).then(() => true).catch(() => false);
+        const desc = isDir ? `Delete directory: ${this.relativizePath(resolved)}` : `Delete file: ${this.relativizePath(resolved)}`;
+        return { result: `Deletion requires user approval: ${desc}`, needsApproval: true, command: `__DELETE__${resolved}` };
+      }
+      case 'rename_path': {
+        const oldRaw = args.old_path as string | undefined;
+        const newRaw = args.new_path as string | undefined;
+        if (!oldRaw || !newRaw) {
+          return { result: 'Error: rename_path requires old_path and new_path', needsApproval: true, command: '' };
+        }
+        const oldResolved = this.resolvePath(oldRaw);
+        const newResolved = this.resolvePath(newRaw);
+        const oldName = oldResolved.split(/[\\/]/).pop() || oldResolved;
+        const newName = newResolved.split(/[\\/]/).pop() || newResolved;
+        return {
+          result: `Rename requires user approval: ${oldName} -> ${newName}`,
+          needsApproval: true,
+          command: `__RENAME__${oldResolved}::${newResolved}`,
+        };
+      }
+      default:
+        return { result: `${toolName} requires user approval`, needsApproval: true, command: `__TOOL__${toolName}` };
+    }
+  }
+
+  /** Execute a risky tool after permission has been resolved to 'allow'. */
+  private async executeApprovedTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    command?: string,
+  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     switch (toolName) {
       case 'run_command': {
         const cmd = args.command as string;
         if (!cmd || cmd.trim().length === 0) {
           return { result: 'Error: run_command called with empty command' };
         }
-        const maxTime = args.max_time_secs as number | undefined;
-        const output = await this.runApprovedCommand(cmd, maxTime);
+        const output = await this.runApprovedCommand(cmd, args.max_time_secs as number | undefined);
         return { result: output };
       }
       case 'delete_path': {
-        const rawPath = args.path as string | undefined;
-        if (!rawPath) return { result: 'Error: delete_path requires a path' };
-        const resolved = this.resolvePath(rawPath);
-        await codingTauri.deleteWorkspacePath(resolved, this.workspaceRoot);
-        this.fileRegistry.recordDelete(resolved, this.currentStepNumber);
-        return { result: `Deleted: ${this.relativizePath(resolved)}` };
+        if (!command) return { result: 'Error: missing approval command for delete_path' };
+        return { result: await this.runApprovedFileOperation(command) };
       }
       case 'rename_path': {
-        const oldRaw = args.old_path as string | undefined;
-        const newRaw = args.new_path as string | undefined;
-        if (!oldRaw || !newRaw) return { result: 'Error: rename_path requires old_path and new_path' };
-        const oldResolved = this.resolvePath(oldRaw);
-        const newResolved = this.resolvePath(newRaw);
-        await codingTauri.renameWorkspacePath(oldResolved, newResolved, this.workspaceRoot);
-        this.fileRegistry.recordRename(oldResolved, newResolved, this.currentStepNumber);
-        return { result: `Renamed: ${this.relativizePath(oldResolved)} -> ${this.relativizePath(newResolved)}` };
-      }
-      case 'start_process': {
-        const id = args.id as string;
-        const cmd = args.command as string;
-        if (!id || !cmd) return { result: 'Error: start_process requires id and command' };
-        await terminalStartProcess(id, cmd, this.workspaceRoot, this.currentRunId ?? undefined);
-        return { result: `Background process started: ${id}\nCommand: ${cmd}\nUse read_process_output(\"${id}\") to check output.` };
-      }
-      case 'read_process_output': {
-        const id = args.id as string;
-        if (!id) return { result: 'Error: read_process_output requires id' };
-        const output = await terminalReadProcessOutput(id);
-        return { result: output };
-      }
-      case 'kill_process': {
-        const id = args.id as string;
-        if (!id) return { result: 'Error: kill_process requires id' };
-        await terminalKillProcess(id);
-        return { result: `Process ${id} killed.` };
+        if (!command) return { result: 'Error: missing approval command for rename_path' };
+        return { result: await this.runApprovedFileOperation(command) };
       }
       default:
-        return null;
+        return this.executeTool(toolName, args);
     }
   }
 
@@ -684,25 +1074,52 @@ export class ToolExecutor {
     }
   }
 
-  private async runTestsTool(timeoutSecs?: number): Promise<{ result: string }> {
+  private async runTestsTool(filter?: string, timeoutSecs?: number): Promise<{ result: string }> {
     try {
-      const r = await codingTauri.runTests(this.workspaceRoot, timeoutSecs);
-      const status = r.timed_out
-        ? 'TIMEOUT'
-        : r.exit_code === 0
-          ? 'PASSED'
-          : `FAILED (exit ${r.exit_code})`;
+      const r = await runTests(this.workspaceRoot, { filter, timeoutSecs });
+      const status = r.exitCode === 0 ? 'PASSED' : `FAILED (exit ${r.exitCode})`;
       const stdout = r.stdout.trim();
       const stderr = r.stderr.trim();
       const lines = [
-        `[run_tests: ${r.detected_framework}] ${status}`,
+        `[run_tests: ${r.framework}] ${status}`,
         `Command: ${r.command}`,
+        `Summary: passed ${r.passed}, failed ${r.failed}, skipped ${r.skipped}`,
       ];
       if (stdout) lines.push(`--- stdout ---\n${stdout}`);
       if (stderr) lines.push(`--- stderr ---\n${stderr}`);
       return { result: lines.join('\n') };
     } catch (err) {
       return { result: `Error running tests: ${err}` };
+    }
+  }
+
+  private async createCheckpointTool(): Promise<{ result: string }> {
+    try {
+      const result = await createCheckpoint(this.workspaceRoot);
+      if (result.success && result.checkpoint) {
+        return {
+          result: `Checkpoint created: ${result.checkpoint.stashRef}\nMessage: ${result.checkpoint.message}\nTimestamp: ${result.checkpoint.timestamp}`,
+        };
+      }
+      return { result: `Failed to create checkpoint: ${result.error || 'unknown error'}` };
+    } catch (err) {
+      return { result: `Error creating checkpoint: ${err}` };
+    }
+  }
+
+  private async undoCheckpointTool(args: Record<string, unknown>): Promise<{ result: string }> {
+    const stashRef = args.stashRef as string;
+    if (!stashRef) {
+      return { result: 'Error: undo_checkpoint requires stashRef' };
+    }
+    try {
+      const result = await undoCheckpoint(this.workspaceRoot, stashRef);
+      if (result.success) {
+        return { result: `Checkpoint restored: ${stashRef}` };
+      }
+      return { result: `Failed to restore checkpoint: ${result.error || 'unknown error'}` };
+    } catch (err) {
+      return { result: `Error restoring checkpoint: ${err}` };
     }
   }
 
@@ -843,11 +1260,6 @@ export class ToolExecutor {
         };
       }
 
-      // Create git checkpoint before applying edit (non-blocking)
-      try {
-        await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent edit');
-      } catch { /* not a git repo or git not available — skip */ }
-
       const { added, removed } = calculateLineDiffStats(original, proposed);
 
       // Apply immediately so subsequent model steps see the updated file state.
@@ -869,9 +1281,10 @@ export class ToolExecutor {
 
       const relPath = this.relativizePath(path);
       const lintDiag = await this.getLintDiagnostics(relPath);
+      const verificationReport = await this.runVerificationReport([path]);
 
       return {
-        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}\n\n===search===\n${search}\n===replace===\n${replace}`,
+        result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${verificationReport}\n\n===search===\n${search}\n===replace===\n${replace}`,
         pendingEdit: edit,
       };
     } catch (err) {
@@ -937,11 +1350,6 @@ export class ToolExecutor {
         };
       }
 
-      // Create git checkpoint before writing (non-blocking)
-      try {
-        await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'agent write');
-      } catch { /* not a git repo or git not available — skip */ }
-
       const normalizedContent = normalizeLineEndings(content);
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
       this.fileRegistry.recordWrite(path, this.currentStepNumber);
@@ -962,16 +1370,18 @@ export class ToolExecutor {
           removedLines: removed,
           status: 'pending',
         });
+        const verificationReport = await this.runVerificationReport([path]);
         return {
-          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${verificationReport}`,
           pendingEdit: edit,
         };
       }
 
+      const verificationReport = await this.runVerificationReport([path]);
       const lineCount = normalizedContent.split('\n').length;
 
       return {
-        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}`,
+        result: `Created ${relPath}.\nDescription: ${description}\nSize: ${lineCount} lines, ${normalizedContent.length} characters${lintDiag}${verificationReport}`,
       };
     } catch (err) {
       return {
@@ -1005,6 +1415,151 @@ export class ToolExecutor {
       return { result: formatted.join('\n') };
     } catch (err) {
       return { result: `Error searching code: ${err}` };
+    }
+  }
+
+  private async searchCodebaseTool(
+    query: string,
+    limit?: number,
+  ): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: search_codebase requires a non-empty query.' };
+    }
+    try {
+      // Clear any stale index when the workspace changes so the singleton stays fresh.
+      clearSearchCodebase();
+      clearHybridIndex();
+      const hybrid = getHybridIndex();
+      await hybrid.indexWorkspace(this.workspaceRoot, {
+        apiKey: this.apiKey ?? undefined,
+        useGraphSignals: true,
+        useGitSignals: true,
+      });
+      const results = await hybrid.search(query, limit ?? 10);
+      if (results.length === 0) {
+        return { result: `[search_codebase: "${query}"] No relevant code found.` };
+      }
+      const formatted = [`[search_codebase: "${query}" — ${results.length} result(s)]`];
+      for (const r of results) {
+        const relPath = this.relativizePath(r.path);
+        const header = `${relPath}:${r.startLine}${r.endLine !== r.startLine ? `-${r.endLine}` : ''}`;
+        const text = r.text.length > 600 ? r.text.slice(0, 600) + '\n...' : r.text;
+        formatted.push(`\n${header} (score: ${r.score.toFixed(3)})\n${text.split('\n').map((l) => `  ${l}`).join('\n')}`);
+      }
+      return { result: formatted.join('\n') };
+    } catch (err) {
+      return { result: `Error searching codebase: ${err}` };
+    }
+  }
+
+  private async findSymbolTool(query: string, topK?: number): Promise<{ result: string }> {
+    if (!query || query.trim().length === 0) {
+      return { result: 'Error: find_symbol requires a non-empty query.' };
+    }
+    try {
+      const graph = await this.getCodeGraph();
+      const symbols = graph.findSymbol(query, topK ?? 5);
+      if (symbols.length === 0) {
+        return { result: `[find_symbol: "${query}"] No symbols found.` };
+      }
+      const lines = [`[find_symbol: "${query}" — ${symbols.length} symbol(s)]`];
+      for (const s of symbols) {
+        lines.push(`- ${s.id} (${s.kind}) at ${this.relativizePath(s.filePath)}:${s.line}:${s.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error finding symbol: ${err}` };
+    }
+  }
+
+  private async getCallersTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_callers requires a valid symbol_id or name.' };
+      const callerIds = graph.getCallers(symbol.id);
+      const callers = callerIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (callers.length === 0) {
+        return { result: `[get_callers: ${symbol.name}] No callers found.` };
+      }
+      const lines = [`[get_callers: ${symbol.name} — ${callers.length} caller(s)]`];
+      for (const c of callers) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting callers: ${err}` };
+    }
+  }
+
+  private async getCalleesTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_callees requires a valid symbol_id or name.' };
+      const calleeIds = graph.getCallees(symbol.id);
+      const callees = calleeIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (callees.length === 0) {
+        return { result: `[get_callees: ${symbol.name}] No callees found.` };
+      }
+      const lines = [`[get_callees: ${symbol.name} — ${callees.length} callee(s)]`];
+      for (const c of callees) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting callees: ${err}` };
+    }
+  }
+
+  private async getImplementationsTool(symbolId?: string, name?: string): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const symbol = symbolId ? graph.resolveSymbol(symbolId) : name ? graph.resolveSymbol(name) : undefined;
+      if (!symbol) return { result: 'Error: get_implementations requires a valid symbol_id or name.' };
+      const implIds = graph.getImplementations(symbol.id);
+      const impls = implIds.map((id) => graph.resolveSymbol(id)).filter(Boolean);
+      if (impls.length === 0) {
+        return { result: `[get_implementations: ${symbol.name}] No implementations found.` };
+      }
+      const lines = [`[get_implementations: ${symbol.name} — ${impls.length} result(s)]`];
+      for (const c of impls) {
+        lines.push(`- ${c!.id} (${c!.kind}) at ${this.relativizePath(c!.filePath)}:${c!.line}:${c!.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error getting implementations: ${err}` };
+    }
+  }
+
+  private async blastRadiusTool(
+    symbolIds?: string,
+    names?: string,
+    depth?: number,
+  ): Promise<{ result: string }> {
+    try {
+      const graph = await this.getCodeGraph();
+      const ids: string[] = [];
+      if (symbolIds) {
+        ids.push(...symbolIds.split(',').map((s) => s.trim()).filter(Boolean));
+      }
+      if (names) {
+        for (const n of names.split(',').map((s) => s.trim()).filter(Boolean)) {
+          const sym = graph.resolveSymbol(n);
+          if (sym) ids.push(sym.id);
+        }
+      }
+      if (ids.length === 0) {
+        return { result: 'Error: blast_radius requires symbol_ids or names.' };
+      }
+      const radius = graph.blastRadius(ids, depth ?? 2);
+      const lines = [`[blast_radius — ${radius.symbols.length} symbol(s), ${radius.edges.length} edge(s)]`];
+      for (const s of radius.symbols) {
+        lines.push(`- ${s.id} (${s.kind}) at ${this.relativizePath(s.filePath)}:${s.line}:${s.character}`);
+      }
+      return { result: lines.join('\n') };
+    } catch (err) {
+      return { result: `Error computing blast radius: ${err}` };
     }
   }
 
@@ -1208,12 +1763,12 @@ export class ToolExecutor {
     }
   }
 
-  private async webSearchTool(query: string, count?: number): Promise<{ result: string }> {
+  private async webSearchTool(query: string, count?: number, provider?: string): Promise<{ result: string }> {
     if (!query || query.trim().length === 0) {
       return { result: 'Error: websearch requires a non-empty query' };
     }
     try {
-      const results = await codingTauri.webSearch(query, count);
+      const results = await codingTauri.webSearch(query, count, provider);
       if (results.length === 0) {
         return { result: `[websearch: "${query}"] No results found.` };
       }
@@ -1237,6 +1792,17 @@ export class ToolExecutor {
     }
     const serverName = rest.slice(0, sepIdx);
     const toolName = rest.slice(sepIdx + 2);
+
+    // search_mcp_tools is a read-only meta-tool and never requires permission.
+    if (toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
+      const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
+      if (perm === 'denied') {
+        return { result: `User denied permission for MCP tool '${serverName}/${toolName}'.` };
+      }
+      if (perm === 'prompt') {
+        return { result: `MCP tool '${serverName}/${toolName}' requires user approval. Prompt the user and retry.` };
+      }
+    }
 
     try {
       const result = await codingTauri.mcpCallTool(serverName, toolName, args);
@@ -1302,11 +1868,6 @@ export class ToolExecutor {
 
     const { added, removed } = calculateLineDiffStats(fileContent, currentContent);
 
-    // Create git checkpoint
-    try {
-      await codingTauri.gitCheckpoint(this.workspaceRoot, description || 'apply_patch');
-    } catch { /* non-blocking */ }
-
     await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
     this.fileRegistry.recordEdit(rawPath, this.currentStepNumber);
 
@@ -1324,9 +1885,10 @@ export class ToolExecutor {
 
     const relPath = this.relativizePath(rawPath);
     const lintDiag = await this.getLintDiagnostics(relPath);
+    const verificationReport = await this.runVerificationReport([rawPath]);
 
     return {
-      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}\n\n${diff}`,
+      result: `Applied patch to ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''})${lintDiag}${verificationReport}\n\n${diff}`,
       pendingEdit: edit,
     };
   }
@@ -1375,30 +1937,20 @@ export class ToolExecutor {
     }).join('\n');
   }
 
-  private static readonly BLOCKED_COMMANDS = [
-    /rm\s+-rf\s+\//,
-    /\bdel\s+\/s\s+\/q\s+[A-Z]:\\/i,
-    /format\s+[A-Z]:/i,
-    /\bmkfs\b/,
-    /\bdd\s+if=/,
-    /:\(\)\s*\{\s*:\|:&\s*\}\s*;\s*:/, // fork bomb
-    /\bshutdown\b/i,
-    /\breboot\b/i,
-  ];
-
   private async runCommand(command: string): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     if (!command || command.trim().length === 0) {
       return { result: 'Error: run_command called with empty command' };
     }
 
-    // Check blocked commands
-    for (const pattern of ToolExecutor.BLOCKED_COMMANDS) {
-      if (pattern.test(command)) {
-        return { result: `Error: Destructive commands are not allowed. Blocked: ${command}` };
+    const decision = this.sandbox.evaluate(command);
+    if (!decision.allowed) {
+      if (decision.needsApproval) {
+        return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
       }
+      return { result: `Error: ${decision.reason || 'Command blocked by sandbox'}` };
     }
 
-    // ALL shell commands require explicit user approval before execution
+    // Allowed commands still require user approval unless explicitly trusted.
     return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
   }
 

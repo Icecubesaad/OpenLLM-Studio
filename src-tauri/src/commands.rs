@@ -134,7 +134,7 @@ fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
         .join("models")
 }
 
-fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
 
@@ -443,20 +443,8 @@ pub async fn get_conversations(db_path: String) -> Result<Vec<Conversation>, Str
     
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
-    
-    // Verify the conversations table exists
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
-        [],
-        |row| row.get(0)
-    ).unwrap_or(false);
-    
-    if !table_exists {
-        println!("[CMD] conversations table does not exist, creating schema...");
-        conn.execute_batch(include_str!("../migrations/001_initial_schema.sql"))
-            .map_err(|e| format!("Failed to create schema: {}", e))?;
-    }
-    
+
+    // Schema is guaranteed by ensure_all_schema() at startup.
     db::get_conversations(&conn)
         .map_err(|e| e.to_string())
 }
@@ -809,10 +797,10 @@ pub async fn send_chat_message(
             .collect()
         };
 
-    // Gate cloud providers behind Pro tier
-    if is_openrouter || is_openai || is_claude {
-        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
-    }
+    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
+    // if is_openrouter || is_openai || is_claude {
+    //     license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    // }
 
     let mut token_count = 0u64;
     let conv_id = conversation_id.clone();
@@ -967,6 +955,27 @@ pub async fn stop_chat_generation(
         .stop_generation()
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Built-in inference bench (plan §9). Runs `llama-bench` against a GGUF model
+/// and returns prompt/generation throughput. Requires the `llama-bench` tool
+/// next to the llama-server binary.
+#[tauri::command]
+pub async fn runtime_bench(
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    model: String,
+    pp: u32,
+    tg: u32,
+) -> Result<crate::local_runtime::BenchResult, String> {
+    runtime_manager.run_bench(model, pp, tg).await
+}
+
+/// L2.3: report the llama.cpp server binary version for diagnostics.
+#[tauri::command]
+pub async fn runtime_version(
+    runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+) -> Result<String, String> {
+    runtime_manager.runtime_version().map_err(|e| e.to_string())
 }
 
 /// Delete a model from the model store
@@ -1804,6 +1813,7 @@ pub async fn ollama_chat(
         flash_attention: db_settings.as_ref().map(|s| s.flash_attention),
         speculative_decoding: db_settings.as_ref().map(|s| s.speculative_decoding),
         prompt_caching: db_settings.as_ref().map(|s| s.prompt_caching),
+        ..Default::default()
     };
     
     let result = runtime_manager

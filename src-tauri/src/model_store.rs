@@ -898,7 +898,7 @@ mod tests {
                 {
                     "mediaType": "application/vnd.ollama.image.model",
                     "digest": digest,
-                    "size": 4661211424
+                    "size": 4661211424i64
                 },
                 {
                     "mediaType": "application/vnd.ollama.image.license",

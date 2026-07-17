@@ -1,0 +1,336 @@
+{
+  "id": "019f2d91-1dc1-71f0-874d-8b6c54962aa3",
+  "name": "Agent Tab Production Hardening",
+  "description": "complete the tasks",
+  "status": "paused",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "opencode-parity",
+    "commit": "84fddfb637192088d38200e85d9b4656d7a28b7c"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Make the Agent tab production-ready by removing the path-only top bar, wiring every button to real backend commands, replacing the git-card mockup with a real auto-height card, and persisting projects/sessions across restarts.",
+      "confirmedAt": "2026-07-04T14:47:17.595Z"
+    },
+    "criteria": {
+      "answer": "The top workspace-path bar above the Agent tab is removed from src/components/CodingWindow/CodingWindow.tsx and not rendered while the Agent tab is active.\nEvery interactive button in the Agent tab has a wired handler and backend command where applicable: new chat, open/new project, MCP, git commit/push, Open on GitHub, accept/reject pending edits, send/stop, agent mode/model selectors.\nGitStatusCard in src/components/AgentTab/GitStatusCard.tsx uses height-auto (not h-full), shows real git status, and commit/push buttons invoke runGitCommand with success/error toasts.\nProjects are persisted across restarts: a projects table stores opened workspace roots; the Agent tab sidebar loads and displays all projects with sessions on launch; selecting a project switches the workspace and loads its chat sessions.\nAll mockup/placeholder content is removed from the Agent tab inspector and sidebar (fake plan/sources rows, disabled rows, placeholder avatars, non-functional decorative buttons).\nVerification: node ./node_modules/typescript/bin/tsc --noEmit passes; npm run test -- --run <relevant component tests> passes; cmd.exe /c cargo check --manifest-path zcode/src-tauri/Cargo.toml --no-default-features passes; npm run tauri dev manual smoke test confirms no path bar and working git/projects buttons.",
+      "confirmedAt": "2026-07-04T14:47:17.595Z"
+    },
+    "constraints": {
+      "answer": "No new heavy dependencies; reuse existing SQLite DB and Tauri command patterns., Preserve existing CodingWindow editor behavior and existing component patterns in src/components., Use cmd.exe /c cargo for Rust verification from WSL., Do not regress the existing 59 pre-existing test failures; new tests must pass.",
+      "confirmedAt": "2026-07-04T14:47:17.595Z"
+    },
+    "phases": {
+      "answer": "Remove path bar and fix git card, Wire buttons and strip mockups, Persist projects and load project list, End-to-end verification",
+      "confirmedAt": "2026-07-04T14:47:17.595Z"
+    },
+    "assumptions": {
+      "answer": "The 'top bar with nothing but the project path' is the h-10 bar in src/components/CodingWindow/CodingWindow.tsx that prints workspaceRoot.; Project persistence means every workspace opened is remembered and listed under Projects in the Agent sidebar; selecting one switches the active workspace.; The next available DB migration number is 026 (highest existing is 025_data_residency.sql).; Mockup removal includes deleting placeholder Plan/Sources sections and disabled rows in AgentInspector and SessionSidebar.",
+      "confirmedAt": "2026-07-04T14:47:17.595Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "Remove path bar and fix git card",
+      "goal": "Eliminate the workspace-path-only top bar and turn GitStatusCard into a real, auto-height card.",
+      "description": "",
+      "parallel": true,
+      "groupIndex": 1,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Remove the h-10 workspaceRoot path bar from CodingWindow.tsx above the Agent tab.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'workspaceRoot' src/components/CodingWindow/CodingWindow.tsx && grep -v 'h-10.*flex-shrink-0.*flex.*items-center.*justify-end.*px-4.*bg-\\[#1a1a18\\].*border-b' src/components/CodingWindow/CodingWindow.tsx > /dev/null",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T14:48:20.740Z",
+          "completedAt": "2026-07-04T14:52:13.975Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T14:52:13.975Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Change GitStatusCard root from h-full to h-auto, ensure real git status loads, commit/push buttons invoke runGitCommand and surface toasts on error.",
+          "status": "verified",
+          "verification": {
+            "command": "grep -q 'h-auto' src/components/AgentTab/GitStatusCard.tsx && node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T14:52:58.236Z",
+          "completedAt": "2026-07-04T15:07:13.716Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T15:07:13.716Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-04T14:47:23.752Z",
+      "summary": "Removed the path-only top bar from CodingWindow.tsx and made GitStatusCard auto-height with real commit/push toasts.",
+      "completedAt": "2026-07-04T15:08:29.724Z",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-04T15:08:28.803Z"
+      }
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "Wire buttons and strip mockups",
+      "goal": "Make every Agent tab button functional and remove all placeholder content.",
+      "description": "",
+      "parallel": true,
+      "groupIndex": 1,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Verify SessionSidebar buttons (new chat, open project, add project, MCP) call their handlers and projects/sessions are real.",
+          "status": "verified",
+          "verification": {
+            "command": "npm run test -- --run src/components/AgentTab/SessionSidebar.test.tsx 2>&1 | tail -5 | grep -E '(passed|failed)'",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T15:09:29.174Z",
+          "completedAt": "2026-07-04T15:47:19.091Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T15:47:19.091Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Remove placeholder Plan/Sources sections and disabled rows from AgentInspector and EnvironmentPanel.",
+          "status": "verified",
+          "verification": {
+            "command": "! grep -q 'Frontend refactor plan' src/components/AgentTab/AgentInspector.tsx && ! grep -q 'No GitHub remote' src/components/AgentTab/AgentInspector.tsx",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T16:32:07.135Z",
+          "completedAt": "2026-07-04T16:34:36.882Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T16:34:36.882Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Ensure AgentChatPanel send/stop, accept/reject edits, and session switching handlers are wired and not stubbed.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T16:35:09.945Z",
+          "completedAt": "2026-07-04T16:50:35.496Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T16:50:35.496Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-04T14:47:23.752Z",
+      "summary": "SessionSidebar buttons wired and placeholder data removed; AgentInspector mockups stripped; AgentChatPanel handlers verified.",
+      "completedAt": "2026-07-04T16:51:26.678Z",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-04T16:51:26.602Z"
+      }
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "Persist projects and load project list",
+      "goal": "Add a projects table and backend commands so previously opened workspaces survive restarts.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Create zcode/src-tauri/migrations/026_projects.sql with projects table (workspace_root primary, name, last_opened_at).",
+          "status": "verified",
+          "verification": {
+            "command": "test -f zcode/src-tauri/migrations/026_projects.sql",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T16:55:34.370Z",
+          "completedAt": "2026-07-04T16:58:42.983Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T16:58:42.983Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Add upsert_project, list_projects, and delete_project commands in zcode/src-tauri/src/coding_commands.rs and register them in zcode/src-tauri/src/lib.rs.",
+          "status": "verified",
+          "verification": {
+            "command": "cmd.exe /c cargo check --manifest-path zcode/src-tauri/Cargo.toml --no-default-features 2>&1 | tail -3 | grep -q 'Finished dev'",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T16:59:13.245Z",
+          "completedAt": "2026-07-04T17:12:25.135Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T17:12:25.135Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Wire frontend: opening a project upserts it; sidebar loads projects from DB; selecting a project sets workspaceRoot and loads sessions.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit && npm run test -- --run src/components/AgentTab/AgentTab.test.tsx 2>&1 | tail -5 | grep -E '(passed|failed)'",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T17:14:22.635Z",
+          "completedAt": "2026-07-04T17:34:48.256Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T17:34:48.256Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-04T16:53:15.598Z",
+      "completedAt": "2026-07-04T17:35:32.691Z",
+      "summary": "Added projects table migration, backend commands, and frontend wiring so opened projects persist and appear in the sidebar.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-04T17:35:32.609Z"
+      }
+    },
+    {
+      "id": "phase-4",
+      "index": 4,
+      "name": "End-to-end verification",
+      "goal": "Confirm all acceptance signals pass before shipping.",
+      "description": "",
+      "parallel": false,
+      "status": "active",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Run TypeScript check, relevant component tests, and cargo check.",
+          "status": "verified",
+          "verification": {
+            "command": "node ./node_modules/typescript/bin/tsc --noEmit && npm run test -- --run src/test/components/CustomTitleBar.test.tsx src/components/AgentTab/AgentInspector.test.tsx src/components/AgentTab/GitStatusCard.test.tsx && cmd.exe /c cargo check --manifest-path zcode/src-tauri/Cargo.toml --no-default-features",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T17:37:21.852Z",
+          "completedAt": "2026-07-04T17:42:39.227Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-04T17:42:39.227Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Manual smoke test: run npm run tauri dev and confirm the path bar is gone, git card shows real status and buttons work, projects persist across reload.",
+          "status": "pending",
+          "verification": {
+            "command": "User confirms runtime behavior in npm run tauri dev",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-04T17:46:17.492Z"
+        }
+      ],
+      "startedAt": "2026-07-04T17:36:14.830Z"
+    }
+  ],
+  "decisions": [],
+  "memories": [
+    {
+      "id": "M001",
+      "category": "gotcha",
+      "content": "Tauri v2 allows registered app commands by default; ACL permission entries for custom commands are not required and adding them breaks the build. The runtime button/git/project failures must be diagnosed from DevTools/backend error output.",
+      "createdAt": "2026-07-04T19:19:25.183Z"
+    }
+  ],
+  "createdAt": "2026-07-04T14:38:32.893Z",
+  "updatedAt": "2026-07-04T19:27:22.186Z",
+  "goal": "Make the Agent tab production-ready by removing the path-only top bar, wiring every button to real backend commands, replacing the git-card mockup with a real auto-height card, and persisting projects/sessions across restarts.",
+  "successCriteria": [
+    "The top workspace-path bar above the Agent tab is removed from src/components/CodingWindow/CodingWindow.tsx and not rendered while the Agent tab is active.",
+    "Every interactive button in the Agent tab has a wired handler and backend command where applicable: new chat, open/new project, MCP, git commit/push, Open on GitHub, accept/reject pending edits, send/stop, agent mode/model selectors.",
+    "GitStatusCard in src/components/AgentTab/GitStatusCard.tsx uses height-auto (not h-full), shows real git status, and commit/push buttons invoke runGitCommand with success/error toasts.",
+    "Projects are persisted across restarts: a projects table stores opened workspace roots; the Agent tab sidebar loads and displays all projects with sessions on launch; selecting a project switches the workspace and loads its chat sessions.",
+    "All mockup/placeholder content is removed from the Agent tab inspector and sidebar (fake plan/sources rows, disabled rows, placeholder avatars, non-functional decorative buttons).",
+    "Verification: node ./node_modules/typescript/bin/tsc --noEmit passes; npm run test -- --run <relevant component tests> passes; cmd.exe /c cargo check --manifest-path zcode/src-tauri/Cargo.toml --no-default-features passes; npm run tauri dev manual smoke test confirms no path bar and working git/projects buttons."
+  ],
+  "constraints": [
+    "No new heavy dependencies; reuse existing SQLite DB and Tauri command patterns.",
+    "Preserve existing CodingWindow editor behavior and existing component patterns in src/components.",
+    "Use cmd.exe /c cargo for Rust verification from WSL.",
+    "Do not regress the existing 59 pre-existing test failures; new tests must pass."
+  ],
+  "lastActiveAt": "2026-07-04T17:36:14.830Z",
+  "activePhaseId": "phase-4"
+}

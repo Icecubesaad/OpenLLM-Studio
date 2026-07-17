@@ -4,6 +4,9 @@ import type { ToastMessage } from '../components/ToastContainer';
 import type { ReleaseManifest } from '../lib/release';
 import type { AgentDefinition } from '../lib/coding/agents';
 import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig';
+import type { Project } from '../lib/coding/tauri';
+import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding/types';
+import { AgentPhase } from '../lib/coding/agentState';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -94,6 +97,12 @@ interface AppState {
   // Workspace / project root
   workspaceRoot: string | null;
 
+  // Persisted projects from the backend.
+  projects: Project[];
+
+  // Main workspace tab: 'editor' for the IDE, 'agent' for the agent chat workspace.
+  activeMainTab: 'editor' | 'agent';
+
   // Coding agent: post-edit LSP/linter diagnostics toggle.
   // When false, toolExecutor skips runLinter after write_file/edit_file/
   // apply_patch/batch_patch so the model doesn't see lint output.
@@ -102,9 +111,30 @@ interface AppState {
   // Custom agents loaded from `.openllm/agents/*.md` in the current workspace.
   customAgents: AgentDefinition[];
 
+  // Licensing & upgrades
+  licenseTier: 'free' | 'pro' | 'team' | 'enterprise';
+  licenseEmail: string | null;
+  licenseLoading: boolean;
+  showUpgradeBanner: boolean;
+  upgradeBannerFeature: string | null;
+  teamConnection: { host: string; token: string } | null;
+
+  // Shared agent state across the editor and agent tabs.
+  agentSessions: ChatSession[];
+  activeAgentSessionId: string;
+  pendingAgentEdits: PendingEdit[];
+  agentPhase: AgentPhase;
+  agentContextFiles: string[];
+  agentCommandHistory: CommandHistoryItem[];
+  activeFile: string | null;
+  editorSelection: string | null;
+
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
   setWorkspaceRoot: (path: string | null) => void;
+  setProjects: (projects: Project[]) => void;
+  loadProjects: () => Promise<void>;
+  setActiveMainTab: (tab: 'editor' | 'agent') => void;
   setLspEnabled: (enabled: boolean) => void;
   setCustomAgents: (agents: AgentDefinition[]) => void;
   loadCustomAgents: () => Promise<void>;
@@ -140,6 +170,20 @@ interface AppState {
   addToast: (message: string, type: ToastMessage['type']) => void;
   removeToast: (id: string) => void;
   setReleaseUpdate: (releaseUpdate: ReleaseUpdateInfo | null) => void;
+  activateLicense: (key: string) => Promise<{ tier: 'free' | 'pro' | 'team' | 'enterprise' }>;
+  checkLicense: () => Promise<void>;
+  dismissUpgradeBanner: () => void;
+  setTeamConnection: (connection: { host: string; token: string } | null) => void;
+
+  // Shared agent state setters
+  setAgentSessions: (sessions: ChatSession[] | ((prev: ChatSession[]) => ChatSession[])) => void;
+  setActiveAgentSessionId: (id: string | ((prev: string) => string)) => void;
+  setPendingAgentEdits: (edits: PendingEdit[] | ((prev: PendingEdit[]) => PendingEdit[])) => void;
+  setAgentPhase: (phase: AgentPhase | ((prev: AgentPhase) => AgentPhase)) => void;
+  setAgentContextFiles: (files: string[] | ((prev: string[]) => string[])) => void;
+  setAgentCommandHistory: (history: CommandHistoryItem[] | ((prev: CommandHistoryItem[]) => CommandHistoryItem[])) => void;
+  setActiveFile: (path: string | null | ((prev: string | null) => string | null)) => void;
+  setEditorSelection: (selection: string | null | ((prev: string | null) => string | null)) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -183,13 +227,38 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   editorPreferences: loadEditorPreferences(),
 
-  workspaceRoot: null,
+  workspaceRoot: localStorage.getItem('openllm-last-workspace-root'),
+
+  projects: [],
+
+  activeMainTab: (localStorage.getItem('openllm-active-main-tab') as 'editor' | 'agent') || 'editor',
 
   lspEnabled: localStorage.getItem('openllm-lsp-enabled') !== 'false',
 
   customAgents: [],
 
+  licenseTier: 'free',
+  licenseEmail: null,
+  licenseLoading: false,
+  showUpgradeBanner: false,
+  upgradeBannerFeature: null,
+  teamConnection: null,
+
+  agentSessions: [],
+  activeAgentSessionId: '',
+  pendingAgentEdits: [],
+  agentPhase: AgentPhase.explore,
+  agentContextFiles: [],
+  agentCommandHistory: [],
+  activeFile: null,
+  editorSelection: null,
+
   // Actions
+  setActiveMainTab: (tab) => {
+    localStorage.setItem('openllm-active-main-tab', tab);
+    set({ activeMainTab: tab });
+  },
+
   setOllamaConnected: (connected) => set({ ollamaConnected: connected }),
   
   setOllamaVersion: (version) => set({ ollamaVersion: version }),
@@ -366,13 +435,92 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 
+  activateLicense: async (_key) => {
+    set({ licenseLoading: true });
+    // Stub: real license activation goes here.
+    const tier = 'pro' as const;
+    set({ licenseLoading: false, licenseTier: tier });
+    return { tier };
+  },
+
+  checkLicense: async () => {
+    // Stub: real license validation goes here.
+  },
+
+  dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
+
+  setTeamConnection: (teamConnection) => set({ teamConnection }),
+
+  setAgentSessions: (agentSessions) =>
+    set((state) => ({
+      agentSessions: typeof agentSessions === 'function' ? agentSessions(state.agentSessions) : agentSessions,
+    })),
+  setActiveAgentSessionId: (activeAgentSessionId) =>
+    set((state) => ({
+      activeAgentSessionId:
+        typeof activeAgentSessionId === 'function' ? activeAgentSessionId(state.activeAgentSessionId) : activeAgentSessionId,
+    })),
+  setPendingAgentEdits: (pendingAgentEdits) =>
+    set((state) => ({
+      pendingAgentEdits:
+        typeof pendingAgentEdits === 'function' ? pendingAgentEdits(state.pendingAgentEdits) : pendingAgentEdits,
+    })),
+  setAgentPhase: (agentPhase) =>
+    set((state) => ({
+      agentPhase: typeof agentPhase === 'function' ? agentPhase(state.agentPhase) : agentPhase,
+    })),
+  setAgentContextFiles: (agentContextFiles) =>
+    set((state) => ({
+      agentContextFiles:
+        typeof agentContextFiles === 'function' ? agentContextFiles(state.agentContextFiles) : agentContextFiles,
+    })),
+  setAgentCommandHistory: (agentCommandHistory) =>
+    set((state) => ({
+      agentCommandHistory:
+        typeof agentCommandHistory === 'function' ? agentCommandHistory(state.agentCommandHistory) : agentCommandHistory,
+    })),
+  setActiveFile: (activeFile) =>
+    set((state) => ({
+      activeFile: typeof activeFile === 'function' ? activeFile(state.activeFile) : activeFile,
+    })),
+  setEditorSelection: (editorSelection) =>
+    set((state) => ({
+      editorSelection:
+        typeof editorSelection === 'function' ? editorSelection(state.editorSelection) : editorSelection,
+    })),
+
   setEditorPreferences: (partial) => set((state) => {
     const merged = { ...state.editorPreferences, ...partial };
     saveEditorPreferences(merged);
     return { editorPreferences: merged };
   }),
 
-  setWorkspaceRoot: (path) => set({ workspaceRoot: path }),
+  setWorkspaceRoot: (path) => {
+    // Persist the last active workspace so the "Code" entry point can recall it
+    // (UX plan §1 Path A) and re-seed the project selector pill without making
+    // the user re-open a folder each launch.
+    const normalized = path
+      ? path.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([A-Za-z]):/, (m) => m.toLowerCase())
+      : path;
+    if (normalized) {
+      localStorage.setItem('openllm-last-workspace-root', normalized);
+    } else {
+      localStorage.removeItem('openllm-last-workspace-root');
+    }
+    set({ workspaceRoot: normalized });
+  },
+
+  setProjects: (projects) => set({ projects }),
+
+  loadProjects: async () => {
+    try {
+      const { listProjects } = await import('../lib/coding/tauri');
+      const projects = await listProjects();
+      set({ projects });
+    } catch {
+      set({ projects: [] });
+    }
+  },
 
   setCustomAgents: (agents) => set({ customAgents: agents }),
 

@@ -11,6 +11,7 @@ export type PackAgentContextInput = {
   phase: AgentPhase;
   stepCount: number;
   maxSteps: number;
+  stepsRemaining: number;
   todos: string[];
   editedFiles: string[];
   verificationResults: string[];
@@ -65,8 +66,8 @@ function buildFullText(input: PackAgentContextInput): string {
   const lines: string[] = [];
   lines.push(`## Phase`);
   lines.push(`${input.phase}`);
-  lines.push(`## Steps`);
-  lines.push(`${input.stepCount} / ${input.maxSteps}`);
+  lines.push(`## Step budget`);
+  lines.push(`${input.stepCount} of ${input.maxSteps} used, ${input.stepsRemaining} remaining`);
   lines.push(`## Todos`);
   lines.push(formatList(input.todos));
   lines.push(`## Changed`);

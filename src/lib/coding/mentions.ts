@@ -1,0 +1,365 @@
+import { listWorkspaceFiles, searchCode } from './tauri';
+import type { SearchResult } from './types';
+import type { GlobMatch, LspSymbolItem } from './tauri';
+
+export interface MentionSuggestion {
+  type: 'file' | 'folder' | 'symbol';
+  value: string;
+  detail?: string;
+}
+
+export interface MentionResolverOptions {
+  workspaceRoot: string;
+  readFile: (path: string, workspaceRoot: string) => Promise<string>;
+  globSearch: (workspaceRoot: string, pattern: string, limit?: number) => Promise<GlobMatch[]>;
+  searchCode: (query: string, workspaceRoot: string) => Promise<SearchResult[]>;
+  maxFileSize?: number;
+  maxFolderFiles?: number;
+}
+
+export interface MentionSuggestionOptions {
+  workspaceRoot: string;
+  globSearch: (workspaceRoot: string, pattern: string, limit?: number) => Promise<GlobMatch[]>;
+  searchCode: (query: string, workspaceRoot: string) => Promise<SearchResult[]>;
+  lspWorkspaceSymbols?: (
+    workspaceRoot: string,
+    query: string,
+    filePath: string,
+  ) => Promise<LspSymbolItem[]>;
+  activeFilePath?: string | null;
+  limit?: number;
+}
+
+const DEFAULT_MAX_FILE_SIZE = 6000;
+const DEFAULT_MAX_FOLDER_FILES = 20;
+const DEFAULT_SUGGESTION_LIMIT = 8;
+
+/** Detect a trailing "@token" in the text before the caret. */
+export function detectMentionTrigger(text: string, caret: number): string | null {
+  const before = text.slice(0, caret);
+  const m = before.match(/@([\w.\-/]*)$/);
+  return m ? m[1] : null;
+}
+
+/** Replace the trailing "@token" before caret with "@value ". */
+export function insertMention(text: string, caret: number, value: string): string {
+  const before = text.slice(0, caret);
+  const after = text.slice(caret);
+  const replaced = before.replace(/@[\w.\-/]*$/, `@${value} `);
+  return replaced + after;
+}
+
+function isFileMention(value: string): boolean {
+  if (value.endsWith('/')) return false;
+  const lastSegment = value.split(/[\\/]/).pop() || value;
+  return /\.[A-Za-z0-9]+$/.test(lastSegment);
+}
+
+function isFolderMention(value: string): boolean {
+  return value.includes('/') && !isFileMention(value);
+}
+
+function isSymbolMention(value: string): boolean {
+  return !value.includes('/');
+}
+
+async function readFileBlock(
+  path: string,
+  options: MentionResolverOptions,
+): Promise<string | null> {
+  try {
+    const content = await options.readFile(path, options.workspaceRoot);
+    const maxSize = options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE;
+    const trimmed = content.length > maxSize ? content.slice(0, maxSize) + '\n... (truncated)' : content;
+    return `<file path="${path}">\n${trimmed}\n</file>`;
+  } catch {
+    return null;
+  }
+}
+
+async function expandFolderMention(
+  folderPath: string,
+  options: MentionResolverOptions,
+): Promise<string[]> {
+  const normalized = folderPath.replace(/\/$/, '');
+  const maxFiles = options.maxFolderFiles ?? DEFAULT_MAX_FOLDER_FILES;
+  try {
+    const matches = await options.globSearch(
+      options.workspaceRoot,
+      `${normalized}/**`,
+      maxFiles * 2,
+    );
+    const files = matches.filter((m) => !m.is_dir).slice(0, maxFiles);
+    const blocks: string[] = [];
+    for (const match of files) {
+      const block = await readFileBlock(match.path, options);
+      if (block) blocks.push(block);
+    }
+    return blocks;
+  } catch {
+    return [];
+  }
+}
+
+async function expandSymbolMention(
+  symbol: string,
+  options: MentionResolverOptions,
+): Promise<{ blocks: string[]; symbols: string[] }> {
+  try {
+    const results = await options.searchCode(symbol, options.workspaceRoot);
+    const seenPaths = new Set<string>();
+    const paths: string[] = [];
+    const symbolLines: string[] = [];
+    for (const result of results) {
+      if (!seenPaths.has(result.path)) {
+        seenPaths.add(result.path);
+        paths.push(result.path);
+      }
+      symbolLines.push(
+        `<symbol name="${escapeXml(symbol)}" path="${result.path}" line="${result.line_number}"/>`,
+      );
+    }
+    const blocks: string[] = [];
+    for (const path of paths.slice(0, DEFAULT_MAX_FOLDER_FILES)) {
+      const block = await readFileBlock(path, options);
+      if (block) blocks.push(block);
+    }
+    return { blocks, symbols: symbolLines };
+  } catch {
+    return { blocks: [], symbols: [] };
+  }
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+const FOLDER_MENTION_LIMIT = 50;
+const SYMBOL_MENTION_LIMIT = 10;
+
+async function collectFolderFiles(
+  folderPath: string,
+  workspaceRoot: string,
+  limit = FOLDER_MENTION_LIMIT,
+): Promise<string[]> {
+  const files: string[] = [];
+  try {
+    const entries = await listWorkspaceFiles(folderPath, workspaceRoot);
+    for (const entry of entries) {
+      if (entry.type === 'directory') {
+        const remaining = Math.max(0, limit - files.length);
+        if (remaining <= 0) break;
+        const childFiles = await collectFolderFiles(entry.path, workspaceRoot, remaining);
+        files.push(...childFiles);
+      } else {
+        files.push(entry.path);
+      }
+      if (files.length >= limit) break;
+    }
+  } catch {
+    // ignore and return whatever we collected
+  }
+  return files.slice(0, limit);
+}
+
+/** Expand @folder/<path> and @symbol/<name> or @symbol <name> mentions in a user message. */
+export async function expandMentions(message: string, workspaceRoot: string): Promise<string> {
+  if (!workspaceRoot || !message) return message;
+
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+
+  const folderRe = /@folder\/(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = folderRe.exec(message)) !== null) {
+    const path = m[1];
+    const files = await collectFolderFiles(path, workspaceRoot);
+    const text =
+      files.length > 0
+        ? `(folder ${path}: ${files.join(', ')})`
+        : `(folder ${path}: empty or not found)`;
+    replacements.push({ start: m.index, end: m.index + m[0].length, text });
+  }
+
+  const symbolRe = /@symbol(?:\/|\s+)(\S+)/g;
+  while ((m = symbolRe.exec(message)) !== null) {
+    const name = m[1];
+    try {
+      const results = await searchCode(name, workspaceRoot);
+      const limited = results.slice(0, SYMBOL_MENTION_LIMIT);
+      const text =
+        limited.length > 0
+          ? `(symbol ${name}: ${limited.map((r) => `${r.path}:${r.line_number}`).join(', ')})`
+          : `(symbol ${name}: not found)`;
+      replacements.push({ start: m.index, end: m.index + m[0].length, text });
+    } catch {
+      replacements.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        text: `(symbol ${name}: not found)`,
+      });
+    }
+  }
+
+  replacements.sort((a, b) => a.start - b.start);
+  let result = message;
+  for (let i = replacements.length - 1; i >= 0; i--) {
+    const { start, end, text } = replacements[i];
+    result = result.slice(0, start) + text + result.slice(end);
+  }
+  return result;
+}
+
+/** Resolve @file, @folder/ and @symbol mentions to attached file blocks. */
+export async function resolveMentions(
+  text: string,
+  options: MentionResolverOptions,
+): Promise<string> {
+  const re = /@([A-Za-z0-9_.\-/]+)/g;
+  const seen = new Set<string>();
+  const mentions: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (!seen.has(m[1])) {
+      seen.add(m[1]);
+      mentions.push(m[1]);
+    }
+  }
+  if (mentions.length === 0) return text;
+
+  const fileBlocks: string[] = [];
+  const symbolLines: string[] = [];
+  const folderMentions: string[] = [];
+  const symbolMentions: string[] = [];
+  const fileMentions: string[] = [];
+
+  for (const mention of mentions) {
+    if (isFolderMention(mention)) {
+      folderMentions.push(mention);
+    } else if (isSymbolMention(mention)) {
+      symbolMentions.push(mention);
+    } else {
+      fileMentions.push(mention);
+    }
+  }
+
+  for (const path of fileMentions) {
+    const block = await readFileBlock(path, options);
+    if (block) fileBlocks.push(block);
+  }
+
+  for (const folder of folderMentions) {
+    const blocks = await expandFolderMention(folder, options);
+    fileBlocks.push(...blocks);
+  }
+
+  for (const symbol of symbolMentions) {
+    const { blocks, symbols } = await expandSymbolMention(symbol, options);
+    fileBlocks.push(...blocks);
+    symbolLines.push(...symbols);
+  }
+
+  if (fileBlocks.length === 0 && symbolLines.length === 0) return text;
+
+  const parts: string[] = [];
+  parts.push(text);
+  parts.push('');
+  parts.push('<attached_files>');
+  if (symbolLines.length > 0) {
+    parts.push('<symbols>');
+    parts.push(...symbolLines);
+    parts.push('</symbols>');
+  }
+  if (fileBlocks.length > 0) {
+    parts.push('');
+    parts.push(fileBlocks.join('\n\n'));
+  }
+  parts.push('</attached_files>');
+  return parts.join('\n');
+}
+
+async function fetchFileSuggestions(
+  query: string,
+  options: MentionSuggestionOptions,
+): Promise<MentionSuggestion[]> {
+  try {
+    const pattern = query.length === 0 ? '**/*' : `**/*${query}*`;
+    const matches = await options.globSearch(options.workspaceRoot, pattern, 24);
+    return matches
+      .filter((m) => !m.is_dir)
+      .slice(0, DEFAULT_SUGGESTION_LIMIT)
+      .map((m) => ({ type: 'file' as const, value: m.path }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchFolderSuggestions(
+  query: string,
+  options: MentionSuggestionOptions,
+): Promise<MentionSuggestion[]> {
+  try {
+    const pattern = query.length === 0 ? '**/*' : `**/*${query}*`;
+    const matches = await options.globSearch(options.workspaceRoot, pattern, 24);
+    return matches
+      .filter((m) => m.is_dir)
+      .slice(0, DEFAULT_SUGGESTION_LIMIT)
+      .map((m) => ({ type: 'folder' as const, value: `${m.path}/` }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchSymbolSuggestions(
+  query: string,
+  options: MentionSuggestionOptions,
+): Promise<MentionSuggestion[]> {
+  if (!options.activeFilePath || !options.lspWorkspaceSymbols) return [];
+  try {
+    const symbols = await options.lspWorkspaceSymbols(
+      options.workspaceRoot,
+      query,
+      options.activeFilePath,
+    );
+    const seen = new Set<string>();
+    const results: MentionSuggestion[] = [];
+    for (const symbol of symbols.slice(0, DEFAULT_SUGGESTION_LIMIT * 2)) {
+      if (seen.has(symbol.name)) continue;
+      seen.add(symbol.name);
+      const fileName = symbol.uri.split(/[\\/]/).pop() || '';
+      results.push({
+        type: 'symbol' as const,
+        value: symbol.name,
+        detail: `${fileName}${symbol.container_name ? ` · ${symbol.container_name}` : ''}`,
+      });
+      if (results.length >= DEFAULT_SUGGESTION_LIMIT) break;
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** Fetch file, folder and symbol suggestions for the current @-mention query. */
+export async function fetchMentionSuggestions(
+  query: string,
+  options: MentionSuggestionOptions,
+): Promise<MentionSuggestion[]> {
+  const [files, folders, symbols] = await Promise.all([
+    fetchFileSuggestions(query, options),
+    fetchFolderSuggestions(query, options),
+    fetchSymbolSuggestions(query, options),
+  ]);
+  return [...files, ...folders, ...symbols];
+}
+
+export function suggestionLabel(suggestion: MentionSuggestion): string {
+  if (suggestion.type === 'folder') return `${suggestion.value}`;
+  if (suggestion.type === 'symbol') {
+    return suggestion.detail ? `${suggestion.value} — ${suggestion.detail}` : suggestion.value;
+  }
+  return suggestion.value;
+}

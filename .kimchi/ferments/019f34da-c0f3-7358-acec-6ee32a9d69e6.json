@@ -1,0 +1,429 @@
+{
+  "id": "019f34da-c0f3-7358-acec-6ee32a9d69e6",
+  "name": "Complete B2B Launch Blockers",
+  "description": "complete the todos",
+  "status": "complete",
+  "worktree": {
+    "path": "/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM",
+    "branch": "opencode-parity",
+    "commit": "9c3e94ad1401077fe5b3058c87142947a4267928"
+  },
+  "scoping": {
+    "goal": {
+      "answer": "Finish the five remaining B2B launch blockers identified in the audit: make license state tamper-resistant via secure raw-key storage and Whop revalidation, register and tier-gate SSO Tauri commands, register and tier-gate IT Administration Tauri commands, gate the Settings → IT Administration UI, and verify everything with cargo test --lib and targeted TypeScript checks.",
+      "confirmedAt": "2026-07-06T05:52:32.978Z"
+    },
+    "criteria": {
+      "answer": "License integrity implemented: raw license key persisted to OS keychain/secure storage on activation; load_from_db verifies the key hash and maybe_validate re-validates against Whop when due; a tampered SQLite row downgrades to Free. Verified by a new regression test and cargo test --lib.\nSSO commands registered and gated: all SSO Tauri commands are registered in lib.rs and enforce Feature::Sso. Verified by command-level rejection tests for Free/Pro/Team and Enterprise allowance tests.\nIT Administration commands registered and gated: apply_deployment_config, load_deployment_config, get_auto_update_config, set_auto_update_config, export_gpo_template, generate_it_usage_report are registered in lib.rs and enforce the correct Team/Enterprise features. Verified by command-level rejection tests.\nIT Administration UI gated: SettingsPage.tsx wraps the IT Administration section in GatedSectionCard, showing a locked WhopPaywall state for unauthorized tiers. Verified by targeted tsc --noEmit and manual inspection.\nBuild and targeted tests pass: cargo check --lib returns 0 errors; cargo test --lib passes all existing and new tests; targeted TypeScript check on SettingsPage, WhopPaywall, and ClusterMode surfaces shows no new errors.",
+      "confirmedAt": "2026-07-06T05:52:32.978Z"
+    },
+    "constraints": {
+      "answer": "Use existing patterns (require_feature, GatedSectionCard, WhopPaywall, command_gating_tests test style) rather than inventing new gating abstractions., Pre-existing TypeScript and e2e test failures are out of scope; only ensure no new errors are introduced., No new external dependencies unless absolutely required; prefer the sha2/secure_key_storage primitives already in the project., Do not duplicate existing gated-command tests; extend src-tauri/src/command_gating_tests.rs for new commands.",
+      "confirmedAt": "2026-07-06T05:52:32.978Z"
+    },
+    "phases": {
+      "answer": "License integrity fix, SSO command registration, IT Administration command registration, IT Administration UI gating and final verification",
+      "confirmedAt": "2026-07-06T05:52:32.978Z"
+    },
+    "assumptions": {
+      "answer": "Whop API key will be configured in production so remote re-validation can run; local prefix validation remains the offline fallback.; SsoManager is already constructed and available as Tauri state (or will be added alongside command registration).; The it_admin.rs helper functions are functionally correct; they only need #[tauri::command] wrappers and license gating.; The IT Administration Settings section is purely Enterprise-facing because it controls deployment, auto-updates, GPO templates, and IT usage reporting.",
+      "confirmedAt": "2026-07-06T05:52:32.978Z"
+    }
+  },
+  "phases": [
+    {
+      "id": "phase-1",
+      "index": 1,
+      "name": "License integrity fix",
+      "goal": "Prevent local SQLite tampering from unlocking paid tiers by binding the stored license row to the raw key in secure storage and enabling Whop revalidation.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Modify LicenseManager::activate/local_validate/validate_with_whop to store the raw license key in secure_key_storage after storing the license row",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T05:57:16.859Z",
+          "completedAt": "2026-07-06T06:07:32.165Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T06:07:32.165Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Modify LicenseManager::load_from_db to retrieve the raw key and downgrade to Free if the key is missing or its hash does not match the stored key_hash",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T06:09:01.616Z",
+          "completedAt": "2026-07-06T06:17:31.900Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T06:17:31.900Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Modify LicenseManager::maybe_validate to use the stored raw key for remote Whop revalidation instead of giving up because only the hash is available",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T06:17:50.805Z",
+          "completedAt": "2026-07-06T06:23:08.667Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T06:23:08.667Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add a regression test proving that editing the DB tier to Enterprise without the secure-storage key results in Free-tier behavior",
+          "status": "verified",
+          "verification": {
+            "command": "cargo test --lib license_manager::tests license_tampering_downgrades_to_free passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T06:23:24.010Z",
+          "completedAt": "2026-07-06T06:34:51.045Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T06:34:51.045Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-06T05:53:12.693Z",
+      "completedAt": "2026-07-06T06:35:16.011Z",
+      "summary": "Phase 1 implemented license-state tamper resistance: raw license key is stored in secure storage during activation; load_from_db verifies the key hash and downgrades to Free on mismatch or missing key; maybe_validate revalidates against Whop using the stored raw key; regression test added and passes.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-06T06:35:15.931Z"
+      }
+    },
+    {
+      "id": "phase-2",
+      "index": 2,
+      "name": "SSO command registration",
+      "goal": "Expose SsoManager methods as Tauri commands and gate them to Enterprise.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add #[tauri::command] wrapper functions in src-tauri/src/sso.rs (or a new sso_commands.rs) for configure_sso, get_sso_config, is_sso_enabled, begin_oidc_auth, complete_oidc_auth, process_saml_response, get_sso_session, has_valid_sso_session, sso_sign_out",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T06:42:44.263Z",
+          "completedAt": "2026-07-06T07:15:43.165Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T07:15:43.165Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Gate each SSO command with license_manager.require_feature(Feature::Sso)",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T07:16:14.763Z",
+          "completedAt": "2026-07-06T07:22:34.738Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T07:22:34.738Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Register the new SSO commands in src-tauri/src/lib.rs",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T09:14:24.108Z",
+          "completedAt": "2026-07-06T09:17:04.271Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T09:17:04.271Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add Free/Pro/Team rejection and Enterprise allowance tests to command_gating_tests.rs",
+          "status": "verified",
+          "verification": {
+            "command": "cargo test --lib command_gating_tests::tests::sso_* passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T09:19:03.086Z",
+          "completedAt": "2026-07-06T09:55:59.471Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T09:55:59.471Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-06T06:35:54.297Z",
+      "completedAt": "2026-07-06T09:57:34.196Z",
+      "summary": "Phase 2 completed: exposed SsoManager methods as Tauri commands in sso.rs, gated all nine commands to Feature::Sso, registered them in lib.rs, and added Free/Pro/Team rejection plus Enterprise allowance tests in command_gating_tests.rs. Verification passed.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-06T09:57:34.160Z"
+      }
+    },
+    {
+      "id": "phase-3",
+      "index": 3,
+      "name": "IT Administration command registration",
+      "goal": "Expose it_admin.rs helpers as Tauri commands and tier-gate them.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Add #[tauri::command] wrappers in src-tauri/src/commands.rs for apply_deployment_config, load_deployment_config, get_auto_update_config, set_auto_update_config, export_gpo_template, generate_it_usage_report",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T10:10:31.840Z",
+          "completedAt": "2026-07-06T10:27:41.310Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T10:27:41.310Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Gate each IT Admin command to the correct feature (e.g. AutoUpdateControl for auto-update, AirGap for deployment/air-gap, ProxySupport for proxy config, TeamDashboard for IT usage reports if Team+, otherwise Enterprise)",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T10:31:36.316Z",
+          "completedAt": "2026-07-06T10:37:03.412Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T10:37:03.412Z"
+          }
+        },
+        {
+          "id": "step-3",
+          "index": 3,
+          "description": "Register the new commands in src-tauri/src/lib.rs",
+          "status": "verified",
+          "verification": {
+            "command": "cargo check --lib passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T10:40:04.738Z",
+          "completedAt": "2026-07-06T10:47:49.108Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T10:47:49.108Z"
+          }
+        },
+        {
+          "id": "step-4",
+          "index": 4,
+          "description": "Add rejection tests to command_gating_tests.rs for the mapped features",
+          "status": "verified",
+          "verification": {
+            "command": "cargo test --lib command_gating_tests::tests passes",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T17:52:00.955Z",
+          "completedAt": "2026-07-06T17:59:09.290Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T17:59:09.290Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-06T10:04:45.838Z",
+      "completedAt": "2026-07-06T17:59:30.458Z",
+      "summary": "Phase 3 completed: exposed it_admin.rs helpers as Tauri commands in commands.rs, gated them to Feature::AirGap/AutoUpdateControl/UsageReportingApi, registered them in lib.rs, and added Free/Pro/Team rejection and Enterprise/Team allowance tests in command_gating_tests.rs. Full cargo test --lib passes.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-06T17:59:30.385Z"
+      }
+    },
+    {
+      "id": "phase-4",
+      "index": 4,
+      "name": "IT Administration UI gating and final verification",
+      "goal": "Hide IT Administration controls from non-Enterprise users and confirm no regressions.",
+      "description": "",
+      "parallel": false,
+      "status": "completed",
+      "steps": [
+        {
+          "id": "step-1",
+          "index": 1,
+          "description": "Wrap the IT Administration SectionCard in src/pages/SettingsPage.tsx with GatedSectionCard tier='enterprise' feature='IT Administration' upgradeFeature='auto_update_control'",
+          "status": "verified",
+          "verification": {
+            "command": "./node_modules/.bin/tsc --noEmit 2>&1 | grep -E 'src/pages/SettingsPage\\.tsx|src/components/WhopPaywall\\.tsx' shows no new errors",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T18:00:27.565Z",
+          "completedAt": "2026-07-06T18:03:42.115Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T18:03:42.115Z"
+          }
+        },
+        {
+          "id": "step-2",
+          "index": 2,
+          "description": "Run full cargo test --lib and confirm targeted TypeScript cluster/gating files are clean",
+          "status": "verified",
+          "verification": {
+            "command": "cargo test --lib passes and targeted tsc output contains only pre-existing errors",
+            "retries": 2,
+            "retryDelayMs": 1000
+          },
+          "parallel": false,
+          "startedAt": "2026-07-06T18:04:49.464Z",
+          "completedAt": "2026-07-06T18:07:51.836Z",
+          "result": {
+            "success": true,
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": "",
+            "completedAt": "2026-07-06T18:07:51.836Z"
+          }
+        }
+      ],
+      "startedAt": "2026-07-06T18:00:23.893Z",
+      "completedAt": "2026-07-06T18:08:11.566Z",
+      "summary": "Phase 4 completed: wrapped IT Administration section in GatedSectionCard with enterprise tier, ran full cargo test --lib (291 passed, 1 ignored, 0 failed), and confirmed targeted TypeScript surfaces have no new errors.",
+      "grade": {
+        "grade": "A",
+        "rationale": "All gates pass; project checks validate.",
+        "gradedAt": "2026-07-06T18:08:11.498Z"
+      }
+    }
+  ],
+  "decisions": [],
+  "memories": [],
+  "createdAt": "2026-07-06T00:36:19.313Z",
+  "updatedAt": "2026-07-06T18:28:15.532Z",
+  "goal": "Finish the five remaining B2B launch blockers identified in the audit: make license state tamper-resistant via secure raw-key storage and Whop revalidation, register and tier-gate SSO Tauri commands, register and tier-gate IT Administration Tauri commands, gate the Settings → IT Administration UI, and verify everything with cargo test --lib and targeted TypeScript checks.",
+  "successCriteria": [
+    "License integrity implemented: raw license key persisted to OS keychain/secure storage on activation; load_from_db verifies the key hash and maybe_validate re-validates against Whop when due; a tampered SQLite row downgrades to Free. Verified by a new regression test and cargo test --lib.",
+    "SSO commands registered and gated: all SSO Tauri commands are registered in lib.rs and enforce Feature::Sso. Verified by command-level rejection tests for Free/Pro/Team and Enterprise allowance tests.",
+    "IT Administration commands registered and gated: apply_deployment_config, load_deployment_config, get_auto_update_config, set_auto_update_config, export_gpo_template, generate_it_usage_report are registered in lib.rs and enforce the correct Team/Enterprise features. Verified by command-level rejection tests.",
+    "IT Administration UI gated: SettingsPage.tsx wraps the IT Administration section in GatedSectionCard, showing a locked WhopPaywall state for unauthorized tiers. Verified by targeted tsc --noEmit and manual inspection.",
+    "Build and targeted tests pass: cargo check --lib returns 0 errors; cargo test --lib passes all existing and new tests; targeted TypeScript check on SettingsPage, WhopPaywall, and ClusterMode surfaces shows no new errors."
+  ],
+  "constraints": [
+    "Use existing patterns (require_feature, GatedSectionCard, WhopPaywall, command_gating_tests test style) rather than inventing new gating abstractions.",
+    "Pre-existing TypeScript and e2e test failures are out of scope; only ensure no new errors are introduced.",
+    "No new external dependencies unless absolutely required; prefer the sha2/secure_key_storage primitives already in the project.",
+    "Do not duplicate existing gated-command tests; extend src-tauri/src/command_gating_tests.rs for new commands."
+  ],
+  "lastActiveAt": "2026-07-06T18:00:23.893Z",
+  "grade": {
+    "grade": "B",
+    "rationale": "All five blockers were addressed with real cargo test/tsc verification and the agent supplied specific file-level evidence (e.g., src-tauri/src/sso.rs, src-tauri/src/commands.rs, SettingsPage.tsx), but the work cannot be A because cargo check still emitted 11 pre-existing warnings and the agent explicitly accepted a residual risk that the license hash does not cover the full SQLite row, which falls short of fully tamper-resistant. The absence of a diff also prevents independent end-to-end confirmation that every gate rationale is grounded in concrete artifact changes.",
+    "gradedAt": "2026-07-06T18:28:15.462Z"
+  }
+}

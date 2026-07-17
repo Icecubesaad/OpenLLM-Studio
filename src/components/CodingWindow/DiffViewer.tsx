@@ -1,94 +1,140 @@
-import { useRef, useCallback } from 'react';
-import { DiffEditor } from '@monaco-editor/react';
-import type { editor } from 'monaco-editor';
-import { getLanguageFromPath } from '../../lib/coding/types';
-import type { PendingEdit } from '../../lib/coding/types';
 import { normalizeLineEndings } from '../../lib/coding/diffStats';
-import { OPENLLM_DIFF_DARK_THEME } from '../../lib/monaco-setup';
 
-interface DiffViewerProps {
-  edit: PendingEdit;
-  onAccept: (id: string) => void;
-  onReject: (id: string) => void;
+type DiffLine = {
+  type: 'unchanged' | 'added' | 'removed';
+  oldLine?: number;
+  newLine?: number;
+  content: string;
+};
+
+export interface DiffViewerProps {
+  oldText: string;
+  newText: string;
 }
 
-export function DiffViewer({ edit, onAccept, onReject }: DiffViewerProps) {
-  const editorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
+/**
+ * Compute a minimal line-based diff using a simple longest-common-subsequence
+ * alignment. Returns a list of unified rows with optional old/new line numbers.
+ */
+function computeLineDiff(oldText: string, newText: string): DiffLine[] {
+  const oldLines = normalizeLineEndings(oldText).split('\n');
+  const newLines = normalizeLineEndings(newText).split('\n');
 
-  const handleMount = useCallback((diffEditorInstance: editor.IStandaloneDiffEditor, monacoInstance: any) => {
-    editorRef.current = diffEditorInstance;
+  if (oldLines.length === 1 && oldLines[0] === '' && newLines.length === 1 && newLines[0] === '') {
+    return [];
+  }
+  if (oldLines.length === 1 && oldLines[0] === '') {
+    return newLines.map((line, idx) => ({ type: 'added' as const, newLine: idx + 1, content: line }));
+  }
+  if (newLines.length === 1 && newLines[0] === '') {
+    return oldLines.map((line, idx) => ({ type: 'removed' as const, oldLine: idx + 1, content: line }));
+  }
 
-    // Theme is registered once in src/lib/monaco-setup.ts; just activate it.
-    monacoInstance.editor.setTheme(OPENLLM_DIFF_DARK_THEME);
+  const m = oldLines.length;
+  const n = newLines.length;
+  const dp: number[][] = [Array(n + 1).fill(0), Array(n + 1).fill(0)];
 
-    diffEditorInstance.updateOptions({
-      readOnly: true,
-      fontSize: 13,
-      fontFamily: "'Cascadia Code', 'Fira Code', monospace",
-      scrollBeyondLastLine: false,
-      renderSideBySide: true,
-      automaticLayout: true,
-    });
-  }, []);
+  for (let i = 1; i <= m; i++) {
+    const curr = dp[i % 2];
+    const prev = dp[(i - 1) % 2];
+    curr[0] = 0;
+    for (let j = 1; j <= n; j++) {
+      if (oldLines[i - 1] === newLines[j - 1]) {
+        curr[j] = prev[j - 1] + 1;
+      } else {
+        curr[j] = Math.max(prev[j], curr[j - 1]);
+      }
+    }
+  }
 
-  const language = getLanguageFromPath(edit.path);
-  const fileName = edit.path.split(/[\\/]/).pop() || edit.path;
-  const original = normalizeLineEndings(edit.original);
-  const proposed = normalizeLineEndings(edit.proposed);
+  const result: DiffLine[] = [];
+  let i = m;
+  let j = n;
+  let oldNum = m;
+  let newNum = n;
+
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
+      result.unshift({ type: 'unchanged', oldLine: oldNum, newLine: newNum, content: oldLines[i - 1] });
+      i--;
+      j--;
+      oldNum--;
+      newNum--;
+    } else if (j > 0 && (i === 0 || dp[(i - 1) % 2][j] <= dp[i % 2][j - 1])) {
+      result.unshift({ type: 'added', newLine: newNum, content: newLines[j - 1] });
+      j--;
+      newNum--;
+    } else if (i > 0) {
+      result.unshift({ type: 'removed', oldLine: oldNum, content: oldLines[i - 1] });
+      i--;
+      oldNum--;
+    }
+  }
+
+  return result;
+}
+
+/** Group a flat list of diff rows into hunks of contiguous changes. */
+export function groupDiffIntoHunks(rows: DiffLine[]): DiffLine[][] {
+  const hunks: DiffLine[][] = [];
+  let current: DiffLine[] = [];
+  for (const row of rows) {
+    if (row.type === 'unchanged') {
+      if (current.length > 0) {
+        hunks.push(current);
+        current = [];
+      }
+    } else {
+      current.push(row);
+    }
+  }
+  if (current.length > 0) {
+    hunks.push(current);
+  }
+  return hunks;
+}
+
+export function DiffViewer({ oldText, newText }: DiffViewerProps) {
+  const rows = computeLineDiff(oldText, newText);
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2 bg-[#111111] border-b border-[#2A2A2A]">
-        <div className="flex items-center gap-2">
-          <span className="text-[#C15F3C] text-xs font-medium">PENDING EDIT</span>
-          <span className="text-white text-sm truncate" title={edit.path}>
-            {fileName}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => onReject(edit.id)}
-            className="click-scale px-3 py-1.5 text-xs font-medium bg-[#2A1F1F] hover:bg-[#3A2A2A] text-[#B1ADA1] hover:text-[#E07070] border border-[#E07070]/20 rounded-lg transition-all flex items-center gap-1"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-            Reject
-          </button>
-          <button
-            onClick={() => onAccept(edit.id)}
-            className="click-scale px-3 py-1.5 text-xs font-medium bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg transition-all flex items-center gap-1 shadow-[0_4px_12px_-4px_rgba(193,95,60,0.4)]"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-            Accept
-          </button>
-        </div>
-      </div>
-
-      {/* Description */}
-      {edit.description && (
-        <div className="px-4 py-2 bg-[#0F0F0F] border-b border-[#2A2A2A]">
-          <p className="text-[#B1ADA1] text-xs">{edit.description}</p>
-        </div>
-      )}
-
-      {/* Diff Editor */}
-      <div className="flex-1">
-        <DiffEditor
-          height="100%"
-          language={language}
-          original={original}
-          modified={proposed}
-          onMount={handleMount}
-          loading={
-            <div className="flex items-center justify-center h-full bg-[#0A0A0A]">
-              <p className="text-[#B1ADA1] text-sm">Loading diff...</p>
-            </div>
-          }
-        />
+    <div className="flex flex-col h-full text-[12px] font-mono bg-[#0A0A0A]" data-testid="diff-viewer">
+      <div className="flex-1 overflow-auto">
+        {rows.length === 0 ? (
+          <div className="px-3 py-2 text-[#6c6a64]">No changes</div>
+        ) : (
+          rows.map((row, idx) => {
+            const isAdded = row.type === 'added';
+            const isRemoved = row.type === 'removed';
+            return (
+              <div
+                key={idx}
+                className={`flex border-b border-[#1A1A1A] ${
+                  isAdded
+                    ? 'bg-[#1e4620]/30 border-l-2 border-l-[#4ade80]'
+                    : isRemoved
+                    ? 'bg-[#4a1e1e]/30 border-l-2 border-l-[#f87171]'
+                    : ''
+                }`}
+                data-diff-row={row.type}
+              >
+                <span className="flex-shrink-0 w-10 text-right px-1.5 py-0.5 text-[#6c6a64] select-none border-r border-[#2A2A2A]">
+                  {row.oldLine ?? ''}
+                </span>
+                <span className="flex-shrink-0 w-10 text-right px-1.5 py-0.5 text-[#6c6a64] select-none border-r border-[#2A2A2A]">
+                  {row.newLine ?? ''}
+                </span>
+                <span
+                  className={`flex-1 px-2 py-0.5 whitespace-pre ${
+                    isAdded ? 'text-[#4ade80]' : isRemoved ? 'text-[#f87171]' : 'text-[#B1ADA1]'
+                  }`}
+                >
+                  {row.content}
+                </span>
+              </div>
+            );
+          })
+        )}
       </div>
     </div>
   );

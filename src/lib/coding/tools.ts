@@ -1,5 +1,51 @@
 import { filterToolsByModel } from './modelTiers';
 
+/** When the number of available MCP tools exceeds this threshold, the agent is
+ *  shown only the `search_mcp_tools` meta-tool instead of the full enumerated list. */
+export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 30;
+
+// Shared MCP tools list cache — used by both getToolsForModel and
+// buildMcpToolsSystemMessage so a single agent turn never waits twice.
+let mcpToolsListCache: { tools: McpToolListEntry[]; fetchedAt: number } | null = null;
+let mcpMessageCache: { message: string; fetchedAt: number } | null = null;
+const MCP_MESSAGE_CACHE_TTL_MS = 30_000;
+const MCP_LIST_TIMEOUT_MS = 400;
+
+export interface McpToolListEntry {
+  namespaced_name: string;
+  server_name: string;
+  tool_name: string;
+  description?: string;
+  input_schema?: unknown;
+}
+
+/** Invalidate MCP frontend caches (e.g. after start/stop servers). */
+export function clearMcpToolsCache(): void {
+  mcpToolsListCache = null;
+  mcpMessageCache = null;
+}
+
+async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
+  if (mcpToolsListCache && Date.now() - mcpToolsListCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+    return mcpToolsListCache.tools;
+  }
+  try {
+    const { mcpListTools } = await import('./tauri');
+    const tools = await Promise.race([
+      mcpListTools(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
+      ),
+    ]) as McpToolListEntry[];
+    mcpToolsListCache = { tools, fetchedAt: Date.now() };
+    return tools;
+  } catch {
+    // Keep a short negative cache so we don't re-block the next step.
+    mcpToolsListCache = { tools: [], fetchedAt: Date.now() };
+    return [];
+  }
+}
+
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
   prefix: string;
@@ -48,7 +94,7 @@ export const PROCESS_TOOLS: ToolDefinition[] = [
     name: 'read_process_output',
     description: 'Read new buffered output from a background process started with start_process. Returns any stdout/stderr produced since the last call, plus process status (running or exit code). Call this repeatedly to monitor a long-running process.',
     systemMessageDescription: {
-      prefix: 'To check on a background process, use read_process_output with the process id. Call this in a loop to poll for output.',
+      prefix: 'To check on a background process, use read_process_output with the process id. If the result shows [running], the process started fine — do NOT poll again.',
       exampleArgs: [['id', 'dev-server']],
     },
     parameters: {
@@ -82,6 +128,77 @@ export const PROCESS_TOOLS: ToolDefinition[] = [
       exampleArgs: [],
     },
     parameters: {},
+  },
+];
+
+export const MEMORY_TOOLS: ToolDefinition[] = [
+  {
+    name: 'memory_store',
+    description: 'Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.',
+    parameters: {
+      entity: {
+        type: 'string',
+        required: true,
+        description: 'The subject of the fact, e.g. "user" or "project"',
+      },
+      relation: {
+        type: 'string',
+        required: true,
+        description: 'The relationship, e.g. "prefers" or "uses"',
+      },
+      observation: {
+        type: 'string',
+        required: true,
+        description: 'The fact to remember',
+      },
+      tags: {
+        type: 'string',
+        required: false,
+        description: 'Optional comma-separated tags for filtering',
+      },
+    },
+  },
+  {
+    name: 'memory_recall',
+    description: 'Recall facts from long-term memory that match a query. Returns relevant entity/relation/observation triples.',
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Keywords to search for in entities, relations, observations, and tags',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of facts to return (default 10)',
+      },
+    },
+  },
+  {
+    name: 'memory_forget',
+    description: 'Remove matching facts from long-term memory. Any fact matching all provided filters is deleted.',
+    parameters: {
+      entity: {
+        type: 'string',
+        required: false,
+        description: 'Exact entity to match',
+      },
+      relation: {
+        type: 'string',
+        required: false,
+        description: 'Exact relation to match',
+      },
+      observation: {
+        type: 'string',
+        required: false,
+        description: 'Exact observation to match',
+      },
+      tags: {
+        type: 'string',
+        required: false,
+        description: 'Comma-separated tags; a fact is deleted if it has any of these tags',
+      },
+    },
   },
 ];
 
@@ -201,6 +318,137 @@ export const CODING_TOOLS: ToolDefinition[] = [
         type: 'string',
         required: false,
         description: 'Optional file extension filter (e.g., "ts,tsx,js")',
+      },
+    },
+  },
+  {
+    name: 'search_codebase',
+    description:
+      'Search the codebase for relevant files, functions, or definitions using semantic or keyword search. Returns ranked chunks with file paths and line ranges.',
+    systemMessageDescription: {
+      prefix: 'To find relevant code by describing what you are looking for, use search_codebase with a natural language query.',
+      exampleArgs: [['query', 'how are tool permissions checked'], ['limit', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Natural language query describing the code, function, or concept to find',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of results to return (default 10)',
+      },
+    },
+  },
+  {
+    name: 'find_symbol',
+    description:
+      'Find symbols (functions, classes, interfaces, types, variables) in the codebase by name or substring. Returns symbol IDs, kinds, file paths, and line numbers.',
+    systemMessageDescription: {
+      prefix: 'To locate a named symbol, use find_symbol with a query string.',
+      exampleArgs: [['query', 'useAuth'], ['top_k', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Symbol name or substring to search for',
+      },
+      top_k: {
+        type: 'number',
+        required: false,
+        description: 'Maximum number of symbols to return (default 5)',
+      },
+    },
+  },
+  {
+    name: 'get_callers',
+    description:
+      'Return the symbols that call the given symbol. Useful for impact analysis and finding usages.',
+    systemMessageDescription: {
+      prefix: 'To find who calls a function, use get_callers with the symbol ID or name returned by find_symbol.',
+      exampleArgs: [['symbol_id', 'src/utils.ts#add@3:16'], ['name', 'add']],
+    },
+    parameters: {
+      symbol_id: {
+        type: 'string',
+        required: false,
+        description: 'Stable symbol ID from find_symbol (preferred)',
+      },
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Symbol name (falls back to first match)',
+      },
+    },
+  },
+  {
+    name: 'get_callees',
+    description:
+      'Return the symbols called by the given symbol. Useful for understanding dependencies.',
+    systemMessageDescription: {
+      prefix: 'To see what a function calls, use get_callees with the symbol ID or name.',
+      exampleArgs: [['symbol_id', 'src/main.ts#compute@4:8'], ['name', 'compute']],
+    },
+    parameters: {
+      symbol_id: {
+        type: 'string',
+        required: false,
+        description: 'Stable symbol ID from find_symbol (preferred)',
+      },
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Symbol name (falls back to first match)',
+      },
+    },
+  },
+  {
+    name: 'get_implementations',
+    description:
+      'Return classes or interfaces that implement or extend the given symbol.',
+    systemMessageDescription: {
+      prefix: 'To find implementors of an interface or subclasses of a class, use get_implementations.',
+      exampleArgs: [['symbol_id', 'src/base.ts#Animal@2:13'], ['name', 'Animal']],
+    },
+    parameters: {
+      symbol_id: {
+        type: 'string',
+        required: false,
+        description: 'Stable symbol ID from find_symbol (preferred)',
+      },
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Symbol name (falls back to first match)',
+      },
+    },
+  },
+  {
+    name: 'blast_radius',
+    description:
+      'Compute the blast radius around one or more symbols: all symbols reachable via calls, imports, inheritance, and containment up to a depth limit.',
+    systemMessageDescription: {
+      prefix: 'To assess the impact of changing a symbol, use blast_radius with symbol IDs or names.',
+      exampleArgs: [['symbol_ids', 'src/utils.ts#add@3:16'], ['depth', '2']],
+    },
+    parameters: {
+      symbol_ids: {
+        type: 'string',
+        required: false,
+        description: 'Comma-separated stable symbol IDs from find_symbol (preferred)',
+      },
+      names: {
+        type: 'string',
+        required: false,
+        description: 'Comma-separated symbol names (falls back to first match per name)',
+      },
+      depth: {
+        type: 'number',
+        required: false,
+        description: 'Maximum traversal depth (default 2)',
       },
     },
   },
@@ -331,16 +579,21 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'run_tests',
     description:
-      'Run the project test suite or type-checker (auto-detects npm test / cargo test / pytest / go test / tsc). Hard 60s timeout. Returns exit code, stdout, stderr. Call this after edits to verify nothing broke.',
+      'Detect the project\'s test framework and run the test suite, returning a pass/fail summary. Auto-detects vitest, jest, mocha, playwright, cargo, and pytest.',
     systemMessageDescription: {
-      prefix: 'To verify your changes, call run_tests after editing. It auto-detects the framework.',
-      exampleArgs: [],
+      prefix: 'To verify your changes, call run_tests after editing. It auto-detects the framework and returns a pass/fail summary.',
+      exampleArgs: [['filter', 'src/lib/coding'], ['timeoutSecs', '120']],
     },
     parameters: {
-      timeout_secs: {
+      filter: {
+        type: 'string',
+        required: false,
+        description: 'Optional test filter passed to the detected test runner (e.g. a file path or test name pattern).',
+      },
+      timeoutSecs: {
         type: 'number',
         required: false,
-        description: 'Timeout in seconds (default 60, max 300).',
+        description: 'Timeout in seconds (default 60).',
       },
     },
   },
@@ -420,7 +673,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'websearch',
     description:
-      'Search the web using Brave Search. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a Brave Search API key in Settings.',
+      'Search the web. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a web search API key in Settings.',
     systemMessageDescription: {
       prefix: 'To search the web for information, use websearch with a search query.',
       exampleArgs: [['query', 'Next.js 14 app router middleware']],
@@ -435,6 +688,32 @@ export const CODING_TOOLS: ToolDefinition[] = [
         type: 'number',
         required: false,
         description: 'Number of results to return (default 5, max 10)',
+      },
+      provider: {
+        type: 'string',
+        required: false,
+        description: "Search provider to use (defaults to the configured provider). One of: 'brave', 'tavily', 'tinyfish', 'firecrawl'.",
+      },
+    },
+  },
+  {
+    name: 'search_mcp_tools',
+    description:
+      'Search available MCP tools by keyword. Returns a ranked list of tool names and descriptions. Use this when you need to find an external tool but the full catalog is large.',
+    systemMessageDescription: {
+      prefix: 'To find an MCP tool when the catalog is large, use search_mcp_tools with a keyword query.',
+      exampleArgs: [['query', 'git commit'], ['limit', '5']],
+    },
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'keywords to search for',
+      },
+      limit: {
+        type: 'number',
+        required: false,
+        description: 'max results (default 10)',
       },
     },
   },
@@ -481,6 +760,90 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'git_status',
+    description:
+      'Return the repository status: current branch, modified files, staged changes, untracked files, and ahead/behind information. Use this to check the workspace state before committing or branching.',
+    systemMessageDescription: {
+      prefix: 'To check the repository status, use git_status with no arguments.',
+      exampleArgs: [],
+    },
+    parameters: {},
+  },
+  {
+    name: 'git_diff',
+    description:
+      'Return the diff for the whole repository or for a specific file. Use this to review changes before committing.',
+    systemMessageDescription: {
+      prefix: 'To see what changed, use git_diff with no arguments for the whole repo, or pass a file_path for a specific file.',
+      exampleArgs: [['file_path', 'src/lib/coding/tools.ts']],
+    },
+    parameters: {
+      file_path: {
+        type: 'string',
+        required: false,
+        description: 'Optional path to a specific file to diff. If omitted, returns the diff for the entire repository.',
+      },
+    },
+  },
+  {
+    name: 'git_commit',
+    description:
+      'Commit all staged changes with the given message. Make sure changes are staged (e.g., via git add) before calling this tool.',
+    systemMessageDescription: {
+      prefix: 'To commit staged changes, use git_commit with a concise, descriptive message.',
+      exampleArgs: [['message', 'Add user authentication middleware']],
+    },
+    parameters: {
+      message: {
+        type: 'string',
+        required: true,
+        description: 'The commit message. Should be concise and describe the staged changes.',
+      },
+    },
+  },
+  {
+    name: 'git_branch',
+    description:
+      'List all branches, or create a new branch with the given name. When creating, the new branch is created from the current HEAD but not checked out.',
+    systemMessageDescription: {
+      prefix: 'To list branches, use git_branch with no arguments. To create a new branch, pass a name.',
+      exampleArgs: [['name', 'feature/new-tooling']],
+    },
+    parameters: {
+      name: {
+        type: 'string',
+        required: false,
+        description: 'Optional name of a new branch to create. If omitted, returns the list of existing branches.',
+      },
+    },
+  },
+  {
+    name: 'create_checkpoint',
+    description:
+      'Create a snapshot of the current working tree without modifying it. Uses a git stash when the workspace is a git repository, otherwise copies files to .openllm/checkpoints. Returns a stashRef that can be used with undo_checkpoint to revert changes.',
+    systemMessageDescription: {
+      prefix: 'Before making risky edits, call create_checkpoint with no arguments to snapshot the working tree.',
+      exampleArgs: [],
+    },
+    parameters: {},
+  },
+  {
+    name: 'undo_checkpoint',
+    description:
+      'Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint. Works for both git stashes and filesystem snapshots.',
+    systemMessageDescription: {
+      prefix: 'To revert the working tree to a checkpoint, use undo_checkpoint with the stashRef from create_checkpoint.',
+      exampleArgs: [['stashRef', 'abc1234']],
+    },
+    parameters: {
+      stashRef: {
+        type: 'string',
+        required: true,
+        description: 'The stash ref returned by create_checkpoint',
+      },
+    },
+  },
+  {
     name: 'todowrite',
     description:
       'Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.',
@@ -493,6 +856,27 @@ export const CODING_TOOLS: ToolDefinition[] = [
         type: 'string',
         required: true,
         description: 'Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"',
+      },
+    },
+  },
+  {
+    name: 'skill',
+    description:
+      'Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.',
+    systemMessageDescription: {
+      prefix: 'To invoke a loaded skill, use skill with the skill_id and optional parameters as a JSON object.',
+      exampleArgs: [['skill_id', 'refactor/move-helper'], ['parameters', '{"old_path":"src/helpers.ts","new_path":"src/utils.ts"}']],
+    },
+    parameters: {
+      skill_id: {
+        type: 'string',
+        required: true,
+        description: 'The unique identifier of the skill to invoke.',
+      },
+      parameters: {
+        type: 'string',
+        required: false,
+        description: 'Optional JSON object containing parameters to pass to the skill.',
       },
     },
   },
@@ -523,6 +907,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
     },
   },
   ...PROCESS_TOOLS,
+  ...MEMORY_TOOLS,
 ];
 
 export function getToolDefinitionsForPrompt(): string {
@@ -563,10 +948,10 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes', 'memory_recall']);
 
 /** Tools exposed when the agent is in plan mode (read/search/list only). */
-const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'glob', 'grep', 'lsp']);
+const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'memory_recall']);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {
@@ -590,15 +975,21 @@ function toolToOpenAI(tool: ToolDefinition): unknown {
   };
 }
 
-function mcpToolToOpenAI(tool: { namespaced_name: string; description: string; input_schema: Record<string, unknown> }): unknown {
-  const params = tool.input_schema && typeof tool.input_schema === 'object' && Object.keys(tool.input_schema).length > 0
-    ? tool.input_schema
-    : { type: 'object', properties: {}, required: [] };
+function mcpToolToOpenAI(tool: {
+  namespaced_name: string;
+  description?: string;
+  input_schema?: unknown;
+}): unknown {
+  const schema = tool.input_schema;
+  const params =
+    schema && typeof schema === 'object' && Object.keys(schema as object).length > 0
+      ? schema
+      : { type: 'object', properties: {}, required: [] };
   return {
     type: 'function',
     function: {
       name: tool.namespaced_name,
-      description: tool.description,
+      description: tool.description || '',
       parameters: params,
     },
   };
@@ -625,8 +1016,7 @@ export async function getToolsForModel(
 
   let allTools: { function: { name: string } }[] = base;
   try {
-    const { mcpListTools } = await import('./tauri');
-    const mcpTools = await mcpListTools();
+    const mcpTools = await fetchMcpToolsList();
     const mcpFormatted = mcpTools
       .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
       .map(mcpToolToOpenAI) as { function: { name: string } }[];
@@ -642,9 +1032,9 @@ export async function getToolsForModel(
   return filterToolsByModel(allTools, selectedModel);
 }
 
-function isLikelyMutating(t: { tool_name: string; description: string }): boolean {
+function isLikelyMutating(t: { tool_name: string; description?: string }): boolean {
   const n = t.tool_name.toLowerCase();
-  const d = t.description.toLowerCase();
+  const d = (t.description || '').toLowerCase();
   return /create|delete|update|write|send|post|put|patch|remove|add|set_|modify|mutate|run_|exec|call|invoke/.test(n)
     || /create|delete|update|write|send|post|put|patch|remove|mutate/.test(d);
 }
@@ -688,22 +1078,41 @@ export function buildToolsSystemMessage(workspaceRoot?: string): string {
 }
 
 export async function buildMcpToolsSystemMessage(): Promise<string> {
+  if (mcpMessageCache && Date.now() - mcpMessageCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+    return mcpMessageCache.message;
+  }
+
   try {
-    const { mcpListTools } = await import('./tauri');
-    const mcpTools = await mcpListTools();
-    if (mcpTools.length === 0) return '';
-    const lines: string[] = [
+    const mcpTools = await fetchMcpToolsList();
+    const message = formatMcpToolsMessage(mcpTools);
+    mcpMessageCache = { message, fetchedAt: Date.now() };
+    return message;
+  } catch (err) {
+    console.warn('[MCP] tool listing failed or timed out; skipping MCP system message', err);
+    return '';
+  }
+}
+
+function formatMcpToolsMessage(mcpTools: { namespaced_name: string; server_name: string; description?: string }[]): string {
+  if (mcpTools.length === 0) return '';
+  if (mcpTools.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD) {
+    return [
       '',
       '# MCP Tools',
       '',
-      'You have additional tools provided by MCP (Model Context Protocol) servers. Each MCP tool is namespaced as `mcp_<server>__<tool>`. Use them by emitting a tool call with the namespaced name and the tool\'s own parameters.',
+      `There are ${mcpTools.length} MCP tools available across configured servers. The full catalog is too large to list here. Use the \`search_mcp_tools\` tool with a keyword query to discover relevant external tools.`,
       '',
-    ];
-    for (const t of mcpTools) {
-      lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
-    }
-    return lines.join('\n');
-  } catch {
-    return '';
+    ].join('\n');
   }
+  const lines: string[] = [
+    '',
+    '# MCP Tools',
+    '',
+    'You have additional tools provided by MCP (Model Context Protocol) servers. Each MCP tool is namespaced as `mcp_<server>__<tool>`. Use them by emitting a tool call with the namespaced name and the tool\'s own parameters.',
+    '',
+  ];
+  for (const t of mcpTools) {
+    lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
+  }
+  return lines.join('\n');
 }

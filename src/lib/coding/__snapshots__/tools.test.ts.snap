@@ -1,0 +1,1126 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`tool schema golden snapshots > snapshots memory tool names > memory-tool-names 1`] = `
+[
+  "memory_forget",
+  "memory_recall",
+  "memory_store",
+]
+`;
+
+exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list > ollama-tools 1`] = `
+[
+  {
+    "function": {
+      "description": "Read the contents of a file. Returns the file content as a string.",
+      "name": "read_file",
+      "parameters": {
+        "properties": {
+          "limit": {
+            "description": "Maximum number of lines to read",
+            "type": "number",
+          },
+          "offset": {
+            "description": "Line number to start reading from (1-indexed)",
+            "type": "number",
+          },
+          "path": {
+            "description": "Path to the file (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "path",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "List files and directories at a given path. Returns a tree of FileNode objects.",
+      "name": "list_directory",
+      "parameters": {
+        "properties": {
+          "path": {
+            "description": "Path to the directory (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "path",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Edit an existing file with a single search/replace block. The search block must match existing code in the file. The replace block will replace the matched code. Use edit_file ONLY for single, surgical edits (one search/replace block and ~10 lines or fewer changed). For any multi-hunk change (more than one search/replace block, or >10 lines changed), use apply_patch instead. You MUST read_file before calling edit_file on any file you haven't read in this conversation, or the edit will fail.",
+      "name": "edit_file",
+      "parameters": {
+        "properties": {
+          "description": {
+            "description": "Human-readable description of what this edit does",
+            "type": "string",
+          },
+          "path": {
+            "description": "Path to the file to edit (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+          "replace": {
+            "description": "The code to replace the search match with",
+            "type": "string",
+          },
+          "search": {
+            "description": "The exact code to find in the file",
+            "type": "string",
+          },
+        },
+        "required": [
+          "path",
+          "search",
+          "replace",
+          "description",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.",
+      "name": "write_file",
+      "parameters": {
+        "properties": {
+          "content": {
+            "description": "The COMPLETE content for the new file (must include everything — headers, boilerplate, etc.)",
+            "type": "string",
+          },
+          "description": {
+            "description": "Human-readable description of what this file contains",
+            "type": "string",
+          },
+          "path": {
+            "description": "Path for the new file (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "path",
+          "content",
+          "description",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Search for a text pattern across files in the workspace. Returns matching lines with file paths and line numbers.",
+      "name": "search_code",
+      "parameters": {
+        "properties": {
+          "file_pattern": {
+            "description": "Optional file extension filter (e.g., "ts,tsx,js")",
+            "type": "string",
+          },
+          "query": {
+            "description": "The text pattern to search for",
+            "type": "string",
+          },
+        },
+        "required": [
+          "query",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Search the codebase for relevant files, functions, or definitions using semantic or keyword search. Returns ranked chunks with file paths and line ranges.",
+      "name": "search_codebase",
+      "parameters": {
+        "properties": {
+          "limit": {
+            "description": "Maximum number of results to return (default 10)",
+            "type": "number",
+          },
+          "query": {
+            "description": "Natural language query describing the code, function, or concept to find",
+            "type": "string",
+          },
+        },
+        "required": [
+          "query",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Find symbols (functions, classes, interfaces, types, variables) in the codebase by name or substring. Returns symbol IDs, kinds, file paths, and line numbers.",
+      "name": "find_symbol",
+      "parameters": {
+        "properties": {
+          "query": {
+            "description": "Symbol name or substring to search for",
+            "type": "string",
+          },
+          "top_k": {
+            "description": "Maximum number of symbols to return (default 5)",
+            "type": "number",
+          },
+        },
+        "required": [
+          "query",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Return the symbols that call the given symbol. Useful for impact analysis and finding usages.",
+      "name": "get_callers",
+      "parameters": {
+        "properties": {
+          "name": {
+            "description": "Symbol name (falls back to first match)",
+            "type": "string",
+          },
+          "symbol_id": {
+            "description": "Stable symbol ID from find_symbol (preferred)",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Return the symbols called by the given symbol. Useful for understanding dependencies.",
+      "name": "get_callees",
+      "parameters": {
+        "properties": {
+          "name": {
+            "description": "Symbol name (falls back to first match)",
+            "type": "string",
+          },
+          "symbol_id": {
+            "description": "Stable symbol ID from find_symbol (preferred)",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Return classes or interfaces that implement or extend the given symbol.",
+      "name": "get_implementations",
+      "parameters": {
+        "properties": {
+          "name": {
+            "description": "Symbol name (falls back to first match)",
+            "type": "string",
+          },
+          "symbol_id": {
+            "description": "Stable symbol ID from find_symbol (preferred)",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Compute the blast radius around one or more symbols: all symbols reachable via calls, imports, inheritance, and containment up to a depth limit.",
+      "name": "blast_radius",
+      "parameters": {
+        "properties": {
+          "depth": {
+            "description": "Maximum traversal depth (default 2)",
+            "type": "number",
+          },
+          "names": {
+            "description": "Comma-separated symbol names (falls back to first match per name)",
+            "type": "string",
+          },
+          "symbol_ids": {
+            "description": "Comma-separated stable symbol IDs from find_symbol (preferred)",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. Times out after max_time_secs (default 30s) using progressive polling: the command is checked at 5s, 10s, 20s, 30s… intervals. Partial output is returned so you can see progress (e.g. "Downloading packages (23%)"). For long-running processes (servers, watchers) use terminal_start_process instead.",
+      "name": "run_command",
+      "parameters": {
+        "properties": {
+          "command": {
+            "description": "The command to execute (e.g., "npm test", "python main.py", "ls -la")",
+            "type": "string",
+          },
+          "max_time_secs": {
+            "description": "Maximum seconds to wait before timing out (default 30). Increase for installs/large builds.",
+            "type": "number",
+          },
+        },
+        "required": [
+          "command",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Delete a file or directory in the workspace. Directories are deleted recursively.",
+      "name": "delete_path",
+      "parameters": {
+        "properties": {
+          "path": {
+            "description": "Path to the file or directory to delete (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "path",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Rename or move a file or directory within the workspace.",
+      "name": "rename_path",
+      "parameters": {
+        "properties": {
+          "new_path": {
+            "description": "New path for the file or directory (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+          "old_path": {
+            "description": "Current path of the file or directory (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "old_path",
+          "new_path",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Find files by glob pattern. Respects .gitignore and skips node_modules / target / build / hidden dirs. Returns up to 200 matches by default. Use this to discover files quickly without reading directory trees.",
+      "name": "glob",
+      "parameters": {
+        "properties": {
+          "limit": {
+            "description": "Max number of matches to return (default 200, max 2000).",
+            "type": "number",
+          },
+          "pattern": {
+            "description": "Glob pattern, or comma-separated list (e.g. "src/**/*.ts,*.md").",
+            "type": "string",
+          },
+        },
+        "required": [
+          "pattern",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Regex search across workspace files. Respects .gitignore. Use this for finding usages, definitions, TODOs, or any content pattern. Faster and more flexible than search_code.",
+      "name": "grep",
+      "parameters": {
+        "properties": {
+          "case_insensitive": {
+            "description": "If true, ignore case (default false).",
+            "type": "boolean",
+          },
+          "file_pattern": {
+            "description": "Optional glob to restrict files (e.g. "*.ts,*.tsx").",
+            "type": "string",
+          },
+          "pattern": {
+            "description": "Regular expression to search for.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "pattern",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Detect the project's test framework and run the test suite, returning a pass/fail summary. Auto-detects vitest, jest, mocha, playwright, cargo, and pytest.",
+      "name": "run_tests",
+      "parameters": {
+        "properties": {
+          "filter": {
+            "description": "Optional test filter passed to the detected test runner (e.g. a file path or test name pattern).",
+            "type": "string",
+          },
+          "timeoutSecs": {
+            "description": "Timeout in seconds (default 60).",
+            "type": "number",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Signal that the ENTIRE user task is complete. Call this ONLY after all required files are created/edited correctly. The agent loop ends after this call — no more tools will run.",
+      "name": "attempt_completion",
+      "parameters": {
+        "properties": {
+          "summary": {
+            "description": "One-sentence summary of what was accomplished.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "summary",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Query the LSP (Language Server Protocol) for code intelligence. Supports: goToDefinition (find where a symbol is defined), findReferences (find all usages), hover (get type info and docs), documentSymbol (list symbols in a file), workspaceSymbol (search symbols across the project). Requires an LSP server (typescript-language-server for TS/JS, pylsp for Python). Serves the same purpose as Ctrl+click in an IDE but callable from the agent.",
+      "name": "lsp",
+      "parameters": {
+        "properties": {
+          "character": {
+            "description": "Character offset (0-indexed) for position-based operations",
+            "type": "number",
+          },
+          "file_path": {
+            "description": "Path to the file (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+          "line": {
+            "description": "Line number (0-indexed) for position-based operations",
+            "type": "number",
+          },
+          "operation": {
+            "description": "One of: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol",
+            "type": "string",
+          },
+          "query": {
+            "description": "Search query for workspaceSymbol operation",
+            "type": "string",
+          },
+        },
+        "required": [
+          "operation",
+          "file_path",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Fetch a URL and return its content as markdown. Use this to read documentation, articles, or any web page. Script, style, and navigation elements are stripped automatically. Returns up to 8000 characters by default.",
+      "name": "webfetch",
+      "parameters": {
+        "properties": {
+          "max_chars": {
+            "description": "Maximum characters to return (default 8000, max 32000)",
+            "type": "number",
+          },
+          "url": {
+            "description": "The URL to fetch (must start with http:// or https://)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "url",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Search the web. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a web search API key in Settings.",
+      "name": "websearch",
+      "parameters": {
+        "properties": {
+          "count": {
+            "description": "Number of results to return (default 5, max 10)",
+            "type": "number",
+          },
+          "provider": {
+            "description": "Search provider to use (defaults to the configured provider). One of: 'brave', 'tavily', 'tinyfish', 'firecrawl'.",
+            "type": "string",
+          },
+          "query": {
+            "description": "The search query",
+            "type": "string",
+          },
+        },
+        "required": [
+          "query",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Search available MCP tools by keyword. Returns a ranked list of tool names and descriptions. Use this when you need to find an external tool but the full catalog is large.",
+      "name": "search_mcp_tools",
+      "parameters": {
+        "properties": {
+          "limit": {
+            "description": "max results (default 10)",
+            "type": "number",
+          },
+          "query": {
+            "description": "keywords to search for",
+            "type": "string",
+          },
+        },
+        "required": [
+          "query",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Default for multi-hunk edits. Apply multiple search/replace hunks to a file in one call. Each hunk has a SEARCH block (the exact code to find) and a REPLACE block (the new code). Prefer apply_patch as the default for any multi-hunk change: use it when you have more than one distinct search/replace block to make in a file, or when the total changed lines exceed ~10 lines. The diff format is: \`===search===\\n<exact code>\\n===replace===\\n<new code>\` between hunks. You MUST read_file before calling apply_patch on any file you haven't read.",
+      "name": "apply_patch",
+      "parameters": {
+        "properties": {
+          "description": {
+            "description": "Human-readable description of what this patch does",
+            "type": "string",
+          },
+          "diff": {
+            "description": "Multi-hunk diff. Each hunk: ===search=== followed by the exact code to find, then ===replace=== followed by the new code. Multiple hunks are concatenated.",
+            "type": "string",
+          },
+          "path": {
+            "description": "Path to the file to patch (relative to workspace root, or absolute)",
+            "type": "string",
+          },
+        },
+        "required": [
+          "path",
+          "diff",
+          "description",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Apply edits to MULTIPLE files in one call. Each entry specifies a file path and an array of search/replace hunks. Edits are applied atomically — if any hunk in any file fails, all changes are rolled back. Use this for coordinated multi-file changes (e.g., refactoring a function + updating all callers).",
+      "name": "batch_patch",
+      "parameters": {
+        "properties": {
+          "patches": {
+            "description": "JSON array of patch objects. Each object: {path: string, diff: string (===search===/===replace=== hunks), description: string}. Example: [{"path":"src/a.ts","diff":"===search===\\nconst x = 1\\n===replace===\\nconst x = 2","description":"Update x"}]",
+            "type": "string",
+          },
+        },
+        "required": [
+          "patches",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Return the repository status: current branch, modified files, staged changes, untracked files, and ahead/behind information. Use this to check the workspace state before committing or branching.",
+      "name": "git_status",
+      "parameters": {
+        "properties": {},
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Return the diff for the whole repository or for a specific file. Use this to review changes before committing.",
+      "name": "git_diff",
+      "parameters": {
+        "properties": {
+          "file_path": {
+            "description": "Optional path to a specific file to diff. If omitted, returns the diff for the entire repository.",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Commit all staged changes with the given message. Make sure changes are staged (e.g., via git add) before calling this tool.",
+      "name": "git_commit",
+      "parameters": {
+        "properties": {
+          "message": {
+            "description": "The commit message. Should be concise and describe the staged changes.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "message",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "List all branches, or create a new branch with the given name. When creating, the new branch is created from the current HEAD but not checked out.",
+      "name": "git_branch",
+      "parameters": {
+        "properties": {
+          "name": {
+            "description": "Optional name of a new branch to create. If omitted, returns the list of existing branches.",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Create a snapshot of the current working tree without modifying it. Uses a git stash when the workspace is a git repository, otherwise copies files to .openllm/checkpoints. Returns a stashRef that can be used with undo_checkpoint to revert changes.",
+      "name": "create_checkpoint",
+      "parameters": {
+        "properties": {},
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint. Works for both git stashes and filesystem snapshots.",
+      "name": "undo_checkpoint",
+      "parameters": {
+        "properties": {
+          "stashRef": {
+            "description": "The stash ref returned by create_checkpoint",
+            "type": "string",
+          },
+        },
+        "required": [
+          "stashRef",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.",
+      "name": "todowrite",
+      "parameters": {
+        "properties": {
+          "items": {
+            "description": "Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"",
+            "type": "string",
+          },
+        },
+        "required": [
+          "items",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.",
+      "name": "skill",
+      "parameters": {
+        "properties": {
+          "parameters": {
+            "description": "Optional JSON object containing parameters to pass to the skill.",
+            "type": "string",
+          },
+          "skill_id": {
+            "description": "The unique identifier of the skill to invoke.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "skill_id",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent's work is committed directly — review it after.",
+      "name": "task",
+      "parameters": {
+        "properties": {
+          "agent": {
+            "description": "Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.",
+            "type": "string",
+          },
+          "description": {
+            "description": "What the subtask agent should do. Be specific about the goal and expected output.",
+            "type": "string",
+          },
+          "model": {
+            "description": "Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "agent",
+          "description",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Start a long-running background process (server, dev server, watcher, etc.). Returns immediately — use read_process_output to poll output. The process output is buffered; read_process_output drains the buffer and returns new output since last read. Use kill_process to stop it. Use run_command for short-lived commands that should block.",
+      "name": "start_process",
+      "parameters": {
+        "properties": {
+          "command": {
+            "description": "The shell command to execute in the background",
+            "type": "string",
+          },
+          "id": {
+            "description": "Unique identifier for this process. Use the same id to read output, kill, etc.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "id",
+          "command",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Read new buffered output from a background process started with start_process. Returns any stdout/stderr produced since the last call, plus process status (running or exit code). Call this repeatedly to monitor a long-running process.",
+      "name": "read_process_output",
+      "parameters": {
+        "properties": {
+          "id": {
+            "description": "The process id returned by start_process",
+            "type": "string",
+          },
+        },
+        "required": [
+          "id",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Kill a background process started with start_process and remove it from the registry. Use this when the process is no longer needed.",
+      "name": "kill_process",
+      "parameters": {
+        "properties": {
+          "id": {
+            "description": "The process id to kill",
+            "type": "string",
+          },
+        },
+        "required": [
+          "id",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "List all running background process IDs. Returns only still-running processes (zombies are excluded).",
+      "name": "list_processes",
+      "parameters": {
+        "properties": {},
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.",
+      "name": "memory_store",
+      "parameters": {
+        "properties": {
+          "entity": {
+            "description": "The subject of the fact, e.g. "user" or "project"",
+            "type": "string",
+          },
+          "observation": {
+            "description": "The fact to remember",
+            "type": "string",
+          },
+          "relation": {
+            "description": "The relationship, e.g. "prefers" or "uses"",
+            "type": "string",
+          },
+          "tags": {
+            "description": "Optional comma-separated tags for filtering",
+            "type": "string",
+          },
+        },
+        "required": [
+          "entity",
+          "relation",
+          "observation",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Recall facts from long-term memory that match a query. Returns relevant entity/relation/observation triples.",
+      "name": "memory_recall",
+      "parameters": {
+        "properties": {
+          "limit": {
+            "description": "Maximum number of facts to return (default 10)",
+            "type": "number",
+          },
+          "query": {
+            "description": "Keywords to search for in entities, relations, observations, and tags",
+            "type": "string",
+          },
+        },
+        "required": [
+          "query",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Remove matching facts from long-term memory. Any fact matching all provided filters is deleted.",
+      "name": "memory_forget",
+      "parameters": {
+        "properties": {
+          "entity": {
+            "description": "Exact entity to match",
+            "type": "string",
+          },
+          "observation": {
+            "description": "Exact observation to match",
+            "type": "string",
+          },
+          "relation": {
+            "description": "Exact relation to match",
+            "type": "string",
+          },
+          "tags": {
+            "description": "Comma-separated tags; a fact is deleted if it has any of these tags",
+            "type": "string",
+          },
+        },
+        "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+]
+`;
+
+exports[`tool schema golden snapshots > snapshots the tool definitions prompt block > tool-definitions-prompt 1`] = `
+"- read_file: Read the contents of a file. Returns the file content as a string.
+  Parameters:
+    - path (string, required): Path to the file (relative to workspace root, or absolute)
+    - offset (number, optional): Line number to start reading from (1-indexed)
+    - limit (number, optional): Maximum number of lines to read
+
+- list_directory: List files and directories at a given path. Returns a tree of FileNode objects.
+  Parameters:
+    - path (string, required): Path to the directory (relative to workspace root, or absolute)
+
+- edit_file: Edit an existing file with a single search/replace block. The search block must match existing code in the file. The replace block will replace the matched code. Use edit_file ONLY for single, surgical edits (one search/replace block and ~10 lines or fewer changed). For any multi-hunk change (more than one search/replace block, or >10 lines changed), use apply_patch instead. You MUST read_file before calling edit_file on any file you haven't read in this conversation, or the edit will fail.
+  Parameters:
+    - path (string, required): Path to the file to edit (relative to workspace root, or absolute)
+    - search (string, required): The exact code to find in the file
+    - replace (string, required): The code to replace the search match with
+    - description (string, required): Human-readable description of what this edit does
+
+- write_file: Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.
+  Parameters:
+    - path (string, required): Path for the new file (relative to workspace root, or absolute)
+    - content (string, required): The COMPLETE content for the new file (must include everything — headers, boilerplate, etc.)
+    - description (string, required): Human-readable description of what this file contains
+
+- search_code: Search for a text pattern across files in the workspace. Returns matching lines with file paths and line numbers.
+  Parameters:
+    - query (string, required): The text pattern to search for
+    - file_pattern (string, optional): Optional file extension filter (e.g., "ts,tsx,js")
+
+- search_codebase: Search the codebase for relevant files, functions, or definitions using semantic or keyword search. Returns ranked chunks with file paths and line ranges.
+  Parameters:
+    - query (string, required): Natural language query describing the code, function, or concept to find
+    - limit (number, optional): Maximum number of results to return (default 10)
+
+- find_symbol: Find symbols (functions, classes, interfaces, types, variables) in the codebase by name or substring. Returns symbol IDs, kinds, file paths, and line numbers.
+  Parameters:
+    - query (string, required): Symbol name or substring to search for
+    - top_k (number, optional): Maximum number of symbols to return (default 5)
+
+- get_callers: Return the symbols that call the given symbol. Useful for impact analysis and finding usages.
+  Parameters:
+    - symbol_id (string, optional): Stable symbol ID from find_symbol (preferred)
+    - name (string, optional): Symbol name (falls back to first match)
+
+- get_callees: Return the symbols called by the given symbol. Useful for understanding dependencies.
+  Parameters:
+    - symbol_id (string, optional): Stable symbol ID from find_symbol (preferred)
+    - name (string, optional): Symbol name (falls back to first match)
+
+- get_implementations: Return classes or interfaces that implement or extend the given symbol.
+  Parameters:
+    - symbol_id (string, optional): Stable symbol ID from find_symbol (preferred)
+    - name (string, optional): Symbol name (falls back to first match)
+
+- blast_radius: Compute the blast radius around one or more symbols: all symbols reachable via calls, imports, inheritance, and containment up to a depth limit.
+  Parameters:
+    - symbol_ids (string, optional): Comma-separated stable symbol IDs from find_symbol (preferred)
+    - names (string, optional): Comma-separated symbol names (falls back to first match per name)
+    - depth (number, optional): Maximum traversal depth (default 2)
+
+- run_command: Run a shell command in the workspace directory and return the output. Use this for builds, tests, installing dependencies, running scripts, etc. Times out after max_time_secs (default 30s) using progressive polling: the command is checked at 5s, 10s, 20s, 30s… intervals. Partial output is returned so you can see progress (e.g. "Downloading packages (23%)"). For long-running processes (servers, watchers) use terminal_start_process instead.
+  Parameters:
+    - command (string, required): The command to execute (e.g., "npm test", "python main.py", "ls -la")
+    - max_time_secs (number, optional): Maximum seconds to wait before timing out (default 30). Increase for installs/large builds.
+
+- create_directory: Create a new directory (and any parent directories) in the workspace. Use this to set up project structure.
+  Parameters:
+    - path (string, required): Path for the new directory (relative to workspace root, or absolute)
+
+- delete_path: Delete a file or directory in the workspace. Directories are deleted recursively.
+  Parameters:
+    - path (string, required): Path to the file or directory to delete (relative to workspace root, or absolute)
+
+- rename_path: Rename or move a file or directory within the workspace.
+  Parameters:
+    - old_path (string, required): Current path of the file or directory (relative to workspace root, or absolute)
+    - new_path (string, required): New path for the file or directory (relative to workspace root, or absolute)
+
+- glob: Find files by glob pattern. Respects .gitignore and skips node_modules / target / build / hidden dirs. Returns up to 200 matches by default. Use this to discover files quickly without reading directory trees.
+  Parameters:
+    - pattern (string, required): Glob pattern, or comma-separated list (e.g. "src/**/*.ts,*.md").
+    - limit (number, optional): Max number of matches to return (default 200, max 2000).
+
+- grep: Regex search across workspace files. Respects .gitignore. Use this for finding usages, definitions, TODOs, or any content pattern. Faster and more flexible than search_code.
+  Parameters:
+    - pattern (string, required): Regular expression to search for.
+    - file_pattern (string, optional): Optional glob to restrict files (e.g. "*.ts,*.tsx").
+    - case_insensitive (boolean, optional): If true, ignore case (default false).
+
+- run_tests: Detect the project's test framework and run the test suite, returning a pass/fail summary. Auto-detects vitest, jest, mocha, playwright, cargo, and pytest.
+  Parameters:
+    - filter (string, optional): Optional test filter passed to the detected test runner (e.g. a file path or test name pattern).
+    - timeoutSecs (number, optional): Timeout in seconds (default 60).
+
+- attempt_completion: Signal that the ENTIRE user task is complete. Call this ONLY after all required files are created/edited correctly. The agent loop ends after this call — no more tools will run.
+  Parameters:
+    - summary (string, required): One-sentence summary of what was accomplished.
+
+- lsp: Query the LSP (Language Server Protocol) for code intelligence. Supports: goToDefinition (find where a symbol is defined), findReferences (find all usages), hover (get type info and docs), documentSymbol (list symbols in a file), workspaceSymbol (search symbols across the project). Requires an LSP server (typescript-language-server for TS/JS, pylsp for Python). Serves the same purpose as Ctrl+click in an IDE but callable from the agent.
+  Parameters:
+    - operation (string, required): One of: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol
+    - file_path (string, required): Path to the file (relative to workspace root, or absolute)
+    - line (number, optional): Line number (0-indexed) for position-based operations
+    - character (number, optional): Character offset (0-indexed) for position-based operations
+    - query (string, optional): Search query for workspaceSymbol operation
+
+- webfetch: Fetch a URL and return its content as markdown. Use this to read documentation, articles, or any web page. Script, style, and navigation elements are stripped automatically. Returns up to 8000 characters by default.
+  Parameters:
+    - url (string, required): The URL to fetch (must start with http:// or https://)
+    - max_chars (number, optional): Maximum characters to return (default 8000, max 32000)
+
+- websearch: Search the web. Returns up to 5 results with title, URL, and snippet. Use this to find documentation, look up APIs, research solutions, or get current information. Requires a web search API key in Settings.
+  Parameters:
+    - query (string, required): The search query
+    - count (number, optional): Number of results to return (default 5, max 10)
+    - provider (string, optional): Search provider to use (defaults to the configured provider). One of: 'brave', 'tavily', 'tinyfish', 'firecrawl'.
+
+- search_mcp_tools: Search available MCP tools by keyword. Returns a ranked list of tool names and descriptions. Use this when you need to find an external tool but the full catalog is large.
+  Parameters:
+    - query (string, required): keywords to search for
+    - limit (number, optional): max results (default 10)
+
+- apply_patch: Default for multi-hunk edits. Apply multiple search/replace hunks to a file in one call. Each hunk has a SEARCH block (the exact code to find) and a REPLACE block (the new code). Prefer apply_patch as the default for any multi-hunk change: use it when you have more than one distinct search/replace block to make in a file, or when the total changed lines exceed ~10 lines. The diff format is: \`===search===\\n<exact code>\\n===replace===\\n<new code>\` between hunks. You MUST read_file before calling apply_patch on any file you haven't read.
+  Parameters:
+    - path (string, required): Path to the file to patch (relative to workspace root, or absolute)
+    - diff (string, required): Multi-hunk diff. Each hunk: ===search=== followed by the exact code to find, then ===replace=== followed by the new code. Multiple hunks are concatenated.
+    - description (string, required): Human-readable description of what this patch does
+
+- batch_patch: Apply edits to MULTIPLE files in one call. Each entry specifies a file path and an array of search/replace hunks. Edits are applied atomically — if any hunk in any file fails, all changes are rolled back. Use this for coordinated multi-file changes (e.g., refactoring a function + updating all callers).
+  Parameters:
+    - patches (string, required): JSON array of patch objects. Each object: {path: string, diff: string (===search===/===replace=== hunks), description: string}. Example: [{"path":"src/a.ts","diff":"===search===\\nconst x = 1\\n===replace===\\nconst x = 2","description":"Update x"}]
+
+- git_status: Return the repository status: current branch, modified files, staged changes, untracked files, and ahead/behind information. Use this to check the workspace state before committing or branching.
+  Parameters:
+
+
+- git_diff: Return the diff for the whole repository or for a specific file. Use this to review changes before committing.
+  Parameters:
+    - file_path (string, optional): Optional path to a specific file to diff. If omitted, returns the diff for the entire repository.
+
+- git_commit: Commit all staged changes with the given message. Make sure changes are staged (e.g., via git add) before calling this tool.
+  Parameters:
+    - message (string, required): The commit message. Should be concise and describe the staged changes.
+
+- git_branch: List all branches, or create a new branch with the given name. When creating, the new branch is created from the current HEAD but not checked out.
+  Parameters:
+    - name (string, optional): Optional name of a new branch to create. If omitted, returns the list of existing branches.
+
+- create_checkpoint: Create a snapshot of the current working tree without modifying it. Uses a git stash when the workspace is a git repository, otherwise copies files to .openllm/checkpoints. Returns a stashRef that can be used with undo_checkpoint to revert changes.
+  Parameters:
+
+
+- undo_checkpoint: Restore the working tree to a previously created checkpoint. Pass the stashRef returned by create_checkpoint. Works for both git stashes and filesystem snapshots.
+  Parameters:
+    - stashRef (string, required): The stash ref returned by create_checkpoint
+
+- todowrite: Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.
+  Parameters:
+    - items (string, required): Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"
+
+- skill: Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.
+  Parameters:
+    - skill_id (string, required): The unique identifier of the skill to invoke.
+    - parameters (string, optional): Optional JSON object containing parameters to pass to the skill.
+
+- task: Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent's work is committed directly — review it after.
+  Parameters:
+    - agent (string, required): Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.
+    - description (string, required): What the subtask agent should do. Be specific about the goal and expected output.
+    - model (string, optional): Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.
+
+- start_process: Start a long-running background process (server, dev server, watcher, etc.). Returns immediately — use read_process_output to poll output. The process output is buffered; read_process_output drains the buffer and returns new output since last read. Use kill_process to stop it. Use run_command for short-lived commands that should block.
+  Parameters:
+    - id (string, required): Unique identifier for this process. Use the same id to read output, kill, etc.
+    - command (string, required): The shell command to execute in the background
+
+- read_process_output: Read new buffered output from a background process started with start_process. Returns any stdout/stderr produced since the last call, plus process status (running or exit code). Call this repeatedly to monitor a long-running process.
+  Parameters:
+    - id (string, required): The process id returned by start_process
+
+- kill_process: Kill a background process started with start_process and remove it from the registry. Use this when the process is no longer needed.
+  Parameters:
+    - id (string, required): The process id to kill
+
+- list_processes: List all running background process IDs. Returns only still-running processes (zombies are excluded).
+  Parameters:
+
+
+- memory_store: Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.
+  Parameters:
+    - entity (string, required): The subject of the fact, e.g. "user" or "project"
+    - relation (string, required): The relationship, e.g. "prefers" or "uses"
+    - observation (string, required): The fact to remember
+    - tags (string, optional): Optional comma-separated tags for filtering
+
+- memory_recall: Recall facts from long-term memory that match a query. Returns relevant entity/relation/observation triples.
+  Parameters:
+    - query (string, required): Keywords to search for in entities, relations, observations, and tags
+    - limit (number, optional): Maximum number of facts to return (default 10)
+
+- memory_forget: Remove matching facts from long-term memory. Any fact matching all provided filters is deleted.
+  Parameters:
+    - entity (string, optional): Exact entity to match
+    - relation (string, optional): Exact relation to match
+    - observation (string, optional): Exact observation to match
+    - tags (string, optional): Comma-separated tags; a fact is deleted if it has any of these tags"
+`;

@@ -1,0 +1,201 @@
+import { useEffect, useState } from 'react';
+import { discoverSkills, type Skill as DiscoveredSkill } from '../../lib/coding/skills';
+import { listWorkspaceFiles } from '../../lib/coding/tauri';
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  source: 'vendor' | 'project';
+}
+
+interface SkillsPanelProps {
+  workspaceRoot: string;
+  /** Skill ids the user has turned OFF. All other discovered skills are active. */
+  disabledIds: string[];
+  onToggleSkill?: (id: string) => void;
+}
+
+export function SkillsPanel({ workspaceRoot, disabledIds, onToggleSkill }: SkillsPanelProps) {
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hasLegacySkills, setHasLegacySkills] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setSkills([]);
+    setHasLegacySkills(false);
+
+    async function load() {
+      try {
+        const discovered = await discoverSkills({ workspaceRoot });
+        if (cancelled) return;
+
+        const sorted = discovered
+          .map((s: DiscoveredSkill) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description,
+            source: 'project' as const,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setSkills(sorted);
+
+        // S0 migration notice: if the user still has the old .kimchi/skills
+        // layout and nothing was discovered under .openllm/skills, surface it.
+        try {
+          const legacy = await listWorkspaceFiles('.kimchi/skills', workspaceRoot);
+          if (!cancelled) {
+            setHasLegacySkills(legacy.length > 0 && sorted.length === 0);
+          }
+        } catch {
+          if (!cancelled) setHasLegacySkills(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceRoot]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-full text-[12px] text-[#4a4844]">
+        <div className="flex items-center gap-2">
+          <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+          </svg>
+          Loading skills…
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full px-6 text-center">
+        <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
+          <SkillsIcon className="w-5 h-5 text-[#E07070]" />
+        </div>
+        <p className="text-[13px] text-[#6c6a64] mb-1.5">Failed to load skills</p>
+        <p className="text-[11px] text-[#4a4844] max-w-[220px]">{error}</p>
+      </div>
+    );
+  }
+
+  if (skills.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full px-6 text-center">
+        <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
+          <SkillsIcon className="w-5 h-5 text-[#4a4844]" />
+        </div>
+        <p className="text-[13px] text-[#6c6a64] mb-1.5">No skills found.</p>
+        <p className="text-[11px] text-[#4a4844] max-w-[200px]">
+          Add skill directories with a <span className="font-mono text-[#6c6a64]">SKILL.md</span> under{' '}
+          <span className="font-mono text-[#6c6a64]">.openllm/skills</span>.
+        </p>
+      </div>
+    );
+  }
+
+  const selectedSet = new Set(disabledIds);
+
+  return (
+    <div className="h-full overflow-y-auto p-2">
+      {hasLegacySkills && (
+        <div className="px-2 py-1.5 mb-1 text-[11px] text-[#E0A85F] bg-[rgba(224,168,95,0.08)] rounded-lg leading-[1.4]">
+          Found skills in the old <span className="font-mono">.kimchi/skills</span>. Move them to{' '}
+          <span className="font-mono">.openllm/skills</span> to use them.
+        </div>
+      )}
+      <ul className="space-y-1">
+        {skills.map((skill) => {
+          const isSelected = selectedSet.has(skill.id);
+          return (
+            <li key={skill.id}>
+              <button
+                type="button"
+                onClick={() => onToggleSkill?.(skill.id)}
+                className={`w-full flex items-start gap-2 px-2 py-2 rounded-lg text-left border transition-colors ${
+                  isSelected
+                    ? 'bg-[rgba(224,112,112,0.06)] border-[rgba(224,112,112,0.18)] hover:bg-[rgba(224,112,112,0.10)]'
+                    : 'bg-[rgba(122,192,144,0.06)] border-[rgba(122,192,144,0.18)] hover:bg-[rgba(122,192,144,0.10)]'
+                }`}
+                title={skill.description}
+              >
+                <div className="flex-shrink-0 pt-0.5">
+                  <div
+                    className={`w-4 h-4 rounded flex items-center justify-center border ${
+                      isSelected
+                        ? 'bg-[#E07070] border-[#E07070]'
+                        : 'bg-[#7AC090] border-[#7AC090]'
+                    }`}
+                  >
+                    {isSelected ? (
+                      <svg className="w-3 h-3 text-[#111110]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
+                      </svg>
+                    ) : (
+                      <svg className="w-3 h-3 text-[#111110]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                      </svg>
+                    )}
+                  </div>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[12px] font-medium truncate ${
+                      isSelected ? 'text-[#e8e4dc] line-through decoration-[#E07070]' : 'text-[#e8e4dc]'
+                    }`}>
+                      {skill.name}
+                    </span>
+                    <span
+                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium uppercase ${
+                        skill.source === 'vendor'
+                          ? 'bg-[rgba(122,192,144,0.10)] text-[#7AC090]'
+                          : 'bg-[rgba(224,168,95,0.10)] text-[#E0A85F]'
+                      }`}
+                    >
+                      {skill.source}
+                    </span>
+                    <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium uppercase ${
+                      isSelected ? 'bg-[rgba(224,112,112,0.12)] text-[#E07070]' : 'bg-[rgba(122,192,144,0.10)] text-[#7AC090]'
+                    }`}>
+                      {isSelected ? 'Off' : 'On'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#6c6a64] leading-[1.4] mt-0.5 line-clamp-2">
+                    {skill.description}
+                  </p>
+                </div>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+export function SkillsIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 14l9-5-9-5-9 5 9 5z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z" />
+    </svg>
+  );
+}

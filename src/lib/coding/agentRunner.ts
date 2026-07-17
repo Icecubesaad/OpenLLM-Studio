@@ -1,0 +1,1637 @@
+/**
+ * Headless AgentRunner — extracted core agent loop from AgentChatPanel.tsx.
+ *
+ * This class runs the autonomous coding agent without any React dependency.
+ * It communicates with callers via callbacks, making it unit-testable and
+ * reusable in CLI/benchmark/evaluation contexts.
+ */
+
+import { ToolExecutor } from './toolExecutor';
+import {
+  codingAgentChat,
+  agentLog,
+  type ChatCompletionResult,
+} from './tauri';
+import { parseToolCallsFromResponse } from './toolCallParser';
+import { getToolsForModel, type AgentMode } from './tools';
+import { AgentPhase } from './agentState';
+import { packAgentContext } from './contextPacker';
+import { inferModelTier, getOutputCapForModel } from './modelTiers';
+import { shouldCompact, slidingWindowCompactMessages } from './subagents';
+import { computeStuckScore } from './stuckDetection';
+import type { PendingEdit, AgentMessage, ToolCallResult, ToolCall, ToolResultItem } from './types';
+import {
+  MAX_AGENT_STEPS,
+  PLAN_PROMPT,
+  MAX_PLAN_STEPS,
+  ACTION_HINT_PROMPT,
+  MAX_TEXT_RETRIES,
+  REREAD_COOLDOWN_STEPS,
+  FAILED_EDIT_THRESHOLD,
+  STUCK_RECOVERY_PROMPT,
+  EFFECTIVE_CTX,
+  applyOutputLimit,
+} from './agentConstants';
+import { getSystemPromptForModel } from './prompts';
+import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
+
+/** A chat message as consumed/produced by the runner. Includes `system`. */
+export interface RunnerChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  tool_call_id?: string;
+  tool_calls?: ToolCallResult[];
+}
+
+export interface PlanStepState {
+  description: string;
+  done: boolean;
+}
+
+export interface PlanState {
+  goal?: string;
+  steps: PlanStepState[];
+}
+
+/** Events surfaced to consumers when a tool completes. These are emitted
+ *  directly from the execution path so they are durable even when the run
+ *  finishes before UI effects can observe transient state. */
+export type AgentToolEvent =
+  | { type: 'command'; command: string; output: string }
+  | { type: 'edit'; path: string; editId?: string }
+  | { type: 'contextFile'; path: string }
+  | { type: 'file'; operation: 'create' | 'delete' | 'rename' | 'create_directory'; path: string }
+  | { type: 'plan'; path: string }
+  | { type: 'git'; operation: string; result: string };
+
+/** Parse a markdown checklist into a PlanState. Supports `- [ ]`, `* [ ]`, and `1. [ ]` items. */
+export function parsePlanMarkdown(content: string): PlanState | null {
+  const lines = content.split('\n');
+  const steps: PlanStepState[] = [];
+  let goal: string | undefined;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const headingMatch = line.match(/^#{1,2}\s+(.+)$/);
+    if (headingMatch && !goal) {
+      goal = headingMatch[1].trim();
+      continue;
+    }
+
+    const checkMatch = line.match(/^[-*]\s*\[([ xX/])\]\s*(.+)$/);
+    if (checkMatch) {
+      steps.push({
+        description: checkMatch[2].trim(),
+        done: checkMatch[1].toLowerCase() === 'x',
+      });
+      continue;
+    }
+
+    const numberedCheckMatch = line.match(/^\d+\.\s*\[([ xX/])\]\s*(.+)$/);
+    if (numberedCheckMatch) {
+      steps.push({
+        description: numberedCheckMatch[2].trim(),
+        done: numberedCheckMatch[1].toLowerCase() === 'x',
+      });
+    }
+  }
+
+  if (steps.length === 0) return null;
+  return { goal, steps };
+}
+
+/** A normalized recent tool call used for loop detection. */
+export interface LoopCheckEntry {
+  name: string;
+  args: string;
+}
+
+/**
+ * Build a recovery prompt for a failed tool call.
+ * Instructs the model to stop retrying the same call and fix the root cause.
+ */
+export function buildToolFailureRecoveryPrompt(toolName: string, error: string): string {
+  const trimmed = error.trim();
+  const preview = trimmed.length > 400 ? `${trimmed.slice(0, 400)}...` : trimmed;
+  return `[SYSTEM: The tool "${toolName}" failed with this error: ${preview}. Do not retry the exact same call. Reread the relevant file or context, fix the underlying issue, and try a different approach.]`;
+}
+
+/**
+ * Detect whether the recent tool-call stream is looping.
+ *
+ * Checks the last `windowSize` calls for:
+ *   - three consecutive identical calls (same name + same arguments)
+ *   - a repeated cycle of length 2 or 3 (e.g. A→B→A→B or A→B→C→A→B→C)
+ */
+export function isToolLoop(
+  toolCalls: LoopCheckEntry[],
+  windowSize = 8,
+): { loop: boolean; reason: string } {
+  if (toolCalls.length < 4) return { loop: false, reason: '' };
+  const recent = toolCalls.slice(-windowSize);
+  const keys = recent.map((c) => `${c.name}:${c.args}`);
+
+  // Three consecutive identical calls.
+  for (let i = 2; i < keys.length; i++) {
+    if (keys[i] === keys[i - 1] && keys[i] === keys[i - 2]) {
+      return { loop: true, reason: `${recent[i].name} called repeatedly with the same arguments` };
+    }
+  }
+
+  // Repeated cycles of length 2 or 3.
+  for (const cycleLen of [2, 3]) {
+    if (keys.length < cycleLen * 2) continue;
+    const lastCycle = keys.slice(-cycleLen);
+    const priorCycle = keys.slice(-cycleLen * 2, -cycleLen);
+    let matches = true;
+    for (let i = 0; i < cycleLen; i++) {
+      if (lastCycle[i] !== priorCycle[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      const names = lastCycle.map((k) => k.split(':')[0]).join(' -> ');
+      return { loop: true, reason: `tool calls are cycling: ${names}` };
+    }
+  }
+
+  return { loop: false, reason: '' };
+}
+
+export interface ApprovalRequestPayload {
+  /** Optional session identifier supplied by the UI. */
+  sessionId?: string;
+  /** The tool that produced the approval request. */
+  toolName: string;
+  /** The arguments the tool was invoked with. */
+  args: Record<string, unknown>;
+  /** The encoded command or file operation that needs approval. */
+  command: string;
+  /** The id of the tool call that produced the request. */
+  toolCallId: string;
+}
+
+/** Lifecycle event callbacks for headless consumers. */
+export interface AgentRunnerCallbacks {
+  /** A new assistant/tool message was produced. */
+  onMessage?: (message: AgentMessage) => void;
+  /** Step counter changed. */
+  onStep?: (step: number) => void;
+  /** Phase changed. */
+  onPhase?: (phase: AgentPhase) => void;
+  /** Streaming state / partial content changed. */
+  onStreaming?: (streaming: boolean, content: string) => void;
+  /** Live tool-call list changed (for UI cards). */
+  onToolDelta?: (tools: ToolCall[]) => void;
+  /** Durable tool-completion event for inspector/sidebar reactivity. */
+  onToolEvent?: (event: AgentToolEvent) => void;
+  /** Pending edits changed. */
+  onEditsUpdate?: (edits: PendingEdit[]) => void;
+  /** Plan state changed. */
+  onPlanChange?: (plan: PlanState | null) => void;
+  /** A file was modified by a tool. */
+  onFileModified?: (path: string) => void;
+  /** Request a file explorer refresh. */
+  onFileExplorerRefresh?: () => void;
+  /** The write_file tool finished streaming. */
+  onStreamingWriteDone?: () => void;
+  /** Called when a command/file operation needs interactive approval. Return true to approve. */
+  onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<boolean>;
+  /** Streamed stdout/stderr chunk from an approved command. */
+  onCommandOutput?: (chunk: string, isStderr: boolean) => void;
+  /** Status heartbeat from an approved command (elapsed seconds). */
+  onCommandStatus?: (elapsedSecs: number) => void;
+  /** Called when the runner detects that the agent is (or is no longer) stuck. */
+  onStuck?: (stuck: boolean) => void;
+  /** The runner stopped (normally or on request). */
+  onStop?: () => void;
+}
+
+export interface AgentRunnerOptions {
+  modelName: string;
+  workspaceRoot: string;
+  agentMode?: AgentMode;
+  /** API keys indexed by provider. */
+  apiKeys?: {
+    openai?: string;
+    claude?: string;
+    openrouter?: string;
+  };
+  /** Optional external abort signal. */
+  abortSignal?: AbortSignal;
+  /** When true, shell commands and dangerous file ops are auto-approved. */
+  autoApproveCommands?: boolean;
+  /** Initial todo list (optional). */
+  initialTodos?: string[];
+  /** Maximum number of steps. Overrides default for the mode. */
+  maxStepsOverride?: number;
+  /** Optional external ToolExecutor to use instead of creating one. */
+  executor?: ToolExecutor;
+  callbacks?: AgentRunnerCallbacks;
+  /**
+   * Optional hook to receive streamed agent tokens from the backend.
+   * The backend emits `agent-token` events during a model call; the host
+   * (e.g. the Tauri frontend) subscribes and forwards each token here so the
+   * UI can render the reply live instead of only after the full response.
+   * Receives a callback returning each token; returns an unsubscribe fn.
+   * Defaults to a no-op so Node/tests are unaffected.
+   */
+  listenAgentToken?: (onToken: (token: string) => void) => () => void;
+  /** Optional session identifier, forwarded to approval callbacks so the UI can correlate requests. */
+  sessionId?: string;
+}
+
+export interface AgentRunResult {
+  /** True when the run terminated via attempt_completion. */
+  completed: boolean;
+  /** Final assistant-visible summary, if any. */
+  summary?: string;
+  /** Number of tool steps executed. */
+  steps: number;
+  /** Pending edits remaining at the end of the run. */
+  pendingEdits: PendingEdit[];
+}
+
+export class AgentRunner {
+  private options: AgentRunnerOptions & {
+    agentMode: AgentMode;
+    apiKeys: NonNullable<AgentRunnerOptions['apiKeys']>;
+    autoApproveCommands: boolean;
+    initialTodos: string[];
+    callbacks: NonNullable<AgentRunnerOptions['callbacks']>;
+  };
+  private stopRequested = false;
+  private isRunning = false;
+  private currentPlan: PlanState | null = null;
+
+  constructor(options: AgentRunnerOptions) {
+    this.options = {
+      agentMode: 'build',
+      apiKeys: {},
+      autoApproveCommands: false,
+      initialTodos: [],
+      callbacks: {},
+      ...options,
+    };
+  }
+
+  /** Request the loop to stop at the next safe boundary. */
+  stop(): void {
+    this.stopRequested = true;
+  }
+
+  /** True if the runner is currently executing a loop. */
+  get running(): boolean {
+    return this.isRunning;
+  }
+
+  /** Current plan state tracked by the runner. */
+  getPlan(): PlanState | null {
+    return this.currentPlan;
+  }
+
+  /** Run the agent loop from a set of initial chat messages. */
+  async run(
+    initialMessages: RunnerChatMessage[],
+    _initialTodos?: string[],
+  ): Promise<AgentRunResult> {
+    if (this.isRunning) {
+      throw new Error('AgentRunner is already running');
+    }
+
+    this.stopRequested = false;
+    this.isRunning = true;
+
+    // Wire the external abort signal into the loop so a Stop button press
+    // terminates generation promptly (not just between turns). Without this,
+    // local-model turns keep streaming until the step completes because the
+    // Rust side returns a graceful partial instead of an error.
+    const abortSignal = this.options.abortSignal;
+    let onAbort: (() => void) | undefined;
+    if (abortSignal) {
+      onAbort = () => {
+        this.stopRequested = true;
+      };
+      if (abortSignal.aborted) {
+        this.stopRequested = true;
+      } else {
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
+    const { modelName, workspaceRoot, agentMode, callbacks } = this.options;
+    const isPlanMode = agentMode === 'plan';
+
+    const executor = this.options.executor ?? new ToolExecutor(workspaceRoot, modelName);
+    executor.setPlanMode(isPlanMode);
+    // initialTodos are accepted for API compatibility; the headless runner
+    // currently does not push them into the executor because ToolExecutor
+    // manages todos via the todowrite tool. Consumers may pre-seed system
+    // messages with a todo list if desired.
+    void _initialTodos;
+
+    const rollbackCurrentStep = async (): Promise<number> => {
+      try {
+        return await executor.rollbackStep();
+      } catch {
+        /* rollback is best-effort */
+        return 0;
+      }
+    };
+
+    const sendMessage = (message: AgentMessage): void => {
+      callbacks.onMessage?.(message);
+    };
+
+    let chatMessages: RunnerChatMessage[] = [...initialMessages];
+    let step = 0;
+    const loopHistory: Array<{
+      toolName: string;
+      primaryArg: string;
+      searchHash: string;
+      wasError: boolean;
+    }> = [];
+    const recentToolCalls: LoopCheckEntry[] = [];
+    const filesRead = new Set<string>();
+    const recentReads = new Map<string, number>();
+    const recentEdits = new Map<string, number>();
+    const failedEditsPerFile = new Map<string, number>();
+    let textOnlyRetries = 0;
+    let consecutiveNonUsefulTurns = 0;
+    let successfulEdits = 0;
+    let stepsWithoutEdit = 0;
+    let saturationOverrideUsed = false;
+    let completionSignaled = false;
+    let completionSummary = '';
+    let stuckLastRecoveryStep = -100;
+    const loopNudgesByKey = new Map<string, number>();
+    let currentPhase: AgentPhase = AgentPhase.explore;
+    const editedFilesThisRun = new Set<string>();
+    let verificationResults: string[] = [];
+    let lastToolResults: string[] = [];
+    const runningProcesses: string[] = [];
+
+    const maxSteps = this.options.maxStepsOverride ?? (isPlanMode ? MAX_PLAN_STEPS : MAX_AGENT_STEPS);
+
+    const emitPhase = (phase: AgentPhase): void => {
+      currentPhase = phase;
+      callbacks.onPhase?.(phase);
+    };
+
+    const emitStreaming = (streaming: boolean, content: string): void => {
+      callbacks.onStreaming?.(streaming, content);
+    };
+
+    const emitPlanChange = (): void => {
+      callbacks.onPlanChange?.(this.currentPlan);
+    };
+
+    const emitToolEvent = (event: AgentToolEvent): void => {
+      callbacks.onToolEvent?.(event);
+    };
+
+    const isPlanFile = (path: string): boolean => {
+      const lower = path.toLowerCase();
+      return /(?:^|\/)plan[^/]*\.md$/i.test(path) || /(?:^|\/)todo(?:\.md)?$/i.test(lower);
+    };
+
+    const emitToolEventForCall = (
+      toolName: string,
+      toolArgs: Record<string, unknown>,
+      toolResult: string,
+      edit?: PendingEdit,
+    ): void => {
+      const path = String(toolArgs.path || toolArgs.file || '');
+      const command = String(toolArgs.command || '');
+
+      if (toolName === 'run_command' || toolName === 'run_tests' || toolName === 'start_process' || toolName === 'kill_process') {
+        const output = command && toolResult.startsWith('Command:')
+          ? toolResult.slice(toolResult.indexOf('\n') + 1)
+          : toolResult;
+        emitToolEvent({ type: 'command', command: command || toolName, output });
+        return;
+      }
+
+      if (toolName.startsWith('git_')) {
+        emitToolEvent({ type: 'git', operation: toolName, result: toolResult });
+        return;
+      }
+
+      if (toolName === 'read_file' || toolName === 'search_code' || toolName === 'search_codebase' ||
+          toolName === 'glob' || toolName === 'grep' || toolName === 'list_directory' ||
+          toolName === 'find_symbol' || toolName === 'get_callers' || toolName === 'get_callees' ||
+          toolName === 'get_implementations' || toolName === 'blast_radius' || toolName === 'lsp' ||
+          toolName === 'webfetch' || toolName === 'websearch') {
+        const contextPath = path || command || String(toolArgs.query || '');
+        if (contextPath) {
+          emitToolEvent({ type: 'contextFile', path: contextPath });
+        }
+        return;
+      }
+
+      if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch' || toolName === 'batch_patch') {
+        if (path) {
+          emitToolEvent({ type: 'edit', path, editId: edit?.id });
+          if (isPlanFile(path)) {
+            emitToolEvent({ type: 'plan', path });
+            emitPlanChange();
+          }
+        }
+        return;
+      }
+
+      if (toolName === 'create_directory' || toolName === 'delete_path' || toolName === 'rename_path') {
+        const op = toolName === 'create_directory' ? 'create_directory' : toolName === 'delete_path' ? 'delete' : 'rename';
+        const targetPath = path || String(toolArgs.old_path || '');
+        if (targetPath) {
+          emitToolEvent({ type: 'file', operation: op, path: targetPath });
+          if (isPlanFile(targetPath)) {
+            emitToolEvent({ type: 'plan', path: targetPath });
+            emitPlanChange();
+          }
+        }
+        return;
+      }
+
+      if (toolName === 'todowrite') {
+        emitPlanChange();
+      }
+    };
+
+    // Reset and try to parse a plan from the initial conversation. In plan
+    // mode the model may also produce a plan in its first assistant response.
+    this.currentPlan = null;
+    for (const msg of initialMessages) {
+      if (msg.content) {
+        const parsed = parsePlanMarkdown(msg.content);
+        if (parsed && parsed.steps.length > 0) {
+          this.currentPlan = parsed;
+          break;
+        }
+      }
+    }
+    if (this.currentPlan) {
+      emitPlanChange();
+    }
+
+    emitPhase(currentPhase);
+
+    const grammarAlwaysOn = false;
+    // Show streaming UI immediately so MCP tool listing never looks like a hang.
+    emitStreaming(true, '');
+    callbacks.onStep?.(0);
+
+    const tools = await getToolsForModel(modelName, agentMode);
+
+    try {
+      while (!this.stopRequested) {
+        step++;
+        callbacks.onStep?.(step);
+        if (step === 1) emitPhase(currentPhase);
+
+        let hadEditThisStep = false;
+        executor.beginStep(step);
+        emitStreaming(true, '');
+
+        if (step > maxSteps) {
+          const capMessage: AgentMessage = {
+            id: `msg-${Date.now()}-cap`,
+            role: 'assistant',
+            content: `Reached maximum step limit (${maxSteps}). Stopping to prevent infinite loops. You can continue by sending another message.`,
+            createdAt: new Date().toISOString(),
+          };
+          sendMessage(capMessage);
+          await rollbackCurrentStep();
+          break;
+        }
+
+        const currentCtxTokens = Math.ceil(
+          chatMessages.reduce(
+            (s, m) =>
+              s +
+              (m.content?.length || 0) +
+              JSON.stringify((m as RunnerChatMessage).tool_calls || []).length,
+            0,
+          ) / 4,
+        );
+
+        if (currentCtxTokens > EFFECTIVE_CTX && !isPlanMode) {
+          chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
+          const afterTokens = Math.ceil(
+            chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0) / 4,
+          );
+          const trimmedMessage: AgentMessage = {
+            id: `msg-${Date.now()}-ctx`,
+            role: 'assistant',
+            content: `Context exceeded 32K tokens. Compaction reduced from ~${currentCtxTokens.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens. Continuing.`,
+            createdAt: new Date().toISOString(),
+          };
+          sendMessage(trimmedMessage);
+        }
+
+        const STALL_AFTER_EDIT_THRESHOLD = 15;
+        const NO_EDIT_CEILING = 30;
+        if (
+          (successfulEdits > 0 && stepsWithoutEdit >= STALL_AFTER_EDIT_THRESHOLD) ||
+          (successfulEdits === 0 && stepsWithoutEdit >= NO_EDIT_CEILING)
+        ) {
+          const editsPart =
+            successfulEdits > 0
+              ? `${successfulEdits} edit(s) were made before the agent got stuck. `
+              : 'The agent explored but never made any edits. ';
+          const stuckMessage: AgentMessage = {
+            id: `msg-${Date.now()}-stuck`,
+            role: 'assistant',
+            content: `No progress detected for ${stepsWithoutEdit} steps — stopping. ${editsPart}You can continue by sending another message.`,
+            createdAt: new Date().toISOString(),
+          };
+          sendMessage(stuckMessage);
+          await rollbackCurrentStep();
+          break;
+        }
+
+        if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+          chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
+          chatMessages = chatMessages.map((m) => {
+            if (m.role === 'tool' && m.content.length > 1500) {
+              return {
+                ...m,
+                content: m.content.slice(0, 1500) + '\n...[truncated for context window]',
+              };
+            }
+            return m;
+          });
+        }
+
+        if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
+          const systemPrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(modelName);
+          chatMessages.unshift({ role: 'system', content: systemPrompt });
+        }
+
+        const stepsRemaining = Math.max(0, maxSteps - step);
+        const contextPack = packAgentContext({
+          phase: currentPhase,
+          stepCount: step,
+          maxSteps,
+          stepsRemaining,
+          todos: executor.getTodos(),
+          editedFiles: Array.from(editedFilesThisRun),
+          verificationResults,
+          runningProcesses,
+          lastResults: lastToolResults,
+          repairAttempts: 0,
+          projectContext: undefined,
+          modelTier: inferModelTier(modelName),
+        });
+        chatMessages.push({
+          role: 'system',
+          content: `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}`,
+        });
+        agentLog(`Step ${step} | Injected context pack: ${contextPack.tokens} tokens`).catch(() => {});
+
+        let result: ChatCompletionResult | undefined;
+        let lastErr: unknown;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const apiKey = this.selectApiKey(modelName);
+            if (this.stopRequested) break;
+            const signal = this.options.abortSignal;
+            const prov = this.detectProvider(modelName);
+            const provParam =
+              modelName.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
+
+            // Stream tokens live (cloud + local) if the host wired a listener.
+            // The backend emits `agent-token` events; we accumulate and surface
+            // them via emitStreaming so the UI renders incrementally.
+            let streamed = '';
+            const unlisten = this.options.listenAgentToken
+              ? this.options.listenAgentToken((token: string) => {
+                  if (this.stopRequested) return;
+                  streamed += token;
+                  emitStreaming(true, streamed);
+                })
+              : undefined;
+            try {
+              result = await codingAgentChat(
+                modelName,
+                chatMessages,
+                tools,
+                apiKey,
+                provParam,
+                grammarAlwaysOn,
+                signal,
+              );
+            } finally {
+              unlisten?.();
+            }
+            // Prefer the authoritative final content; fall back to streamed text.
+            if (result && !result.content && streamed) result = { ...result, content: streamed };
+            agentLog(`Step ${step} | Content: ${result?.content?.slice(0, 500)}`).catch(() => {});
+            break;
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') break;
+            lastErr = err;
+            if (attempt < 2 && !this.stopRequested) {
+              if (shouldCompact(chatMessages, EFFECTIVE_CTX)) {
+                chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
+              }
+              await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            }
+          }
+        }
+
+        if (!result) {
+          if (this.stopRequested) {
+            await rollbackCurrentStep();
+            break;
+          }
+          throw lastErr;
+        }
+
+        emitStreaming(false, result.content || '');
+
+        // In plan mode, capture a checklist the model emitted as the current plan.
+        if (isPlanMode && !this.currentPlan && result.content) {
+          const parsedPlan = parsePlanMarkdown(result.content);
+          if (parsedPlan && parsedPlan.steps.length > 0) {
+            this.currentPlan = parsedPlan;
+            emitPlanChange();
+          }
+        }
+
+        if (this.stopRequested) {
+          emitStreaming(false, '');
+          await rollbackCurrentStep();
+          break;
+        }
+
+        let toolCalls: ToolCallResult[] = result.tool_calls;
+        if (toolCalls.length === 0) {
+          const parsedTextCalls = parseToolCallsFromResponse(result.content);
+          if (parsedTextCalls.length > 0) {
+            toolCalls = parsedTextCalls.map((call, index) => ({
+              id: `text-tool-${Date.now()}-${index}`,
+              type: 'function',
+              function: {
+                name: call.tool,
+                arguments: JSON.stringify(call.args),
+              },
+            }));
+          }
+
+          if (toolCalls.length === 0) {
+            toolCalls = this.lastResortExtract(result.content);
+          }
+        }
+
+        toolCalls = toolCalls.map((tc) => ({
+          ...tc,
+          function: {
+            ...tc.function,
+            name: tc.function.name.replace(/<\|[^>]*\|>[^<]*/g, '').trim(),
+          },
+        }));
+
+        const hasUnclosedJsonBlock =
+          result.content.includes('```json') &&
+          (result.content.match(/```json/g) || []).length >
+            (result.content.match(/\n```/g) || []).length;
+        const isTruncated = result.finish_reason === 'length' || hasUnclosedJsonBlock;
+
+        if (isTruncated && toolCalls.length === 0) {
+          chatMessages.push(
+            { role: 'assistant', content: result.content },
+            {
+              role: 'system',
+              content:
+                'Your previous response was TRUNCATED — you ran out of output tokens and your tool call was too incomplete to recover. Use smaller write_file calls.',
+            },
+          );
+          executor.endStep();
+          continue;
+        }
+
+        const newEdits: PendingEdit[] = [];
+        const pendingEditByToolCallId = new Map<string, PendingEdit>();
+        const toolResultMessages: { role: 'tool'; content: string; tool_call_id: string }[] = [];
+
+        callbacks.onToolDelta?.(
+          toolCalls.map((call) => ({
+            id: call.id || `tool-${Date.now()}`,
+            tool: call.function.name,
+            args: this.safeParseArgs(call.function.arguments),
+            status: 'executing' as const,
+          })),
+        );
+
+        const READ_ONLY_TOOLS = new Set([
+          'read_file',
+          'list_directory',
+          'search_code',
+          'search_codebase',
+          'find_symbol',
+          'get_callers',
+          'get_callees',
+          'get_implementations',
+          'blast_radius',
+          'glob',
+          'grep',
+          'lsp',
+          'webfetch',
+          'websearch',
+          'read_process_output',
+          'list_processes',
+          'memory_recall',
+        ]);
+        const WRITE_TOOLS = new Set(['edit_file', 'write_file', 'create_directory']);
+        const PROGRESS_TOOLS = new Set([
+          'run_command',
+          'start_process',
+          'kill_process',
+          'run_tests',
+          'delete_path',
+          'rename_path',
+          'create_directory',
+          'batch_patch',
+          'apply_patch',
+          'write_file',
+          'edit_file',
+          'todowrite',
+          'attempt_completion',
+        ]);
+
+        const inferPhaseFromToolCall = (call: ToolCallResult): AgentPhase | null => {
+          const name = call.function.name;
+          if (name === 'todowrite') return AgentPhase.plan;
+          if (READ_ONLY_TOOLS.has(name)) return AgentPhase.explore;
+
+          let path = '';
+          try {
+            path = String((JSON.parse(call.function.arguments) as Record<string, unknown>).path || '');
+          } catch {
+            path = '';
+          }
+          if (
+            path &&
+            (/(?:^|\/)plan\.md$/i.test(path) || /(?:^|\/)TODO(?:\.md)?$/i.test(path))
+          ) {
+            return AgentPhase.plan;
+          }
+
+          if (
+            WRITE_TOOLS.has(name) ||
+            name === 'apply_patch' ||
+            name === 'batch_patch' ||
+            name === 'delete_path' ||
+            name === 'rename_path'
+          ) {
+            return AgentPhase.edit;
+          }
+
+          if (['run_command', 'run_tests', 'start_process', 'kill_process'].includes(name)) {
+            return AgentPhase.verify;
+          }
+
+          if (name === 'attempt_completion') return AgentPhase.complete;
+
+          return null;
+        };
+
+        const updatePhaseFromToolCalls = (calls: ToolCallResult[]): void => {
+          for (const call of calls) {
+            const phase = inferPhaseFromToolCall(call);
+            if (phase !== null && phase !== currentPhase) {
+              emitPhase(phase);
+              break;
+            }
+          }
+        };
+
+        updatePhaseFromToolCalls(toolCalls);
+
+        let sequentialCalls = toolCalls.filter((c) => !READ_ONLY_TOOLS.has(c.function.name));
+        const parallelCalls = toolCalls.filter((c) => READ_ONLY_TOOLS.has(c.function.name));
+
+        // Deduplicate write tools across steps.
+        for (const call of [...sequentialCalls]) {
+          if (!WRITE_TOOLS.has(call.function.name)) continue;
+          try {
+            const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            const path = String(args.path || '');
+            const search = String(args.search || '');
+            const searchHash = search.slice(0, 80);
+            const alreadyDone = loopHistory.some(
+              (h) =>
+                h.toolName === call.function.name &&
+                h.primaryArg === path &&
+                h.searchHash === searchHash &&
+                !h.wasError,
+            );
+            if (alreadyDone && search) {
+              sequentialCalls = sequentialCalls.filter((c) => c.id !== call.id);
+              toolResultMessages.push({
+                role: 'tool',
+                content: `Skipped: You already edited ${path} with the same search string in a previous step. Try a different search string or use write_file to replace the whole file. If the task is complete, call attempt_completion.`,
+                tool_call_id: call.id,
+              });
+              const failCount = (failedEditsPerFile.get(path) || 0) + 1;
+              failedEditsPerFile.set(path, failCount);
+              if (failCount >= FAILED_EDIT_THRESHOLD) {
+                chatMessages.push({
+                  role: 'system',
+                  content: `[SYSTEM: edit_file has failed/dedup-blocked ${failCount} times on "${path}". Stop retrying edit_file. Use write_file to overwrite the entire file — overwrite is now permitted.]`,
+                });
+              }
+            }
+          } catch {
+            /* ignore parse errors */
+          }
+        }
+
+        const executeOneToolCall = async (
+          call: ToolCallResult,
+        ): Promise<{
+          toolCallId: string;
+          content: string;
+          pendingEdit?: PendingEdit;
+          needsRefresh?: boolean;
+        }> => {
+          let args: Record<string, unknown> = {};
+          try {
+            args = JSON.parse(call.function.arguments);
+          } catch {
+            const rawArgs = call.function.arguments;
+            const trimmed = rawArgs.trimEnd();
+            const looksTruncated = trimmed.length > 50 && !trimmed.endsWith('}');
+            const truncationHint = looksTruncated
+              ? ' Your output was likely TRUNCATED — the JSON is incomplete.'
+              : ' Make sure your arguments are valid JSON.';
+            return {
+              toolCallId: call.id,
+              content: `Error: Could not parse tool arguments for ${call.function.name}.${truncationHint} First 200 chars: ${rawArgs.slice(0, 200)}`,
+            };
+          }
+
+          if (call.function.name === 'attempt_completion') {
+            completionSignaled = true;
+            completionSummary = String(args.summary || args.result || 'Task complete');
+            return { toolCallId: call.id, content: `__COMPLETION__: ${completionSummary}` };
+          }
+
+          const filePath = String(args.path || '');
+          if (call.function.name === 'read_file' && filePath) {
+            const readOffset = typeof args.offset === 'number' ? args.offset : 0;
+            const cooldownKey = readOffset > 0 ? `${filePath}:${readOffset}` : filePath;
+            const lastReadStep = recentReads.get(cooldownKey);
+            const lastEditStep = recentEdits.get(filePath) || 0;
+            const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
+            if (
+              lastReadStep &&
+              step - lastReadStep < REREAD_COOLDOWN_STEPS &&
+              !wasEditedSinceRead
+            ) {
+              return {
+                toolCallId: call.id,
+                content: `Skipped: You already read "${filePath}" ${step - lastReadStep} step(s) ago and it hasn't been edited since. Use the content you already know — call edit_file with the next change.`,
+              };
+            }
+            filesRead.add(filePath);
+            recentReads.set(cooldownKey, step);
+          }
+          if (call.function.name === 'write_file' && filePath) {
+            filesRead.add(filePath);
+          }
+          if (call.function.name === 'edit_file' && filePath && !filesRead.has(filePath)) {
+            return {
+              toolCallId: call.id,
+              content: `Error: You must read_file("${filePath}") before editing it. Your search string will be wrong if you haven't read the file first.`,
+            };
+          }
+
+          if (
+            call.function.name === 'write_file' &&
+            filePath &&
+            (failedEditsPerFile.get(filePath) || 0) >= FAILED_EDIT_THRESHOLD &&
+            args.overwrite !== true
+          ) {
+            args = { ...args, overwrite: true };
+          }
+
+          let { result: toolResult, pendingEdit, needsApproval, command: cmd } =
+            await executor.executeToolWithLimits(call.function.name, args);
+
+          toolResult = applyOutputLimit(toolResult, getOutputCapForModel(modelName));
+
+          if (toolResult.trimStart().startsWith('Error')) {
+            if (call.function.name === 'edit_file' && filePath) {
+              filesRead.add(filePath);
+              recentReads.set(filePath, step);
+              failedEditsPerFile.set(filePath, (failedEditsPerFile.get(filePath) || 0) + 1);
+            }
+            if (call.function.name === 'write_file' && filePath) {
+              filesRead.add(filePath);
+              failedEditsPerFile.set(filePath, (failedEditsPerFile.get(filePath) || 0) + 1);
+            }
+          } else {
+            if (
+              (call.function.name === 'edit_file' || call.function.name === 'write_file') &&
+              filePath
+            ) {
+              recentEdits.set(filePath, step);
+              successfulEdits++;
+              failedEditsPerFile.set(filePath, 0);
+              callbacks.onFileModified?.(filePath);
+              editedFilesThisRun.add(filePath);
+            }
+            if (call.function.name === 'apply_patch' || call.function.name === 'batch_patch') {
+              const patchPath = String(args.path || args.file || '');
+              if (patchPath) editedFilesThisRun.add(patchPath);
+            }
+          }
+
+          if (needsApproval && cmd) {
+            let approved: boolean;
+            if (this.options.autoApproveCommands) {
+              approved = true;
+            } else if (callbacks.onNeedsApproval) {
+              approved = await callbacks.onNeedsApproval({
+                sessionId: this.options.sessionId,
+                toolName: call.function.name,
+                args,
+                command: cmd,
+                toolCallId: call.id,
+              });
+            } else {
+              approved = false;
+            }
+            let resultContent: string;
+            let approvedPendingEdit: PendingEdit | undefined;
+            if (approved) {
+              let output: string;
+              if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+                output = await executor.runApprovedFileOperation(cmd);
+                resultContent = output;
+              } else if (cmd.startsWith('__TOOL__')) {
+                const approvedTool = cmd.slice('__TOOL__'.length);
+                const approvedOut = await executor.executeToolWithPermission(approvedTool, args, 'allow');
+                resultContent = approvedOut.result;
+                approvedPendingEdit = approvedOut.pendingEdit;
+              } else {
+                output = await executor.runApprovedCommand(cmd, undefined, {
+                  onOutput: callbacks.onCommandOutput,
+                  onStatus: (elapsedSecs, _stillRunning) => callbacks.onCommandStatus?.(elapsedSecs),
+                });
+                resultContent = `Command: ${cmd}\n${output}`;
+              }
+              if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+                callbacks.onFileExplorerRefresh?.();
+                const encodedPath = cmd.replace(/^__(DELETE|RENAME)__/, '');
+                if (encodedPath) callbacks.onFileModified?.(encodedPath);
+              }
+              this.advancePlanForTool(call.function.name, args);
+            } else {
+              resultContent = cmd.startsWith('__DELETE__')
+                ? 'Deletion skipped by user'
+                : cmd.startsWith('__RENAME__')
+                ? 'Rename skipped by user'
+                : `Command skipped by user: ${cmd}`;
+            }
+            if (approvedPendingEdit) {
+              newEdits.push(approvedPendingEdit);
+              pendingEditByToolCallId.set(call.id, approvedPendingEdit);
+              callbacks.onStreamingWriteDone?.();
+              successfulEdits++;
+              hadEditThisStep = true;
+              stepsWithoutEdit = 0;
+              const approvedTool = cmd.startsWith('__TOOL__') ? cmd.slice('__TOOL__'.length) : call.function.name;
+              const approvedFilePath = String(args.path || '');
+              if (approvedFilePath && ['write_file', 'edit_file', 'apply_patch'].includes(approvedTool)) {
+                recentEdits.set(approvedFilePath, step);
+                failedEditsPerFile.set(approvedFilePath, 0);
+                callbacks.onFileModified?.(approvedFilePath);
+                editedFilesThisRun.add(approvedFilePath);
+              }
+              if ((approvedTool === 'apply_patch' || approvedTool === 'batch_patch') && approvedFilePath) {
+                editedFilesThisRun.add(approvedFilePath);
+              }
+            }
+            if (cmd.startsWith('__TOOL__')) {
+              const approvedTool = cmd.slice('__TOOL__'.length);
+              emitToolEventForCall(approvedTool, args, resultContent, approvedPendingEdit);
+            } else if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
+              emitToolEventForCall(call.function.name, args, resultContent);
+            } else {
+              emitToolEventForCall(call.function.name, args, resultContent);
+            }
+            return { toolCallId: call.id, content: resultContent, pendingEdit: approvedPendingEdit };
+          }
+
+          if (pendingEdit) {
+            newEdits.push(pendingEdit);
+            pendingEditByToolCallId.set(call.id, pendingEdit);
+            callbacks.onStreamingWriteDone?.();
+            successfulEdits++;
+            hadEditThisStep = true;
+            stepsWithoutEdit = 0;
+          }
+
+          const needsRefresh = ['create_directory', 'write_file', 'edit_file'].includes(
+            call.function.name,
+          );
+          if (needsRefresh) callbacks.onFileExplorerRefresh?.();
+
+          const toolFailed = /^\s*(error|\[[^\]]*error)/i.test(toolResult);
+          const resultPreview = toolFailed
+            ? `ERROR: ${toolResult.slice(0, 200)}`
+            : `OK: ${toolResult.slice(0, 120)}`;
+          agentLog(`Step ${step} | ${call.function.name} result → ${resultPreview}${toolResult.length > 200 ? '...' : ''}`).catch(
+            () => {},
+          );
+          if (!toolFailed && !toolResult.startsWith('Skipped:')) {
+            this.advancePlanForTool(call.function.name, args);
+          }
+          emitToolEventForCall(call.function.name, args, toolResult, pendingEdit);
+          return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
+        };
+
+        if (parallelCalls.length > 0) {
+          const parallelResults = await Promise.all(parallelCalls.map((c) => executeOneToolCall(c)));
+          for (const r of parallelResults) {
+            toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          }
+        }
+
+        const stagger = sequentialCalls.length > 1 ? 180 : 0;
+        for (const call of sequentialCalls) {
+          const r = await executeOneToolCall(call);
+          toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
+          if (
+            PROGRESS_TOOLS.has(call.function.name) &&
+            !r.content.toLowerCase().startsWith('error') &&
+            !r.content.includes('skipped')
+          ) {
+            hadEditThisStep = true;
+            stepsWithoutEdit = 0;
+          }
+          if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
+        }
+
+        if (toolCalls.length > 0) {
+          const allErrors =
+            toolResultMessages.length === 0 ||
+            toolResultMessages.every((r) => r.content.toLowerCase().startsWith('error'));
+          if (allErrors) consecutiveNonUsefulTurns++;
+        }
+        if (consecutiveNonUsefulTurns >= 3) {
+          const editsPart =
+            successfulEdits > 0 ? `${successfulEdits} edit(s) were made before this. ` : '';
+          const failMessage: AgentMessage = {
+            id: `msg-${Date.now()}-nonuseful`,
+            role: 'assistant',
+            content: `Stopping after ${consecutiveNonUsefulTurns} consecutive turns where every tool call failed. ${editsPart}You can continue by sending another message.`,
+            createdAt: new Date().toISOString(),
+          };
+          sendMessage(failMessage);
+          await rollbackCurrentStep();
+          break;
+        }
+
+        // Mark tools completed/failed so UI watchers and cards update correctly
+        // before the list is cleared.
+        callbacks.onToolDelta?.(
+          toolCalls.map((call) => {
+            const resultMsg = toolResultMessages.find((r) => r.tool_call_id === call.id);
+            const failed = resultMsg
+              ? /^\s*(error|\[[^\]]*error)/i.test(resultMsg.content)
+              : false;
+            return {
+              id: call.id || `tool-${Date.now()}`,
+              tool: call.function.name,
+              args: this.safeParseArgs(call.function.arguments),
+              status: (failed ? 'failed' : 'completed') as 'failed' | 'completed',
+              result: resultMsg?.content,
+            };
+          }),
+        );
+        callbacks.onToolDelta?.([]);
+
+        const resultMap = new Map(toolResultMessages.map((r) => [r.tool_call_id, r]));
+        for (const call of toolCalls) {
+          let primaryArg = '';
+          let searchHash = '';
+          try {
+            const a = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            primaryArg = String(a.path || a.command || a.query || a.search || '');
+            if (call.function.name === 'read_file' && typeof a.offset === 'number') {
+              primaryArg += `:${a.offset}`;
+            }
+            searchHash = String(a.search || '').slice(0, 80);
+          } catch {
+            /* empty */
+          }
+          const resultMsg = resultMap.get(call.id);
+          const wasError = resultMsg ? resultMsg.content.toLowerCase().startsWith('error') : false;
+          loopHistory.push({ toolName: call.function.name, primaryArg, searchHash, wasError });
+          recentToolCalls.push({ name: call.function.name, args: call.function.arguments });
+        }
+
+        const loopCheck = isToolLoop(recentToolCalls);
+        if (loopCheck.loop) {
+          chatMessages.push({
+            role: 'system',
+            content: `[SYSTEM: You appear to be stuck in a tool loop (${loopCheck.reason}). STOP repeating the same pattern. Choose a different file, tool, or approach. If the task is done, call attempt_completion.]`,
+          });
+        }
+
+        if (step > 1) {
+          const stuck = computeStuckScore(loopHistory);
+          const consecutiveErrors = stuck.signals.consecutiveErrors;
+
+          if (stuck.loopKey) {
+            const nudgeCount = (loopNudgesByKey.get(stuck.loopKey) || 0) + 1;
+            loopNudgesByKey.set(stuck.loopKey, nudgeCount);
+            if (nudgeCount === 1) {
+              const reason = `You have called the same tool on the same target repeatedly (${stuck.loopKey.split('::').join(' on ')}).`;
+              chatMessages.push({
+                role: 'system',
+                content: `SYSTEM: ${reason} You are stuck in a loop. DO NOT call this tool again with the same arguments. Either call attempt_completion or choose a genuinely different next step.`,
+              });
+            } else {
+              const editsPart =
+                successfulEdits > 0 ? `${successfulEdits} edit(s) were made before this. ` : '';
+              const stopMessage: AgentMessage = {
+                id: `msg-${Date.now()}-loop`,
+                role: 'assistant',
+                content: `Stopping — repeated the same action (${stuck.loopKey.split('::').join(' on ')}) after being told to stop. ${editsPart}You can continue by sending another message.`,
+                createdAt: new Date().toISOString(),
+              };
+              sendMessage(stopMessage);
+              await rollbackCurrentStep();
+              break;
+            }
+          } else if (consecutiveErrors >= 3) {
+            /* nudged via recovery prompt below */
+          }
+
+          if (stuck.isStuck && step - stuckLastRecoveryStep >= STUCK_RECOVERY_COOLDOWN_STEPS) {
+            stuckLastRecoveryStep = step;
+            chatMessages.push({ role: 'system', content: STUCK_RECOVERY_PROMPT });
+          }
+
+          const last6Results = toolResultMessages.slice(-6);
+          if (
+            !saturationOverrideUsed &&
+            successfulEdits === 0 &&
+            last6Results.length >= 6
+          ) {
+            const blockedCount = last6Results.filter(
+              (r) =>
+                r.content.startsWith('Skipped:') ||
+                r.content.startsWith('Error: You must read_file'),
+            ).length;
+            if (blockedCount >= 4) {
+              saturationOverrideUsed = true;
+              recentReads.clear();
+              chatMessages.push({
+                role: 'system',
+                content: `[SYSTEM: STOP calling read_file. The file content is already in your context above. Call edit_file NOW with one specific change.]`,
+              });
+            }
+          }
+        }
+
+        const toolResultItems: ToolResultItem[] = toolResultMessages
+          .filter((r) => {
+            const call = toolCalls.find((c) => c.id === r.tool_call_id);
+            return call?.function.name !== 'attempt_completion';
+          })
+          .map((r) => {
+            const call = toolCalls.find((c) => c.id === r.tool_call_id);
+            const pendingEdit = call ? pendingEditByToolCallId.get(call.id) : undefined;
+            return {
+              toolName: call?.function.name || 'unknown',
+              content: r.content,
+              toolCallId: r.tool_call_id,
+              args: pendingEdit
+                ? {
+                    ...(call ? this.safeParseArgs(call.function.arguments) : {}),
+                    __editKind: pendingEdit.kind,
+                    __diffAdded: pendingEdit.addedLines,
+                    __diffRemoved: pendingEdit.removedLines,
+                    __pendingEditId: pendingEdit.id,
+                    __reviewCount: pendingEdit.editCount,
+                  }
+                : call
+                  ? this.safeParseArgs(call.function.arguments)
+                  : undefined,
+            };
+          });
+
+        // Group repeated edit_file results for the same path into a single card
+        // with a review count, matching the UI expectation.
+        const groupedToolResultItems = toolResultItems.reduce<typeof toolResultItems>((acc, item) => {
+          const path = typeof item.args?.path === 'string' ? item.args.path : '';
+          if (item.toolName !== 'edit_file' || !path) {
+            acc.push(item);
+            return acc;
+          }
+          const existing = acc.find((candidate) => candidate.toolName === 'edit_file' && candidate.args?.path === path);
+          if (!existing) {
+            acc.push({
+              ...item,
+              args: {
+                ...(item.args || {}),
+                __displayAction: 'Edited',
+                __reviewCount: typeof item.args?.__reviewCount === 'number' ? item.args.__reviewCount : 1,
+              },
+            });
+            return acc;
+          }
+          const existingCount = typeof existing.args?.__reviewCount === 'number' ? existing.args.__reviewCount : 1;
+          const incomingCount = typeof item.args?.__reviewCount === 'number' ? item.args.__reviewCount : 1;
+          existing.content = item.content;
+          existing.args = {
+            ...(item.args || {}),
+            __displayAction: 'Edited',
+            __reviewCount: Math.max(existingCount, incomingCount),
+          };
+          return acc;
+        }, []);
+
+        const assistantContent = completionSummary || this.cleanAssistantContent(result.content, toolCalls.length > 0);
+
+        const uniqueNewEdits = Array.from(new Map(newEdits.map((edit) => [edit.id, edit])).values());
+
+        const assistantMessage: AgentMessage = {
+          id: `msg-${Date.now()}-step${step}`,
+          role: 'assistant',
+          content: assistantContent || '',
+          toolResults: groupedToolResultItems.length > 0 ? groupedToolResultItems : undefined,
+          pendingEdits: uniqueNewEdits.length > 0 ? uniqueNewEdits : undefined,
+          createdAt: new Date().toISOString(),
+        };
+
+        sendMessage(assistantMessage);
+        callbacks.onEditsUpdate?.(executor.getPendingEdits());
+
+        emitStreaming(false, '');
+
+        if (toolCalls.length === 0 && result.content) {
+          const hasCodeBlock = /```[a-z0-9_-]*\n[\s\S]*?\n```/.test(result.content);
+          const hasToolRef = /\b(read_file|write_file|edit_file|list_directory|search_code|run_command|create_directory|delete_path|rename_path)\b/.test(
+            result.content,
+          );
+          const hasCodingKeywords = /\b(build|create|write|implement|fix|refactor|update|edit|add|generate)\b/i.test(
+            chatMessages.find((m) => m.role === 'user')?.content || '',
+          );
+          // Work already happened this run (files read / tools executed)? Then a
+          // text-only turn is a conclusion, not a lazy stall — terminate instead
+          // of re-prompting with ACTION_HINT and burning filler turns (Steps 5-7).
+          const workWasDone = loopHistory.length > 0 || filesRead.size > 0 || successfulEdits > 0;
+          if (step === 1 && !hasCodeBlock && !hasToolRef && !hasCodingKeywords) {
+            await rollbackCurrentStep();
+            break;
+          }
+          if (workWasDone) {
+            await rollbackCurrentStep();
+            break;
+          }
+
+          if (textOnlyRetries < MAX_TEXT_RETRIES) {
+            textOnlyRetries++;
+            chatMessages.push(
+              { role: 'assistant', content: result.content },
+              { role: 'system', content: ACTION_HINT_PROMPT },
+            );
+            executor.endStep();
+            continue;
+          }
+
+          await rollbackCurrentStep();
+          break;
+        } else if (toolCalls.length > 0) {
+          textOnlyRetries = 0;
+          consecutiveNonUsefulTurns = 0;
+        }
+
+        if (completionSignaled) {
+          executor.endStep();
+          break;
+        }
+
+        if (toolCalls.length === 0 && !result.content) {
+          if (successfulEdits > 0) {
+            const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
+            const doneMessage: AgentMessage = {
+              id: `msg-${Date.now()}-autocomplete`,
+              role: 'assistant',
+              content: autoSummary,
+              createdAt: new Date().toISOString(),
+            };
+            sendMessage(doneMessage);
+          }
+          executor.endStep();
+          break;
+        }
+
+        const usedNativeToolCalls = result.tool_calls.length > 0;
+        const feedbackMessages = usedNativeToolCalls
+          ? toolResultMessages
+          : toolResultMessages.map((r) => {
+              const matchingCall = toolCalls.find((c) => c.id === r.tool_call_id);
+              const toolLabel = matchingCall?.function.name || 'tool';
+              return {
+                role: 'user' as const,
+                content: `[Result of ${toolLabel}]: ${r.content}`,
+              };
+            });
+
+        const editRecoveryMessages = toolResultMessages.flatMap((r) => {
+          if (!r.content.startsWith('Error: Search string not found')) return [];
+          const matchingCall = toolCalls.find((c) => c.id === r.tool_call_id);
+          if (matchingCall?.function.name !== 'edit_file') return [];
+          let path = 'the file';
+          try {
+            const args = JSON.parse(matchingCall.function.arguments || '{}') as Record<string, unknown>;
+            path = String(args.path || path);
+          } catch {
+            // Keep generic path.
+          }
+          return [{
+            role: 'system' as const,
+            content: `Recovery instruction: the failed edit result already contains the current contents of "${path}". Do not call read_file for "${path}" again. Copy the exact block from the tool result and call edit_file once with a smaller search/replace. If you cannot identify the exact block, call attempt_completion with what is already done.`,
+          }];
+        });
+
+        const toolFailureRecoveryMessages = toolResultMessages.flatMap((r) => {
+          if (!r.content.toLowerCase().startsWith('error')) return [];
+          const matchingCall = toolCalls.find((c) => c.id === r.tool_call_id);
+          if (!matchingCall) return [];
+          // edit_file search failures already get a specialized recovery message above.
+          if (
+            matchingCall.function.name === 'edit_file' &&
+            r.content.startsWith('Error: Search string not found')
+          ) {
+            return [];
+          }
+          return [{
+            role: 'system' as const,
+            content: buildToolFailureRecoveryPrompt(matchingCall.function.name, r.content),
+          }];
+        });
+
+        const cleanedAssistantContent = usedNativeToolCalls
+          ? result.content
+          : this.stripFencedCodeBlocks(result.content || '') || '';
+
+        chatMessages.push(
+          {
+            role: 'assistant',
+            content: cleanedAssistantContent,
+            tool_calls: usedNativeToolCalls ? toolCalls : undefined,
+          },
+          ...feedbackMessages,
+          ...editRecoveryMessages,
+          ...toolFailureRecoveryMessages,
+        );
+
+        const lintMatch = feedbackMessages
+          .map((r) => /\bLint:\s*(\d+)\s+error\(s\)/.exec(r.content))
+          .find((m) => m !== null);
+        if (lintMatch && parseInt(lintMatch[1], 10) > 0) {
+          chatMessages.push({
+            role: 'system' as const,
+            content: '[SYSTEM: LSP diagnostics reported errors in recent edits. Fix the reported errors before calling run_tests or attempt_completion.]',
+          });
+        }
+
+        const calledTools = toolCalls.map((c) => c.function.name);
+        const hasOnlyNeutralTools =
+          calledTools.length > 0 && calledTools.every((name) => READ_ONLY_TOOLS.has(name));
+
+        if (hadEditThisStep) {
+          stepsWithoutEdit = 0;
+        } else if (hasOnlyNeutralTools) {
+          // Neutral step: do not increment stepsWithoutEdit.
+        } else {
+          stepsWithoutEdit++;
+        }
+        executor.endStep();
+      }
+    } catch (err) {
+      emitStreaming(false, '');
+      const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+      const errorText = err instanceof Error
+        ? `${err.message}${cause ? ` (cause: ${cause})` : ''}`
+        : typeof err === 'string'
+        ? err
+        : `Failed to get response: ${JSON.stringify(err)}`;
+      const errorMessage: AgentMessage = {
+        id: `msg-${Date.now()}-err`,
+        role: 'assistant',
+        content: `Error: ${errorText}`,
+        createdAt: new Date().toISOString(),
+      };
+      sendMessage(errorMessage);
+      await rollbackCurrentStep();
+    } finally {
+      callbacks.onStep?.(0);
+      callbacks.onToolDelta?.([]);
+      this.isRunning = false;
+      this.stopRequested = false;
+      callbacks.onStop?.();
+    }
+
+    return {
+      completed: completionSignaled,
+      summary: completionSummary || undefined,
+      steps: step,
+      pendingEdits: executor.getPendingEdits(),
+    };
+  }
+
+  /**
+   * Mark the next incomplete plan step done when a progress tool matches it.
+   * Matching is heuristic: the tool path/command must share meaningful tokens
+   * with the step description, or attempt_completion marks all remaining steps.
+   */
+  private advancePlanForTool(toolName: string, args: Record<string, unknown>): void {
+    if (!this.currentPlan || this.currentPlan.steps.every((s) => s.done)) return;
+
+    const nextStep = this.currentPlan.steps.find((s) => !s.done);
+    if (!nextStep) return;
+
+    const PROGRESS_TOOLS = new Set([
+      'run_command',
+      'start_process',
+      'kill_process',
+      'run_tests',
+      'delete_path',
+      'rename_path',
+      'create_directory',
+      'batch_patch',
+      'apply_patch',
+      'write_file',
+      'edit_file',
+      'attempt_completion',
+    ]);
+    if (!PROGRESS_TOOLS.has(toolName)) return;
+
+    const path = String(args.path || args.file || '');
+    const command = String(args.command || '');
+    const descLower = nextStep.description.toLowerCase();
+    let matched = false;
+
+    if (toolName === 'attempt_completion') {
+      this.currentPlan.steps.forEach((s) => {
+        if (!s.done) s.done = true;
+      });
+      matched = true;
+    } else if (path) {
+      const pathLower = path.toLowerCase();
+      const fileName = pathLower.split(/[\\/]/).pop() || pathLower;
+      const descWords = descLower.split(/\W+/).filter((w) => w.length > 3);
+      if (descWords.some((w) => fileName.includes(w) || pathLower.includes(w))) {
+        matched = true;
+      }
+    }
+
+    if (!matched && toolName === 'run_tests') {
+      if (descLower.includes('test') || descLower.includes('verify')) matched = true;
+    }
+
+    if (!matched && (toolName === 'run_command' || toolName === 'start_process')) {
+      const cmdLower = command.toLowerCase();
+      const keywords = ['test', 'build', 'lint', 'compile', 'check', 'verify', 'install'];
+      if (keywords.some((k) => cmdLower.includes(k) && descLower.includes(k))) matched = true;
+    }
+
+    if (!matched) {
+      const actionVerbs = ['create', 'write', 'add', 'implement', 'update', 'edit', 'fix', 'refactor', 'build'];
+      if (
+        ['write_file', 'edit_file', 'apply_patch', 'batch_patch', 'create_directory'].includes(toolName) &&
+        actionVerbs.some((v) => descLower.includes(v))
+      ) {
+        matched = true;
+      }
+    }
+
+    if (matched && toolName !== 'attempt_completion') {
+      nextStep.done = true;
+    }
+
+    if (matched) {
+      this.options.callbacks.onPlanChange?.(this.currentPlan);
+    }
+  }
+
+  private detectProvider(modelId: string): string {
+    if (modelId.includes('/')) return 'openrouter';
+    if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+    if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-'))
+      return 'openai';
+    return 'openrouter';
+  }
+
+  private selectApiKey(modelName: string): string | undefined {
+    const prov = this.detectProvider(modelName);
+    if (prov === 'openai') return this.options.apiKeys.openai;
+    if (prov === 'claude') return this.options.apiKeys.claude;
+    if (prov === 'openrouter') return this.options.apiKeys.openrouter;
+    return undefined;
+  }
+
+  private safeParseArgs(raw: string): Record<string, unknown> {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      const fallback: Record<string, unknown> = {};
+      const keyRegex = (k: string) =>
+        new RegExp(`"${k}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`);
+      for (const k of ['path', 'file', 'command', 'query']) {
+        const m = raw.match(keyRegex(k));
+        if (m) fallback[k] = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      }
+      return fallback;
+    }
+  }
+
+  private stripFencedCodeBlocks(content: string): string {
+    return content
+      .replace(/```[\w-]*\n[\s\S]*?\n```/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  private cleanAssistantContent(rawContent: string, hasToolCalls: boolean): string {
+    let cleaned = rawContent || '';
+    if (hasToolCalls) {
+      cleaned = cleaned
+        .replace(/```(?:tool_call|json)\n[\s\S]*?\n```/g, '')
+        .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
+        .replace(/<function=\w+>[\s\S]*?<\/function>/g, '')
+        .replace(/<\/(?:tool_call|function)>/g, '')
+        .replace(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    }
+    return cleaned;
+  }
+
+  private lastResortExtract(content: string): ToolCallResult[] {
+    const trimmed = content.trim();
+    const nameMatch = trimmed.match(/^\{\s*"(?:name|tool)"\s*:\s*"(\w+)"/);
+    if (!nameMatch) return [];
+    const toolName = nameMatch[1];
+    const fallbackArgs: Record<string, unknown> = {};
+    const pathMatch = trimmed.match(/"path"\s*:\s*"([^"]+)"/);
+    if (pathMatch) fallbackArgs.path = pathMatch[1];
+    const contentStart = trimmed.indexOf('"content"');
+    if (contentStart !== -1) {
+      const afterKey = trimmed.slice(contentStart);
+      const valStart = afterKey.indexOf(': "');
+      if (valStart !== -1) {
+        let raw = afterKey.slice(valStart + 3);
+        raw = raw.replace(/"\s*\}\s*\}\s*$/, '');
+        fallbackArgs.content = raw
+          .replace(/\\n/g, '\n')
+          .replace(/\\r/g, '\r')
+          .replace(/\\t/g, '\t')
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, '\\');
+        fallbackArgs.__truncated = true;
+      }
+    }
+    const searchMatch = trimmed.match(/"search"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (searchMatch)
+      fallbackArgs.search = searchMatch[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\');
+    const replaceMatch = trimmed.match(/"replace"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (replaceMatch)
+      fallbackArgs.replace = replaceMatch[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\');
+    const cmdMatch = trimmed.match(/"command"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (cmdMatch)
+      fallbackArgs.command = cmdMatch[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"');
+
+    if (Object.keys(fallbackArgs).length === 0) return [];
+    return [
+      {
+        id: `fallback-tool-${Date.now()}`,
+        type: 'function',
+        function: { name: toolName, arguments: JSON.stringify(fallbackArgs) },
+      },
+    ];
+  }
+}
+
+export default AgentRunner;
