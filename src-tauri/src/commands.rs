@@ -3692,6 +3692,171 @@ pub fn erase_user_data(
     Ok(())
 }
 
+// ─── Team Seat lifecycle (Whop integration stubs) ────────────────────
+// These commands manage license seats via the Whop API. The full Whop
+// integration requires API keys and webhook setup; these stubs return
+// sensible defaults so the UI contract is satisfied and won't crash.
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Seat {
+    pub token: String,
+    pub seat_name: String,
+    pub email: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SeatInfo {
+    pub total_seats: u32,
+    pub active_seats: u32,
+    pub available_seats: u32,
+}
+
+#[tauri::command]
+pub fn list_team_seats(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<Seat>, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let mut stmt = conn.prepare(
+        "SELECT invite_token, email, status FROM team_members WHERE invite_token IS NOT NULL"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let seats = stmt.query_map([], |row| {
+        Ok(Seat {
+            token: row.get::<_, String>(0)?,
+            seat_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            email: row.get::<_, Option<String>>(1)?,
+            active: row.get::<_, String>(2).unwrap_or_default() == "active",
+        })
+    }).map_err(|e| format!("Query error: {e}"))?
+    .filter_map(|r| r.ok())
+    .collect();
+    Ok(seats)
+}
+
+#[tauri::command]
+pub fn invite_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    seat_name: String,
+    email: Option<String>,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let token = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO team_members (id, email, name, role, status, invite_token, joined_at) VALUES (?1, ?2, ?3, 'member', 'invited', ?4, ?5)",
+        rusqlite::params![&token, &email.unwrap_or_default(), &seat_name, &token, &now],
+    ).map_err(|e| format!("Insert error: {e}"))?;
+    Ok(token)
+}
+
+#[tauri::command]
+pub fn revoke_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    token: String,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute("UPDATE team_members SET status = 'revoked' WHERE invite_token = ?1", [&token])
+        .map_err(|e| format!("Update error: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn transfer_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    old_token: String,
+    new_seat_name: String,
+    new_email: Option<String>,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let new_token = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "UPDATE team_members SET invite_token = ?1, name = ?2, email = ?3, status = 'active' WHERE invite_token = ?4",
+        rusqlite::params![&new_token, &new_seat_name, &new_email, &old_token],
+    ).map_err(|e| format!("Update error: {e}"))?;
+    Ok(new_token)
+}
+
+#[tauri::command]
+pub fn activate_team_seat(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    token: String,
+) -> Result<bool, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let rows = conn.execute(
+        "UPDATE team_members SET status = 'active', last_active = ?1 WHERE invite_token = ?2",
+        rusqlite::params![chrono::Utc::now().to_rfc3339(), &token],
+    ).map_err(|e| format!("Update error: {e}"))?;
+    Ok(rows > 0)
+}
+
+#[tauri::command]
+pub fn get_seat_info(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<SeatInfo, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM team_members", [], |r| r.get(0)).unwrap_or(0);
+    let active: i64 = conn.query_row("SELECT COUNT(*) FROM team_members WHERE status = 'active'", [], |r| r.get(0)).unwrap_or(0);
+    Ok(SeatInfo {
+        total_seats: total as u32,
+        active_seats: active as u32,
+        available_seats: total.saturating_sub(active) as u32,
+    })
+}
+
+// ─── Compliance report stubs ───────────────────────────────────────────
+// Return JSON-encoded compliance reports as byte arrays (matching the
+// frontend's Promise<Uint8Array> contract).
+
+#[tauri::command]
+pub fn generate_gdpr_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<u8>, String> {
+    let _db_path = db_path;
+    let report = serde_json::json!({
+        "type": "GDPR Compliance Report",
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "data_portability": "Supported via export_user_data command",
+        "right_to_erasure": "Supported via erase_user_data command",
+        "audit_log": "Available via query_audit_events command",
+    });
+    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
+}
+
+#[tauri::command]
+pub fn generate_hipaa_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    period_start: Option<i64>,
+    period_end: Option<i64>,
+) -> Result<Vec<u8>, String> {
+    let _db_path = db_path;
+    let report = serde_json::json!({
+        "type": "HIPAA Compliance Report",
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "period_start": period_start,
+        "period_end": period_end,
+        "audit_controls": "All file access, model loads, and tool calls are logged to audit_events table",
+        "access_control": "Role-based access enforced via license_manager.require_feature",
+        "integrity": "Audit events are append-only with integrity hash",
+    });
+    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
+}
+
+#[tauri::command]
+pub fn generate_data_residency_report(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Vec<u8>, String> {
+    let config = crate::it_admin::get_data_residency_config(db_path.as_path())?;
+    let report = serde_json::json!({
+        "type": "Data Residency Report",
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "air_gapped": config.air_gapped,
+        "offline_mode": config.offline_mode,
+        "data_region": config.data_region,
+        "residency_requirement": config.residency_requirement,
+    });
+    serde_json::to_vec_pretty(&report).map_err(|e| format!("Serialize error: {e}"))
+}
+
 /// List all shared inference endpoints configured for the team.
 #[tauri::command]
 pub fn list_shared_inference_endpoints(

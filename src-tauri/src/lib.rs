@@ -7,6 +7,8 @@ pub mod cluster;
 pub mod cluster_commands;
 pub mod cluster_tls;
 pub mod coding_commands;
+pub mod command_gating_tests;
+pub mod b2b_tests;
 pub mod commands;
 pub mod secret_vault;
 pub mod telemetry;
@@ -838,6 +840,16 @@ pub fn run() {
             commands::check_feature_allowed,
             commands::export_user_data,
             commands::erase_user_data,
+            // ─── Team seat lifecycle + compliance reports ───
+            commands::list_team_seats,
+            commands::invite_team_seat,
+            commands::revoke_team_seat,
+            commands::transfer_team_seat,
+            commands::activate_team_seat,
+            commands::get_seat_info,
+            commands::generate_gdpr_report,
+            commands::generate_hipaa_report,
+            commands::generate_data_residency_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
