@@ -921,31 +921,31 @@ export interface ProxySettings {
 }
 
 export async function applyDeploymentConfig(config: DeploymentConfig): Promise<void> {
-  return invoke('apply_deployment_config', { config });
+  return invoke('apply_deployment_config_command', { config });
 }
 
 export async function loadDeploymentConfig(): Promise<DeploymentConfig> {
-  return invoke<DeploymentConfig>('load_deployment_config');
+  return invoke<DeploymentConfig>('load_deployment_config_command');
 }
 
 export async function getAutoUpdateConfig(): Promise<AutoUpdateConfig> {
-  return invoke<AutoUpdateConfig>('get_auto_update_config');
+  return invoke<AutoUpdateConfig>('get_auto_update_config_command');
 }
 
 export async function setAutoUpdateConfig(config: AutoUpdateConfig): Promise<void> {
-  return invoke('set_auto_update_config', { config });
+  return invoke('set_auto_update_config_command', { config });
 }
 
 export async function getProxyConfig(): Promise<ProxyConfig | null> {
-  return invoke<ProxyConfig | null>('get_proxy_config');
+  return invoke<ProxyConfig | null>('get_proxy_config_command');
 }
 
 export async function exportGpoTemplate(): Promise<string> {
-  return invoke<string>('export_gpo_template');
+  return invoke<string>('export_gpo_template_command');
 }
 
 export async function generateItUsageReport(licenseTier: string): Promise<ItUsageReport> {
-  return invoke<ItUsageReport>('generate_it_usage_report', { licenseTier });
+  return invoke<ItUsageReport>('generate_it_usage_report_command', { licenseTier });
 }
 
 export async function getProxySettings(): Promise<ProxySettings> {

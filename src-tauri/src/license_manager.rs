@@ -40,6 +40,7 @@ impl LicenseTier {
                 Feature::SettingsEnforcement,
                 Feature::UsageReportingApi,
                 Feature::SemanticSearch,
+                Feature::ClusterMode,
             ],
             LicenseTier::Enterprise => vec![
                 Feature::AgentSessions,
@@ -57,6 +58,7 @@ impl LicenseTier {
                 Feature::ProxySupport,
                 Feature::AutoUpdateControl,
                 Feature::CustomReportTemplates,
+                Feature::ClusterMode,
             ],
         }
     }
@@ -94,6 +96,7 @@ pub enum Feature {
     ProxySupport,
     AutoUpdateControl,
     CustomReportTemplates,
+    ClusterMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

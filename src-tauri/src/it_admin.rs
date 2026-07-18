@@ -578,6 +578,67 @@ impl ComplianceSuite {
     }
 }
 
+// ─── Tauri command wrappers ───────────────────────────────────────────
+// These expose the plain functions above as `#[tauri::command]` handlers so
+// the frontend can invoke them. The db_path is injected via Tauri State.
+
+/// Apply deployment configuration (MDM/silent install).
+#[tauri::command]
+pub async fn apply_deployment_config_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    config: DeploymentConfig,
+) -> Result<(), String> {
+    apply_deployment_config(db_path.as_path(), &config)
+}
+
+/// Load the current deployment configuration.
+#[tauri::command]
+pub async fn load_deployment_config_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<DeploymentConfig, String> {
+    load_deployment_config(db_path.as_path())
+}
+
+/// Get auto-update settings.
+#[tauri::command]
+pub async fn get_auto_update_config_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<AutoUpdateConfig, String> {
+    get_auto_update_config(db_path.as_path())
+}
+
+/// Set auto-update settings.
+#[tauri::command]
+pub async fn set_auto_update_config_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    config: AutoUpdateConfig,
+) -> Result<(), String> {
+    set_auto_update_config(db_path.as_path(), &config)
+}
+
+/// Get proxy configuration from the IT-managed proxy_config table.
+#[tauri::command]
+pub async fn get_proxy_config_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<Option<ProxyConfig>, String> {
+    get_proxy_config(db_path.as_path())
+}
+
+/// Export a GPO/ADMX template for IT-managed deployment.
+#[tauri::command]
+pub async fn export_gpo_template_command() -> Result<String, String> {
+    Ok(generate_gpo_template())
+}
+
+/// Generate an IT usage report for the current license tier.
+#[tauri::command]
+pub async fn generate_it_usage_report_command(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    license_tier: String,
+) -> Result<ItUsageReport, String> {
+    generate_it_usage_report(db_path.as_path(), &license_tier)
+}
+
 #[cfg(test)]
 mod compliance_tests {
     use super::*;

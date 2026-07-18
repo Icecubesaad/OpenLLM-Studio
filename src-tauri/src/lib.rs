@@ -4,6 +4,7 @@
 pub mod app_logging;
 pub mod audit_logger;
 pub mod cluster;
+pub mod cluster_commands;
 pub mod cluster_tls;
 pub mod coding_commands;
 pub mod commands;
@@ -797,6 +798,46 @@ pub fn run() {
             // Proxy settings
             commands::get_proxy_settings,
             commands::set_proxy_settings,
+            // ─── Cluster Mode (Team/Enterprise) ───
+            cluster_commands::add_worker_by_ip,
+            cluster_commands::discover_workers,
+            cluster_commands::list_workers,
+            cluster_commands::remove_worker,
+            cluster_commands::regenerate_worker_token,
+            cluster_commands::get_cluster_status,
+            cluster_commands::get_cluster_metrics,
+            cluster_commands::get_cluster_audit_log,
+            cluster_commands::get_cluster_tls_state,
+            cluster_commands::rotate_cluster_tls,
+            cluster_commands::set_cluster_mode_enabled,
+            // ─── SSO (Enterprise) ───
+            sso::configure_sso,
+            sso::get_sso_config,
+            sso::is_sso_enabled,
+            sso::begin_oidc_auth,
+            sso::complete_oidc_auth,
+            sso::process_saml_response,
+            sso::get_sso_session,
+            sso::has_valid_sso_session,
+            sso::sso_sign_out,
+            // ─── IT Administration (Enterprise) ───
+            it_admin::apply_deployment_config_command,
+            it_admin::load_deployment_config_command,
+            it_admin::get_auto_update_config_command,
+            it_admin::set_auto_update_config_command,
+            it_admin::generate_it_usage_report_command,
+            it_admin::get_proxy_config_command,
+            it_admin::export_gpo_template_command,
+            // ─── Message management ───
+            commands::delete_message,
+            commands::update_message,
+            commands::save_message_with_id,
+            // ─── Settings Enforcement views + GDPR data portability ───
+            commands::sync_team_enforcement,
+            commands::get_enforced_restrictions,
+            commands::check_feature_allowed,
+            commands::export_user_data,
+            commands::erase_user_data,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

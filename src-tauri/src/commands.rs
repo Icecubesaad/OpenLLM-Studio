@@ -3523,6 +3523,175 @@ pub fn get_team_enforcement(
     crate::team_host::get_team_enforcement_config(&conn)
 }
 
+/// Simplified enforcement view returned to the frontend `TeamEnforcement` type.
+#[derive(Debug, Clone, Serialize)]
+pub struct TeamEnforcementView {
+    pub disabled_features: Vec<String>,
+    pub model_host: Option<String>,
+    pub force_local_only: bool,
+}
+
+/// Sync (re-fetch) team enforcement from the stored config and return a
+/// simplified view the UI can render directly.
+#[tauri::command]
+pub fn sync_team_enforcement(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<TeamEnforcementView, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let cfg = crate::team_host::get_team_enforcement_config(&conn)?;
+    Ok(TeamEnforcementView::from_config(&cfg))
+}
+
+/// Return the currently-enforced restrictions as a simplified view.
+#[tauri::command]
+pub fn get_enforced_restrictions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<TeamEnforcementView, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let cfg = crate::team_host::get_team_enforcement_config(&conn)?;
+    Ok(TeamEnforcementView::from_config(&cfg))
+}
+
+impl TeamEnforcementView {
+    fn from_config(cfg: &TeamEnforcementConfig) -> Self {
+        let mut disabled: Vec<String> = Vec::new();
+        if cfg.force_local_only {
+            disabled.push("cloud_providers".to_string());
+        }
+        if let Some(ref blocked) = cfg.blocked_cloud_providers {
+            for b in blocked {
+                disabled.push(format!("cloud:{}", b));
+            }
+        }
+        // If allowed_models is set, everything NOT in the list is "disabled".
+        if let Some(ref allowed) = cfg.allowed_models {
+            // Represent as a single summary entry; the UI shows the list.
+            disabled.push(format!("model_allowlist:{}", allowed.join(",")));
+        }
+        Self {
+            disabled_features: disabled,
+            model_host: cfg.shared_model_host_url.clone(),
+            force_local_only: cfg.force_local_only,
+        }
+    }
+}
+
+/// Check whether a named feature is allowed under the current license tier.
+#[tauri::command]
+pub fn check_feature_allowed(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    feature: String,
+) -> Result<bool, String> {
+    // Map the frontend feature string to the Feature enum.
+    let feat = match feature.to_lowercase().as_str() {
+        "sso" => crate::license_manager::Feature::Sso,
+        "airgap" | "air_gap" => crate::license_manager::Feature::AirGap,
+        "cluster" | "cluster_mode" => crate::license_manager::Feature::ClusterMode,
+        "proxy" | "proxy_support" => crate::license_manager::Feature::ProxySupport,
+        "semantic_search" => crate::license_manager::Feature::SemanticSearch,
+        "compliance_export" => crate::license_manager::Feature::ComplianceExport,
+        "team_dashboard" => crate::license_manager::Feature::TeamDashboard,
+        "shared_registry" => crate::license_manager::Feature::SharedRegistry,
+        "shared_sessions" => crate::license_manager::Feature::SharedSessions,
+        "settings_enforcement" => crate::license_manager::Feature::SettingsEnforcement,
+        "usage_reporting_api" => crate::license_manager::Feature::UsageReportingApi,
+        "auto_update_control" => crate::license_manager::Feature::AutoUpdateControl,
+        "custom_report_templates" => crate::license_manager::Feature::CustomReportTemplates,
+        "cloud_providers" => crate::license_manager::Feature::CloudProviders,
+        "agent_sessions" => crate::license_manager::Feature::AgentSessions,
+        "mcp_servers" => crate::license_manager::Feature::McpServers,
+        _ => return Ok(false),
+    };
+    Ok(license_manager.require_feature(feat).is_ok())
+}
+
+/// Export all user data as a JSON string (GDPR Article 20 — data portability).
+#[tauri::command]
+pub fn export_user_data(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    user_id: String,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let mut data = serde_json::json!({
+        "user_id": user_id,
+        "exported_at": chrono::Utc::now().to_rfc3339(),
+        "conversations": [],
+        "agent_sessions": [],
+        "optimization_settings": null,
+        "audit_events": [],
+    });
+
+    // Conversations
+    if let Ok(mut rows) = conn.prepare("SELECT id, title, created_at FROM conversations ORDER BY created_at DESC") {
+        let convs: Vec<serde_json::Value> = rows.query_map([], |row| {
+            Ok(serde_json::json!({
+                "id": row.get::<_, String>(0)?,
+                "title": row.get::<_, String>(1)?,
+                "created_at": row.get::<_, String>(2)?,
+            }))
+        }).ok().map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+        data["conversations"] = serde_json::Value::Array(convs);
+    }
+
+    // Agent sessions
+    if let Ok(mut rows) = conn.prepare("SELECT id, title, model_name, created_at FROM agent_sessions ORDER BY created_at DESC") {
+        let sessions: Vec<serde_json::Value> = rows.query_map([], |row| {
+            Ok(serde_json::json!({
+                "id": row.get::<_, String>(0)?,
+                "title": row.get::<_, String>(1)?,
+                "model_name": row.get::<_, String>(2)?,
+                "created_at": row.get::<_, String>(3)?,
+            }))
+        }).ok().map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+        data["agent_sessions"] = serde_json::Value::Array(sessions);
+    }
+
+    // Optimization settings
+    if let Ok(settings) = crate::db::get_optimization_settings(&conn) {
+        data["optimization_settings"] = serde_json::to_value(&settings).ok().unwrap_or(serde_json::Value::Null);
+    }
+
+    // Audit events
+    if let Ok(mut rows) = conn.prepare("SELECT timestamp, event_type, severity, detail FROM audit_events ORDER BY timestamp DESC LIMIT 1000") {
+        let events: Vec<serde_json::Value> = rows.query_map([], |row| {
+            Ok(serde_json::json!({
+                "timestamp": row.get::<_, String>(0)?,
+                "event_type": row.get::<_, String>(1)?,
+                "severity": row.get::<_, String>(2)?,
+                "detail": row.get::<_, Option<String>>(3)?,
+            }))
+        }).ok().map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+        data["audit_events"] = serde_json::Value::Array(events);
+    }
+
+    serde_json::to_string_pretty(&data).map_err(|e| format!("Serialize error: {e}"))
+}
+
+/// Erase all user data (GDPR Article 17 — right to erasure).
+/// Drops conversations, messages, agent sessions, optimization settings, and
+/// audit events. Does NOT touch the license record.
+#[tauri::command]
+pub fn erase_user_data(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute_batch(
+        "DELETE FROM messages;
+         DELETE FROM conversations;
+         DELETE FROM agent_messages;
+         DELETE FROM agent_sessions;
+         DELETE FROM saved_agent_sessions;
+         DELETE FROM optimization_settings;
+         DELETE FROM audit_events;
+         DELETE FROM projects;
+         DELETE FROM external_model_paths;
+         DELETE FROM team_members;
+         DELETE FROM prompts;"
+    ).map_err(|e| format!("Erase error: {e}"))?;
+    eprintln!("[GDPR] User data erased (Article 17)");
+    Ok(())
+}
+
 /// List all shared inference endpoints configured for the team.
 #[tauri::command]
 pub fn list_shared_inference_endpoints(
