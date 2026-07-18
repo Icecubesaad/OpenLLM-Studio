@@ -10,7 +10,6 @@ import { SearchPanel } from './SearchPanel';
 import { ConfigPanel } from './ConfigPanel';
 import { AgentTab } from '../AgentTab/AgentTab';
 import { McpPage } from './McpPage';
-import { GitBridgePanel } from '../GitBridgePanel';
 import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
@@ -677,110 +676,6 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         </div>
       )}
 
-        {/* Side Panel — Explorer / Search / Config / Git (mutually exclusive). MCP opens a full-page view. */}
-        {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config' || activeActivity === 'git') && (
-          <>
-            <div ref={explorerPanelRef} style={{ width: safePanelWidths.explorerWidth, maxWidth: safePanelWidths.explorerWidth }} className="shrink min-w-0 bg-[#1a1a18] overflow-hidden flex flex-col relative shadow-[inset_-1px_0_0_rgba(250,249,245,0.05)]">
-              {activeActivity === 'explorer' && (
-                <FileExplorer
-                  ref={fileExplorerRef}
-                  workspaceRoot={workspaceRoot}
-                  activeFile={activeFile}
-                  onFileSelect={handleFileSelect}
-                  onFolderOpen={handleFolderOpen}
-                />
-              )}
-              {activeActivity === 'search' && (
-                <SearchPanel
-                  workspaceRoot={workspaceRoot}
-                  onFileSelect={handleFileSelect}
-                />
-              )}
-              {activeActivity === 'config' && (
-                <ConfigPanel workspaceRoot={workspaceRoot} />
-              )}
-              {activeActivity === 'git' && (
-                <GitBridgePanel workspaceRoot={workspaceRoot} />
-              )}
-            </div>
-
-            {/* Side panel resize handle */}
-            <div
-              className="w-[12px] flex-shrink-0 bg-transparent cursor-col-resize transition-colors relative group"
-              onMouseDown={handleExplorerDragStart}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            </button>
-            <button
-              title="Search (Ctrl+Shift+F)"
-              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'search' && !mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-              onClick={() => {
-                setMcpPageOpen(false);
-                setActiveActivity(prev => prev === 'search' ? '' : 'search');
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="11" cy="11" r="8" />
-                <path d="m21 21-4.35-4.35" />
-              </svg>
-            </button>
-            <button
-              title="MCP Servers (Ctrl+Shift+M)"
-              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${mcpPageOpen ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-              onClick={() => setMcpPageOpen((prev) => !prev)}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="7" height="7" rx="1" />
-                <rect x="14" y="3" width="7" height="7" rx="1" />
-                <rect x="3" y="14" width="7" height="7" rx="1" />
-                <rect x="14" y="14" width="7" height="7" rx="1" />
-              </svg>
-            </button>
-            {/* Spacer pushes back button to bottom */}
-            <div className="flex-1" />
-            {/* Config / settings panel */}
-            <button
-              title="Config"
-              className={`click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] ${activeActivity === 'config' ? 'bg-[#252320] text-[#faf9f5] shadow-inner-soft' : 'text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b]'}`}
-              onClick={() => {
-                setMcpPageOpen(false);
-                setActiveActivity(prev => prev === 'config' ? '' : 'config');
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="4" y1="6" x2="20" y2="6" />
-                <line x1="4" y1="12" x2="20" y2="12" />
-                <line x1="4" y1="18" x2="20" y2="18" />
-                <circle cx="8" cy="6" r="1.5" fill="currentColor" stroke="none" />
-                <circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" />
-                <circle cx="10" cy="18" r="1.5" fill="currentColor" stroke="none" />
-              </svg>
-            </button>
-            {/* Switch / close project — returns to the open-folder screen */}
-            <button
-              title="Switch project"
-              className="click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
-              onClick={() => {
-                setWorkspaceRoot(null);
-                setActiveFile(null);
-                setOpenFiles([]);
-                setFileContent('');
-                setPendingEdits([]);
-                setUnsavedChanges({});
-                setStreamingWritePath(null);
-                setShowTerminal(false);
-                setActiveActivity('');
-                setMcpPageOpen(false);
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M19 12H5" />
-                <path d="M12 19l-7-7 7-7" />
-              </svg>
-            </button>
-          </div>
-        )}
-  
           {/* Side Panel — Explorer / Search / Config (mutually exclusive). MCP opens a full-page view. */}
           {workspaceRoot && !mcpPageOpen && (activeActivity === 'explorer' || activeActivity === 'search' || activeActivity === 'config') && (
             <>

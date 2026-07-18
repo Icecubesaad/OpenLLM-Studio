@@ -37,14 +37,6 @@ export function TeamSessions() {
     }
   };
 
-  const permissionColor = (p: string) => {
-    switch (p) {
-      case 'edit': return 'bg-purple-900/20 text-purple-400 border-purple-800/30';
-      case 'continue': return 'bg-blue-900/20 text-blue-400 border-blue-800/30';
-      default: return 'bg-gray-800/30 text-gray-400 border-gray-700/30';
-    }
-  };
-
   const handleShare = async () => {
     if (!shareSessionId.trim() || !shareTitle.trim()) return;
     try {

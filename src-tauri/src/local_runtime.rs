@@ -1372,39 +1372,44 @@ ws ::= [ \t\n]*"#
     }
 
     /// Build llama-server arguments for a cluster of distributed backends.
-    /// When multiple server URLs are provided, their roles are inferred from
-    /// the first entry: if it contains a local worker definition it is treated
-    /// as a local-main setup with additional remote workers; otherwise all URLs
-    /// are passed as remote workers and the local instance only coordinates.
+    ///
+    /// llama.cpp's `--rpc` flag takes a SINGLE comma-separated list of
+    /// `host:port` endpoints (e.g. `--rpc 192.168.1.10:50052,192.168.1.11:50052`).
+    /// Passing multiple `--rpc` flags is incorrect — only the last one is
+    /// honoured. There is no `token@host:port` auth syntax in llama.cpp RPC;
+    /// auth is enforced at the network/TLS layer instead (see cluster_tls.rs).
     fn build_cluster_flags(cluster_urls: &[String]) -> Vec<String> {
         if cluster_urls.is_empty() {
             return Vec::new();
         }
 
-        if cluster_urls.len() == 1 {
-            return vec!["--rpc".to_string(), cluster_urls[0].clone()];
+        // Strip any `token@` prefix that rpc_addr_with_auth may have added —
+        // llama.cpp RPC has no URL-embedded auth. The token is validated by
+        // the application's cluster discovery layer, not by llama-server.
+        let clean_urls: Vec<String> = cluster_urls
+            .iter()
+            .map(|url| {
+                // `token@host:port` → `host:port`
+                if let Some(idx) = url.rfind('@') {
+                    url[idx + 1..].to_string()
+                } else {
+                    url.clone()
+                }
+            })
+            .collect();
+
+        // Filter out local pseudo-URLs (local://, http://localhost:*) — the
+        // main host uses its own local devices; only remote workers go in --rpc.
+        let remote_urls: Vec<String> = clean_urls
+            .into_iter()
+            .filter(|u| !u.starts_with("local://") && !u.starts_with("http://localhost:"))
+            .collect();
+
+        if remote_urls.is_empty() {
+            return Vec::new();
         }
 
-        let first = &cluster_urls[0];
-        let (local_main, workers): (Option<&String>, &[String]) =
-            if first.starts_with("local://") || first.starts_with("http://localhost:") {
-                (Some(first), &cluster_urls[1..])
-            } else {
-                (None, cluster_urls)
-            };
-
-        let mut flags = Vec::new();
-        if let Some(main_url) = local_main {
-            flags.push("--rpc".to_string());
-            flags.push(main_url.clone());
-        }
-
-        for worker in workers {
-            flags.push("--rpc".to_string());
-            flags.push(worker.clone());
-        }
-
-        flags
+        vec!["--rpc".to_string(), remote_urls.join(",")]
     }
 
     async fn spawn_runtime_process(
@@ -1531,6 +1536,20 @@ ws ::= [ \t\n]*"#
             // L2.4: prefer a real draft model from the allowlist; fall back to
             // blind ngram only if no allowlist entry (with an existing draft GGUF)
             // matches this model.
+            //
+            // MTP-aware: models with a native multi-token-prediction head
+            // (qwen3, deepseek-v3/v4, deepseek-coder-v3) already get speculative
+            // speedups from llama.cpp automatically. Running ngram drafting ON
+            // TOP of native MTP wastes compute and often hurts tok/s. So if the
+            // model is MTP-capable AND no explicit draft-model pair exists, skip
+            // speculative entirely rather than falling through to ngram.
+            let model_name = model_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            let has_native_mtp = crate::tuner::mtp_mode_for_model(model_name)
+                == crate::tuner::MtpMode::Auto;
+
             match resolve_draft_spec(&model_path, &self.model_root) {
                 Some((draft_path, use_mtp)) => {
                     command.arg("--model-draft").arg(&draft_path);
@@ -1542,12 +1561,23 @@ ws ::= [ \t\n]*"#
                         draft_path.display()
                     );
                 }
-                None => {
+                None if !has_native_mtp => {
+                    // No draft model, no native MTP → use blind ngram as a
+                    // low-cost speculative fallback.
                     command
                         .arg("--spec-type")
                         .arg("ngram-simple")
                         .arg("--spec-draft-n-max")
                         .arg("64");
+                }
+                None => {
+                    // Model has native MTP and no paired draft — llama.cpp
+                    // loads the MTP head automatically; skip ngram to avoid
+                    // double-draft overhead.
+                    eprintln!(
+                        "[RuntimeManager] Skipping ngram speculative: model '{}' has native MTP",
+                        model_name
+                    );
                 }
             }
         }
@@ -2389,14 +2419,42 @@ mod tests {
             "192.168.1.11:50052".to_string(),
         ];
         let flags = RuntimeManager::build_cluster_flags(&urls);
+        // llama.cpp expects a single `--rpc` flag with comma-separated endpoints.
         assert_eq!(
             flags,
             vec![
                 "--rpc".to_string(),
-                "192.168.1.10:50052".to_string(),
-                "--rpc".to_string(),
-                "192.168.1.11:50052".to_string(),
+                "192.168.1.10:50052,192.168.1.11:50052".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn build_cluster_flags_strips_token_prefix() {
+        let urls = vec![
+            "abc123@192.168.1.10:50052".to_string(),
+            "def456@192.168.1.11:50052".to_string(),
+        ];
+        let flags = RuntimeManager::build_cluster_flags(&urls);
+        assert_eq!(
+            flags,
+            vec![
+                "--rpc".to_string(),
+                "192.168.1.10:50052,192.168.1.11:50052".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_cluster_flags_filters_local_urls() {
+        let urls = vec![
+            "local://gpu0".to_string(),
+            "192.168.1.11:50052".to_string(),
+        ];
+        let flags = RuntimeManager::build_cluster_flags(&urls);
+        assert_eq!(
+            flags,
+            vec!["--rpc".to_string(), "192.168.1.11:50052".to_string()]
         );
     }
     use super::parse_runtime_version;

@@ -3,7 +3,7 @@ use crate::models::GpuBackend;
 /// Per-backend recommended llama-server flags.
 ///
 /// These profiles encode the best-known defaults for each supported GPU
-/// backend as of llama.cpp b9551 (July 2026). The values are used by the
+/// backend as of llama.cpp b10066 (July 2026). The values are used by the
 /// runtime to avoid forcing users to tune command-line flags manually.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackendProfile {
@@ -131,7 +131,7 @@ pub enum MtpMode {
 /// Detect whether a GGUF/model name corresponds to a model with a native
 /// multi-token-prediction head.
 ///
-/// As of llama.cpp b9551, native MTP is loaded automatically for supported
+/// As of llama.cpp b10066, native MTP is loaded automatically for supported
 /// architectures, so this function only returns a hint that the runtime uses
 /// to skip redundant n-gram speculative decoding on these models.
 pub fn mtp_mode_for_model(model_name: &str) -> MtpMode {

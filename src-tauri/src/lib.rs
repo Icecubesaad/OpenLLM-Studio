@@ -4,6 +4,7 @@
 pub mod app_logging;
 pub mod audit_logger;
 pub mod cluster;
+pub mod cluster_tls;
 pub mod coding_commands;
 pub mod commands;
 pub mod secret_vault;

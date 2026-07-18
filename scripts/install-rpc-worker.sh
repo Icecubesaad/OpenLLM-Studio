@@ -9,7 +9,7 @@
 #     linux-cuda, linux-vulkan, linux-rocm, linux-sycl, linux-openvino,
 #     macos-metal, macos-vulkan
 #
-# The script downloads the matching official llama.cpp b9551 archive, extracts
+# The script downloads the matching official llama.cpp b10066 archive, extracts
 # rpc-server (and llama-server / llama-cli), and installs rpc-server as a
 # systemd service on Linux or a launchd LaunchAgent on macOS.
 
@@ -18,12 +18,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RUNTIME_DIR="${PROJECT_ROOT}/runtime-binaries"
-VERSION="b9551"
+VERSION="b10066"
 RPC_PORT="${RPC_PORT:-50052}"
 # Generate a 256-bit auth token for this worker. Pass RPC_AUTH_TOKEN to reuse
 # an existing token across reinstalls. The token is LAN-bound: the service
 # listens on all interfaces, but the cluster layer requires this token.
 RPC_AUTH_TOKEN="${RPC_AUTH_TOKEN:-$(head -c 32 /dev/urandom | xxd -p -c 64)}"
+# Optional PEM-encoded TLS credentials. When all three are provided, they are
+# written to disk and passed to rpc-server via --rpc-cert and --rpc-key.
+TLS_DIR="${TLS_DIR:-/opt/openllm-rpc-worker/tls}"
+RPC_CA_CERT="${RPC_CA_CERT:-}"
+RPC_WORKER_CERT="${RPC_WORKER_CERT:-}"
+RPC_WORKER_KEY="${RPC_WORKER_KEY:-}"
 
 
 usage() {
@@ -40,7 +46,7 @@ usage() {
     echo "Environment variables:"
     echo "  RPC_PORT       port for rpc-server to listen on (default: 50052)"
     echo "  RPC_AUTH_TOKEN shared secret required by the head node (default: auto-generated)"
-    echo "  VERSION        llama.cpp release version (default: b9551)"
+    echo "  VERSION        llama.cpp release version (default: b10066)"
     exit 0
 }
 
@@ -124,6 +130,16 @@ install_linux_service() {
     local user_unit_dir="${HOME}/.config/systemd/user"
     mkdir -p "$user_unit_dir"
 
+    local tls_args=""
+    if [[ -n "$RPC_WORKER_CERT" && -n "$RPC_WORKER_KEY" ]]; then
+        mkdir -p "$TLS_DIR"
+        printf '%s' "$RPC_CA_CERT" > "${TLS_DIR}/ca.crt"
+        printf '%s' "$RPC_WORKER_CERT" > "${TLS_DIR}/worker.crt"
+        printf '%s' "$RPC_WORKER_KEY" > "${TLS_DIR}/worker.key"
+        chmod 600 "${TLS_DIR}/worker.key"
+        tls_args=" --rpc-cert ${TLS_DIR}/worker.crt --rpc-key ${TLS_DIR}/worker.key"
+    fi
+
     cat > "${user_unit_dir}/${unit}" <<EOF
 [Unit]
 Description=OpenLLM Studio RPC worker
@@ -132,7 +148,7 @@ After=network.target
 [Service]
 Type=simple
 Environment="OPENLLM_RPC_TOKEN=${RPC_AUTH_TOKEN}"
-ExecStart=${rpc_server} --host 0.0.0.0 --port ${RPC_PORT}
+ExecStart=${rpc_server} --host 0.0.0.0 --port ${RPC_PORT}${tls_args}
 Restart=always
 RestartSec=5
 
@@ -170,7 +186,19 @@ install_macos_launchagent() {
         <string>0.0.0.0</string>
         <string>--port</string>
         <string>${RPC_PORT}</string>
-    </array>
+$(if [[ -n "$RPC_WORKER_CERT" && -n "$RPC_WORKER_KEY" ]]; then
+    mkdir -p "$TLS_DIR"
+    printf '%s' "$RPC_CA_CERT" > "${TLS_DIR}/ca.crt"
+    printf '%s' "$RPC_WORKER_CERT" > "${TLS_DIR}/worker.crt"
+    printf '%s' "$RPC_WORKER_KEY" > "${TLS_DIR}/worker.key"
+    chmod 600 "${TLS_DIR}/worker.key"
+    cat <<TSL
+        <string>--rpc-cert</string>
+        <string>${TLS_DIR}/worker.crt</string>
+        <string>--rpc-key</string>
+        <string>${TLS_DIR}/worker.key</string>
+TSL
+fi)
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

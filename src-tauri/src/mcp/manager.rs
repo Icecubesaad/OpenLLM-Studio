@@ -232,12 +232,12 @@ impl McpManager {
         }
 
         let instance = self.start_single_inner(&server_cfg, workspace_root).await?;
+        let tool_count = instance.tools.len();
         {
             let mut instances = self.servers.write().await;
             instances.insert(name.to_string(), instance);
         }
         self.invalidate_tools_cache().await;
-        let tool_count = instance.tools.len();
         let details = serde_json::json!({
             "server": name,
             "transport": server_cfg.transport,
@@ -504,12 +504,14 @@ impl McpManager {
         if self.lazy_start {
             let servers_clone = self.servers.clone();
             let tools_cache_clone = self.tools_cache.clone();
+            let db_path_clone = self.db_path.clone();
             tokio::spawn(async move {
                 if let Ok(config) = load_config() {
                     let manager_for_bg = McpManager {
                         servers: servers_clone,
                         tools_cache: tools_cache_clone,
                         lazy_start: false,
+                        db_path: db_path_clone,
                         circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
                         logs: Arc::new(RwLock::new(HashMap::new())),
                     };
@@ -631,7 +633,7 @@ mod mcp_manager_tests {
     fn test_manager_can_be_instantiated() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            let manager = McpManager::new();
+            let manager = McpManager::new(std::path::PathBuf::from(":memory:"));
             let servers = manager.list_servers().await;
             // Config may be missing in tests; the important invariant is that
             // the manager returns a status result rather than panicking.

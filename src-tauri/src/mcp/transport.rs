@@ -329,6 +329,7 @@ impl StdioTransport {
             process: Some(process),
             stdin: std::sync::Arc::new(Mutex::new(stdin)),
             stdout: std::sync::Arc::new(Mutex::new(BufReader::new(stdout))),
+            stderr_log: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
     }
 }

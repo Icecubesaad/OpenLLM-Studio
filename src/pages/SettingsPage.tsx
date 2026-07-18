@@ -22,8 +22,6 @@ import {
   syncTeamEnforcement,
   checkFeatureAllowed,
   getEnforcedRestrictions,
-  pushTeamEnforcement,
-  getTeamEnforcement,
   setAirGapMode,
   checkUrlAllowed,
   exportUserData,
@@ -34,9 +32,7 @@ import {
   isSsoEnabled,
   beginOidcAuth,
   completeOidcAuth,
-  processSamlResponse,
   getSsoSession,
-  hasValidSsoSession,
   ssoSignOut,
   applyDeploymentConfig,
   loadDeploymentConfig,
@@ -50,13 +46,11 @@ import {
   getProxySettings,
   setProxySettings,
   type TeamEnforcement,
-  type TeamEnforcementConfig,
   type SsoConfig,
   type SsoSession,
   type DeploymentConfig,
   type AutoUpdateConfig,
   type ProxyConfig,
-  type ProxySettings,
 } from '../lib/tauri';
 
 type SettingsTab = 'general' | 'integrations' | 'about';
@@ -202,6 +196,7 @@ export function SettingsPage() {
     openRouterModel, setOpenRouterModel,
     claudeModel, setClaudeModel,
     openAiModel, setOpenAiModel,
+    teamConnection, setTeamConnection,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -216,6 +211,9 @@ export function SettingsPage() {
   const [proxyHttp, setProxyHttp] = useState('');
   const [proxyHttps, setProxyHttps] = useState('');
   const [proxyNoProxy, setProxyNoProxy] = useState('');
+  const [hostAddress, setHostAddress] = useState('');
+  const [hostToken, setHostToken] = useState('');
+  const [connecting, setConnecting] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<string | null>(null);
   const isConnected = !!teamConnection;
 
@@ -232,7 +230,7 @@ export function SettingsPage() {
   const [urlAllowed, setUrlAllowed] = useState<boolean | null>(null);
   const [exportUserId, setExportUserId] = useState('');
 
-  const [ssoConfig, setSsoConfig] = useState<SsoConfig | null>(null);
+  const [, setSsoConfig] = useState<SsoConfig | null>(null);
   const [ssoEnabled, setSsoEnabled] = useState(false);
   const [ssoProviderType, setSsoProviderType] = useState('oidc');
   const [ssoProviderName, setSsoProviderName] = useState('');

@@ -1,12 +1,34 @@
 use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
+use crate::error::AppError;
 use crate::models::GpuBackend;
 use crate::secure_key_storage::{load_rpc_token, persist_rpc_token};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
+use tokio::time::timeout;
+
+/// mDNS service type used to advertise and discover OpenLLM RPC workers.
+const MDNS_SERVICE_TYPE: &str = "_openllm-rpc._tcp.local.";
+
+/// Default browse duration for mDNS discovery.
+const MDNS_BROWSE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Parse a TXT-record GPU backend value into the canonical `GpuBackend` enum.
+fn parse_gpu_backend(s: &str) -> GpuBackend {
+    match s.to_ascii_lowercase().as_str() {
+        "amd" | "rocm" | "hip" => GpuBackend::Amd,
+        "intel" | "openvino" | "sycl" => GpuBackend::Intel,
+        "apple_metal" | "metal" | "apple" => GpuBackend::AppleMetal,
+        "cpu_only" | "cpu" => GpuBackend::CpuOnly,
+        _ => GpuBackend::Nvidia,
+    }
+}
 
 /// Status of a worker node in the distributed GPU cluster.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +78,16 @@ impl ClusterNode {
     /// Full RPC endpoint address for this node.
     pub fn rpc_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    /// TLS certificate PEM for this node from secure storage, if present.
+    pub fn tls_cert(&self) -> Result<Option<String>, crate::error::AppError> {
+        crate::secure_key_storage::load_worker_cert(&self.id)
+    }
+
+    /// TLS private key PEM for this node from secure storage, if present.
+    pub fn tls_key(&self) -> Result<Option<String>, crate::error::AppError> {
+        crate::secure_key_storage::load_worker_key(&self.id)
     }
 
     /// RPC endpoint address with embedded auth token (application-layer format).
@@ -208,6 +240,23 @@ impl ClusterRegistry {
         }
     }
 
+    /// Ensure every registered node has a worker TLS certificate signed by the
+    /// cluster CA. The CA and certificates are persisted to secure storage.
+    ///
+    /// If TLS is disabled via `OPENLLM_RPC_TLS=0`, this is a no-op.
+    pub async fn ensure_tls_credentials(&self) -> Result<(), crate::error::AppError> {
+        if !crate::cluster_tls::tls_enabled_for_cluster() {
+            return Ok(());
+        }
+        // Ensure the CA exists first so each worker cert has a signer.
+        let _ = crate::cluster_tls::ensure_cluster_ca()?;
+        let nodes = self.list_nodes().await;
+        for node in nodes {
+            let _ = crate::cluster_tls::ensure_worker_cert(&node.id)?;
+        }
+        Ok(())
+    }
+
     /// Return the auth token for a node, loading from secure storage if it is
     /// not currently held in memory.
     pub async fn auth_token(&self, id: &str) -> Option<String> {
@@ -330,9 +379,10 @@ impl ModelSync {
 
 /// Discover local RPC workers.
 ///
-/// Phase 2 step 1 starts with manual and simple broadcast discovery. Real mDNS
-/// integration will be added once the `mdns-sd` dependency is wired into the
-/// build (the data structures and registry are already in place).
+/// Uses mDNS-SD to browse for `_openllm-rpc._tcp` services advertised by
+/// worker nodes. Discovered nodes are returned as `ClusterNode` instances with
+/// `status = Online` and no auth token; auth tokens are assigned later via the
+/// registry. Manual add-by-IP remains available through `ClusterRegistry::add_node`.
 pub struct ClusterDiscovery {
     registry: ClusterRegistry,
 }
@@ -344,12 +394,105 @@ impl ClusterDiscovery {
 
     /// Discover workers via mDNS service `_openllm-rpc._tcp`.
     ///
-    /// Currently this is a stub that returns any previously registered test
-    /// nodes. A real implementation will browse the LAN for mDNS services and
-    /// convert the results into `ClusterNode` entries.
+    /// Browses the LAN for up to `MDNS_BROWSE_TIMEOUT` (3 seconds), collects
+    /// resolved services, and converts their TXT records into `ClusterNode`
+    /// entries. Errors starting the mDNS daemon or browsing are logged and
+    /// result in an empty discovery list.
     pub async fn discover_mdns_workers(&self) -> Vec<ClusterNode> {
-        // TODO: replace with mdns-sd browse once the dependency is added.
-        self.registry.list_nodes().await
+        let daemon = match ServiceDaemon::new() {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::error!("failed to create mDNS daemon: {e}");
+                return Vec::new();
+            }
+        };
+
+        let receiver = match daemon.browse(MDNS_SERVICE_TYPE) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!("failed to browse mDNS service {MDNS_SERVICE_TYPE}: {e}");
+                let _ = daemon.shutdown();
+                return Vec::new();
+            }
+        };
+
+        let mut discovered: Vec<ClusterNode> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let deadline = tokio::time::Instant::now() + MDNS_BROWSE_TIMEOUT;
+
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+
+            match timeout(remaining, receiver.recv_async()).await {
+                Ok(Ok(ServiceEvent::ServiceResolved(info))) => {
+                    if let Some(node) = Self::node_from_service_info(&info) {
+                        let key = (node.host.clone(), node.port);
+                        if seen.insert(key) {
+                            discovered.push(node);
+                        }
+                    }
+                }
+                Ok(Ok(ServiceEvent::SearchStopped(_))) => break,
+                Ok(Ok(_)) => continue,
+                Ok(Err(_)) => break,
+                Err(_) => break,
+            }
+        }
+
+        let _ = daemon.shutdown();
+        discovered
+    }
+
+    /// Convert a resolved mDNS `ServiceInfo` into a `ClusterNode`.
+    fn node_from_service_info(info: &ServiceInfo) -> Option<ClusterNode> {
+        let props = info.get_properties();
+        let get = |key: &str| props.get_property_val_str(key);
+
+        let id = get("node_id")
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                info.get_fullname()
+                    .trim_end_matches(MDNS_SERVICE_TYPE)
+                    .trim_end_matches('.')
+                    .to_string()
+            });
+
+        let host = get("host").map(|s| s.to_string()).unwrap_or_else(|| {
+            info.get_addresses()
+                .iter()
+                .next()
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| info.get_hostname().to_string())
+        });
+
+        let port = get("port")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| info.get_port());
+
+        let os = get("os").unwrap_or("unknown").to_string();
+        let gpu_backend = parse_gpu_backend(get("gpu_backend").unwrap_or("nvidia"));
+        let vram_total_gb = get("vram_total_gb")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0);
+        let vram_free_gb = get("vram_free_gb")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0);
+
+        Some(ClusterNode {
+            id,
+            host,
+            port,
+            os,
+            gpu_backend,
+            vram_total_gb,
+            vram_free_gb,
+            status: NodeStatus::Online,
+            auth_token: None,
+            loaded_models: Vec::new(),
+        })
     }
 
     /// Probe a list of candidate socket addresses to see if they respond as RPC
@@ -376,34 +519,110 @@ impl ClusterDiscovery {
     }
 }
 
+/// Advertise this process as an OpenLLM RPC worker over mDNS.
+///
+/// The daemon keeps the service registration alive for as long as the returned
+/// `MdnsAdvertiser` is held. Dropping it shuts the daemon down, removing the
+/// advertisement.
+pub struct MdnsAdvertiser {
+    daemon: ServiceDaemon,
+    #[allow(dead_code)]
+    instance_name: String,
+}
+
+impl MdnsAdvertiser {
+    /// Register an `_openllm-rpc._tcp` service for `node`.
+    pub async fn advertise(node: &ClusterNode) -> Result<Self, AppError> {
+        let daemon = ServiceDaemon::new().map_err(|e| {
+            AppError::NetworkError(format!("failed to create mDNS daemon: {e}"))
+        })?;
+
+        let instance_name = format!("{}-{}", node.id, uuid::Uuid::new_v4());
+        let host_name = format!("{}.local.", node.host.trim_end_matches('.'));
+
+        let ip: IpAddr = node.host.parse().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        let properties: HashMap<String, String> = [
+            ("node_id", node.id.clone()),
+            ("host", node.host.clone()),
+            ("port", node.port.to_string()),
+            ("os", node.os.clone()),
+            (
+                "gpu_backend",
+                format!("{:?}", node.gpu_backend).to_ascii_lowercase(),
+            ),
+            ("vram_total_gb", node.vram_total_gb.to_string()),
+            ("vram_free_gb", node.vram_free_gb.to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+
+        let service_info = ServiceInfo::new(
+            MDNS_SERVICE_TYPE,
+            &instance_name,
+            &host_name,
+            ip,
+            node.port,
+            Some(properties),
+        )
+        .map_err(|e| AppError::NetworkError(format!("invalid mDNS service info: {e}")))?;
+
+        daemon
+            .register(service_info)
+            .map_err(|e| AppError::NetworkError(format!("failed to register mDNS service: {e}")))?;
+
+        Ok(Self {
+            daemon,
+            instance_name,
+        })
+    }
+}
+
+impl Drop for MdnsAdvertiser {
+    fn drop(&mut self) {
+        let _ = self.daemon.shutdown();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn mdns_discovers_local_rpc_workers() {
+    #[ignore = "requires a functional multicast/mDNS network; run manually on a LAN"]    async fn discover_mdns_workers() {
         let registry = ClusterRegistry::new();
         let discovery = ClusterDiscovery::new(registry.clone());
 
-        // Pre-seed the registry with a worker that mDNS would discover.
-        registry
-            .add_node(ClusterNode {
-                id: "test-worker-1".to_string(),
-                host: "192.168.1.50".to_string(),
-                port: 50052,
-                os: "linux".to_string(),
-                gpu_backend: GpuBackend::Amd,
-                vram_total_gb: 16.0,
-                vram_free_gb: 14.0,
-                status: NodeStatus::Online,
-                auth_token: None,
-                loaded_models: Vec::new(),
-            })
-            .await;
+        // Advertise a local worker over mDNS.
+        let advertised = ClusterNode {
+            id: "test-worker-1".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 50052,
+            os: "linux".to_string(),
+            gpu_backend: GpuBackend::Amd,
+            vram_total_gb: 16.0,
+            vram_free_gb: 14.0,
+            status: NodeStatus::Online,
+            auth_token: None,
+            loaded_models: Vec::new(),
+        };
+        let _advertiser = MdnsAdvertiser::advertise(&advertised)
+            .await
+            .expect("should advertise worker over mDNS");
+
+        // Give the registration time to propagate before browsing.
+        tokio::time::sleep(Duration::from_millis(500)).await;
 
         let workers = discovery.discover_mdns_workers().await;
-        assert_eq!(workers.len(), 1);
-        assert_eq!(workers[0].rpc_addr(), "192.168.1.50:50052");
+        assert!(
+            !workers.is_empty(),
+            "expected to discover at least one advertised worker"
+        );
+        let found = workers
+            .iter()
+            .find(|w| w.id == advertised.id && w.port == advertised.port);
+        assert!(found.is_some(), "expected to find the advertised worker");
     }
 
     #[tokio::test]
@@ -585,13 +804,13 @@ mod tests {
         });
     }
 
-    /// End-to-end cluster flow: register a head node + remote worker, discover
-    /// them, route a model load to the worker, and plan model sync.
+    /// End-to-end cluster flow: register a head node + remote worker, route a
+    /// model load to the worker, and plan model sync. mDNS discovery is tested
+    /// separately; this test only uses the registry directly.
     #[tokio::test]
     async fn cluster_e2e_routes_model_load_to_worker_and_plans_sync() {
         let registry = ClusterRegistry::new();
         let router = ClusterRouter::new(registry.clone());
-        let discovery = ClusterDiscovery::new(registry.clone());
 
         // Head node: local GPU, already has the model loaded.
         registry
@@ -624,10 +843,6 @@ mod tests {
                 loaded_models: Vec::new(),
             })
             .await;
-
-        // mDNS discovery surfaces both registered nodes.
-        let discovered = discovery.discover_mdns_workers().await;
-        assert_eq!(discovered.len(), 2);
 
         // Model-aware routing prefers the head node because the model is warm.
         let model = "Llama-3.3-70B-Q4_K_M.gguf";

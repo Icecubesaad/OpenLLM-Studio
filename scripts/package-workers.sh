@@ -66,7 +66,7 @@ WorkingDirectory=/opt/openllm-rpc-worker
 # (or the equivalent backend). This keeps the .deb install step non-interactive
 # and safe for CI environments.
 ExecStartPre=/opt/openllm-rpc-worker/install-rpc-worker.sh linux-cuda --check
-ExecStart=/opt/openllm-rpc-worker/runtime-binaries/linux-cuda/b9551/rpc-server --host 0.0.0.0 --port 50052
+ExecStart=/opt/openllm-rpc-worker/runtime-binaries/linux-cuda/b10066/rpc-server --host 0.0.0.0 --port 50052
 Restart=always
 RestartSec=5
 Environment="OPENLLM_RPC_TOKEN=%AUTO%"

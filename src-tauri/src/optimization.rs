@@ -111,6 +111,7 @@ impl OptimizationCalculator {
             use_fit: settings.use_fit,
             n_cpu_moe: settings.n_cpu_moe,
             ubatch_size: settings.ubatch_size,
+            available_gpus: hardware.and_then(|h| h.available_gpus.clone()),
         }
     }
 

@@ -177,6 +177,8 @@ export interface ChatOptions {
   num_gpu?: number;
   num_batch?: number;
   num_thread?: number;
+  /** When true, request that the backend distribute inference across the cluster. */
+  cluster?: boolean;
 }
 
 // Semantic search types
@@ -417,5 +419,68 @@ export interface InviteMemberRequest {
 export interface UpdateRoleRequest {
   member_id: string;
   role: TeamRole;
+}
+
+// Cluster Mode types
+export type ClusterGpuBackend = 'nvidia' | 'amd' | 'intel' | 'apple_metal' | 'cpu_only';
+export type ClusterNodeStatus = 'online' | 'offline' | 'busy' | 'unknown';
+
+export interface ClusterWorker {
+  id: string;
+  host: string;
+  port: number;
+  os: string;
+  gpuBackend: ClusterGpuBackend;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  status: ClusterNodeStatus;
+  loadedModels: string[];
+}
+
+export interface AddWorkerRequest {
+  id: string;
+  host: string;
+  port: number;
+  os: string;
+  gpuBackend: ClusterGpuBackend;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  loadedModels?: string[];
+}
+
+export interface WorkerAddResponse {
+  worker: ClusterWorker;
+  authToken: string;
+}
+
+export interface ClusterStatus {
+  enabled: boolean;
+  workerCount: number;
+}
+
+export interface ClusterMetrics {
+  timestamp: string;
+  tokensPerSecond: number;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  queueDepth: number;
+  prefixCacheHitRate: number;
+}
+
+export interface ClusterTlsState {
+  enabled: boolean;
+  certFingerprint: string;
+  certExpiresAt?: string;
+  rotationInProgress: boolean;
+}
+
+export type ClusterAuditEventLevel = 'info' | 'warn' | 'error';
+
+export interface ClusterAuditEvent {
+  id: number;
+  timestamp: string;
+  level: ClusterAuditEventLevel;
+  message: string;
+  actor?: string | null;
 }
 

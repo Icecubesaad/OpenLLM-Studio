@@ -466,7 +466,6 @@ pub async fn read_workspace_file(
 /// Write content to a file (file may or may not exist yet)
 #[tauri::command]
 pub async fn write_workspace_file(
-    app_handle: tauri::AppHandle,
     path: String,
     content: String,
     workspace_root: String,
@@ -484,8 +483,6 @@ pub async fn write_workspace_file(
     tokio::fs::write(&validated, &content)
         .await
         .map_err(|e| format!("Failed to write file: {}", e))?;
-
-    log_file_access(&app_handle, &path, "write", Some(content.len()));
 
     Ok(())
 }
@@ -607,7 +604,6 @@ pub async fn create_workspace_directory(
 /// Delete a file or directory within the workspace
 #[tauri::command]
 pub async fn delete_workspace_path(
-    app_handle: tauri::AppHandle,
     path: String,
     workspace_root: String,
 ) -> Result<(), String> {
@@ -634,15 +630,12 @@ pub async fn delete_workspace_path(
         return Err(format!("Path does not exist: {}", validated.display()));
     }
 
-    log_file_access(&app_handle, &path, "delete", None);
-
     Ok(())
 }
 
 /// Rename or move a file/directory within the workspace
 #[tauri::command]
 pub async fn rename_workspace_path(
-    app_handle: tauri::AppHandle,
     old_path: String,
     new_path: String,
     workspace_root: String,
@@ -662,8 +655,6 @@ pub async fn rename_workspace_path(
     tokio::fs::rename(&validated_old, &validated_new)
         .await
         .map_err(|e| format!("Failed to rename: {}", e))?;
-
-    log_file_access(&app_handle, &old_path, "rename", Some(new_path.len()));
 
     Ok(())
 }
@@ -1492,6 +1483,16 @@ pub struct SavedAgentSession {
 pub async fn create_agent_session(
     db_path: tauri::State<'_, std::path::PathBuf>,
     license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    title: String,
+    model_name: String,
+    workspace_root: String,
+) -> Result<AgentSession, String> {
+    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
+    // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    // license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
+    create_agent_session_db(db_path.as_path(), title, model_name, workspace_root)
+}
+
 pub fn create_agent_session_db(
     db_path: &std::path::Path,
     title: String,
@@ -1507,20 +1508,6 @@ pub fn create_agent_session_db(
         rusqlite::params![id, title, model_name, workspace_root, now, now],
     ).map_err(|e| format!("Insert error: {}", e))?;
     Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
-}
-
-#[tauri::command]
-pub async fn create_agent_session(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
-    title: String,
-    model_name: String,
-    workspace_root: String,
-) -> Result<AgentSession, String> {
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
-    // license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
-    create_agent_session_db(db_path.as_path(), title, model_name, workspace_root)
 }
 
 pub fn list_agent_sessions_db(
@@ -1740,7 +1727,7 @@ pub async fn save_agent_session(
 
     // Load messages
     let mut stmt = conn.prepare(
-        "SELECT id, session_id, role, content, tool_calls_json, created_at FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+        "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
     ).map_err(|e| format!("Prepare error: {e}"))?;
     let messages: Vec<AgentMessageRow> = stmt
         .query_map(rusqlite::params![session_id], |row| {
@@ -1751,6 +1738,7 @@ pub async fn save_agent_session(
                 content: row.get(3)?,
                 tool_calls_json: row.get(4)?,
                 created_at: row.get(5)?,
+                attachment_name: row.get(6)?,
             })
         })
         .map_err(|e| format!("Query error: {e}"))?
@@ -1942,13 +1930,6 @@ pub async fn restore_agent_session(
 
 // ─── Project Persistence ───
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Project {
-    pub workspace_root: String,
-    pub name: String,
-    pub last_opened_at: String,
-}
-
 fn ensure_project_tables(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS projects (
@@ -1964,63 +1945,6 @@ fn ensure_project_tables(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("Create projects index error: {e}"))?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn upsert_project(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    workspace_root: String,
-    name: String,
-) -> Result<Project, String> {
-    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    ensure_project_tables(&conn)?;
-    let last_opened_at = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT OR REPLACE INTO projects (workspace_root, name, last_opened_at) VALUES (?1, ?2, ?3)",
-        rusqlite::params![workspace_root, name, &last_opened_at],
-    )
-    .map_err(|e| format!("Upsert project error: {e}"))?;
-    Ok(Project {
-        workspace_root,
-        name,
-        last_opened_at,
-    })
-}
-
-#[tauri::command]
-pub async fn list_projects(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-) -> Result<Vec<Project>, String> {
-    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    ensure_project_tables(&conn)?;
-    let mut stmt = conn
-        .prepare("SELECT workspace_root, name, last_opened_at FROM projects ORDER BY last_opened_at DESC")
-        .map_err(|e| format!("Query error: {e}"))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(Project {
-                workspace_root: row.get(0)?,
-                name: row.get(1)?,
-                last_opened_at: row.get(2)?,
-            })
-        })
-        .map_err(|e| format!("Query error: {e}"))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {e}"))
-}
-
-#[tauri::command]
-pub async fn delete_project(
-    db_path: tauri::State<'_, std::path::PathBuf>,
-    workspace_root: String,
-) -> Result<(), String> {
-    let conn = Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
-    ensure_project_tables(&conn)?;
-    conn.execute(
-        "DELETE FROM projects WHERE workspace_root = ?1",
-        rusqlite::params![workspace_root],
-    )
-    .map_err(|e| format!("Delete project error: {e}"))?;
     Ok(())
 }
 
@@ -2537,6 +2461,8 @@ fn log_file_access(
     );
 }
 
+    #[test]
+    fn validate_path_rejects_parent_dir_traversal() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let result = validate_path("../escape.txt", root.to_str().unwrap());
@@ -2927,7 +2853,6 @@ fn log_file_access(
             "expected outside path to be rejected"
         );
     }
-}
 
 mod search_code_relative {
     use super::*;

@@ -1,7 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, InferenceBackend, SavedAgentSession, AgentSession, GitBranchRequest, GitCommitRequest, GitPushRequest, GitPullRequest, CreatePrRequest, TeamBillingStats, TeamMember, InviteMemberRequest, UpdateRoleRequest, DataResidencyConfig, Soc2EvidencePackage } from './types';
+import type { HardwareInfo, HfModel, HfModelFile, HfModelDetails, HfDownloadProgress, HfDownloadStatus, OptimizationSettings, ChatOptions, SemanticSearchResult, IndexingStats, TeamEnforcementConfig, SharedInferenceEndpoint, SavedAgentSession, AgentSession, GitBranchRequest, GitCommitRequest, GitPushRequest, GitPullRequest, CreatePrRequest, TeamBillingStats, TeamMember, InviteMemberRequest, UpdateRoleRequest, DataResidencyConfig, Soc2EvidencePackage, ClusterWorker, AddWorkerRequest, WorkerAddResponse, ClusterStatus, ClusterMetrics, ClusterTlsState, ClusterAuditEvent } from './types';
 import type { ReleaseManifest } from './release';
+
+// Active team host connection used to route chat/agent requests remotely.
+let activeTeamConnection: { host: string; token: string } | null = null;
+
+export function setActiveTeamConnection(connection: { host: string; token: string } | null): void {
+  activeTeamConnection = connection;
+}
+
+export function getActiveTeamConnection(): { host: string; token: string } | null {
+  return activeTeamConnection;
+}
 
 // Type definitions matching Rust structs
 export interface OllamaVersion {
@@ -141,6 +152,21 @@ export async function sendChatMessage(
   apiKeys?: Record<string, string | null>,
   provider?: string | null
 ): Promise<string> {
+  // When joined to a Team host, route completions through the remote gateway.
+  if (activeTeamConnection) {
+    return sendRemoteChatMessage(
+      activeTeamConnection.host,
+      activeTeamConnection.token,
+      dbPath,
+      conversationId,
+      modelName,
+      messages,
+      options
+    );
+  }
+
+  // TODO: wire cluster flag once the backend send_chat_message command accepts it.
+  // The cluster option is forwarded in the payload so the integration is ready.
   return await invoke<string>('send_chat_message', {
     dbPath,
     conversationId,
@@ -150,6 +176,44 @@ export async function sendChatMessage(
     apiKeys,
     provider: provider ?? null,
   });
+}
+
+async function sendRemoteChatMessage(
+  host: string,
+  token: string,
+  dbPath: string,
+  conversationId: string,
+  modelName: string,
+  messages: ChatMessage[],
+  options?: ChatOptions
+): Promise<string> {
+  const response = await fetch(`${host}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: modelName,
+      messages,
+      stream: false,
+      ...options,
+    }),
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => 'Unknown error');
+    throw new Error(`Remote inference failed: ${response.status} ${text}`);
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data.choices?.[0]?.message?.content ?? '';
+
+  // Persist the assistant response locally so the UI can refresh from the DB.
+  await saveMessage(dbPath, conversationId, 'assistant', content);
+  return content;
 }
 
 export async function stopChatGeneration(): Promise<void> {
@@ -234,16 +298,9 @@ export async function detectHardware(): Promise<HardwareInfo> {
   return await invoke<HardwareInfo>('detect_hardware');
 }
 
-// Document parsing commands.
-// Always returns a string suitable for LLM context: either extracted text or a
-// short note when the format cannot be read (backend never hard-fails for
-// unsupported types). Pass bytes as a number[] so Tauri IPC serializes reliably
-// across platforms (raw Uint8Array is not always accepted as Vec<u8>).
+// Document parsing commands
 export async function parseDocument(name: string, data: Uint8Array): Promise<string> {
-  return await invoke<string>('parse_document', {
-    name,
-    data: Array.from(data),
-  });
+  return await invoke<string>('parse_document', { name, data });
 }
 
 // HuggingFace commands
@@ -1162,3 +1219,95 @@ export async function gitPullBranch(request: GitPullRequest): Promise<string> {
 export async function gitCreatePullRequest(request: CreatePrRequest): Promise<string> {
   return await invoke<string>('git_create_pull_request', { request });
 }
+
+// --- Cluster Mode ---
+
+export async function listClusterWorkers(): Promise<ClusterWorker[]> {
+  return await invoke<ClusterWorker[]>('list_workers');
+}
+
+export async function addClusterWorkerByIp(
+  request: AddWorkerRequest
+): Promise<WorkerAddResponse> {
+  return await invoke<WorkerAddResponse>('add_worker_by_ip', { request });
+}
+
+export async function discoverClusterWorkers(): Promise<ClusterWorker[]> {
+  return await invoke<ClusterWorker[]>('discover_workers');
+}
+
+export async function removeClusterWorker(id: string): Promise<void> {
+  return await invoke<void>('remove_worker', { id });
+}
+
+export async function regenerateClusterWorkerToken(id: string): Promise<string> {
+  return await invoke<string>('regenerate_worker_token', { id });
+}
+
+export async function getClusterStatus(): Promise<ClusterStatus> {
+  return await invoke<ClusterStatus>('get_cluster_status');
+}
+
+export async function setClusterModeEnabled(enabled: boolean): Promise<void> {
+  return await invoke<void>('set_cluster_mode_enabled', { enabled });
+}
+
+export async function getClusterMetrics(): Promise<ClusterMetrics[]> {
+  return await invoke<ClusterMetrics[]>('get_cluster_metrics');
+}
+
+export async function getClusterTlsState(): Promise<ClusterTlsState> {
+  return await invoke<ClusterTlsState>('get_cluster_tls_state');
+}
+
+export async function rotateClusterTls(): Promise<ClusterTlsState> {
+  return await invoke<ClusterTlsState>('rotate_cluster_tls');
+}
+
+export async function getClusterAuditLog(limit?: number): Promise<ClusterAuditEvent[]> {
+  return await invoke<ClusterAuditEvent[]>('get_cluster_audit_log', { limit: limit ?? 50 });
+}
+
+// Re-export type definitions from ./types so components can import them
+// alongside the command wrappers (e.g. `import { foo, type Bar } from '../lib/tauri'`).
+export type {
+  OptimizationSettings,
+  InferenceMetrics,
+  ChatOptions,
+  SemanticSearchResult,
+  IndexingStats,
+  InferenceBackend,
+  SharedInferenceEndpoint,
+  TeamEnforcementConfig,
+  AgentSession,
+  AgentMessageRow,
+  SavedAgentSession,
+  GitBridgeSettings,
+  GitBridgeRemote,
+  GitBranchRequest,
+  GitCommitRequest,
+  GitPushRequest,
+  GitPullRequest,
+  CreatePrRequest,
+  TeamUsageRow,
+  TeamUsageReport,
+  DataResidencyConfig,
+  EvidenceArtifact,
+  Soc2EvidencePackage,
+  TeamBillingStats,
+  TeamRole,
+  TeamMember,
+  SeatInvite,
+  InviteMemberRequest,
+  UpdateRoleRequest,
+  ClusterGpuBackend,
+  ClusterNodeStatus,
+  ClusterWorker,
+  AddWorkerRequest,
+  WorkerAddResponse,
+  ClusterStatus,
+  ClusterMetrics,
+  ClusterTlsState,
+  ClusterAuditEventLevel,
+  ClusterAuditEvent,
+} from './types';

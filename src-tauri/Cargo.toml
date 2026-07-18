@@ -30,6 +30,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 rusqlite = "0.32"
 tokio = { version = "1", features = ["full"] }
@@ -55,10 +58,11 @@ html2md = "0.2"
 lopdf = "0.34"
 quick-xml = "0.37"
 axum = "0.7"
-tower = "0.4"
+tower = "0.5"
 tower-http = { version = "0.5", features = ["cors"] }
 aes-gcm = "0.10"
-rand = "0.8"
+mdns-sd = "0.11"
+keyring = "3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

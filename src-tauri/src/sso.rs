@@ -370,3 +370,104 @@ fn extract_xml_values(xml: &str, tag: &str) -> Vec<String> {
     }
     values
 }
+
+// ---------------------------------------------------------------------------
+// Tauri command wrappers
+// ---------------------------------------------------------------------------
+
+/// Configure the SSO provider.
+#[tauri::command]
+pub fn configure_sso(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+    config: SsoConfig,
+) -> Result<(), String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    sso.set_config(config);
+    Ok(())
+}
+
+/// Get the current SSO configuration.
+#[tauri::command]
+pub fn get_sso_config(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+) -> Result<Option<SsoConfig>, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    Ok(sso.get_config())
+}
+
+/// Check whether SSO is enabled.
+#[tauri::command]
+pub fn is_sso_enabled(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+) -> Result<bool, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    Ok(sso.is_enabled())
+}
+
+/// Begin OIDC authentication and return the authorization URL.
+#[tauri::command]
+pub fn begin_oidc_auth(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+    state: String,
+) -> Result<String, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    sso.begin_oidc_auth(&state)
+}
+
+/// Complete OIDC authentication with the callback code.
+#[tauri::command]
+pub async fn complete_oidc_auth(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+    code: String,
+) -> Result<SsoSession, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    sso.complete_oidc_auth(&code).await
+}
+
+/// Process a SAML response from the IdP.
+#[tauri::command]
+pub fn process_saml_response(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+    saml_response_b64: String,
+) -> Result<SsoSession, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    sso.process_saml_assertion(&saml_response_b64)
+}
+
+/// Get the current cached SSO session.
+#[tauri::command]
+pub fn get_sso_session(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+) -> Result<Option<SsoSession>, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    Ok(sso.current_session())
+}
+
+/// Check whether a valid SSO session exists.
+#[tauri::command]
+pub fn has_valid_sso_session(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+) -> Result<bool, String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    Ok(sso.has_valid_session())
+}
+
+/// Sign out and clear the SSO session.
+#[tauri::command]
+pub fn sso_sign_out(
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    sso: tauri::State<'_, SsoManager>,
+) -> Result<(), String> {
+    license_manager.require_feature(crate::license_manager::Feature::Sso)?;
+    sso.sign_out()
+}
+
+

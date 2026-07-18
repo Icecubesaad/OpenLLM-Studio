@@ -4,7 +4,7 @@
     Install an OpenLLM Studio RPC worker on Windows.
 
 .DESCRIPTION
-    Downloads the matching official llama.cpp b9551 archive for the requested
+    Downloads the matching official llama.cpp b10066 archive for the requested
     Windows backend, extracts rpc-server.exe (and llama-server.exe /
     llama-cli.exe), and registers rpc-server.exe as a scheduled task that
     starts automatically.
@@ -16,7 +16,7 @@
     TCP port for rpc-server to listen on. Default: 50052
 
 .PARAMETER Version
-    llama.cpp release version. Default: b9551
+    llama.cpp release version. Default: b10066
 
 .EXAMPLE
     .\install-rpc-worker.ps1 -Backend win-cuda
@@ -30,10 +30,19 @@ param(
     [int]$Port = 50052,
 
     [Parameter()]
-    [string]$Version = "b9551",
+    [string]$Version = "b10066",
 
     [Parameter()]
-    [string]$AuthToken = ""
+    [string]$AuthToken = "",
+
+    [Parameter()]
+    [string]$CaCert = "",
+
+    [Parameter()]
+    [string]$WorkerCert = "",
+
+    [Parameter()]
+    [string]$WorkerKey = ""
 )
 
 # Generate a 256-bit hex auth token if not provided. The token is required by
@@ -47,7 +56,7 @@ if (-not $AuthToken) {
 }
 
 if (-not $Backend) {
-    Write-Host "Usage: .\install-rpc-worker.ps1 -Backend <win-cuda|win-vulkan|win-hip> [-Port 50052] [-Version b9551]"
+    Write-Host "Usage: .\install-rpc-worker.ps1 -Backend <win-cuda|win-vulkan|win-hip> [-Port 50052] [-Version b10066]"
     exit 0
 }
 
@@ -86,9 +95,19 @@ if (-not (Test-Path $RpcServer)) {
     exit 1
 }
 
+$TlsDir = Join-Path $env:ProgramData "OpenLLM-RPC-Worker\tls"
+$TlsArgs = ""
+if ($WorkerCert -and $WorkerKey) {
+    New-Item -ItemType Directory -Force -Path $TlsDir | Out-Null
+    $CaCert | Out-File -FilePath (Join-Path $TlsDir "ca.crt") -Encoding utf8 -NoNewline
+    $WorkerCert | Out-File -FilePath (Join-Path $TlsDir "worker.crt") -Encoding utf8 -NoNewline
+    $WorkerKey | Out-File -FilePath (Join-Path $TlsDir "worker.key") -Encoding utf8 -NoNewline
+    $TlsArgs = " --rpc-cert `"$TlsDir\worker.crt`" --rpc-key `"$TlsDir\worker.key`""
+}
+
 $TaskName = "OpenLLM-RPC-Worker"
 # Set the auth token in the process environment for the worker.
-$Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c set OPENLLM_RPC_TOKEN=$AuthToken && `"$RpcServer`" --host 0.0.0.0 --port $Port"
+$Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c set OPENLLM_RPC_TOKEN=$AuthToken && `"$RpcServer`" --host 0.0.0.0 --port $Port$TlsArgs"
 $Trigger = New-ScheduledTaskTrigger -AtLogon
 $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
