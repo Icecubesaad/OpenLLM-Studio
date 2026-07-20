@@ -883,7 +883,7 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'task',
     description:
-      'Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent\'s work is committed directly — review it after.',
+      'Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for deep research or complex sub-problems. For PARALLEL work, use batch_task instead. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). Agents with background:true run in the background — use check_subagent to get results.',
     systemMessageDescription: {
       prefix: 'To delegate a subtask, use task with the agent name and description of what to do.',
       exampleArgs: [['agent', 'explore'], ['description', 'Find all API route files and list their endpoints']],
@@ -905,6 +905,48 @@ export const CODING_TOOLS: ToolDefinition[] = [
         description: 'Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.',
       },
     },
+  },
+  {
+    name: 'batch_task',
+    description:
+      'Dispatch multiple subagents in PARALLEL. Each runs independently and returns its own result. Use this when you have 2-3 independent tasks that can run concurrently (e.g. research file A while writing tests for file B). Results are returned in order. Max 3 concurrent subagents.',
+    systemMessageDescription: {
+      prefix: 'To run multiple subagents in parallel, use batch_task with a JSON array of task objects.',
+      exampleArgs: [['tasks', '[{"agent":"explore","description":"Find all API routes"},{"agent":"explore","description":"Find all test files"}]']],
+    },
+    parameters: {
+      tasks: {
+        type: 'string',
+        required: true,
+        description: 'JSON array of task objects, each with: agent (string), description (string), model (optional string). Max 3 tasks. Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]',
+      },
+    },
+  },
+  {
+    name: 'check_subagent',
+    description:
+      'Check the status of a background subagent. Returns the result if the subagent has completed, or a running status if still in progress.',
+    systemMessageDescription: {
+      prefix: 'To check on a background subagent, use check_subagent with the subagent ID.',
+      exampleArgs: [['subagentId', 'sub-1234567890-abc123']],
+    },
+    parameters: {
+      subagentId: {
+        type: 'string',
+        required: true,
+        description: 'The subagent ID returned by a background task call.',
+      },
+    },
+  },
+  {
+    name: 'list_subagents',
+    description:
+      'List all background subagents for this session, showing their status (running/completed/failed) and agent names. Use this to check on background work before deciding to wait or move on.',
+    systemMessageDescription: {
+      prefix: 'To see all background subagents, use list_subagents (no arguments).',
+      exampleArgs: [],
+    },
+    parameters: {},
   },
   ...PROCESS_TOOLS,
   ...MEMORY_TOOLS,
@@ -948,7 +990,7 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes', 'memory_recall']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'batch_task', 'check_subagent', 'list_subagents', 'read_process_output', 'list_processes', 'memory_recall']);
 
 /** Tools exposed when the agent is in plan mode (read/search/list only). */
 const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'memory_recall']);

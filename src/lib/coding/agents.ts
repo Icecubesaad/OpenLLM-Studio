@@ -4,11 +4,24 @@ export interface AgentDefinition {
   displayName: string;
   description: string;
   allowedTools: 'all' | string[];
+  /** Tools to deny, removed from the inherited/specified set. */
+  disallowedTools?: string[];
   systemPrompt?: string;
   temperature?: number;
+  /** Maximum agentic turns. Alias of maxSteps (Claude Code convention). */
+  maxTurns?: number;
+  /** Same as maxTurns. Kept for backward compat. */
   maxSteps?: number;
   /** Optional model override used when this agent runs as a subagent. */
   model?: string;
+  /** Always run as a background subagent when true. */
+  background?: boolean;
+  /** Reasoning effort level (passed to model if supported). */
+  effort?: string;
+  /** Display color for the subagent in the UI. */
+  color?: string;
+  /** Isolation mode: 'worktree' runs the subagent in a git worktree. */
+  isolation?: 'worktree';
 }
 
 /** Return every known agent definition (built-in + optional custom). */
@@ -110,4 +123,13 @@ export function getAgentsByMode(mode: 'primary' | 'sub' | 'hidden'): AgentDefini
 }
 
 /** Built-in tools that subagents never get access to (reserved for the top-level loop). */
-export const SUBAGENT_RESTRICTED_TOOLS = new Set(['task', 'todowrite', 'attempt_completion']);
+export const SUBAGENT_RESTRICTED_TOOLS = new Set(['task', 'batch_task', 'todowrite', 'attempt_completion']);
+
+/** Maximum nesting depth for subagents (matches Claude Code's limit). */
+export const MAX_SUBAGENT_DEPTH = 5;
+
+/** Maximum total subagents per session (matches Claude Code's default). */
+export const MAX_SUBAGENTS_PER_SESSION = 200;
+
+/** Maximum parallel subagents in a batch_task call. */
+export const MAX_PARALLEL_SUBAGENTS = 3;

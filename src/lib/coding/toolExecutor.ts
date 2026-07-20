@@ -7,7 +7,7 @@ import { applyOutputLimit } from './agentConstants';
 import { getOutputCapForModel } from './modelTiers';
 import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
 import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
-import { runSubagent } from './subagents';
+import { runSubagent, runSubagentBackground, runBatchSubagents, getBackgroundSubagent, listBackgroundSubagents, isSessionAtCapacity, type BackgroundSubagentHandle } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
@@ -82,6 +82,9 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   webfetch: 'network',
   websearch: 'network',
   task: 'network',
+  batch_task: 'network',
+  check_subagent: 'network',
+  list_subagents: 'network',
   git_commit: 'network',
 };
 
@@ -751,11 +754,34 @@ export class ToolExecutor {
           const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
           return { result: `Error: Unknown agent "${agentName}". Available agents: ${available}` };
         }
+        // Check session capacity
+        if (isSessionAtCapacity(this.sessionId)) {
+          return { result: 'Error: Subagent spawn limit reached for this session. Complete remaining work directly.' };
+        }
         // Build context seed from parent's recent file reads
         const parentReads = Array.from(this.recentFileReads || []);
         const contextSeed = parentReads.length > 0
           ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
           : undefined;
+
+        // Background mode: return handle immediately, parent can poll later
+        if (agentDef.background) {
+          const handle = runSubagentBackground({
+            agentName,
+            description,
+            workspaceRoot: this.workspaceRoot,
+            modelName: this.modelName,
+            modelOverride: args.model as string | undefined,
+            apiKey: this.apiKey,
+            signal: this.abortSignal ?? undefined,
+            sessionId: this.sessionId,
+            contextSeed,
+            depth: 0,
+          });
+          return {
+            result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background. Use check_subagent with this ID to get results, or list_subagents to see all background subagents.\nTask: ${description.slice(0, 200)}`,
+          };
+        }
 
         // Run subagent synchronously (from the tool's perspective)
         const subResult = await runSubagent({
@@ -768,6 +794,7 @@ export class ToolExecutor {
           signal: this.abortSignal ?? undefined,
           sessionId: this.sessionId,
           contextSeed,
+          depth: 0,
         });
         const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
 
@@ -779,6 +806,119 @@ export class ToolExecutor {
         return {
           result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}`,
         };
+      }
+
+      case 'batch_task': {
+        const tasksRaw = (args.tasks as string) || '';
+        if (!tasksRaw) {
+          return { result: 'Error: batch_task requires a "tasks" argument (JSON array of task objects).' };
+        }
+        let tasks: Array<{ agent: string; description: string; model?: string }>;
+        try {
+          tasks = JSON.parse(tasksRaw);
+          if (!Array.isArray(tasks) || tasks.length === 0) {
+            return { result: 'Error: batch_task "tasks" must be a non-empty JSON array.' };
+          }
+        } catch {
+          return { result: `Error: batch_task "tasks" is not valid JSON. Provide a JSON array of {agent, description, model?} objects.` };
+        }
+        if (tasks.length > 3) {
+          return { result: `Error: batch_task supports a maximum of 3 concurrent subagents (got ${tasks.length}).` };
+        }
+        // Validate all agents exist before dispatching any
+        for (const t of tasks) {
+          if (!t.agent || !t.description) {
+            return { result: 'Error: each task must have "agent" and "description" fields.' };
+          }
+          const def = getAgent(t.agent, this.customAgents);
+          if (!def) {
+            const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
+            return { result: `Error: Unknown agent "${t.agent}". Available agents: ${available}` };
+          }
+        }
+        // Check session capacity
+        if (isSessionAtCapacity(this.sessionId)) {
+          return { result: 'Error: Subagent spawn limit reached for this session. Complete remaining work directly.' };
+        }
+        // Build context seed from parent's recent file reads
+        const parentReads = Array.from(this.recentFileReads || []);
+        const contextSeed = parentReads.length > 0
+          ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
+          : undefined;
+
+        // Dispatch all subagents in parallel
+        const subResults = await runBatchSubagents(
+          tasks.map(t => ({
+            agentName: t.agent,
+            description: t.description,
+            workspaceRoot: this.workspaceRoot,
+            modelName: this.modelName,
+            modelOverride: t.model,
+            apiKey: this.apiKey,
+            signal: this.abortSignal ?? undefined,
+            sessionId: this.sessionId,
+            contextSeed,
+          })),
+          0, // parent depth
+        );
+
+        // Aggregate results
+        const summary = subResults.map((r, i) => {
+          const status = r.completed ? 'completed' : `stopped after ${r.stepsUsed} steps`;
+          const reads = r.filesRead?.length
+            ? `\n  Files read: ${r.filesRead.join(', ')}`
+            : '';
+          return `[Batch Task ${i + 1}: ${tasks[i].agent}] ${status}${reads}\n${r.result}`;
+        }).join('\n\n---\n\n');
+
+        return { result: summary };
+      }
+
+      case 'check_subagent': {
+        const subagentId = (args.subagentId as string) || '';
+        if (!subagentId) {
+          return { result: 'Error: check_subagent requires a "subagentId" argument.' };
+        }
+        const handle = getBackgroundSubagent(subagentId);
+        if (!handle) {
+          return { result: `Error: No background subagent with ID "${subagentId}". Use list_subagents to see all active subagents.` };
+        }
+        if (handle.status === 'running') {
+          const elapsed = Math.round((Date.now() - handle.startedAt) / 1000);
+          return { result: `Subagent "${handle.agentName}" (${subagentId}) is still running (${elapsed}s elapsed). Check again later.` };
+        }
+        const status = handle.status === 'completed' ? 'completed' : 'failed';
+        const result = handle.result?.result ?? '(no result)';
+        const steps = handle.result?.stepsUsed ?? 0;
+        return {
+          result: `[Subagent: ${handle.agentName}] ${status} after ${steps} steps\n\n${result}`,
+        };
+      }
+
+      case 'list_subagents': {
+        const handles = listBackgroundSubagents();
+        if (handles.length === 0) {
+          return { result: 'No background subagents in this session.' };
+        }
+        // Build a tree view: root subagents (no parent) first, then children indented
+        const byId = new Map(handles.map(h => [h.subagentId, h]));
+        const roots = handles.filter(h => !h.parentSubagentId || !byId.has(h.parentSubagentId));
+        const lines: string[] = [];
+        const renderNode = (h: BackgroundSubagentHandle, indent: string) => {
+          const elapsed = Math.round((Date.now() - h.startedAt) / 1000);
+          const role = h.agentRole ? ` (${h.agentRole})` : '';
+          const children = h.childIds?.length ? ` → ${h.childIds.length} child(ren)` : '';
+          lines.push(`${indent}- ${h.subagentId} [${h.agentName}${role}] ${h.status} (${elapsed}s)${children}`);
+          lines.push(`${indent}  Task: ${h.description.slice(0, 80)}`);
+          if (h.childIds) {
+            for (const childId of h.childIds) {
+              const child = byId.get(childId);
+              if (child) renderNode(child, indent + '  ');
+            }
+          }
+        };
+        for (const root of roots) renderNode(root, '');
+        return { result: `Background subagents (${handles.length}):\n${lines.join('\n')}` };
       }
 
       case 'skill': {

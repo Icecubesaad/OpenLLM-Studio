@@ -1,7 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   runSubagent,
+  runSubagentBackground,
+  runBatchSubagents,
+  getBackgroundSubagent,
+  listBackgroundSubagents,
+  isSessionAtCapacity,
+  getSessionSubagentCount,
   type SubagentParams,
+  type ParentContext,
   compactMessages,
   shouldCompact,
   slidingWindowCompactMessages,
@@ -12,6 +19,7 @@ import {
   DEFAULT_SUBAGENT_CTX_BUDGET,
   getSubagentContextBudget,
 } from './modelTiers';
+import { MAX_SUBAGENT_DEPTH, MAX_SUBAGENTS_PER_SESSION } from './agents';
 
 const codingAgentChat = vi.fn();
 const executeToolWithLimits = vi.fn();
@@ -460,3 +468,176 @@ function readFileCall(path: string) {
     ],
   };
 }
+
+// ─── Phase 2: Background subagent tests ───
+
+describe('runSubagentBackground', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
+  });
+
+  it('returns a handle immediately without waiting for completion', () => {
+    codingAgentChat.mockResolvedValue(attemptCompletionCall('done'));
+
+    const handle = runSubagentBackground({
+      agentName: 'explore',
+      description: 'Find files',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+    });
+
+    expect(handle.subagentId).toMatch(/^sub-/);
+    expect(handle.status).toBe('running');
+    expect(handle.agentName).toBe('explore');
+  });
+
+  it('registers the subagent so getBackgroundSubagent can find it', () => {
+    codingAgentChat.mockResolvedValue(attemptCompletionCall('done'));
+
+    const handle = runSubagentBackground({
+      agentName: 'explore',
+      description: 'Test background',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+    });
+
+    const found = getBackgroundSubagent(handle.subagentId);
+    expect(found).toBeDefined();
+    expect(found?.agentName).toBe('explore');
+  });
+
+  it('appears in listBackgroundSubagents', () => {
+    codingAgentChat.mockResolvedValue(attemptCompletionCall('done'));
+
+    runSubagentBackground({
+      agentName: 'explore',
+      description: 'List test',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+    });
+
+    const all = listBackgroundSubagents();
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.some(h => h.agentName === 'explore')).toBe(true);
+  });
+});
+
+// ─── Phase 1: Parallel batch_task tests ───
+
+describe('runBatchSubagents', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
+  });
+
+  it('runs multiple subagents in parallel and returns results in order', async () => {
+    codingAgentChat
+      .mockResolvedValueOnce(attemptCompletionCall('result A'))
+      .mockResolvedValueOnce(attemptCompletionCall('result B'));
+
+    const results = await runBatchSubagents([
+      { agentName: 'explore', description: 'Task A', workspaceRoot: '/w', modelName: 'm' },
+      { agentName: 'explore', description: 'Task B', workspaceRoot: '/w', modelName: 'm' },
+    ]);
+
+    expect(results).toHaveLength(2);
+    expect(results[0].result).toBe('result A');
+    expect(results[1].result).toBe('result B');
+    expect(results[0].completed).toBe(true);
+    expect(results[1].completed).toBe(true);
+  });
+
+  it('assigns each subagent a unique derived session ID for parallelism', async () => {
+    codingAgentChat
+      .mockResolvedValueOnce(attemptCompletionCall('r1'))
+      .mockResolvedValueOnce(attemptCompletionCall('r2'));
+
+    await runBatchSubagents([
+      { agentName: 'explore', description: 'T1', workspaceRoot: '/w', modelName: 'm', sessionId: 'sess-1' },
+      { agentName: 'explore', description: 'T2', workspaceRoot: '/w', modelName: 'm', sessionId: 'sess-1' },
+    ]);
+
+    // Each call should have a different streamId (derived session ID)
+    const calls = codingAgentChat.mock.calls;
+    const sessionIds = calls.map(c => c[c.length - 1]);
+    expect(new Set(sessionIds).size).toBeGreaterThan(1);
+  });
+
+  it('returns error results when depth exceeds MAX_SUBAGENT_DEPTH', async () => {
+    const results = await runBatchSubagents(
+      [{ agentName: 'explore', description: 'Deep', workspaceRoot: '/w', modelName: 'm' }],
+      MAX_SUBAGENT_DEPTH,
+    );
+
+    expect(results).toHaveLength(1);
+    expect(results[0].completed).toBe(false);
+    expect(results[0].result).toContain('Maximum subagent depth');
+  });
+});
+
+// ─── Phase 3: Depth tracking tests ───
+
+describe('depth tracking and session limits', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
+  });
+
+  it('exports MAX_SUBAGENT_DEPTH as 5', () => {
+    expect(MAX_SUBAGENT_DEPTH).toBe(5);
+  });
+
+  it('exports MAX_SUBAGENTS_PER_SESSION as 200', () => {
+    expect(MAX_SUBAGENTS_PER_SESSION).toBe(200);
+  });
+
+  it('tracks session subagent count', async () => {
+    codingAgentChat.mockResolvedValue(attemptCompletionCall('done'));
+
+    const before = getSessionSubagentCount('test-depth-session');
+    await runSubagent({
+      agentName: 'explore',
+      description: 'Count test',
+      workspaceRoot: '/w',
+      modelName: 'm',
+      sessionId: 'test-depth-session',
+    });
+    const after = getSessionSubagentCount('test-depth-session');
+    expect(after).toBeGreaterThan(before);
+  });
+});
+
+// ─── Phase 6: Parent context inheritance tests ───
+
+describe('parentContext inheritance', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
+  });
+
+  it('injects parentContext filesRead into the system prompt', async () => {
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+
+    const parentContext: ParentContext = {
+      filesRead: ['/src/foo.ts', '/src/bar.ts'],
+      recentSearches: ['grep("router")'],
+      planState: 'Phase 1: explore',
+    };
+
+    await runSubagent({
+      agentName: 'explore',
+      description: 'Test context',
+      workspaceRoot: '/w',
+      modelName: 'm',
+      parentContext,
+    });
+
+    const call = codingAgentChat.mock.calls[0];
+    const messages = call[1];
+    const sysPrompt = messages[0]?.content || '';
+    expect(sysPrompt).toContain('/src/foo.ts');
+    expect(sysPrompt).toContain('grep("router")');
+    expect(sysPrompt).toContain('Phase 1: explore');
+  });
+});

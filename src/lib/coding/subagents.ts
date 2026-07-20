@@ -1,7 +1,7 @@
 import { codingAgentChat } from './tauri';
 import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
-import { getAgent, SUBAGENT_RESTRICTED_TOOLS } from './agents';
+import { getAgent, SUBAGENT_RESTRICTED_TOOLS, MAX_SUBAGENT_DEPTH, MAX_SUBAGENTS_PER_SESSION } from './agents';
 import type { AgentDefinition } from './agents';
 import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
@@ -78,6 +78,79 @@ export async function callWithMutex<T>(fn: () => Promise<T>, sessionId: string =
   }
 }
 
+// ─── Background subagent registry ───
+// Tracks subagents dispatched with background:true so the parent can poll
+// their status via check_subagent / list_subagents tools.
+
+const backgroundSubagents = new Map<string, BackgroundSubagentHandle>();
+const sessionSubagentCounts = new Map<string, number>();
+
+/** Generate a unique subagent ID. */
+function generateSubagentId(): string {
+  return `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Increment the subagent count for a session, enforcing the cap. */
+function incrementSessionCount(sessionId: string): boolean {
+  const current = sessionSubagentCounts.get(sessionId) ?? 0;
+  if (current >= MAX_SUBAGENTS_PER_SESSION) return false;
+  sessionSubagentCounts.set(sessionId, current + 1);
+  return true;
+}
+
+/** Check if the session has reached its subagent cap. */
+export function isSessionAtCapacity(sessionId: string = 'default'): boolean {
+  return (sessionSubagentCounts.get(sessionId) ?? 0) >= MAX_SUBAGENTS_PER_SESSION;
+}
+
+/** Get the current subagent count for a session. */
+export function getSessionSubagentCount(sessionId: string = 'default'): number {
+  return sessionSubagentCounts.get(sessionId) ?? 0;
+}
+
+/** Register a background subagent handle. */
+export function registerBackgroundSubagent(handle: BackgroundSubagentHandle): void {
+  backgroundSubagents.set(handle.subagentId, handle);
+}
+
+/** Get a background subagent handle by ID. */
+export function getBackgroundSubagent(subagentId: string): BackgroundSubagentHandle | undefined {
+  return backgroundSubagents.get(subagentId);
+}
+
+/** List all background subagents, optionally filtered by session. */
+export function listBackgroundSubagents(): BackgroundSubagentHandle[] {
+  return Array.from(backgroundSubagents.values());
+}
+
+/** Update a background subagent's status/result. */
+export function updateBackgroundSubagent(subagentId: string, status: BackgroundSubagentHandle['status'], result?: SubagentResult): void {
+  const handle = backgroundSubagents.get(subagentId);
+  if (handle) {
+    handle.status = status;
+    if (result) handle.result = result;
+  }
+}
+
+/** Build a rich context seed from structured parent context. */
+function buildRichContextSeed(parentContext: ParentContext, contextSeed?: string): string | undefined {
+  const parts: string[] = [];
+  if (contextSeed) parts.push(contextSeed);
+  if (parentContext.filesRead?.length) {
+    parts.push(`Files already read: ${parentContext.filesRead.join(', ')}\nDo NOT re-read these files.`);
+  }
+  if (parentContext.recentSearches?.length) {
+    parts.push(`Recent searches performed:\n${parentContext.recentSearches.map(s => `  - ${s}`).join('\n')}`);
+  }
+  if (parentContext.planState) {
+    parts.push(`Current plan state:\n${parentContext.planState}`);
+  }
+  if (parentContext.pendingEdits?.length) {
+    parts.push(`Pending edits (not yet committed):\n${parentContext.pendingEdits.map(e => `  - ${e}`).join('\n')}`);
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
 // ─── Subagent runtime ───
 
 export interface SubagentParams {
@@ -101,6 +174,40 @@ export interface SubagentParams {
    *  Injected as "## Parent Context" so the subagent doesn't waste steps
    *  re-discovering what the parent already knows. */
   contextSeed?: string;
+  /** Nesting depth of this subagent. 0 = direct child of the main agent.
+   *  At MAX_SUBAGENT_DEPTH, task/batch_task tools are removed. */
+  depth?: number;
+  /** Structured parent context: recent searches, plan state, pending edits. */
+  parentContext?: ParentContext;
+  /** ID of the parent subagent (for nested background subagents). */
+  parentSubagentId?: string;
+  /** Optional role label for the agent graph (e.g. "reviewer"). */
+  agentRole?: string;
+}
+
+/** Structured context passed from parent to subagent for richer inheritance. */
+export interface ParentContext {
+  filesRead?: string[];
+  recentSearches?: string[];
+  planState?: string;
+  pendingEdits?: string[];
+}
+
+/** Result of a background subagent — stored for later polling. */
+export interface BackgroundSubagentHandle {
+  subagentId: string;
+  agentName: string;
+  description: string;
+  status: 'running' | 'completed' | 'failed';
+  result?: SubagentResult;
+  startedAt: number;
+  depth: number;
+  /** ID of the parent subagent, or null if spawned by the main agent. */
+  parentSubagentId?: string;
+  /** Optional role label (e.g. "reviewer", "tester") for the agent graph. */
+  agentRole?: string;
+  /** Child subagent IDs spawned by this subagent. */
+  childIds?: string[];
 }
 
 export interface SubagentResult {
@@ -122,27 +229,49 @@ function estimateTokenCount(text: string): number {
  * Uses the global model mutex so only one model call runs at a time.
  */
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
-  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed } = params;
+  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed, depth = 0, parentContext } = params;
 
   const agentDef = getAgent(agentName);
   if (!agentDef) {
     return { result: `Error: Unknown agent "${agentName}"`, stepsUsed: 0, completed: false };
   }
 
+  // Enforce session subagent cap
+  const sid = sessionId ?? 'default';
+  if (!incrementSessionCount(sid)) {
+    return { result: `Error: Subagent spawn limit reached (${MAX_SUBAGENTS_PER_SESSION} per session). Complete remaining work directly.`, stepsUsed: 0, completed: false };
+  }
+
   // Resolve effective model: explicit override > agent default > parent model
   const effectiveModel = modelOverride ?? agentDef.model ?? modelName;
   const effectiveCtx = getSubagentContextBudget(effectiveModel);
 
-  const maxSteps = agentDef.maxSteps ?? 25;
+  // Support both maxTurns (Claude Code convention) and maxSteps (legacy)
+  const maxSteps = agentDef.maxTurns ?? agentDef.maxSteps ?? 25;
   let systemPrompt = agentDef.systemPrompt || buildDefaultSubagentPrompt(agentDef);
 
+  // Build rich context seed from structured parent context + plain seed
+  const effectiveSeed = parentContext
+    ? buildRichContextSeed(parentContext, contextSeed)
+    : contextSeed;
+
   // Inject parent context seed so subagent doesn't re-discover what parent knows
-  if (contextSeed) {
-    systemPrompt += `\n\n## Parent Context\nThe parent agent has already gathered this information. Do NOT re-read these files or re-run these searches:\n${contextSeed}`;
+  if (effectiveSeed) {
+    systemPrompt += `\n\n## Parent Context\nThe parent agent has already gathered this information. Do NOT re-read these files or re-run these searches:\n${effectiveSeed}`;
   }
 
-  // Build tool definitions filtered to this agent's allowed tools
-  const allowedTools = getFilteredTools(agentDef);
+  // Inject depth awareness so the subagent knows its nesting level
+  if (depth > 0) {
+    systemPrompt += `\n\n## Subagent Depth\nYou are running at nesting depth ${depth}. Maximum depth is ${MAX_SUBAGENT_DEPTH}.`;
+  }
+
+  // Inject effort level if specified (controls reasoning depth)
+  if (agentDef.effort) {
+    systemPrompt += `\n\n## Reasoning Effort\nYour effort level is set to "${agentDef.effort}". Adjust your reasoning depth accordingly: low = concise answers, medium = balanced, high = thorough analysis, xhigh = exhaustive reasoning.`;
+  }
+
+  // Build tool definitions filtered to this agent's allowed tools (+ depth restriction)
+  const allowedTools = getFilteredTools(agentDef, depth);
   const agentToolsDefs = CODING_TOOLS.filter((t) => allowedTools.has(t.name));
   const toolDefs = agentToolsDefs.map((t) => ({
     type: 'function',
@@ -426,11 +555,115 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   return { result: lastResult, stepsUsed, completed, filesRead: Array.from(filesRead) };
 }
 
-function getFilteredTools(agentDef: AgentDefinition): Set<string> {
+/**
+ * Run a subagent in the background. Returns a handle immediately.
+ * The parent can poll via check_subagent / list_subagents.
+ */
+export function runSubagentBackground(params: SubagentParams): BackgroundSubagentHandle {
+  const subagentId = generateSubagentId();
+  const depth = params.depth ?? 0;
+  const handle: BackgroundSubagentHandle = {
+    subagentId,
+    agentName: params.agentName,
+    description: params.description,
+    status: 'running',
+    startedAt: Date.now(),
+    depth,
+    parentSubagentId: params.parentSubagentId,
+    agentRole: params.agentRole,
+    childIds: [],
+  };
+  registerBackgroundSubagent(handle);
+
+  // Register this child on the parent's childIds list (agent graph)
+  if (params.parentSubagentId) {
+    const parent = getBackgroundSubagent(params.parentSubagentId);
+    if (parent) {
+      if (!parent.childIds) parent.childIds = [];
+      parent.childIds.push(subagentId);
+    }
+  }
+
+  // Fire and forget — update the handle when done
+  runSubagent(params)
+    .then((result) => {
+      updateBackgroundSubagent(subagentId, 'completed', result);
+    })
+    .catch((err) => {
+      updateBackgroundSubagent(subagentId, 'failed', {
+        result: `Error: ${err instanceof Error ? err.message : String(err)}`,
+        stepsUsed: 0,
+        completed: false,
+      });
+    });
+
+  return handle;
+}
+
+/**
+ * Run multiple subagents in parallel. Each gets its own derived session ID
+ * so they don't serialize on each other's mutex. Results are returned in
+ * the same order as the input tasks.
+ */
+export async function runBatchSubagents(
+  tasks: Array<Omit<SubagentParams, 'depth'>>,
+  parentDepth: number = 0,
+): Promise<SubagentResult[]> {
+  const childDepth = parentDepth + 1;
+
+  // Check depth limit
+  if (childDepth > MAX_SUBAGENT_DEPTH) {
+    return tasks.map(() => ({
+      result: `Error: Maximum subagent depth (${MAX_SUBAGENT_DEPTH}) reached. Cannot spawn nested subagents.`,
+      stepsUsed: 0,
+      completed: false,
+    }));
+  }
+
+  // Check session capacity
+  const sessionId = tasks[0]?.sessionId ?? 'default';
+  const available = MAX_SUBAGENTS_PER_SESSION - getSessionSubagentCount(sessionId);
+  if (available < tasks.length) {
+    return tasks.map((_, i) => i < available ? {
+      result: '__PENDING__',
+      stepsUsed: 0,
+      completed: false,
+    } : {
+      result: `Error: Subagent spawn limit reached (${MAX_SUBAGENTS_PER_SESSION} per session).`,
+      stepsUsed: 0,
+      completed: false,
+    });
+  }
+
+  // Dispatch all in parallel — each with its own derived session ID
+  const results = await Promise.all(
+    tasks.map((task, i) => {
+      const childSessionId = `${task.sessionId ?? 'default'}-sub-${i}`;
+      return runSubagent({ ...task, sessionId: childSessionId, depth: childDepth });
+    }),
+  );
+
+  return results;
+}
+
+function getFilteredTools(agentDef: AgentDefinition, depth: number = 0): Set<string> {
   const allowed = agentDef.allowedTools === 'all'
     ? CODING_TOOLS.map((t) => t.name)
     : agentDef.allowedTools;
-  return new Set(allowed.filter((n) => !SUBAGENT_RESTRICTED_TOOLS.has(n)));
+  let filtered = allowed.filter((n) => !SUBAGENT_RESTRICTED_TOOLS.has(n));
+
+  // Remove disallowedTools (Claude Code parity)
+  if (agentDef.disallowedTools && agentDef.disallowedTools.length > 0) {
+    const deny = new Set(agentDef.disallowedTools);
+    filtered = filtered.filter((n) => !deny.has(n));
+  }
+
+  // At max depth, remove task and batch_task so the subagent can't nest further
+  if (depth >= MAX_SUBAGENT_DEPTH) {
+    filtered = filtered.filter((n) => n !== 'task' && n !== 'batch_task');
+  }
+
+  return new Set(filtered);
 }
 
 function loopDetectionKey(entry: { toolName: string; primaryArg: string; searchHash: string }): string {
