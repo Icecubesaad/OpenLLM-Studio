@@ -307,6 +307,15 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
     await agentPanelRef.current?.acceptEdit(id);
   }, []);
 
+  // UX-08: per-hunk handlers must not call whole-file accept/reject.
+  const handleAcceptHunk = useCallback(async (editId: string, hunkIndex: number) => {
+    await agentPanelRef.current?.acceptHunk?.(editId, hunkIndex);
+  }, []);
+
+  const handleRejectHunk = useCallback(async (editId: string, hunkIndex: number) => {
+    await agentPanelRef.current?.rejectHunk?.(editId, hunkIndex);
+  }, []);
+
   const handleFileModified = useCallback(
     async (path: string) => {
       if (!workspaceRoot || !path) return;
@@ -934,8 +943,8 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
                       edits={pendingEditsList}
                       onAccept={handleAcceptEdit}
                       onReject={handleRejectEdit}
-                      onAcceptHunk={handleAcceptEdit}
-                      onRejectHunk={handleRejectEdit}
+                      onAcceptHunk={handleAcceptHunk}
+                      onRejectHunk={handleRejectHunk}
                     />
                   </div>
                 ) : (

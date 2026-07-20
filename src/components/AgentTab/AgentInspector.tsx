@@ -53,6 +53,8 @@ interface AgentInspectorProps {
   skillRefreshKey?: number;
   onBrowseGlobalSkills?: () => void;
   onNewSkill?: () => void;
+  /** Pass the active model down for LLM tools (e.g. natural language rule generation) */
+  selectedModel?: string;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -92,7 +94,7 @@ const EMPTY_PENDING_EDITS: PendingEdit[] = [];
 const EMPTY_TURN: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit: _onAcceptEdit, onRejectEdit, onRefreshEdits, onAcceptAll: _onAcceptAll, onUndoAll, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills: _onBrowseGlobalSkills, onNewSkill: _onNewSkill }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit: _onAcceptEdit, onRejectEdit, onRefreshEdits, onAcceptAll: _onAcceptAll, onUndoAll, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const turnChanges = turnChangesProp ?? EMPTY_TURN;
   const reviewItems = useMemo(() => {
@@ -394,6 +396,8 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
               workspaceRoot={workspaceRoot}
               disabledIds={Array.from(disabledSkillIds)}
               refreshKey={skillRefreshKey}
+              onBrowseGlobalSkills={onBrowseGlobalSkills}
+              onNewSkill={onNewSkill}
               onToggleSkill={(id) => {
                 setDisabledSkillIds((prev) => {
                   const next = new Set(prev);
@@ -409,16 +413,22 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           </div>
         )}
 
-        {view.type === 'database' && (
+        {/* UX-21: raw DB browser is a GA footgun — only ship in dev builds. */}
+        {view.type === 'database' && import.meta.env.DEV && (
           <DatabasePanel
             workspaceRoot={workspaceRoot}
             activeSessionId={activeSessionId}
           />
         )}
+        {view.type === 'database' && !import.meta.env.DEV && (
+          <div className="flex flex-col items-center justify-center h-full px-6 text-center text-[12px] text-[#6c6a64]">
+            <p>Database inspector is only available in development builds.</p>
+          </div>
+        )}
 
         {view.type === 'rules' && (
           <div className="h-full overflow-hidden">
-            <RulesPanel workspaceRoot={workspaceRoot} />
+            <RulesPanel workspaceRoot={workspaceRoot} selectedModel={selectedModel} />
           </div>
         )}
 
@@ -666,17 +676,21 @@ function EnvironmentPanel({
 
       <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
 
-      {/* Database section — live persisted-data inspector */}
-      <div className="p-2">
-        <SectionHeader label="Database" />
-        <InspectorRow
-          icon={<SourcesIcon />}
-          label="View stored sessions"
-          onClick={() => onViewChange({ type: 'database' })}
-        />
-      </div>
+      {/* UX-21: Database section only in DEV builds */}
+      {import.meta.env.DEV && (
+        <>
+          <div className="p-2">
+            <SectionHeader label="Database" />
+            <InspectorRow
+              icon={<SourcesIcon />}
+              label="View stored sessions"
+              onClick={() => onViewChange({ type: 'database' })}
+            />
+          </div>
 
-      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
+          <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
+        </>
+      )}
 
       {/* Rules section */}
       <div className="p-2">
@@ -836,8 +850,9 @@ function ReviewPanel({
         <button
           type="button"
           onClick={() => onRefreshEdits?.()}
-          className="p-1.5 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors shrink-0"
+          className="p-1.5 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           title="Refresh"
+          aria-label="Refresh"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />

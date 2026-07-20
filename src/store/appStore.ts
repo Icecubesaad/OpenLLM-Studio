@@ -249,7 +249,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   editorPreferences: loadEditorPreferences(),
 
-  workspaceRoot: localStorage.getItem('openllm-last-workspace-root'),
+  // Hydrate last workspace, but treat empty/whitespace as null so a cleared
+  // key never becomes a truthy path that re-opens a deleted project.
+  workspaceRoot: (() => {
+    try {
+      const raw = localStorage.getItem('openllm-last-workspace-root');
+      if (!raw || !raw.trim()) return null;
+      return raw.trim();
+    } catch {
+      return null;
+    }
+  })(),
 
   projects: [],
 
@@ -469,16 +479,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 
+  // App is fully free for now — license activation is intentionally a no-op
+  // stub. Do not wire to Rust LicenseManager until paid tiers launch.
   activateLicense: async (_key) => {
     set({ licenseLoading: true });
-    // Stub: real license activation goes here.
     const tier = 'pro' as const;
     set({ licenseLoading: false, licenseTier: tier });
     return { tier };
   },
 
   checkLicense: async () => {
-    // Stub: real license validation goes here.
+    // No-op while the product is free for everyone.
   },
 
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),

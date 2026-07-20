@@ -134,6 +134,43 @@ fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
         .join("models")
 }
 
+/// Ensure chat tables exist. After a manual DB wipe, rusqlite `ensure_all_schema`
+/// used to recreate only agent/project tables; tauri-plugin-sql migrations may
+/// not re-run, leaving Chat page queries failing with "no such table: conversations".
+pub(crate) fn ensure_chat_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversations_updated_at ON conversations(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id);
+        CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at);
+        "#,
+    )
+    .map_err(|e| format!("Failed to ensure chat schema: {}", e))?;
+
+    // Idempotent column adds from later migrations (010, 015).
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_name TEXT", []);
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN edited_at TEXT", []);
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN metadata TEXT", []);
+    Ok(())
+}
+
 pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
@@ -482,7 +519,9 @@ pub async fn get_conversations(db_path: String) -> Result<Vec<Conversation>, Str
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
-    // Schema is guaranteed by ensure_all_schema() at startup.
+    // Safety net: after a manual DB wipe, agent tables may exist without chat tables.
+    ensure_chat_schema(&conn)?;
+
     db::get_conversations(&conn)
         .map_err(|e| e.to_string())
 }
@@ -529,20 +568,7 @@ pub async fn create_conversation(
             err_msg
         })?;
     
-    // Verify the conversations table exists
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
-        [],
-        |row| row.get(0)
-    ).unwrap_or(false);
-    
-    if !table_exists {
-        println!("[CMD] ERROR: conversations table does not exist! Running migrations manually...");
-        // Run the initial schema migration
-        conn.execute_batch(include_str!("../migrations/001_initial_schema.sql"))
-            .map_err(|e| format!("Failed to create schema: {}", e))?;
-        println!("[CMD] Schema created successfully");
-    }
+    ensure_chat_schema(&conn)?;
     
     db::create_conversation(&conn, &model_name, &title)
         .map_err(|e| {

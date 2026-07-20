@@ -567,6 +567,21 @@ fn cloud_context_window(model_name: &str) -> i32 {
     200_000
 }
 
+/// BE-02: one toast per process so a flaky DB doesn't spam the UI every step.
+fn emit_settings_load_warning_once(app_handle: &tauri::AppHandle, detail: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
+    static EMITTED: AtomicBool = AtomicBool::new(false);
+    if EMITTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let msg = format!(
+        "Optimization settings could not be loaded (using defaults): {}",
+        detail
+    );
+    let _ = app_handle.emit("settings-load-warning", msg);
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(
@@ -592,9 +607,24 @@ pub async fn coding_agent_chat(
 
     // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
     // Cloud models: best-effort per-model window (provider still enforces real limits).
-    let db_settings = rusqlite::Connection::open(db_path.as_path())
-        .ok()
-        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+    // BE-02: do not silently swallow DB errors — log + one-time frontend toast.
+    let db_settings = match rusqlite::Connection::open(db_path.as_path()) {
+        Ok(conn) => match crate::db::get_optimization_settings(&conn) {
+            Ok(settings) => Some(settings),
+            Err(e) => {
+                tracing::warn!("[coding_agent_chat] Failed to load optimization settings: {}", e);
+                eprintln!("[coding_agent_chat] Failed to load optimization settings: {}", e);
+                emit_settings_load_warning_once(&app_handle, &e.to_string());
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!("[coding_agent_chat] Failed to open DB for settings: {}", e);
+            eprintln!("[coding_agent_chat] Failed to open DB for settings: {}", e);
+            emit_settings_load_warning_once(&app_handle, &e.to_string());
+            None
+        }
+    };
 
     let options = if is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
@@ -1080,6 +1110,8 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
 /// NOT EXISTS, so this is safe to run repeatedly and never diverges from the
 /// canonical plugin migrations.
 pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
+    // Chat (conversations/messages) first so Chat page never races agent-only bootstrap.
+    crate::commands::ensure_chat_schema(conn)?;
     ensure_agent_tables(conn)?;
     crate::commands::ensure_optimization_settings_schema(conn)?;
     let _ = crate::license_manager::ensure_license_tables(conn);
@@ -1177,8 +1209,16 @@ pub fn delete_project_db(
     // lowercase, but a project upserted before this fix may be stored with
     // mixed casing. A literal `=` match would hit 0 rows and the "deleted"
     // project would silently survive (and re-seed on next launch).
-    // Cascade: drop the project's sessions too (agent_messages follow via the
-    // existing ON DELETE CASCADE on agent_sessions).
+    // Cascade: explicitly delete agent_messages first. SQLite FK enforcement is
+    // OFF by default at runtime, so ON DELETE CASCADE on agent_sessions is inert
+    // unless PRAGMA foreign_keys=ON — orphaned messages would accumulate forever.
+    conn.execute(
+        "DELETE FROM agent_messages WHERE session_id IN (
+            SELECT id FROM agent_sessions
+            WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))
+        )",
+        rusqlite::params![workspace_root],
+    ).map_err(|e| format!("Delete messages error: {}", e))?;
     conn.execute(
         "DELETE FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))",
         rusqlite::params![workspace_root],

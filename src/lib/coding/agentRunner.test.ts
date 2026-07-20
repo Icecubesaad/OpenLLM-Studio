@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   AgentRunner,
   buildToolFailureRecoveryPrompt,
+  classifyGenerationError,
   isPlanMarkdownPath,
   isToolLoop,
   planStateFromTodoItems,
@@ -133,6 +134,28 @@ vi.mock('./prompts', () => ({
 function wait(ms = 10) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+describe('classifyGenerationError', () => {
+  it('hints at API key issues for 401/unauthorized', () => {
+    const out = classifyGenerationError('401 Unauthorized: invalid API key');
+    expect(out).toContain('401');
+    expect(out).toMatch(/API key/i);
+  });
+
+  it('hints at model selection when model is missing', () => {
+    const out = classifyGenerationError('model not found: gpt-xyz');
+    expect(out).toMatch(/Select an available model/i);
+  });
+
+  it('hints at network when fetch fails', () => {
+    const out = classifyGenerationError('fetch failed: ECONNREFUSED');
+    expect(out).toMatch(/Network|daemon/i);
+  });
+
+  it('passes through unknown errors unchanged', () => {
+    expect(classifyGenerationError('something weird')).toBe('something weird');
+  });
+});
 
 describe('AgentRunner', () => {
   beforeEach(() => {

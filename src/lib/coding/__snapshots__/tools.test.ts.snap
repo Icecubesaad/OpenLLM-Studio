@@ -92,7 +92,7 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.",
+      "description": "Create a NEW file with the complete content provided. write_file is REJECTED on files that already exist — you MUST use edit_file (single surgical change) or apply_patch (multi-hunk edit) to modify an existing file. Only call write_file for files that do not exist yet. If unsure whether a file exists, read_file or list_directory first; if it exists, switch to edit_file/apply_patch.",
       "name": "write_file",
       "parameters": {
         "properties": {
@@ -687,12 +687,12 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.",
+      "description": "Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete.",
       "name": "todowrite",
       "parameters": {
         "properties": {
           "items": {
-            "description": "Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"",
+            "description": "Comma-separated list of todo items for this chat only. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"",
             "type": "string",
           },
         },
@@ -935,7 +935,7 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
     - replace (string, required): The code to replace the search match with
     - description (string, required): Human-readable description of what this edit does
 
-- write_file: Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.
+- write_file: Create a NEW file with the complete content provided. write_file is REJECTED on files that already exist — you MUST use edit_file (single surgical change) or apply_patch (multi-hunk edit) to modify an existing file. Only call write_file for files that do not exist yet. If unsure whether a file exists, read_file or list_directory first; if it exists, switch to edit_file/apply_patch.
   Parameters:
     - path (string, required): Path for the new file (relative to workspace root, or absolute)
     - content (string, required): The COMPLETE content for the new file (must include everything — headers, boilerplate, etc.)
@@ -1073,9 +1073,9 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
   Parameters:
     - stashRef (string, required): The stash ref returned by create_checkpoint
 
-- todowrite: Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.
+- todowrite: Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete.
   Parameters:
-    - items (string, required): Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"
+    - items (string, required): Comma-separated list of todo items for this chat only. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"
 
 - skill: Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.
   Parameters:

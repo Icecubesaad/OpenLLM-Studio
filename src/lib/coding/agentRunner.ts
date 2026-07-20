@@ -10,7 +10,6 @@ import { ToolExecutor } from './toolExecutor';
 import {
   codingAgentChat,
   agentLog,
-  readWorkspaceFile,
   type ChatCompletionResult,
 } from './tauri';
 import { parseToolCallsFromResponse } from './toolCallParser';
@@ -35,6 +34,27 @@ import {
 } from './agentConstants';
 import { getSystemPromptForModel } from './prompts';
 import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
+
+/**
+ * Classify a raw generation failure into a user-actionable error string.
+ * Keeps the "Error: …" prefix contract so AgentChatPanel can render Retry.
+ */
+export function classifyGenerationError(raw: string): string {
+  const text = (raw || '').trim() || 'Unknown error';
+  if (/401|unauthorized|invalid.?api.?key|api.?key.*(missing|required|invalid)|no api key/i.test(text)) {
+    return `${text}\n\nHint: Add or refresh your API key in Settings.`;
+  }
+  if (/model.*(not found|unavailable|unknown|does not exist)|no model|select a model|model_not_found/i.test(text)) {
+    return `${text}\n\nHint: Select an available model in the model picker.`;
+  }
+  if (/ECONNREFUSED|ENOTFOUND|fetch failed|network|timed?\s*out|timeout|socket hang up|Failed to fetch/i.test(text)) {
+    return `${text}\n\nHint: Network or local daemon is down — check connectivity and that the model runtime is running.`;
+  }
+  if (/rate.?limit|429|too many requests|quota/i.test(text)) {
+    return `${text}\n\nHint: Rate limited — wait a moment and retry.`;
+  }
+  return text;
+}
 
 /** A chat message as consumed/produced by the runner. Includes `system`. */
 export interface RunnerChatMessage {
@@ -263,6 +283,11 @@ export interface ApprovalRequestPayload {
 export interface AgentRunnerCallbacks {
   /** A new assistant/tool message was produced. */
   onMessage?: (message: AgentMessage) => void;
+  /**
+   * Token usage from a completed model call (prompt + completion).
+   * Used to accumulate session spend for the SessionTokenBadge.
+   */
+  onUsage?: (usage: { promptTokens: number; completionTokens: number }) => void;
   /** Step counter changed. */
   onStep?: (step: number) => void;
   /** Phase changed. */
@@ -604,6 +629,7 @@ export class AgentRunner {
     // mode the model may also produce a plan in its first assistant response.
     this.currentPlan = null;
     for (const msg of initialMessages) {
+      if (msg.role === 'system') continue;
       if (msg.content) {
         const parsed = parsePlanMarkdown(msg.content);
         if (parsed && parsed.steps.length > 0) {
@@ -712,18 +738,10 @@ export class AgentRunner {
         }
 
         const stepsRemaining = Math.max(0, maxSteps - step);
-        // Todos come only from this run's executor (chat-scoped). Do not inject
-        // workspace-global .openllm/tasks.md — that leaked todos across chats.
-        let planDocExtra = '';
-        try {
-          const planContent = await readWorkspaceFile('.openllm/plan.md', workspaceRoot);
-          if (planContent.trim()) {
-            planDocExtra = `[Plan Document]\n${planContent}\n\n`;
-          }
-        } catch {
-          // Ignore if file doesn't exist
-        }
-
+        // Todos come only from this run's executor (chat-scoped).
+        // Do NOT inject workspace-global plan/task files (.openllm/plan.md,
+        // plan.md, tasks.md) — those leaked old plans/todos into brand-new
+        // chats after delete/reimport of the same folder.
         const contextPack = packAgentContext({
           phase: currentPhase,
           stepCount: step,
@@ -744,10 +762,9 @@ export class AgentRunner {
         chatMessages = chatMessages.filter(
           (m) => !(m.role === 'system' && m.content.startsWith('[WORKING MEMORY]')),
         );
-        const planExtra = planDocExtra.trim();
         chatMessages.push({
           role: 'system',
-          content: `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}${planExtra ? `\n## Plan Document\n${planExtra}` : ''}`,
+          content: `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}`,
         });
         agentLog(`Step ${step} | Injected context pack: ${contextPack.tokens} tokens`).catch(() => {});
 
@@ -789,6 +806,20 @@ export class AgentRunner {
             }
             // Prefer the authoritative final content; fall back to streamed text.
             if (result && !result.content && streamed) result = { ...result, content: streamed };
+            // UX-03: surface real usage when the backend provides metrics.
+            if (result?.metrics) {
+              const promptTokens = Number(result.metrics.prompt_tokens) || 0;
+              const completionTokens = Number(result.metrics.eval_tokens) || 0;
+              if (promptTokens > 0 || completionTokens > 0) {
+                callbacks.onUsage?.({ promptTokens, completionTokens });
+              }
+            } else if (result?.content) {
+              // Fallback estimate so the session badge is not stuck at 0 forever.
+              const estimated = Math.ceil(result.content.length / 4);
+              if (estimated > 0) {
+                callbacks.onUsage?.({ promptTokens: 0, completionTokens: estimated });
+              }
+            }
             agentLog(`Step ${step} | Content: ${result?.content?.slice(0, 500)}`).catch(() => {});
             break;
           } catch (err) {
@@ -1706,15 +1737,18 @@ export class AgentRunner {
     } catch (err) {
       emitStreaming(false, '');
       const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
-      const errorText = err instanceof Error
+      const rawText = err instanceof Error
         ? `${err.message}${cause ? ` (cause: ${cause})` : ''}`
         : typeof err === 'string'
         ? err
         : `Failed to get response: ${JSON.stringify(err)}`;
+      // UX-01: classify gen failures so the bubble + Retry UI can show a
+      // actionable hint (API key vs model vs network) instead of a raw dump.
+      const classified = classifyGenerationError(rawText);
       const errorMessage: AgentMessage = {
         id: `msg-${Date.now()}-err`,
         role: 'assistant',
-        content: `Error: ${errorText}`,
+        content: `Error: ${classified}`,
         createdAt: new Date().toISOString(),
       };
       sendMessage(errorMessage);

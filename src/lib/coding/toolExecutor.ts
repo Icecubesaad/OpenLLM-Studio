@@ -1371,24 +1371,19 @@ export class ToolExecutor {
         // File doesn't exist yet - that's fine for new files
       }
 
-      // Refuse to overwrite existing files — force the model to use edit_file instead
+      // The file already exists. Previously this returned a hard error to force
+      // the model to use edit_file, but that wasted a step and caused small
+      // models to loop by retrying write_file (they didn't understand they had
+      // to switch tools). Now we auto-redirect: a write_file on an existing
+      // file is transparently performed as a full-content overwrite routed
+      // through the normal edit/diff/review flow below (the `fileExists` branch).
+      // This succeeds instead of failing, produces a reviewable + revertible
+      // edit, and the result message nudges the model toward edit_file /
+      // apply_patch for future changes. `overwrite=true` (set by the agent-loop
+      // fallback after repeated failed edits) takes the same path explicitly.
       // Note: fileExists check (not just `if (original)`) because empty files
       // have original="" which is falsy, but they still exist on disk.
-      // If overwrite=true (forced by agent loop fallback after failed edits),
-      // proceed with the write and treat it as a replacement.
-      if (fileExists && !overwrite) {
-        // Include the full file content so the model can immediately use
-        // edit_file without needing a separate read_file call. Small models
-        // (3B) often loop by retrying write_file when they get this error,
-        // because they don't understand they need to switch tools.
-        const lines = original.split('\n');
-        const numberedContent = lines
-          .map((line, i) => `${i + 1}: ${line}`)
-          .join('\n');
-        return {
-          result: `Error: File ${this.relativizePath(path)} already exists (you may have created it earlier in this task) — write_file is ONLY for NEW files. Use edit_file to modify it. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
-        };
-      }
+      const autoOverwriteExisting = fileExists && !overwrite;
 
       const normalizedContent = normalizeLineEndings(content);
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
@@ -1411,7 +1406,7 @@ export class ToolExecutor {
           status: 'pending',
         });
         return {
-          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${autoOverwriteExisting ? "\nNote: this file already existed — write_file was auto-redirected to a full-content edit. For future changes prefer edit_file (single change) or apply_patch (multi-hunk)." : ""}`,
           pendingEdit: edit,
         };
       }

@@ -147,6 +147,10 @@ export interface AgentChatPanelHandle {
   rejectEdit: (id: string) => Promise<void>;
   acceptAllEdits: () => Promise<void>;
   rejectAllEdits: () => Promise<void>;
+  /** Apply a single hunk of a pending edit (real per-hunk, not whole-file). */
+  acceptHunk: (editId: string, hunkIndex: number) => Promise<void>;
+  /** Reject a single hunk of a pending edit (real per-hunk, not whole-file). */
+  rejectHunk: (editId: string, hunkIndex: number) => Promise<void>;
   sendMessage: (message: string, attachment?: ChatAttachment) => void;
   stop: () => void;
   /** Run the verify-fix loop after a batch of edits. */
@@ -192,6 +196,8 @@ interface AgentChatPanelProps {
   onModelChange?: (model: string) => void;
   /** Called when the agent starts or stops running. */
   onRunningChange?: (running: boolean) => void;
+  /** PM-09: session id currently running (null when idle) for sidebar indicators. */
+  onRunningSessionChange?: (sessionId: string | null) => void;
   /** Optional controlled active session id. When provided, session switching is handled externally. */
   activeSessionId?: string | null;
   /** Called when the panel wants to change the active session (controlled or uncontrolled). */
@@ -651,6 +657,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   onAgentModeChange,
   onModelChange,
   onRunningChange,
+  onRunningSessionChange,
   activeSessionId: controlledActiveSessionId,
   onActiveSessionChange,
   sessions: controlledSessions,
@@ -1790,7 +1797,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     return toolExecutorsRef.current[sessionId];
   }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, resolveTrustLevel, applyAccessPermissions, agentMode, lspEnabled]);
 
-  // Reset executors, compact overrides, and prep caches when workspace changes
+  // Reset executors, compact overrides, prep caches, and plan/todo UI when the
+  // workspace changes so a previous project's checklist never sticks.
   useEffect(() => {
     toolExecutorsRef.current = {};
     sessionCompactRef.current.clear();
@@ -1799,7 +1807,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     clearCodebaseIndexCache();
     clearAgentPrepCache();
     onModelContextUsageChange?.(null);
-  }, [workspaceRoot, onModelContextUsageChange]);
+    setLivePlanState(null);
+    setLatestPlan(null);
+    planNameRef.current = null;
+    currentPlanRef.current = null;
+    onPlanUpdate?.(null);
+    fetchedSessionIdsRef.current.clear();
+  }, [workspaceRoot, onModelContextUsageChange, onPlanUpdate]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
   // Ref so accept/reject-all (and imperative handle) never use a stale executor.
@@ -1936,6 +1950,40 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
       for (const p of paths) onFileModified?.(p);
       onFileExplorerRefreshProp();
+    },
+    // UX-08: real per-hunk apply (legacy CodingWindow PendingEditsPanel).
+    acceptHunk: async (editId: string, hunkIndex: number) => {
+      const exec = toolExecutorRef.current;
+      const countRemaining = (original: string, proposed: string) => {
+        const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+        return rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+      };
+      const ok = await exec.acceptHunk(editId, hunkIndex, acceptHunkIntoBaseline, countRemaining);
+      if (ok) {
+        onEditsUpdate(exec.getPendingEdits());
+        const edit = exec.getAllEdits().find((e) => e.id === editId);
+        if (edit) onFileModified?.(edit.path);
+        else onAcceptEdit(editId);
+      }
+    },
+    rejectHunk: async (editId: string, hunkIndex: number) => {
+      const exec = toolExecutorRef.current;
+      const before = exec.getAllEdits().find((e) => e.id === editId);
+      const countRemaining = (original: string, proposed: string) => {
+        const rows = annotateDiffHunks(computeLineDiff(original, proposed));
+        return rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
+      };
+      const ok = await exec.rejectHunk(editId, hunkIndex, rejectHunkContent, countRemaining);
+      if (ok) {
+        onEditsUpdate(exec.getPendingEdits());
+        if (before) {
+          onFileModified?.(before.path);
+          onFileExplorerRefreshProp();
+        }
+        if (!exec.getAllEdits().some((e) => e.id === editId)) {
+          onRejectEdit(editId);
+        }
+      }
     },
     runVerifyFixLoop: async () => {
       if (!workspaceRoot) return { success: false, finalSummary: 'No workspace open.' };
@@ -2623,6 +2671,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             setStreamingContent('');
           }
         },
+        // UX-03: accumulate real/estimated tokens so SessionTokenBadge is not stuck at 0.
+        onUsage: ({ promptTokens, completionTokens }) => {
+          if (runGenerationRef.current !== generation) return;
+          const delta = Math.max(0, promptTokens) + Math.max(0, completionTokens);
+          if (delta <= 0) return;
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === sessionId
+                ? { ...s, cumulativeTokens: (s.cumulativeTokens ?? 0) + delta }
+                : s,
+            ),
+          );
+        },
         onStep: (step) => {
           if (runGenerationRef.current !== generation) return;
           // Preserve prior step prose before clearing the live bubble.
@@ -3285,6 +3346,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setAttachment(null);
       pendingAttachmentRef.current = null;
     }
+    // PM-06: capture the draft before clearing so a failed session create can restore it.
+    const draftToRestore = currentInput;
     setInput('');
     {
       const ta = inputRefA3.current;
@@ -3357,6 +3420,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         console.error('Failed to create db session', err);
         const message = err instanceof Error ? err.message : String(err);
         onDbError?.(`Failed to create chat session: ${message}`);
+        // Restore the typed text so the user can retry without retyping.
+        setInput(draftToRestore);
         isStreamingRef.current = false;
         setIsStreaming(false);
         setPrepStatus(null);
@@ -3977,6 +4042,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     onRunningChange?.(showLiveRunUi);
   }, [showLiveRunUi, onRunningChange]);
 
+  // PM-09: surface which session is running so the sidebar can show a live dot.
+  useEffect(() => {
+    onRunningSessionChange?.(showLiveRunUi ? runningSessionId : null);
+  }, [showLiveRunUi, runningSessionId, onRunningSessionChange]);
+
   // Memoize tool filtering/dedup to avoid re-running the IIFE on every render
   const uniqueExecutingTools = useMemo(() => {
     const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
@@ -4098,7 +4168,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           </div>
         ) : null}
 
-        {activeMessages.map((msg) => {
+        {activeMessages.map((msg, index) => {
           // Live messages (sent/streamed after the session is active) animate
           // in; pre-existing backlog stays static so loading a chat doesn't
           // jitter as every bubble replays the rise-in animation at once.
@@ -4135,16 +4205,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <span className="text-[11px] text-[#E07070]/90">
                           {/401|unauthorized|api key|invalid.*key/i.test(msg.content)
-                            ? 'Auth / API key issue'
-                            : /network|fetch failed|ECONN|timeout|timed out/i.test(msg.content)
-                              ? 'Network error'
-                              : /no model|model.*not|unknown model/i.test(msg.content)
-                                ? 'Model unavailable'
-                                : 'Generation failed'}
+                            ? 'Auth / API key issue — add a key in Settings'
+                            : /network|fetch failed|ECONN|timeout|timed out|daemon/i.test(msg.content)
+                              ? 'Network / daemon down — check connectivity'
+                              : /no model|model.*not|unknown model|select an available model/i.test(msg.content)
+                                ? 'Model unavailable — pick another model'
+                                : /rate.?limit|429|quota/i.test(msg.content)
+                                  ? 'Rate limited — wait and retry'
+                                  : 'Generation failed'}
                         </span>
                         <button
                           type="button"
-                          className="click-scale px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#C15F3C]/20 hover:bg-[#C15F3C]/30 text-[#E8A090] transition-all"
+                          aria-label="Retry last message"
+                          className="click-scale px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#C15F3C]/20 hover:bg-[#C15F3C]/30 text-[#E8A090] transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                           onClick={() => {
                             // Re-send the previous user message if present.
                             const sess = sessions.find((s) => s.id === resolveSessionId(activeSessionId));
@@ -4168,74 +4241,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     )}
                   </div>
                 )}
-                {(() => {
-                  const edits =
-                    msg.fileSnapshots?.map((e) => ({
-                      path: e.path,
-                      added: e.added ?? 0,
-                      removed: e.removed ?? 0,
-                      kind: (e.kind ??
-                        (!e.original || e.original.length === 0
-                          ? 'create'
-                          : 'edit')) as 'create' | 'edit',
-                    })) ??
-                    msg.pendingEdits?.map((e) => ({
-                      path: e.path,
-                      added: e.addedLines,
-                      removed: e.removedLines,
-                      kind: e.kind,
-                    })) ??
-                    msg.editSummary?.map((e) => ({
-                      path: e.path,
-                      added: e.added,
-                      removed: e.removed,
-                      kind: (e.kind ??
-                        (e.removed === 0 && e.added > 0 ? 'create' : 'edit')) as 'create' | 'edit',
-                    })) ??
-                    [];
-                  if (edits.length === 0) return null;
-                  return (
-                    <FileEditSummaryCard
-                      edits={edits}
-                      onReview={() => {
-                        // Seed Review with EVERY file from this message, not just the first.
-                        const snaps = msg.fileSnapshots?.length
-                          ? msg.fileSnapshots
-                          : (msg.pendingEdits ?? []).map((e) => ({
-                              path: e.path,
-                              original: e.original ?? '',
-                              proposed: e.proposed ?? '',
-                              added: e.addedLines,
-                              removed: e.removedLines,
-                              kind: e.kind,
-                            }));
-                        if (snaps.length > 0) {
-                          recordTurnChanges(
-                            snaps.map((s, i) => ({
-                              id: `review-${msg.id}-${i}-${s.path}`,
-                              path: s.path,
-                              original: s.original ?? '',
-                              proposed: ('proposed' in s ? s.proposed : '') ?? '',
-                              description: 'Agent edit',
-                              kind: (s.kind ??
-                                (!s.original || s.original.length === 0
-                                  ? 'create'
-                                  : 'edit')) as 'create' | 'edit',
-                              addedLines: s.added ?? 0,
-                              removedLines: s.removed ?? 0,
-                              editCount: 1,
-                              status: 'accepted' as const,
-                            })),
-                          );
-                        }
-                        onOpenInspectorView?.({ type: 'review' });
-                      }}
-                      onUndo={() => {
-                        void revertMessageFiles(msg);
-                      }}
-                    />
-                  );
-                })()}
                 {msg.toolResults && msg.toolResults.length > 0 && (
                   <div className="space-y-1 mt-1">
                     {msg.toolResults.map((tr) =>
@@ -4295,20 +4300,114 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           onClick={() => onOpenInspectorView?.({ type: 'plan' })}
                         />
                       ) : (
-                        <UnifiedToolCard
-                          key={tr.toolCallId}
-                          toolName={tr.toolName}
-                          args={tr.args || {}}
-                          status="completed"
-                          resultContent={tr.content}
-                          onOpenFile={handleOpenToolFile}
-                          onSelect={handleOpenToolFile}
-                          defaultCollapsed={true}
-                        />
+                        // Skip inline tool cards for write/edit tools when we have an editSummary
+                        // to avoid duplicate rendering (the FileEditSummaryCard below handles these)
+                        (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'apply_patch' || tr.toolName === 'batch_patch') &&
+                        (msg.editSummary?.length || msg.fileSnapshots?.length || msg.pendingEdits?.length) ? (
+                          null
+                        ) : (
+                          <UnifiedToolCard
+                            key={tr.toolCallId}
+                            toolName={tr.toolName}
+                            args={tr.args || {}}
+                            status="completed"
+                            resultContent={tr.content}
+                            onOpenFile={handleOpenToolFile}
+                            onSelect={handleOpenToolFile}
+                            defaultCollapsed={true}
+                          />
+                        )
                       )
                     )}
                   </div>
                 )}
+                {/* Consolidated edit summary card — rendered AFTER all tool results
+                    so it appears at the end of the response as a single summary. */}
+                {(() => {
+                  const edits =
+                    msg.fileSnapshots?.map((e) => ({
+                      path: e.path,
+                      added: e.added ?? 0,
+                      removed: e.removed ?? 0,
+                      kind: (e.kind ??
+                        (!e.original || e.original.length === 0
+                          ? 'create'
+                          : 'edit')) as 'create' | 'edit',
+                    })) ??
+                    msg.pendingEdits?.map((e) => ({
+                      path: e.path,
+                      added: e.addedLines,
+                      removed: e.removedLines,
+                      kind: e.kind,
+                    })) ??
+                    msg.editSummary?.map((e) => ({
+                      path: e.path,
+                      added: e.added,
+                      removed: e.removed,
+                      kind: (e.kind ??
+                        (e.removed === 0 && e.added > 0 ? 'create' : 'edit')) as 'create' | 'edit',
+                    })) ??
+                    [];
+                  if (edits.length === 0) return null;
+
+                  // Deduplicate: if the NEXT message in this session has the exact same edits, skip rendering
+                  // to push the edit card to the very end of the AI's multi-message response.
+                  if (index < activeMessages.length - 1) {
+                    const nextMsg = activeMessages[index + 1];
+                    const nextEdits =
+                      nextMsg.fileSnapshots?.map(e => e.path) ??
+                      nextMsg.pendingEdits?.map(e => e.path) ??
+                      nextMsg.editSummary?.map(e => e.path) ??
+                      [];
+                    if (
+                      nextEdits.length === edits.length &&
+                      edits.every((e, i) => e.path === nextEdits[i])
+                    ) {
+                      return null;
+                    }
+                  }
+
+                  return (
+                    <FileEditSummaryCard
+                      edits={edits}
+                      onReview={() => {
+                        const snaps = msg.fileSnapshots?.length
+                          ? msg.fileSnapshots
+                          : (msg.pendingEdits ?? []).map((e) => ({
+                              path: e.path,
+                              original: e.original ?? '',
+                              proposed: e.proposed ?? '',
+                              added: e.addedLines,
+                              removed: e.removedLines,
+                              kind: e.kind,
+                            }));
+                        if (snaps.length > 0) {
+                          recordTurnChanges(
+                            snaps.map((s, i) => ({
+                              id: `review-${msg.id}-${i}-${s.path}`,
+                              path: s.path,
+                              original: s.original ?? '',
+                              proposed: ('proposed' in s ? s.proposed : '') ?? '',
+                              description: 'Agent edit',
+                              kind: (s.kind ??
+                                (!s.original || s.original.length === 0
+                                  ? 'create'
+                                  : 'edit')) as 'create' | 'edit',
+                              addedLines: s.added ?? 0,
+                              removedLines: s.removed ?? 0,
+                              editCount: 1,
+                              status: 'accepted' as const,
+                            })),
+                          );
+                        }
+                        onOpenInspectorView?.({ type: 'review' });
+                      }}
+                      onUndo={() => {
+                        void revertMessageFiles(msg);
+                      }}
+                    />
+                  );
+                })()}
                 <div className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button
                     className="p-1 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
@@ -4446,18 +4545,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             sticky-bottom scrolling so subsequent tokens follow the latest.
             Hidden at conversation start before any manual scroll. */}
         {!isAtBottom && hasManuallyScrolledRef.current && (
-          <button
-            data-testid={TEST_IDS.jumpToLatest}
-            onClick={jumpToLatest}
-            className="click-scale sticky bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1f1e1b] border border-[#C15F3C]/40 text-[11px] text-[#e8e4dc] hover:border-[#C15F3C] hover:bg-[#252320] transition-all shadow-lg shadow-black/40 z-10 mx-auto"
-            style={{ width: 'fit-content', display: 'flex' }}
-            title="Jump to latest"
-          >
-            <svg className="w-3 h-3 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-            </svg>
-            <span>Jump to latest</span>
-          </button>
+          <div className="sticky bottom-6 z-10 flex justify-center pointer-events-none">
+            <button
+              data-testid={TEST_IDS.jumpToLatest}
+              onClick={jumpToLatest}
+              className="click-scale pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#1f1e1b]/95 backdrop-blur-sm border border-[#C15F3C]/40 text-[11px] text-[#e8e4dc] hover:border-[#C15F3C] hover:bg-[#252320] transition-all shadow-lg shadow-black/50"
+              title="Jump to latest"
+            >
+              <svg className="w-3 h-3 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+              </svg>
+              <span>Jump to latest</span>
+            </button>
+          </div>
         )}
       </div>
 

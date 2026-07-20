@@ -2,11 +2,53 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./lib/monaco-setup";
 import App from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./index.css";
 import "streamdown/styles.css";
 
+// APP-04: Capture unhandled errors / rejections so silent Tauri invoke
+// failures surface instead of becoming "it just stopped working".
+function surfaceGlobalError(source: string, detail: string) {
+  console.error(`[${source}]`, detail);
+  try {
+    // Lazy-import store so this module stays side-effect light for tests.
+    void import("./store/appStore").then(({ useAppStore }) => {
+      useAppStore.getState().addToast(
+        source === "unhandledrejection"
+          ? `Background error: ${detail.slice(0, 160)}`
+          : `Unexpected error: ${detail.slice(0, 160)}`,
+        "error",
+      );
+    });
+  } catch {
+    /* toast is best-effort */
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("error", (event) => {
+    const detail =
+      event.error instanceof Error
+        ? event.error.message
+        : event.message || "Unknown error";
+    surfaceGlobalError("window.error", detail);
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    const detail =
+      reason instanceof Error
+        ? reason.message
+        : typeof reason === "string"
+          ? reason
+          : JSON.stringify(reason);
+    surfaceGlobalError("unhandledrejection", detail || "Promise rejected");
+  });
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>,
 );

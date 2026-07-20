@@ -4,6 +4,7 @@ import { useAppStore } from './store/appStore';
 import { LandingPage } from './pages/LandingPage';
 import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
 
@@ -41,15 +42,59 @@ function App() {
     getDbPath();
   }, []);
 
-  // Listen for navigation events from model cards
+  // Load optimization settings (incl. num_ctx) at app start so the agent
+  // context dial / budget use Settings → Context Length everywhere — not only
+  // after the user visits the Settings page once.
+  useEffect(() => {
+    if (!dbPath) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { getOptimizationSettings } = await import('./lib/tauri');
+        const settings = await getOptimizationSettings(dbPath);
+        if (!cancelled) {
+          useAppStore.getState().setOptimizationSettings(settings);
+        }
+      } catch (err) {
+        console.error('[App] Failed to load optimization settings:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dbPath]);
+
+  // Listen for navigation events from model cards / upgrade modal
   useEffect(() => {
     const handleNavigateToChat = () => {
       setCurrentPage('chat');
     };
+    const handleNavigateToSettings = () => {
+      setCurrentPage('settings');
+    };
 
     window.addEventListener('navigate-to-chat', handleNavigateToChat);
-    return () => window.removeEventListener('navigate-to-chat', handleNavigateToChat);
+    window.addEventListener('navigate-to-settings', handleNavigateToSettings);
+    return () => {
+      window.removeEventListener('navigate-to-chat', handleNavigateToChat);
+      window.removeEventListener('navigate-to-settings', handleNavigateToSettings);
+    };
   }, []);
+
+  // BE-02: one-time toast when Rust falls back on default optimization settings.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(({ listen }) => {
+      void listen<string>('settings-load-warning', (event) => {
+        addToast(event.payload || 'Optimization settings could not be loaded', 'error');
+      }).then((fn) => {
+        unlisten = fn;
+      }).catch(() => {});
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [addToast]);
 
   useEffect(() => {
     const checkForUpdate = async () => {
@@ -93,21 +138,27 @@ function App() {
     <div className="h-full overflow-hidden bg-[#141413]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {currentPage === 'landing' ? (
-        <LandingPage onNavigate={setCurrentPage} />
+        <ErrorBoundary label="Landing" compact>
+          <LandingPage onNavigate={setCurrentPage} />
+        </ErrorBoundary>
       ) : (
         <div className="flex h-full overflow-hidden">
           <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
           
           <div className="flex-1 min-h-0">
             {currentPage === 'library' && (
-              <Suspense fallback={<PageLoader />}>
-                <ModelLibraryPage />
-              </Suspense>
+              <ErrorBoundary label="Models" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <ModelLibraryPage />
+                </Suspense>
+              </ErrorBoundary>
             )}
             {currentPage === 'chat' ? (
-              <Suspense fallback={<PageLoader />}>
-                <ChatPage dbPath={dbPath} />
-              </Suspense>
+              <ErrorBoundary label="Chat" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <ChatPage dbPath={dbPath} />
+                </Suspense>
+              </ErrorBoundary>
             ) : (
               // Keep ChatPage mounted (hidden) so the active conversation survives
               // navigating to another section and back. State lives in the global
@@ -121,12 +172,16 @@ function App() {
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
             <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full">
-              <CodingPage />
+              <ErrorBoundary label="Code" compact>
+                <CodingPage />
+              </ErrorBoundary>
             </div>
             {currentPage === 'settings' && (
-              <Suspense fallback={<PageLoader />}>
-                <SettingsPage />
-              </Suspense>
+              <ErrorBoundary label="Settings" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <SettingsPage />
+                </Suspense>
+              </ErrorBoundary>
             )}
           </div>
         </div>
@@ -166,8 +221,6 @@ function SideNav({
   updateAvailable: boolean;
 }) {
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
-  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
-  const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
 
   const topItems: NavItem[] = [
     {
@@ -215,17 +268,15 @@ function SideNav({
     const active = currentPage === item.id;
     const showUpdateDot = item.id === 'settings' && updateAvailable;
     
-    const handleClick = async () => {
+    const handleClick = () => {
       onNavigate(item.id);
       if (item.id === 'coding') {
         setActiveMainTab('agent');
-        if (!workspaceRoot) {
-          const { getRecentProjects } = await import('./lib/coding/workspace');
-          const recent = getRecentProjects();
-          if (recent.length > 0) {
-            setWorkspaceRoot(recent[0]);
-          }
-        }
+        // Do NOT auto-open the most recent project here. That resurrected
+        // "deleted" projects from localStorage and re-upserted them into the DB
+        // as soon as the user clicked Code. Workspace is restored only via:
+        // - explicit Open Folder / landing recent click
+        // - openllm-last-workspace-root if the user never cleared it
       }
     };
 
@@ -234,7 +285,7 @@ function SideNav({
         <button
           onClick={handleClick}
           data-testid={`nav-${item.id}`}
-          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus:outline-none active:scale-[0.96] ${
+          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] active:scale-[0.96] ${
             active
               ? 'bg-[#252320] text-[#faf9f5]'
               : 'text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[#1f1e1b]'

@@ -277,9 +277,9 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      'Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.',
+      'Create a NEW file with the complete content provided. write_file is REJECTED on files that already exist — you MUST use edit_file (single surgical change) or apply_patch (multi-hunk edit) to modify an existing file. Only call write_file for files that do not exist yet. If unsure whether a file exists, read_file or list_directory first; if it exists, switch to edit_file/apply_patch.',
     systemMessageDescription: {
-      prefix: 'To create or fully overwrite a file, use write_file with the filepath and the complete file contents.',
+      prefix: 'To create a NEW file that does not exist yet, use write_file with the filepath and the complete file contents. If the file ALREADY exists, do NOT use write_file — use edit_file (one change) or apply_patch (multiple changes) instead; write_file is rejected on existing files.',
       exampleArgs: [['path', 'src/utils.ts'], ['content', 'export function add(a: number, b: number) { return a + b; }'], ['description', 'Create utility file with add function']],
     },
     parameters: {

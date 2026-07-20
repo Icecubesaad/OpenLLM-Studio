@@ -138,10 +138,22 @@ export async function applyDiff(
   return await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
 }
 
+/** Metrics from llama-server / cloud providers (optional — not all paths fill this). */
+export interface InferenceMetrics {
+  prompt_tokens?: number;
+  eval_tokens?: number;
+  total_duration_ms?: number;
+  tokens_per_second?: number;
+  prompt_tokens_per_second?: number;
+  eval_duration_ms?: number;
+}
+
 export interface ChatCompletionResult {
   content: string;
   tool_calls: ToolCallResult[];
   finish_reason?: string;
+  /** Present when the backend reports real usage (local metrics / cloud usage). */
+  metrics?: InferenceMetrics | null;
 }
 
 export async function codingAgentChat(

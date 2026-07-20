@@ -63,6 +63,43 @@ fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // APP-03: Capture panics to a log file. Packaged Tauri webviews hide stderr,
+    // so without this an unwrap() crash is invisible to users and support.
+    {
+        let panic_log_path = std::env::temp_dir().join("openllm-studio-panic.log");
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let name = thread.name().unwrap_or("<unnamed>");
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown".into());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "Box<Any>".to_string()
+            };
+            let line = format!(
+                "[{}] PANIC in thread '{}': {} @ {}\n",
+                chrono::Utc::now().to_rfc3339(),
+                name,
+                payload,
+                location
+            );
+            eprintln!("{}", line.trim_end());
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&panic_log_path)
+            {
+                use std::io::Write;
+                let _ = f.write_all(line.as_bytes());
+            }
+        }));
+    }
+
     // Initialize tracing subscriber for structured logging.
     // In debug: all traces go to stderr. In release: filtered by env var.
     {

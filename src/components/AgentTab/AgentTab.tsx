@@ -23,6 +23,14 @@ import {
 } from '../../lib/coding/skillsConfig';
 import { clearAgentPrepCache } from '../../lib/coding/agentPrepCache';
 import { isPinableContextFilePath } from '../CodingWindow/ToolCards';
+import { resetAgentWorkspaceState } from '../../lib/coding/agentWorkspaceReset';
+import {
+  clearPinnedContextForProject,
+  forgetProjectLocally,
+  loadProjectContextMap,
+  saveProjectContextMap,
+} from '../../lib/coding/projectLocalState';
+import { addRecentProject } from '../../lib/coding/workspace';
 
 interface AgentTabProps {
   workspaceRoot: string | null;
@@ -53,27 +61,6 @@ function dedupeProjects(projects: Project[]): Project[] {
   return result;
 }
 
-// Per-project pinned context files, persisted to localStorage so they survive
-// project switches AND app restarts (previously a single global array that
-// leaked across projects and was lost on reload).
-const PROJECT_CONTEXT_KEY = 'openllm.projectContextFiles.v1';
-type ProjectContextMap = Record<string, string[]>;
-function loadProjectContextMap(): ProjectContextMap {
-  try {
-    const raw = localStorage.getItem(PROJECT_CONTEXT_KEY);
-    return raw ? (JSON.parse(raw) as ProjectContextMap) : {};
-  } catch {
-    return {};
-  }
-}
-function saveProjectContextMap(map: ProjectContextMap) {
-  try {
-    localStorage.setItem(PROJECT_CONTEXT_KEY, JSON.stringify(map));
-  } catch {
-    /* storage unavailable — fall back to in-memory only */
-  }
-}
-
 export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }: AgentTabProps) {
   const workspaceRoot = normalizeRoot(rawWorkspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
@@ -99,6 +86,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
   const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [isRunning, setIsRunning] = useState(false);
+  /** PM-09: which session (if any) has a backgrounded agent run. */
+  const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'environment' });
   // Dynamically-tracked context files for the Sources panel (UX plan §4A).
   // Populated from read_file / search_code tool events emitted by the chat panel.
@@ -120,11 +109,15 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [chatLoading, setChatLoading] = useState(false);
-  // Safety net: auto-clear the loading spinner if it stays on for >5 seconds.
-  // This prevents permanent spinners caused by dropped events or race conditions.
+  // PM-10: when the 5s safety timeout fires, surface a load error instead of
+  // silently leaving a half-loaded panel with no spinner and no message.
+  const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   useEffect(() => {
     if (!chatLoading) return;
-    const timer = setTimeout(() => setChatLoading(false), 5000);
+    const timer = setTimeout(() => {
+      setChatLoading(false);
+      setChatLoadError('Loading timed out. The chat may be incomplete — try selecting it again.');
+    }, 5000);
     return () => clearTimeout(timer);
   }, [chatLoading]);
   const [hasActiveConversation, setHasActiveConversation] = useState(false);
@@ -228,6 +221,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       setProjects(normalizedProjects);
       if (normalizedProjects.length > 0) {
         const sessionsMap = new Map<string, ChatSession[]>();
+        let sessionLoadFailures = 0;
         for (const p of normalizedProjects) {
           try {
             const sessions = await listAgentSessions(p.workspace_root);
@@ -239,19 +233,33 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
               createdAt: s.created_at,
               lastActiveAt: s.updated_at,
             })));
-          } catch (e) {
-            // Ignore failure for individual project
+          } catch {
+            // PM-05: don't silently swallow — count and toast after the loop.
+            sessionLoadFailures += 1;
+            sessionsMap.set(p.workspace_root, []);
           }
         }
         setProjectSessions(sessionsMap);
+        if (sessionLoadFailures > 0) {
+          addToast(
+            sessionLoadFailures === 1
+              ? 'Failed to load chats for 1 project'
+              : `Failed to load chats for ${sessionLoadFailures} projects`,
+            'error',
+          );
+        }
       }
-    } catch {
+    } catch (err) {
       setProjects([]);
+      addToast(
+        `Failed to load projects: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
     } finally {
       loadingProjectsRef.current = false;
       setIsLoadingProjects(false);
     }
-  }, []);
+  }, [addToast]);
 
   // Move the given project to the top of the sidebar list locally (without a
   // full backend round-trip) so the "most recent project" ordering updates
@@ -338,31 +346,39 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         }));
         loaded.sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime());
         if (loadId !== sessionLoadIdRef.current) return;
-        // Keep a draft composer in the list, but open the most recent real chat
-        // so returning users land in their last conversation (not an empty draft).
+        // Always land on a fresh temp composer when opening a project.
+        // Auto-selecting the last real chat rehydrated old todowrite checklists
+        // into Tasks/Plan and felt like "ghost todos" after reimport.
+        // History stays in the sidebar — user clicks a chat to reopen it.
+        //
+        // Never merge message bodies from prior React state here: that kept
+        // todowrite tool results alive across project open and painted ghost tasks.
+        // Selecting a history chat loads messages from the DB instead.
         const temp = makeTemp();
-        setSessions((prev) => {
-          const mergedLoaded = loaded.map(l => {
-            const existing = prev.find(p => p.id === l.id);
-            if (existing && existing.messages.length > 0) {
-              return { ...l, messages: existing.messages, lastActiveAt: existing.lastActiveAt };
-            }
-            return l;
-          });
-          return [temp, ...mergedLoaded];
-        });
+        setSessions([temp, ...loaded]);
+        // Clear plan/todos immediately so a previous project's checklist never
+        // sticks while messages for a history chat load.
+        setLivePlan(null);
+        setModelContextUsed(null);
         if (pendingSessionIdRef.current) {
           setActiveSessionId(pendingSessionIdRef.current);
           setHasActiveConversation(true);
           pendingSessionIdRef.current = null;
         } else {
-          const lastReal = loaded[0];
-          setActiveSessionId(lastReal.id);
-          setHasActiveConversation(true);
+          setActiveSessionId(temp.id);
+          setHasActiveConversation(false);
         }
         emptySessionIdsRef.current.set(workspaceRoot, new Set([temp.id]));
-      } catch {
+      } catch (err) {
         if (loadId !== sessionLoadIdRef.current) return;
+        // PM-05: surface read-side failures so the panel isn't silently empty.
+        addToast(
+          `Failed to load chats: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+        setChatLoadError(
+          `Failed to load chats: ${err instanceof Error ? err.message : String(err)}`,
+        );
         const fallback: ChatSession = {
           id: `temp-${Date.now()}`,
           title: 'New Chat',
@@ -374,6 +390,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         setSessions([fallback]);
         setActiveSessionId(fallback.id);
         emptySessionIdsRef.current.set(workspaceRoot, new Set([fallback.id]));
+      } finally {
+        if (loadId === sessionLoadIdRef.current) {
+          setChatLoading(false);
+        }
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -407,6 +427,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         // Load this project's previously-pinned context (persisted per-project),
         // instead of leaking or clearing — each project keeps its own sources.
         setContextFiles(loadProjectContextMap()[normalizeRoot(selected) ?? ''] ?? []);
+        addRecentProject(selected);
         setWorkspaceRoot(selected);
         setActiveMainTab('agent');
         const projectName = selected.replace(/\\/g, '/').split('/').filter(Boolean).pop() || selected;
@@ -417,7 +438,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     } catch (err) {
       console.error('[AgentTab] Failed to open directory:', err);
     }
-  }, [setWorkspaceRoot, setContextFiles]);
+  }, [setWorkspaceRoot, setContextFiles, setActiveMainTab]);
 
   // Stable callback so the memoized SessionSidebar doesn't re-render on every
   // AgentTab render (an inline arrow here was breaking React.memo and forcing
@@ -613,16 +634,29 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     // leaking or wiping them. Always land on a fresh temp composer for the
     // project; real chats load in the background via the workspaceRoot effect.
     setChatLoading(true);
+    setChatLoadError(null);
     setHasActiveConversation(false);
     // Hard-clear chat-scoped state so previous project's todos / review never stick.
     setLivePlan(null);
     setModelContextUsed(null);
+    // PM-03: pending edits are global store state — clear on project switch so
+    // project A's diffs never surface while viewing project B.
+    setPendingEdits([]);
     useAppStore.getState().clearAgentTurnChanges();
     const loadedCtx = (loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []).filter(
       (p) => typeof p === 'string' && isPinableContextFilePath(p),
     );
     setContextFiles(loadedCtx);
-    const cached = (projectSessions.get(root) ?? []).filter((s) => !s.id.startsWith('temp-'));
+    // Sidebar stubs only — never carry cached messages across project switch
+    // (todowrite lists in those messages rehydrate into the Tasks panel).
+    const normalizedRoot = normalizeRoot(root) ?? root;
+    const cached = (
+      projectSessions.get(root) ??
+      projectSessions.get(normalizedRoot) ??
+      []
+    )
+      .filter((s) => !s.id.startsWith('temp-'))
+      .map((s) => (s.messages.length > 0 ? { ...s, messages: [] } : s));
     const temp: ChatSession = {
       id: `temp-${Date.now()}`,
       title: 'New Chat',
@@ -634,9 +668,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     setSessions([temp, ...cached]);
     setActiveSessionId(temp.id);
     emptySessionIdsRef.current.set(root, new Set([temp.id]));
+    emptySessionIdsRef.current.set(normalizedRoot, new Set([temp.id]));
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
-  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles, selectedModel]);
+  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles, setPendingEdits, selectedModel]);
 
   const handleSelectSession = useCallback((id: string | null, root?: string) => {
     // If the chat belongs to a different project than the one currently open,
@@ -648,6 +683,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
     if (id === activeSessionId) return;
     setChatLoading(true);
+    setChatLoadError(null);
     // Todos/plan checklist are per-chat; clear immediately so the previous
     // conversation's tasks never flash in the inspector.
     setLivePlan(null);
@@ -686,8 +722,17 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // If the deleted session was active, fall back to the first remaining session
   // (creating a fresh one if the project is now empty).
   const handleDeleteSession = useCallback(async (sessionId: string) => {
+    // PM-04: deleting a session while the agent is writing to it orphans the run.
+    if (isRunning) {
+      addToast('Stop the running agent before deleting.', 'error');
+      return;
+    }
     const sessionToDelete = sessions.find(s => s.id === sessionId);
     if (!sessionToDelete) return;
+
+    // PM-01: irreversible — require explicit confirmation.
+    const title = sessionToDelete.title?.trim() || 'this chat';
+    if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
 
     const remaining = sessions.filter((s) => s.id !== sessionId);
     setSessions(remaining);
@@ -731,7 +776,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         setHasActiveConversation(false);
       }
     }
-  }, [sessions, activeSessionId, addToast, selectedModel]);
+  }, [sessions, activeSessionId, addToast, selectedModel, isRunning]);
 
   // Rename a project in the DB (upsert with the same normalized root updates
   // the name in place) and update the local list so the sidebar reflects it.
@@ -749,11 +794,66 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [addToast]);
 
-  // Delete a project entirely: drop it from the DB, prune it from the local
-  // project list + cross-project session cache, and clear its pinned context.
-  // If the deleted project is the one currently open, fall back gracefully.
+  // Delete a project entirely: DB row + sessions, browser recent/pins/last-
+  // workspace, and on-disk agent leftovers (plan.md / .openllm/). Source code
+  // is never deleted. Switch away from the open root before DB delete so the
+  // upsert-on-open effect cannot re-seed the same project.
   const handleDeleteProject = useCallback(async (root: string) => {
+    // PM-04: cascade delete would wipe sessions the active run is still writing.
+    if (isRunning) {
+      addToast('Stop the running agent before deleting.', 'error');
+      return;
+    }
     const normalized = normalizeRoot(root) ?? root;
+    const project =
+      projects.find((p) => normalizeRoot(p.workspace_root) === normalized) ?? null;
+    const projectName =
+      project?.name?.trim() ||
+      normalized.replace(/\\/g, '/').split('/').filter(Boolean).pop() ||
+      normalized;
+    // Count chats that will be cascade-deleted (from the local cache).
+    const chatCount = (projectSessions.get(normalized) ?? sessions)
+      .filter((s) => !s.id.startsWith('temp-'))
+      .length;
+    // PM-01: cascade deletes all sessions + messages — name the consequence.
+    const chatLabel =
+      chatCount === 0
+        ? 'all chats'
+        : chatCount === 1
+          ? '1 chat'
+          : `${chatCount} chats`;
+    if (
+      !window.confirm(
+        `Delete project "${projectName}" and ${chatLabel}?\n\n` +
+          'This also removes this project from Recent, clears pinned context, and ' +
+          'deletes agent files in the folder (plan.md, .openllm/). Source code is kept.\n\n' +
+          'This cannot be undone.',
+      )
+    ) {
+      return;
+    }
+
+    // Clear workspace FIRST when deleting the open project so the upsert-on-open
+    // effect cannot re-insert the row after deleteProject succeeds.
+    const deletingOpen = normalizeRoot(workspaceRoot) === normalized;
+    const remaining = projects.filter((p) => normalizeRoot(p.workspace_root) !== normalized);
+
+    if (deletingOpen) {
+      setLivePlan(null);
+      setContextFiles([]);
+      setPendingEdits([]);
+      setSessions([]);
+      setActiveSessionId('');
+      setHasActiveConversation(false);
+      if (remaining.length > 0) {
+        // Switch away before DB delete so we never upsert the dying root again.
+        const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
+        setWorkspaceRoot(nextRoot);
+      } else {
+        setWorkspaceRoot(null);
+      }
+    }
+
     try {
       await deleteProject(normalized);
     } catch (err) {
@@ -761,44 +861,39 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       return;
     }
 
-    // Compute remaining from the pre-delete list so we can fall back without a
-    // stale closure on setState, then prune local caches.
-    const remaining = projects.filter((p) => normalizeRoot(p.workspace_root) !== normalized);
+    // Best-effort wipe of on-disk agent leftovers so re-importing the same folder
+    // does not revive old plans/memory into the first new chat.
+    const fsRoot = root || normalized;
+    try {
+      await resetAgentWorkspaceState(fsRoot);
+    } catch {
+      /* non-fatal — DB + local state already cleared */
+    }
+
     setProjects(remaining);
     setProjectSessions((prev) => {
       const next = new Map(prev);
       next.delete(normalized);
-      // Also drop any alternate-casing keys that normalize to the same root.
       for (const key of Array.from(next.keys())) {
         if (normalizeRoot(key) === normalized) next.delete(key);
       }
       return next;
     });
-    // Clear this project's pinned context (both store map + localStorage).
-    const map = loadProjectContextMap();
-    delete map[normalized];
-    saveProjectContextMap(map);
+    // Clear browser-side state so the landing page + pins don't resurrect this project.
+    forgetProjectLocally(root);
+    forgetProjectLocally(normalized);
+    setLivePlan(null);
+    clearAgentPrepCache(normalized);
 
-    // If we just deleted the open project, switch back to the most recent one
-    // (or to a clean Welcome state if none remain).
-    if (normalizeRoot(workspaceRoot) === normalized) {
-      if (remaining.length > 0) {
-        const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
-        handleSelectProject(nextRoot);
-      } else {
-        // No projects left — clear workspace and sessions so the empty-state
-        // UI renders. Do not leave a temp session attached to a null root.
-        setWorkspaceRoot(null);
-        setSessions([]);
-        setActiveSessionId('');
-        setHasActiveConversation(false);
-        setContextFiles([]);
-        setPendingEdits([]);
-      }
+    if (deletingOpen && remaining.length > 0) {
+      const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
+      handleSelectProject(nextRoot);
     }
   }, [
     addToast,
     projects,
+    projectSessions,
+    sessions,
     workspaceRoot,
     setWorkspaceRoot,
     setSessions,
@@ -806,7 +901,49 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     handleSelectProject,
     setContextFiles,
     setPendingEdits,
+    isRunning,
   ]);
+
+  // Wipe on-disk agent artifacts (plan.md, .openllm/, …) + local pins/UI plan
+  // state so reopening this folder feels fresh without removing the project.
+  const handleResetAgentState = useCallback(async (root: string) => {
+    const normalized = normalizeRoot(root) ?? root;
+    const projectName =
+      normalized.replace(/\\/g, '/').split('/').filter(Boolean).pop() || normalized;
+    const confirmed = window.confirm(
+      `Reset agent state for "${projectName}"?\n\n` +
+        'This permanently deletes plan.md / TODO.md and the .openllm folder ' +
+        '(memory, skills, permissions) inside this project. Chat history is kept. ' +
+        'Source code is not touched.',
+    );
+    if (!confirmed) return;
+
+    // Prefer the original root for filesystem ops (preserves real casing on disk).
+    const fsRoot = root || normalized;
+    try {
+      const result = await resetAgentWorkspaceState(fsRoot);
+      clearPinnedContextForProject(normalized);
+      clearAgentPrepCache(normalized);
+      if (normalizeRoot(workspaceRoot) === normalized) {
+        setContextFiles([]);
+        setLivePlan(null);
+        setPlanRefreshKey((k) => k + 1);
+        setPendingEdits([]);
+      }
+      if (result.failed.length > 0) {
+        addToast(
+          `Agent state partially reset (${result.removed.length} removed; ${result.failed.length} failed)`,
+          'error',
+        );
+      } else if (result.removed.length === 0) {
+        addToast('No agent state files found — already clean', 'success');
+      } else {
+        addToast(`Agent state reset (${result.removed.length} item${result.removed.length === 1 ? '' : 's'} removed)`, 'success');
+      }
+    } catch (err) {
+      addToast(`Reset agent state failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  }, [addToast, workspaceRoot, setContextFiles, setPendingEdits]);
 
   const handleNewSessionInProject = useCallback(async (root: string) => {
     // When switching to a *different* project, load that project's pinned
@@ -1081,7 +1218,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           onDeleteSession={handleDeleteSession}
           onRenameProject={handleRenameProject}
           onDeleteProject={handleDeleteProject}
+          onResetAgentState={handleResetAgentState}
           isLoadingProjects={isLoadingProjects}
+          runningSessionId={runningSessionId}
+          onStopRunningSession={handleStop}
         />
         <div className="flex-1 flex items-center justify-center relative overflow-hidden">
           {/* Subtle ambient glow — Hermes-inspired */}
@@ -1126,6 +1266,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       onAgentModeChange={setAgentMode}
       onModelChange={setSelectedModel}
       onRunningChange={setIsRunning}
+      onRunningSessionChange={setRunningSessionId}
       activeSessionId={activeSessionId}
       onActiveSessionChange={handleSelectSession}
       sessions={sessions}
@@ -1167,7 +1308,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
             onDeleteSession={handleDeleteSession}
             onRenameProject={handleRenameProject}
             onDeleteProject={handleDeleteProject}
+            onResetAgentState={handleResetAgentState}
             isLoadingProjects={isLoadingProjects}
+            runningSessionId={runningSessionId}
+            onStopRunningSession={handleStop}
           />
         )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
@@ -1198,16 +1342,37 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                     </div>
                   </div>
                 )}
-                
+                {/* PM-10: timed-out / failed load — show recovery, not a blank panel */}
+                {chatLoadError && !chatLoading && (
+                  <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 max-w-md w-[min(90%,28rem)]">
+                    <div
+                      role="alert"
+                      data-testid="chat-load-error"
+                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#E8A090] shadow-lg"
+                    >
+                      <p className="flex-1 min-w-0 leading-relaxed">{chatLoadError}</p>
+                      <button
+                        type="button"
+                        onClick={() => setChatLoadError(null)}
+                        className="shrink-0 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+                        aria-label="Dismiss load error"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* ─── Floating Top-Left Breadcrumb & Sidebar Toggle ─── */}
                 <div className="absolute top-3 left-4 z-20 flex items-center gap-3" style={{ pointerEvents: 'none' }}>
                   <div className="flex items-center bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm" style={{ pointerEvents: 'auto' }}>
                     <button
                       onClick={() => setLeftPanelOpen(!leftPanelOpen)}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus:outline-none ${
+                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                         leftPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
                       }`}
                       title="Toggle Sidebar (Left Panel)"
+                      aria-label="Toggle sidebar"
                     >
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                         <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -1246,10 +1411,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   <div className="flex items-center bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm">
                     <button
                       onClick={handleToggleTerminal}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus:outline-none ${
+                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                         showTerminal ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
                       }`}
                       title="Toggle Terminal (Bottom Panel)"
+                      aria-label="Toggle terminal"
                     >
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                         <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -1258,10 +1424,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                     </button>
                     <button
                       onClick={handleToggleRightPanel}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus:outline-none ${
+                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                         rightPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
                       }`}
                       title="Toggle Inspector (Right Sidebar)"
+                      aria-label="Toggle inspector"
                     >
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                         <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -1302,7 +1469,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                           {projectName}
                         </p>
                       )}
-                      <p className="text-center text-[14px] text-[#6c6a64] mb-10 max-w-[460px] mx-auto leading-relaxed">
+                      <p className="text-center text-[14px] text-[#6c6a64] mb-8 max-w-[460px] mx-auto leading-relaxed">
                         Working in <span className="text-[#e8e4dc] font-medium">{projectName}</span>.{' '}
                         Type a task, question, or reference files with <span className="font-mono text-[#a09d96]">@file</span>.{' '}
                         Switch modes with <span className="font-mono text-[#a09d96]">/plan</span>{' '}
@@ -1310,6 +1477,28 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         <span className="font-mono text-[#a09d96]">/auto</span>.{' '}
                         Use skills with <span className="font-mono text-[#a09d96]">/skills "skill-name" your prompt</span>.
                       </p>
+
+                      {/* UX-07: starter prompt chips for empty state */}
+                      <div className="flex flex-wrap items-center justify-center gap-2 mb-8 max-w-[560px] mx-auto">
+                        {[
+                          'Explain this codebase',
+                          'Find bugs in the project',
+                          'Write tests for the main modules',
+                          'Add a feature',
+                          'Refactor messy code',
+                          'Summarize recent git changes',
+                        ].map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            disabled={!hasModels || !agentReady || isRunning}
+                            onClick={() => handleSend(chip)}
+                            className="px-3 py-1.5 rounded-full text-[12px] text-[#a09d96] bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.08)] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.08)] hover:border-[rgba(193,95,60,0.35)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
 
                       {/* Composer */}
                       <AgentComposer
@@ -1393,6 +1582,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
             />
             <div className="flex-1 min-w-0">
               <AgentInspector
+                selectedModel={selectedModel}
                 view={inspectorView}
                 workspaceRoot={workspaceRoot ?? ''}
                 pendingEdits={pendingEdits}
@@ -1421,6 +1611,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 onDisabledSkillsChange={persistDisabledSkillIds}
                 skillRefreshKey={skillRefreshKey}
                 activeSessionId={activeSessionId.startsWith('temp-') ? null : activeSessionId}
+                onBrowseGlobalSkills={handleBrowseSkills}
+                onNewSkill={() => setNewSkillOpen(true)}
               />
             </div>
           </div>

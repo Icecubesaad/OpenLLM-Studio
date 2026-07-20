@@ -6,6 +6,31 @@ interface MemoryPanelProps {
   workspaceRoot: string;
 }
 
+/**
+ * Treat missing / unreadable-but-expected-empty memory as an empty editor so
+ * the panel is usable on first open (agent often never creates memory.md yet).
+ * Real permission / IO failures still surface as errors.
+ */
+export function isBenignMemoryLoadError(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes('not found') ||
+    m.includes('no such file') ||
+    m.includes('does not exist') ||
+    m.includes('enoent') ||
+    m.includes('cannot find') ||
+    m.includes('path is outside workspace root') ||
+    m.includes('path is invalid') ||
+    m.includes('invalid path') ||
+    m.includes('path is not a file') ||
+    // Common when .openllm/memory.md has never been created and path validation
+    // fails before a clean "not found" on Windows/OneDrive paths.
+    m.includes('invalid workspace root')
+  );
+}
+
+const memoryDraftKey = (root: string) => `openllm.memoryDraft.v1:${root.trim().toLowerCase()}`;
+
 export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);
@@ -22,16 +47,42 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
     setDirty(false);
     setLastSavedAt(null);
 
+    if (!workspaceRoot || !workspaceRoot.trim()) {
+      setLoading(false);
+      setError('No project open');
+      return;
+    }
+
+    // UX-20: restore sessionStorage draft if the user left unsaved edits.
+    let draft: string | null = null;
+    try {
+      draft = sessionStorage.getItem(memoryDraftKey(workspaceRoot));
+    } catch {
+      draft = null;
+    }
+
     readWorkspaceFile(MEMORY_PATH, workspaceRoot)
       .then((text) => {
         if (cancelled) return;
-        setContent(text);
+        if (draft != null && draft !== text) {
+          setContent(draft);
+          setDirty(true);
+        } else {
+          setContent(text);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err);
-        if (message.toLowerCase().includes('not found') || message.toLowerCase().includes('no such file')) {
-          setContent('');
+        if (isBenignMemoryLoadError(message)) {
+          // Empty editor — user can type and Save to create .openllm/memory.md.
+          if (draft != null && draft !== '') {
+            setContent(draft);
+            setDirty(true);
+          } else {
+            setContent('');
+          }
+          setError(null);
         } else {
           setError(message);
         }
@@ -45,6 +96,24 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
     };
   }, [workspaceRoot]);
 
+  // UX-20: warn on tab close / refresh while dirty; keep a sessionStorage draft.
+  useEffect(() => {
+    if (!dirty || !workspaceRoot) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    try {
+      sessionStorage.setItem(memoryDraftKey(workspaceRoot), content);
+    } catch {
+      /* quota / private mode */
+    }
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [dirty, content, workspaceRoot]);
+
   const handleSave = useCallback(async () => {
     setSaving(true);
     setError(null);
@@ -52,6 +121,11 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
       await writeWorkspaceFile(MEMORY_PATH, content, workspaceRoot);
       setDirty(false);
       setLastSavedAt(new Date());
+      try {
+        sessionStorage.removeItem(memoryDraftKey(workspaceRoot));
+      } catch {
+        /* ignore */
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -125,7 +199,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
             setDirty(true);
           }}
           placeholder="Add notes, preferences, and project context the agent should remember across sessions."
-          className="w-full h-full resize-none rounded-lg bg-[rgba(250,249,245,0.02)] border border-[rgba(250,249,245,0.08)] p-3 text-[13px] leading-[1.5] text-[#B1ADA1] placeholder:text-[#4a4844] focus:outline-none focus:border-[rgba(122,192,144,0.35)] focus:ring-1 focus:ring-[rgba(122,192,144,0.15)] transition-colors"
+          className="w-full h-full resize-none rounded-lg bg-[rgba(250,249,245,0.02)] border border-[rgba(250,249,245,0.08)] p-3 text-[13px] leading-[1.5] text-[#B1ADA1] placeholder:text-[#4a4844] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] focus:border-[rgba(122,192,144,0.35)] focus:ring-1 focus:ring-[rgba(122,192,144,0.15)] transition-colors"
           spellCheck={false}
         />
       </div>

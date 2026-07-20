@@ -41,6 +41,26 @@ describe('MemoryPanel', () => {
     expect(textarea.value).toBe('');
   });
 
+  it('treats path-validation failures as empty memory (not a hard error)', async () => {
+    readWorkspaceFile.mockRejectedValue(new Error('Path is outside workspace root'));
+    render(<MemoryPanel workspaceRoot="c:/users/saadq/proj" />);
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/notes, preferences, and project context/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Failed to load memory')).not.toBeInTheDocument();
+  });
+
+  it('treats invalid workspace root as empty memory so the editor stays usable', async () => {
+    readWorkspaceFile.mockRejectedValue(new Error('Invalid workspace root: The system cannot find the path specified. (os error 3)'));
+    render(<MemoryPanel workspaceRoot="c:/missing/project" />);
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/notes, preferences, and project context/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Failed to load memory/i)).not.toBeInTheDocument();
+  });
+
   it('loads and displays the raw memory.md content', async () => {
     readWorkspaceFile.mockResolvedValue('# Project Notes\n\nPrefer TypeScript.');
     render(<MemoryPanel workspaceRoot="/workspace" />);

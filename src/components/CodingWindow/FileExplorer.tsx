@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { listWorkspaceFiles, openFolderDialog, createWorkspaceDirectory, deleteWorkspacePath, renameWorkspacePath, duplicateWorkspacePath, writeWorkspaceFile, startWorkspaceWatch, stopWorkspaceWatch } from '../../lib/coding/tauri';
-import { getRecentProjects, addRecentProject, removeRecentProject } from '../../lib/coding/workspace';
+import { getRecentProjects, addRecentProject } from '../../lib/coding/workspace';
+import { forgetProjectLocally } from '../../lib/coding/projectLocalState';
 import type { FileNode } from '../../lib/coding/types';
 import { FileIcon, FolderIcon } from '../../lib/coding/fileIcons';
 
@@ -378,7 +379,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
                       <span className="text-xs text-[#B1ADA1] truncate" title={path}>{name}</span>
                     </button>
                     <button
-                      onClick={(e) => { e.stopPropagation(); removeRecentProject(path); setRefreshKey((k) => k + 1); }}
+                      onClick={(e) => { e.stopPropagation(); forgetProjectLocally(path); setRefreshKey((k) => k + 1); }}
                       className="opacity-0 group-hover:opacity-100 p-0.5 text-[#6c6a64] hover:text-[#E07070] transition-all"
                       title="Remove"
                     >
