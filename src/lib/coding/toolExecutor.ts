@@ -23,6 +23,12 @@ import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
 import { redactSecrets } from './safety';
 import { autoReviewEscalation } from './autoReview';
 import { MemoryStore, getMemoryStore } from './memoryStore';
+import {
+  isPlanMarkdownPath,
+  isOpenllmPlansPath,
+  resolvePlanWritePath,
+  OPENLLM_PLANS_DIR,
+} from './planPaths';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
 
 /** Risk classification for built-in coding tools. */
@@ -90,13 +96,6 @@ export function getToolRiskClass(toolName: string): ToolRiskClass {
   return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
 }
 
-/** Whether a path points to a plan/TODO markdown file. */
-function isPlanMarkdownFile(path: string): boolean {
-  const basename = path.split(/[\\/]/).pop() || '';
-  const lower = basename.toLowerCase();
-  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
-}
-
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
 const MCP_MUTATING_PATTERNS = [
   'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
@@ -144,7 +143,7 @@ export class ToolExecutor {
   /** Abort signal for cancelling in-flight API calls. */
   private abortSignal: AbortSignal | null = null;
 
-  /** When true, only write_file to plan.md is allowed. */
+  /** When true, only write_file under .openllm/plans/*.md is allowed. */
   private planModeActive: boolean = false;
 
   /** When true (default), run the linter after every write/edit/patch and
@@ -434,8 +433,12 @@ export class ToolExecutor {
   }
 
   private upsertPendingEdit(nextEdit: Omit<PendingEdit, 'editCount'>): PendingEdit {
+    // Match open (pending) or just-accepted same-path edit so multi-edit
+    // turns still coalesce into one reviewable snapshot.
     const existing = this.pendingEdits.find(
-      (edit) => edit.path === nextEdit.path && edit.status === 'pending'
+      (edit) =>
+        edit.path === nextEdit.path &&
+        (edit.status === 'pending' || edit.status === 'accepted'),
     );
 
     if (existing) {
@@ -444,6 +447,7 @@ export class ToolExecutor {
       existing.kind = nextEdit.kind;
       existing.addedLines = nextEdit.addedLines;
       existing.removedLines = nextEdit.removedLines;
+      existing.status = nextEdit.status;
       existing.editCount += 1;
       return existing;
     }
@@ -491,9 +495,25 @@ export class ToolExecutor {
       }
 
       case 'write_file': {
+        // Plan mode: only allow plan documents under .openllm/plans/.
+        // Rewrite bare plan.md / any .md path into that directory.
+        let writeTargetPath = resolvedPath!;
+        if (this.planModeActive) {
+          const sourcePath = rawPath || resolvedPath || '';
+          const rewritten = resolvePlanWritePath(sourcePath);
+          if (!rewritten || !isOpenllmPlansPath(rewritten)) {
+            return {
+              result: `Error: Plan mode can only write plan documents under ${OPENLLM_PLANS_DIR}/ (e.g. ${OPENLLM_PLANS_DIR}/my-feature.md). Path "${sourcePath}" is not allowed.`,
+            };
+          }
+          writeTargetPath = this.resolvePath(rewritten);
+          // Keep args.path in sync so tool cards / plan sync see the real path.
+          args.path = rewritten;
+        }
+
         const writeContent = args.content as string | undefined;
         if (!writeContent || writeContent.trim().length === 0) {
-          return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(resolvedPath!)}. You must provide the full file content. Try again with the complete content.` };
+          return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(writeTargetPath)}. You must provide the full file content. Try again with the complete content.` };
         }
         // Hard cap: prevents the model from generating a massive file in one shot,
         // which causes inference to hang and frequently truncates mid-file.
@@ -513,14 +533,13 @@ export class ToolExecutor {
             result: `Warning: The generated file may be truncated (last line "${lastLine.trim()}" appears incomplete). If the file was cut off, delete it and call write_file again with the complete version. Proceeding with the partial content.\n\n${writeContent.length > 2000 ? `(Content is ${writeContent.length} chars — check the file on disk for completeness)` : writeContent}`,
           };
         }
-        // In plan mode, allow overwriting plan markdown files (the planner may need
-        // to regenerate the plan when it already exists from a previous session)
-        const resolvedBasename = resolvedPath ? (resolvedPath.split(/[\\/]/).pop() || '') : '';
-        const isResolvedPlanFile = resolvedBasename.toLowerCase().includes('plan') && resolvedBasename.endsWith('.md');
+        // Plan files may be regenerated; always allow overwrite for plans.
+        const isResolvedPlanFile = isPlanMarkdownPath(writeTargetPath) || isOpenllmPlansPath(args.path as string || '');
         const forceOverwrite = args.overwrite === true ||
-          (this.planModeActive && isResolvedPlanFile);
+          (this.planModeActive && isResolvedPlanFile) ||
+          isOpenllmPlansPath(String(args.path || ''));
         return this.writeFile(
-          resolvedPath!,
+          writeTargetPath,
           writeContent,
           (args.description as string) || 'No description provided',
           !!forceOverwrite
@@ -714,7 +733,7 @@ export class ToolExecutor {
             kind: 'edit',
             addedLines: added,
             removedLines: removed,
-            status: 'pending',
+            status: 'accepted',
           });
           pendingEdits.push(edit);
           const relPath = this.relativizePath(snap.path);
@@ -915,15 +934,20 @@ export class ToolExecutor {
     // Check permission first
     let perm = this.getToolPermission(toolName);
 
-    // In plan mode, writing to plan/TODO markdown files should never prompt —
-    // the whole point of plan mode is to produce those files.
+    // In plan mode, writing plan docs under .openllm/plans/ should never prompt.
     if (
       this.planModeActive &&
       (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
     ) {
       const targetPath = String(args.path || (args.file as string) || '');
-      if (isPlanMarkdownFile(targetPath)) {
+      const rewritten = resolvePlanWritePath(targetPath) || targetPath;
+      if (isOpenllmPlansPath(rewritten) || isPlanMarkdownPath(targetPath)) {
         perm = 'allow';
+      } else if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch') {
+        // Block non-plan mutations in plan mode even if permissions say allow.
+        return redact({
+          result: `Error: Plan mode only allows writing plan documents under ${OPENLLM_PLANS_DIR}/. Path "${targetPath}" is not allowed.`,
+        });
       }
     }
 
@@ -1317,7 +1341,7 @@ export class ToolExecutor {
         kind: 'edit',
         addedLines: added,
         removedLines: removed,
-        status: 'pending',
+        status: 'accepted',
       });
 
       const relPath = this.relativizePath(path);
@@ -1394,6 +1418,7 @@ export class ToolExecutor {
 
       if (fileExists) {
         const { added, removed } = calculateLineDiffStats(original, normalizedContent);
+        // Files are written immediately — mark accepted so UI never gates on Accept.
         const edit = this.upsertPendingEdit({
           id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           path,
@@ -1403,7 +1428,7 @@ export class ToolExecutor {
           kind: 'edit',
           addedLines: added,
           removedLines: removed,
-          status: 'pending',
+          status: 'accepted',
         });
         return {
           result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${autoOverwriteExisting ? "\nNote: this file already existed — write_file was auto-redirected to a full-content edit. For future changes prefer edit_file (single change) or apply_patch (multi-hunk)." : ""}`,
@@ -1412,8 +1437,8 @@ export class ToolExecutor {
       }
 
       const lineCount = normalizedContent.split('\n').length;
-      // New files must also return pendingEdit so chat "Created N files" cards,
-      // turn log, and Undo all work the same as edits.
+      // New files return pendingEdit (accepted) so chat "Created N files" cards,
+      // turn log, and Undo all work the same as edits — no Accept gate.
       const edit = this.upsertPendingEdit({
         id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
@@ -1423,7 +1448,7 @@ export class ToolExecutor {
         kind: 'create',
         addedLines: lineCount,
         removedLines: 0,
-        status: 'pending',
+        status: 'accepted',
       });
 
       return {
@@ -1927,7 +1952,7 @@ export class ToolExecutor {
       kind: 'edit',
       addedLines: added,
       removedLines: removed,
-      status: 'pending',
+      status: 'accepted',
     });
 
     const relPath = this.relativizePath(rawPath);

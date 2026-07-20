@@ -34,6 +34,7 @@ import {
 } from './agentConstants';
 import { getSystemPromptForModel } from './prompts';
 import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
+import { isPlanMarkdownPath } from './planPaths';
 
 /**
  * Classify a raw generation failure into a user-actionable error string.
@@ -78,12 +79,12 @@ export interface PlanState {
   documentContent?: string;
 }
 
-/** Whether a path is a plan/TODO markdown file (workspace-relative or absolute). */
-export function isPlanMarkdownPath(path: string): boolean {
-  const basename = path.split(/[\\/]/).pop() || '';
-  const lower = basename.toLowerCase();
-  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
-}
+export {
+  OPENLLM_PLANS_DIR,
+  isPlanMarkdownPath,
+  isOpenllmPlansPath,
+  resolvePlanWritePath,
+} from './planPaths';
 
 /** Split a raw todowrite `items` string into checklist lines. */
 export function parseTodoItemsList(rawItems: string): string[] {
@@ -1556,39 +1557,30 @@ export class AgentRunner {
         const uniqueNewEdits = Array.from(new Map(newEdits.map((edit) => [edit.id, edit])).values());
         allEditsThisRun.push(...uniqueNewEdits);
 
-        // Always attach turn-level summary + snapshots so the chat shows the
-        // Codex-style "Edited N files" card with Undo/Review (no accept gate).
-        const stepSnapshots = uniqueNewEdits.map((e) => ({
-          path: e.path,
-          original: e.original ?? '',
-          proposed: e.proposed,
-          added: e.addedLines || 0,
-          removed: e.removedLines || 0,
-          kind: e.kind,
-        }));
-        const stepEditSummary =
-          uniqueNewEdits.length > 0
-            ? uniqueNewEdits.map((e) => ({
-                path: e.path,
-                added: e.addedLines || 0,
-                removed: e.removedLines || 0,
-                kind: e.kind,
-              }))
-            : undefined;
-
+        // Codex-style: do NOT attach editSummary/fileSnapshots on intermediate
+        // steps — a single "Created/Edited N files" card is emitted once at
+        // the end of the run. Plan writes still surface via PlanMarkdownCard
+        // from toolResults (write_file to .openllm/plans/*).
         const assistantMessage: AgentMessage = {
           id: `msg-${Date.now()}-step${step}`,
           role: 'assistant',
           content: assistantContent || '',
           toolResults: groupedToolResultItems.length > 0 ? groupedToolResultItems : undefined,
-          pendingEdits: uniqueNewEdits.length > 0 ? uniqueNewEdits : undefined,
-          editSummary: stepEditSummary,
-          fileSnapshots: stepSnapshots.length > 0 ? stepSnapshots : undefined,
           createdAt: new Date().toISOString(),
         };
 
         sendMessage(assistantMessage);
-        callbacks.onEditsUpdate?.(executor.getPendingEdits());
+        // Surface this step's edits for turn log / Review (files already on disk).
+        // Prefer uniqueNewEdits; fall back to executor history when available.
+        try {
+          const fromExecutor =
+            typeof executor.getAllEdits === 'function'
+              ? executor.getAllEdits().filter((e) => e.status === 'accepted' || e.status === 'pending')
+              : [];
+          callbacks.onEditsUpdate?.(fromExecutor.length > 0 ? fromExecutor : uniqueNewEdits);
+        } catch {
+          if (uniqueNewEdits.length > 0) callbacks.onEditsUpdate?.(uniqueNewEdits);
+        }
 
         emitStreaming(false, '');
 
@@ -1761,11 +1753,14 @@ export class AgentRunner {
       callbacks.onStop?.();
     }
 
-    // Post-loop: generate edit summary + file snapshots for per-message revert.
+    // Post-loop: ONE Codex-style file card at the end of the response.
+    // Plan documents are excluded — they render as PlanMarkdownCard only.
     if (allEditsThisRun.length > 0) {
+      const codeEdits = allEditsThisRun.filter((e) => !isPlanMarkdownPath(e.path));
+
       // One snapshot per path, earliest original wins (full undo for the turn).
       const byPath = new Map<string, { path: string; original: string; proposed?: string; added: number; removed: number }>();
-      for (const e of allEditsThisRun) {
+      for (const e of codeEdits) {
         const key = e.path.replace(/\\/g, '/').toLowerCase();
         const prev = byPath.get(key);
         if (!prev) {
@@ -1786,7 +1781,7 @@ export class AgentRunner {
         }
       }
       const fileSnapshots = Array.from(byPath.values()).map((e) => {
-        const src = allEditsThisRun.find(
+        const src = codeEdits.find(
           (x) => x.path.replace(/\\/g, '/').toLowerCase() === e.path.replace(/\\/g, '/').toLowerCase(),
         );
         const kind: 'create' | 'edit' =
@@ -1799,9 +1794,10 @@ export class AgentRunner {
         removed: e.removed,
         kind: e.kind,
       }));
-      // Build a human summary like other coding agents (what files, create vs edit).
+
+      // Human summary for code edits only (plan-only runs skip the file card).
       const byPathFinal = new Map<string, { path: string; kind: string; added: number; removed: number }>();
-      for (const e of allEditsThisRun) {
+      for (const e of codeEdits) {
         const key = e.path.replace(/\\/g, '/');
         const prev = byPathFinal.get(key);
         const kind = e.kind === 'create' || !e.original ? 'Created' : 'Edited';
@@ -1829,38 +1825,31 @@ export class AgentRunner {
         completionSummary?.trim() ||
         (lines.length === 1
           ? `${lines[0]}.`
-          : `Done. ${lines.join('; ')}.`);
+          : lines.length > 1
+            ? `Done. ${lines.join('; ')}.`
+            : '');
 
-      // Prefer a final prose line if the model never wrote one; always ensure
-      // the user sees a clear "Created/Edited X" statement. File cards are
-      // already attached to step messages when edits land — only send a
-      // follow-up when we still need the closing sentence.
-      if (!completionSignaled && !completionSummary?.trim()) {
-        const doneMessage: AgentMessage = {
-          id: `msg-${Date.now()}-editsummary`,
-          role: 'assistant',
-          content: autoSummary,
-          editSummary,
-          fileSnapshots,
-          createdAt: new Date().toISOString(),
-        };
-        sendMessage(doneMessage);
-        completionSummary = autoSummary;
-      } else if (!completionSignaled && completionSummary?.trim()) {
-        // Model text exists but no attempt_completion — send file card only if
-        // the last step didn't already include editSummary.
+      // Always emit a single end-of-run file card for non-plan edits (Codex style).
+      // Plan-only runs rely on PlanMarkdownCard from toolResults — no file card.
+      if (editSummary.length > 0) {
         const summaryMessage: AgentMessage = {
           id: `msg-${Date.now()}-editsummary`,
           role: 'assistant',
-          content: autoSummary.startsWith(completionSummary.trim())
-            ? ''
-            : autoSummary,
+          content:
+            !completionSignaled && !completionSummary?.trim()
+              ? autoSummary
+              : completionSummary?.trim() && autoSummary && !autoSummary.startsWith(completionSummary.trim())
+                ? autoSummary
+                : '',
           editSummary,
           fileSnapshots,
           createdAt: new Date().toISOString(),
         };
         if (summaryMessage.content || summaryMessage.editSummary?.length) {
           sendMessage(summaryMessage);
+        }
+        if (!completionSummary?.trim() && autoSummary) {
+          completionSummary = autoSummary;
         }
       }
     }
@@ -1869,7 +1858,9 @@ export class AgentRunner {
       completed: completionSignaled || allEditsThisRun.length > 0,
       summary: completionSummary || undefined,
       steps: step,
-      pendingEdits: executor.getPendingEdits(),
+      // Edits are auto-applied (status accepted). Return this run's edits for
+      // Review/Undo — not a pending Accept queue.
+      pendingEdits: Array.from(new Map(allEditsThisRun.map((e) => [e.id, e])).values()),
     };
   }
 

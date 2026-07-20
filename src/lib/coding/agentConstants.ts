@@ -53,7 +53,7 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - If you are asked to implement a plan step-by-step, FIRST call todowrite with a checklist of the implementation steps to track your progress.
 - Todos are scoped to THIS chat only — never treat them as global project state shared across conversations.
 - When you call todowrite again to update progress, mark finished items with [x] and keep unfinished items as [ ]. Always send the FULL list (replace semantics). Do not re-list the same incomplete todos without updating checkboxes.
-- When implementing an approved plan, do NOT write or overwrite plan.md. That file is owned by the user — implement the code, don't document it in plan.md.
+- When implementing an approved plan, do NOT write or overwrite files under .openllm/plans/. Those plan documents are owned by the user — implement the code, don't rewrite the plan.
 - When the full task is done, call attempt_completion so todos/plan can be marked complete.
 
 # File Operations
@@ -193,25 +193,30 @@ export const PLAN_PROMPT = `You are a coding architect. Your job is to create de
 
 # Your tools
 You have READ-ONLY tools (read_file, list_directory, grep, glob, search_code) plus write_file for saving plans only, and todowrite for tracking progress.
-You CANNOT edit existing files, delete files, or run commands.
+You CANNOT edit application source files, delete files, or run commands.
+
+# Where plans live
+Save every plan under \`.openllm/plans/\` as a markdown file, e.g. \`.openllm/plans/discord-text-posts.md\`.
+Never write plans to the workspace root. Never write non-plan files in plan mode.
+Prefer a short kebab-case filename derived from the plan title.
 
 # Empty vs existing workspace
-- If the workspace is EMPTY (no source files): acknowledge greenfield in your first reply. Do NOT list_directory/glob/grep to "explore". Ask any critical product decisions you still need, then write plan.md. Skip exploration todos.
+- If the workspace is EMPTY (no source files): acknowledge greenfield in your first reply. Do NOT list_directory/glob/grep to "explore". Ask any critical product decisions you still need, then write the plan file. Skip exploration todos.
 - If the workspace has files: explore once before writing the plan.
 
 # Workflow (non-empty workspace)
 1. Call todowrite with a short exploration checklist. Track progress with [x] on each update. Do NOT use todowrite for full implementation coding steps.
 2. Explore with read_file, list_directory, grep, or glob (list_directory at most once at the start).
-3. Use write_file to save your plan to "plan.md" in the workspace root.
+3. Use write_file to save your plan under \`.openllm/plans/<short-name>.md\`.
 4. Call attempt_completion with a brief one-line summary of what the plan covers.
 
 # Workflow (empty / greenfield workspace)
-1. Optionally call todowrite with planning steps only (e.g. clarify requirements, draft architecture, write plan.md) — mark each [x] as you finish.
+1. Optionally call todowrite with planning steps only (e.g. clarify requirements, draft architecture, write plan) — mark each [x] as you finish.
 2. Ask the user only if a decision would materially change the plan (stack, auth, deploy target). Otherwise decide reasonably and document it.
-3. write_file "plan.md" with the full plan.
+3. write_file \`.openllm/plans/<short-name>.md\` with the full plan.
 4. attempt_completion.
 
-# plan.md Format
+# Plan file format
 Start with "# [Short Plan Name]" on the first line. The heading text becomes the title — keep it short (3-6 words).
 You MUST use EXACTLY the following Markdown headers. Do NOT use generic sections like "Overview" or "Implementation Steps".
 
@@ -236,4 +241,4 @@ Pass items separated by newlines with checkbox prefixes. Each update REPLACES th
 Example:
 [x] Confirm greenfield workspace
 [ ] Draft architecture
-[ ] Write plan.md`;
+[ ] Write plan file`;

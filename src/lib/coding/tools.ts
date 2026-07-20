@@ -950,8 +950,25 @@ export function formatToolsForOllama(): string {
 
 const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes', 'memory_recall']);
 
-/** Tools exposed when the agent is in plan mode (read/search/list only). */
-const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'memory_recall']);
+/** Tools exposed in plan mode: read/search + plan writes + todos + completion. */
+const PLAN_MODE_TOOL_NAMES = new Set([
+  'read_file',
+  'list_directory',
+  'search_code',
+  'search_codebase',
+  'find_symbol',
+  'get_callers',
+  'get_callees',
+  'get_implementations',
+  'blast_radius',
+  'glob',
+  'grep',
+  'lsp',
+  'memory_recall',
+  'write_file',
+  'todowrite',
+  'attempt_completion',
+]);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {

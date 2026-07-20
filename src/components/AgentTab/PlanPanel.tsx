@@ -1,41 +1,182 @@
+import { useCallback, useEffect, useState } from 'react';
 import { MarkdownContent } from '../CodingWindow/AgentChatPanel';
 import type { PlanState, PlanStepState } from '../../lib/coding/agentRunner';
+import { OPENLLM_PLANS_DIR } from '../../lib/coding/planPaths';
+import { listWorkspaceFiles, readWorkspaceFile } from '../../lib/coding/tauri';
 
 export interface PlanPanelProps {
   workspaceRoot: string;
   planRefreshKey?: number;
-  /** Live plan for the active chat only. Disk plan.md is intentionally NOT loaded. */
+  /** Live plan for the active chat (from the runner). */
   plan?: PlanState | null;
 }
 
-/**
- * Plan panel shows only the active chat's plan document (from the runner).
- * It must never fall back to reading workspace `plan.md` / `.openllm/plan.md` —
- * that made old plans reappear after delete/reimport as if they belonged to
- * a brand-new chat.
- */
-export function PlanPanel({ plan }: PlanPanelProps) {
-  const fileContent = plan?.documentContent?.trim() ? plan.documentContent : null;
+export interface DiskPlanEntry {
+  path: string;
+  name: string;
+  title: string;
+  content: string;
+}
 
-  if (!fileContent) {
+/**
+ * Plan panel lists every plan under `.openllm/plans/` and shows the selected
+ * document. The active chat's live plan is preferred when present.
+ */
+export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProps) {
+  const [diskPlans, setDiskPlans] = useState<DiskPlanEntry[]>([]);
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const loadDiskPlans = useCallback(async () => {
+    if (!workspaceRoot) {
+      setDiskPlans([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const files = await listWorkspaceFiles(OPENLLM_PLANS_DIR, workspaceRoot);
+      const mdFiles = files
+        .filter((f) => f.type !== 'directory' && f.name?.toLowerCase().endsWith('.md'))
+        .map((f) => ({
+          path: f.path || `${OPENLLM_PLANS_DIR}/${f.name}`,
+          name: f.name,
+        }));
+
+      const entries: DiskPlanEntry[] = [];
+      for (const file of mdFiles) {
+        try {
+          const content = await readWorkspaceFile(file.path, workspaceRoot);
+          if (!content?.trim()) continue;
+          const titleMatch = content.match(/^#\s+(.+)$/m);
+          entries.push({
+            path: file.path.replace(/\\/g, '/'),
+            name: file.name,
+            title: titleMatch ? titleMatch[1].trim() : file.name.replace(/\.md$/i, ''),
+            content,
+          });
+        } catch {
+          /* skip unreadable */
+        }
+      }
+      // Newest-looking last write first: reverse name sort is a reasonable default.
+      entries.sort((a, b) => a.title.localeCompare(b.title));
+      setDiskPlans(entries);
+    } catch {
+      setDiskPlans([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    void loadDiskPlans();
+  }, [loadDiskPlans, planRefreshKey, plan?.documentContent]);
+
+  // Prefer live plan content when the agent just wrote one.
+  const liveContent = plan?.documentContent?.trim() ? plan.documentContent : null;
+  const liveTitle = (() => {
+    if (!liveContent) return null;
+    const m = liveContent.match(/^#\s+(.+)$/m);
+    return m ? m[1].trim() : plan?.goal || 'Current plan';
+  })();
+
+  // Keep selection in sync: prefer live, else first disk plan.
+  useEffect(() => {
+    if (liveContent) {
+      setSelectedPath('__live__');
+      return;
+    }
+    if (diskPlans.length > 0) {
+      setSelectedPath((prev) => {
+        if (prev && prev !== '__live__' && diskPlans.some((p) => p.path === prev)) {
+          return prev;
+        }
+        return diskPlans[0].path;
+      });
+    } else {
+      setSelectedPath(null);
+    }
+  }, [liveContent, diskPlans]);
+
+  const selectedDisk = diskPlans.find((p) => p.path === selectedPath) || null;
+  const displayContent =
+    selectedPath === '__live__' && liveContent
+      ? liveContent
+      : selectedDisk?.content || liveContent;
+
+  const hasAny = Boolean(displayContent) || diskPlans.length > 0;
+
+  if (!hasAny && !loading) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
           <PlanIcon className="w-5 h-5 text-[#4a4844]" />
         </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">No plan for this chat</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[220px]">
-          When the agent writes a plan in this conversation, it appears here. Older{' '}
-          <span className="font-mono text-[#6c6a64]">plan.md</span> files on disk are not shown
-          automatically.
+        <p className="text-[13px] text-[#6c6a64] mb-1.5">No plans yet</p>
+        <p className="text-[11px] text-[#4a4844] max-w-[240px]">
+          Plans written in Plan mode appear here from{' '}
+          <span className="font-mono text-[#6c6a64]">{OPENLLM_PLANS_DIR}/</span>.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto p-4 bg-[#111110]">
-      <MarkdownContent content={fileContent} />
+    <div className="h-full flex flex-col bg-[#111110] min-h-0">
+      {/* Plan list — every file under .openllm/plans */}
+      <div className="shrink-0 border-b border-[rgba(250,249,245,0.06)] max-h-[40%] overflow-y-auto">
+        <div className="px-3 py-2 flex items-center gap-2">
+          <span className="text-[10px] font-semibold text-[#6c6a64] tracking-[0.12em] uppercase">
+            Plans
+          </span>
+          <span className="text-[10px] text-[#4a4844] font-mono">
+            ({diskPlans.length + (liveContent && !diskPlans.some((p) => p.content === liveContent) ? 1 : 0)})
+          </span>
+        </div>
+        <div className="px-1.5 pb-2 space-y-0.5">
+          {liveContent && (
+            <button
+              type="button"
+              onClick={() => setSelectedPath('__live__')}
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition-colors ${
+                selectedPath === '__live__'
+                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+              }`}
+            >
+              <div className="font-medium truncate">{liveTitle || 'Current plan'}</div>
+              <div className="text-[10px] text-[#6c6a64] font-mono truncate">this chat</div>
+            </button>
+          )}
+          {diskPlans.map((entry) => (
+            <button
+              key={entry.path}
+              type="button"
+              onClick={() => setSelectedPath(entry.path)}
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition-colors ${
+                selectedPath === entry.path
+                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+              }`}
+            >
+              <div className="font-medium truncate">{entry.title}</div>
+              <div className="text-[10px] text-[#6c6a64] font-mono truncate">{entry.name}</div>
+            </button>
+          ))}
+          {loading && diskPlans.length === 0 && (
+            <p className="px-2.5 py-1 text-[11px] text-[#6c6a64]">Loading plans…</p>
+          )}
+        </div>
+      </div>
+
+      {/* Selected plan body */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+        {displayContent ? (
+          <MarkdownContent content={displayContent} />
+        ) : (
+          <p className="text-[12px] text-[#6c6a64]">Select a plan to view it.</p>
+        )}
+      </div>
     </div>
   );
 }

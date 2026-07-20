@@ -1861,22 +1861,47 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       getToolExecutor(resolvedId || activeSessionId).setTodos([]);
     }
 
-    // Optional: attach plan.md as document-only when THIS chat wrote/mentioned it.
-    // Never invent todos from workspace plan.md / TODO.md.
+    // Optional: attach plan document when THIS chat wrote/mentioned a plan file.
+    // Prefer .openllm/plans/*; never invent todos from disk checklists.
     let cancelled = false;
     (async () => {
       try {
-        const chatMentionsPlan = msgs.some(
-          (m) =>
-            (m.content && /plan\.md/i.test(m.content)) ||
-            m.toolResults?.some(
-              (tr) =>
+        const chatPlanPath = (() => {
+          for (const m of msgs) {
+            for (const tr of m.toolResults || []) {
+              if (
                 (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'read_file') &&
-                String(tr.args?.path || '').toLowerCase().includes('plan.md'),
-            ),
-        );
-        if (!chatMentionsPlan) return;
-        const content = await readWorkspaceFile('plan.md', workspaceRoot);
+                isPlanMarkdownPath(String(tr.args?.path || ''))
+              ) {
+                return String(tr.args?.path || '');
+              }
+            }
+            if (m.content && /\.openllm\/plans\/[^\s`'"]+\.md/i.test(m.content)) {
+              const match = m.content.match(/\.openllm\/plans\/[^\s`'"]+\.md/i);
+              if (match) return match[0];
+            }
+            if (m.content && /plan\.md/i.test(m.content)) return 'plan.md';
+          }
+          return null;
+        })();
+        if (!chatPlanPath) return;
+
+        // Try the exact path first, then .openllm/plans rewrite, then legacy plan.md.
+        const candidates = [
+          chatPlanPath,
+          chatPlanPath.replace(/\\/g, '/').includes('.openllm/plans/')
+            ? null
+            : `.openllm/plans/${chatPlanPath.split(/[\\/]/).pop()}`,
+          chatPlanPath === 'plan.md' ? null : 'plan.md',
+        ].filter(Boolean) as string[];
+
+        let content: string | null = null;
+        for (const p of candidates) {
+          try {
+            content = await readWorkspaceFile(p, workspaceRoot);
+            if (content) break;
+          } catch { /* try next */ }
+        }
         if (cancelled || !content) return;
         const titleMatch = content.match(/^# (.+)$/m);
         const planTitle = titleMatch ? titleMatch[1].trim() : 'Untitled Plan';
@@ -1885,13 +1910,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         planNameRef.current = planTitle;
         setLivePlanState((prev) => ({
           goal: prev?.goal ?? planTitle,
-          // Keep session todos only — do not parse plan.md checklists into Tasks.
           steps: prev?.steps ?? [],
-          documentContent: content,
+          documentContent: content!,
           status: prev?.status ?? 'active',
         }));
       } catch {
-        // No plan.md for this chat.
+        // No plan for this chat.
       }
     })();
     return () => {
@@ -3603,38 +3627,34 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (startExec) startExec.setRunId(null);
     }
 
-    // Plan mode: read the plan file the agent wrote, extract title + todos
-    // The agent typically writes to plan.md, but may also use names like
-    // plan-frontend.md, optimization-plan.md, etc.
+    // Plan mode: load the plan the agent wrote under .openllm/plans/.
     if (agentMode === 'plan') {
       let planContent: string | null = null;
 
-      // Strategy 1: check plan.md first (most common)
+      // Scan .openllm/plans/ for plan markdown files written this run.
       try {
-        const content = await readWorkspaceFile('plan.md', workspaceRoot);
-        if (content) planContent = content;
-      } catch { /* doesn't exist */ }
+        const planDirFiles = await listWorkspaceFiles('.openllm/plans', workspaceRoot);
+        const planFiles = planDirFiles
+          .filter((f: { type?: string; name?: string; path?: string }) =>
+            f.type !== 'directory' &&
+            f.name &&
+            f.name.toLowerCase().endsWith('.md')
+          )
+          .map((f: { name?: string; path?: string }) => f.path || `.openllm/plans/${f.name}`);
+        for (const pf of planFiles.reverse()) {
+          try {
+            const content = await readWorkspaceFile(pf, workspaceRoot);
+            if (content) { planContent = content; break; }
+          } catch { /* skip */ }
+        }
+      } catch { /* plans dir missing */ }
 
-      // Strategy 2: scan workspace root for any *plan*.md file
+      // Legacy fallback: root plan.md (older sessions).
       if (!planContent) {
         try {
-          const rootFiles = await listWorkspaceFiles(workspaceRoot, workspaceRoot);
-          const planFiles = rootFiles
-            .filter((f: { is_dir?: boolean; name?: string }) =>
-              !f.is_dir &&
-              f.name &&
-              f.name.toLowerCase().includes('plan') &&
-              f.name.endsWith('.md')
-            )
-            .map((f: { name?: string }) => f.name as string);
-          // Try to read the first matching plan file
-          for (const pf of planFiles) {
-            try {
-              const content = await readWorkspaceFile(pf, workspaceRoot);
-              if (content) { planContent = content; break; }
-            } catch { /* skip */ }
-          }
-        } catch { /* listing failed */ }
+          const content = await readWorkspaceFile('plan.md', workspaceRoot);
+          if (content) planContent = content;
+        } catch { /* doesn't exist */ }
       }
 
       if (planContent) {
@@ -3642,7 +3662,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         const planTitle = titleMatch ? titleMatch[1].trim() : 'Untitled Plan';
         const parsedPlan = generatePlan(planTitle, planContent);
         currentPlanRef.current = parsedPlan;
-        // Render the structured plan for the UI checklist.
         setLatestPlan(formatPlanForDisplay(parsedPlan));
         planNameRef.current = planTitle;
       }
@@ -3980,38 +3999,32 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
   }, [onFileSelect, onOpenInspectorView]);
 
-  // Show pending bar if new edits arrive; auto-accept by default in build/auto.
-  // Always record turn changes so Review can still show diffs + Undo after apply.
+  // Files are written immediately (status: accepted) — never gate on Accept/Reject.
+  // Record turn changes for Review/Undo only. Hide the legacy pending bar always.
   const prevPendingCountRef = useRef(0);
   useEffect(() => {
-    if (pendingEditsList.length > prevPendingCountRef.current && pendingEditsList.length > 0) {
-      // Snapshot every new edit into the shared turn log (path-keyed undo base).
-      recordTurnChanges(pendingEditsList.map((e) => ({ ...e })));
-      if (agentMode === 'plan') {
-        // Plan mode never writes without review.
-        setShowPendingBar(true);
-      } else if (agentMode === 'auto' || agentMode === 'build' || autoAcceptEdits || sessionAutoApproveCommands) {
-        const exec = toolExecutorRef.current;
+    const exec = toolExecutorRef.current;
+    const allRecent = exec.getAllEdits().filter((e) => e.status === 'accepted' || e.status === 'pending');
+    if (allRecent.length > prevPendingCountRef.current && allRecent.length > 0) {
+      recordTurnChanges(allRecent.map((e) => ({ ...e, status: 'accepted' as const })));
+      // Clear any leftover pending markers without user action.
+      if (pendingEditsList.length > 0) {
         const paths = pendingEditsList.map((e) => e.path);
-        // Mark as accepted in the turn log — files are already on disk.
-        recordTurnChanges(pendingEditsList.map((e) => ({ ...e, status: 'accepted' as const })));
-        exec.acceptAllPending().then(() => {
+        void exec.acceptAllPending().then(() => {
           onEditsUpdate(exec.getPendingEdits());
           for (const p of paths) onFileModified?.(p);
           onFileExplorerRefresh();
-          setShowDiff(null);
-          setShowPendingBar(false);
         });
-      } else {
-        setShowPendingBar(true);
       }
+      setShowDiff(null);
+      setShowPendingBar(false);
     }
     if (pendingEditsList.length === 0) {
       setShowPendingBar(false);
       setShowAcceptMenu(false);
     }
-    prevPendingCountRef.current = pendingEditsList.length;
-  }, [pendingEditsList, autoAcceptEdits, sessionAutoApproveCommands, agentMode, onEditsUpdate, onFileModified, onFileExplorerRefresh, recordTurnChanges]);
+    prevPendingCountRef.current = allRecent.length;
+  }, [pendingEditsList, onEditsUpdate, onFileModified, onFileExplorerRefresh, recordTurnChanges]);
   const attachedMentions = Array.from(new Set(Array.from(input.matchAll(/@([^\s"'<>|]+)/g)).map(m => m[1]).filter(p => p.length > 1)));
 
   /** Id of the most recent completed todowrite in the transcript (live card only). */
@@ -4324,7 +4337,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 {/* Consolidated edit summary card — rendered AFTER all tool results
                     so it appears at the end of the response as a single summary. */}
                 {(() => {
-                  const edits =
+                  // Plan documents render as PlanMarkdownCard only — never as
+                  // "Created N files" cards. Code edits show once at end of turn.
+                  const edits = (
                     msg.fileSnapshots?.map((e) => ({
                       path: e.path,
                       added: e.added ?? 0,
@@ -4347,21 +4362,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       kind: (e.kind ??
                         (e.removed === 0 && e.added > 0 ? 'create' : 'edit')) as 'create' | 'edit',
                     })) ??
-                    [];
+                    []
+                  ).filter((e) => !isPlanMarkdownPath(e.path));
                   if (edits.length === 0) return null;
 
-                  // Deduplicate: if the NEXT message in this session has the exact same edits, skip rendering
-                  // to push the edit card to the very end of the AI's multi-message response.
-                  if (index < activeMessages.length - 1) {
-                    const nextMsg = activeMessages[index + 1];
-                    const nextEdits =
-                      nextMsg.fileSnapshots?.map(e => e.path) ??
-                      nextMsg.pendingEdits?.map(e => e.path) ??
-                      nextMsg.editSummary?.map(e => e.path) ??
-                      [];
+                  // Deduplicate: if ANY later message has an editSummary/fileSnapshots,
+                  // skip this one so only the final card renders (Codex style).
+                  for (let j = index + 1; j < activeMessages.length; j++) {
+                    const later = activeMessages[j];
                     if (
-                      nextEdits.length === edits.length &&
-                      edits.every((e, i) => e.path === nextEdits[i])
+                      later.fileSnapshots?.length ||
+                      later.editSummary?.length ||
+                      later.pendingEdits?.length
                     ) {
                       return null;
                     }
@@ -4371,7 +4383,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     <FileEditSummaryCard
                       edits={edits}
                       onReview={() => {
-                        const snaps = msg.fileSnapshots?.length
+                        const snaps = (msg.fileSnapshots?.length
                           ? msg.fileSnapshots
                           : (msg.pendingEdits ?? []).map((e) => ({
                               path: e.path,
@@ -4380,7 +4392,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                               added: e.addedLines,
                               removed: e.removedLines,
                               kind: e.kind,
-                            }));
+                            }))
+                        ).filter((s) => !isPlanMarkdownPath(s.path));
                         if (snaps.length > 0) {
                           recordTurnChanges(
                             snaps.map((s, i) => ({
@@ -4561,97 +4574,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         )}
       </div>
 
-      {/* Pending edit review bar */}
-      {pendingEditsList.length > 0 && (
-        <div className="border-t border-[rgba(250,249,245,0.07)] bg-[#1a1a18] shrink-0" data-testid={TEST_IDS.pendingBar}>
-          <div className="flex items-center gap-2 px-3 py-1.5">
-            <button
-              data-testid="agent-toggle-pending-bar"
-              onClick={() => setShowPendingBar(!showPendingBar)}
-              className="click-scale flex items-center gap-1.5 text-[11px] font-medium text-[#D4A843] hover:text-[#E0C060] transition-colors"
-            >
-              <svg className={`w-3 h-3 transition-transform ${showPendingBar ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-              </svg>
-              <span>
-                {pendingEditsList.length} pending edit{pendingEditsList.length !== 1 ? 's' : ''}
-              </span>
-            </button>
-            {pendingEditsList.length > 0 && (
-              <button
-                onClick={() => setShowDiff((current) => current || pendingEditsList[0].id)}
-                className="click-scale text-[11px] text-[#8FA1B8] hover:text-white transition-colors truncate max-w-[220px]"
-                title={pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0]?.path}
-              >
-                {(() => {
-                  const currentEdit = pendingEditsList[activePendingIndex >= 0 ? activePendingIndex : 0];
-                  const fileName = currentEdit?.path.split(/[\\/]/).pop() || currentEdit?.path || '';
-                  return fileName ? `Reviewing ${fileName}` : '';
-                })()}
-              </button>
-            )}
-            <div className="flex-1" />
-            {pendingEditsList.length > 1 && (
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => {
-                    const currentIndex = activePendingIndex >= 0 ? activePendingIndex : 0;
-                    const nextIndex = (currentIndex - 1 + pendingEditsList.length) % pendingEditsList.length;
-                    setShowDiff(pendingEditsList[nextIndex].id);
-                  }}
-                  className="click-scale p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
-                  title="Previous pending file"
-                >
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => {
-                    const currentIndex = activePendingIndex >= 0 ? activePendingIndex : -1;
-                    const nextIndex = (currentIndex + 1) % pendingEditsList.length;
-                    setShowDiff(pendingEditsList[nextIndex].id);
-                  }}
-                  className="click-scale p-1 rounded-md text-[#B1ADA1] hover:text-white hover:bg-[#252320] transition-all"
-                  title="Next pending file"
-                >
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
-                </button>
-              </div>
-            )}
-            <button
-              data-testid={TEST_IDS.rejectAllBtn}
-              onClick={handleRejectAllEdits}
-              className="click-scale px-2.5 py-1 rounded-md text-[10px] font-medium bg-[#252320] text-[#e8e4dc] hover:bg-[#383838] transition-all"
-              title="Reject all pending edits"
-            >
-              Reject all
-            </button>
-            <button
-              data-testid={TEST_IDS.acceptAllBtn}
-              onClick={handleAcceptAllEdits}
-              className="click-scale px-3 py-1 rounded-md text-[10px] font-medium bg-[#1976D2] hover:bg-[#1667b6] text-white transition-all shadow-md"
-              title="Accept all pending edits"
-            >
-              Accept all
-            </button>
-          </div>
-
-          {showPendingBar && (
-            <div className="max-h-[320px] overflow-hidden">
-              <PendingEditsPanel
-                edits={pendingEditsList}
-                onAccept={handleAcceptEdit}
-                onReject={handleRejectEdit}
-                onAcceptHunk={handleAcceptHunk}
-                onRejectHunk={handleRejectHunk}
-              />
-            </div>
-          )}
-        </div>
-      )}
+      {/* Pending Accept/Reject bar removed — files write immediately (Codex style).
+          Review/Undo live on the end-of-turn file card and Review inspector. */}
 
       {/* Input — hidden in minimal mode so AgentComposer owns input. */}
       <div className={`px-3 py-3 bg-[#111110] border-t border-[rgba(250,249,245,0.04)] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
