@@ -146,7 +146,8 @@ export type InspectorView =
   | { type: 'diff'; path: string; oldPath?: string }
   | { type: 'command'; selectedCommandId?: string }
   | { type: 'database' }
-  | { type: 'tasks' };
+  | { type: 'tasks' }
+  | { type: 'subagents' };
 
 export function getLanguageFromPath(path: string | null | undefined): string {
   if (!path) return 'plaintext';

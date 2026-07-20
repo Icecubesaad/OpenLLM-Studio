@@ -72,6 +72,185 @@ export function estimateLinesFromRawJsonString(rawEscaped: string): number {
   return newlines + (rawEscaped.length > 0 ? 1 : 0);
 }
 
+export interface SubagentToolCardProps {
+  toolName: string;
+  args: Record<string, unknown>;
+  status: 'pending' | 'executing' | 'completed' | 'failed';
+  resultContent?: string;
+  onSelect?: (path: string, args: Record<string, unknown>) => void;
+  defaultCollapsed?: boolean;
+}
+
+/** Parsed subagent task from streaming or completed args. */
+interface SubagentTaskInfo {
+  agent: string;
+  description: string;
+}
+
+function parseSubagentTasks(args: Record<string, unknown>, rawArgs: string): SubagentTaskInfo[] {
+  const extract = (key: string): string => {
+    if (typeof args[key] === 'string') return args[key] as string;
+    const re = new RegExp(`["']${key}["']\\s*:\\s*["']([^"']+)["']`);
+    const m = rawArgs.match(re);
+    return m ? m[1] : '';
+  };
+  const agent = extract('agent') || extract('Agent');
+  const description = extract('description') || extract('Description') ||
+    extract('prompt') || extract('goal');
+  if (agent || description) return [{ agent, description }];
+
+  // batch_task: parse tasks array
+  const tasksRaw = typeof args.tasks === 'string' ? args.tasks : '';
+  if (tasksRaw) {
+    try {
+      const parsed = JSON.parse(tasksRaw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((t: { agent?: string; description?: string }) => ({
+          agent: t.agent || '',
+          description: t.description || '',
+        }));
+      }
+    } catch { /* streaming, not complete yet */ }
+  }
+  // Try partial extraction from raw
+  const tasksMatch = rawArgs.match(/"tasks"\s*:\s*\[/);
+  if (tasksMatch) {
+    const agentMatches = [...rawArgs.matchAll(/"agent"\s*:\s*"([^"]+)"/g)];
+    const descMatches = [...rawArgs.matchAll(/"description"\s*:\s*"([^"]+)"/g)];
+    if (agentMatches.length > 0) {
+      return agentMatches.map((m, i) => ({
+        agent: m[1],
+        description: descMatches[i]?.[1] || '',
+      }));
+    }
+  }
+  return [];
+}
+
+/**
+ * Claude Code-style subagent card. Shows a bordered box with one row per
+ * subagent: agent name badge + task description, spinner while running,
+ * check/x when done. Shows a loading shimmer while the task text is still
+ * streaming (never a bare ","). Whole box is clickable → opens the
+ * subagents inspector view.
+ */
+export function SubagentToolCard({
+  toolName,
+  args,
+  status,
+  resultContent,
+  onSelect,
+  defaultCollapsed = true,
+}: SubagentToolCardProps) {
+  const rawArgs = (args.__raw as string | undefined) || '';
+  const tasks = parseSubagentTasks(args, rawArgs);
+  const isInProgress = status === 'pending' || status === 'executing';
+  const isDone = status === 'completed';
+  const isFailed = status === 'failed' ||
+    (status === 'completed' && !!resultContent && resultContent.trimStart().startsWith('Error'));
+  const isBatch = toolName === 'batch_task';
+  const [expanded, setExpanded] = useState(!defaultCollapsed);
+
+  useEffect(() => {
+    if (!defaultCollapsed) setExpanded(true);
+  }, [defaultCollapsed]);
+
+  const hasTaskInfo = tasks.length > 0 && tasks.some(t => t.description || t.agent);
+  const runningCount = isInProgress ? tasks.length : 0;
+
+  const handleClick = () => {
+    if (onSelect) {
+      onSelect('', args);
+    } else {
+      setExpanded(!expanded);
+    }
+  };
+
+  return (
+    <div className="flex flex-col mb-1.5 font-sans">
+      <div
+        className={cn(
+          'border rounded-lg px-2.5 py-2 cursor-pointer transition-colors',
+          isInProgress
+            ? 'border-amber-500/30 bg-amber-500/[0.03] hover:bg-amber-500/[0.06]'
+            : isFailed
+            ? 'border-red-500/20 bg-red-500/[0.02] hover:bg-red-500/[0.05]'
+            : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)]',
+        )}
+        onClick={handleClick}
+      >
+        {/* Header row */}
+        <div className="flex items-center gap-1.5 text-[13px]">
+          <svg className="w-3.5 h-3.5 flex-shrink-0 text-amber-400/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span className={cn(
+            'font-medium',
+            isInProgress ? 'text-amber-400/90' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
+          )}>
+            {isBatch
+              ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
+              : 'Subagent'}
+          </span>
+          {/* Status indicator */}
+          {isInProgress && (
+            <span className="flex items-center gap-1 text-[12px] text-amber-400/70">
+              <Spinner className="w-3 h-3" />
+              {runningCount > 0 ? `running ${runningCount}…` : 'starting…'}
+            </span>
+          )}
+          {isDone && !isFailed && (
+            <svg className="w-3.5 h-3.5 text-[#3fb950] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+          )}
+          {isFailed && (
+            <svg className="w-3.5 h-3.5 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          )}
+          <div className="flex-1" />
+          {/* Inspector chevron */}
+          <svg className="w-3 h-3 text-[#8a8a8a] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+          </svg>
+        </div>
+        {/* Task rows */}
+        <div className="mt-1.5 space-y-1">
+          {hasTaskInfo ? (
+            tasks.map((t, i) => (
+              <div key={i} className="flex items-start gap-1.5 text-[12.5px] min-w-0">
+                {/* Agent badge */}
+                <span className={cn(
+                  'flex-shrink-0 px-1.5 py-0.5 rounded text-[11px] font-mono font-medium',
+                  isInProgress
+                    ? 'bg-amber-500/15 text-amber-300/80'
+                    : isFailed
+                    ? 'bg-red-500/10 text-red-400/70'
+                    : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]',
+                )}>
+                  {t.agent || 'agent'}
+                </span>
+                {/* Task description */}
+                <span className="text-[#e8e4dc] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                  {t.description ? truncate(t.description, 60) : '…'}
+                </span>
+              </div>
+            ))
+          ) : (
+            /* Loading shimmer when task text hasn't streamed yet */
+            <div className="flex items-center gap-1.5 text-[12.5px]">
+              <div className="h-4 w-14 rounded bg-[rgba(250,249,245,0.06)] animate-pulse" />
+              <div className="h-3.5 flex-1 max-w-[200px] rounded bg-[rgba(250,249,245,0.04)] animate-pulse" />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export interface UnifiedToolCardProps {
   toolName: string;
   args: Record<string, unknown>;
@@ -94,6 +273,19 @@ export function UnifiedToolCard({
   onSelect: _onSelect,
   defaultCollapsed = true,
 }: UnifiedToolCardProps) {
+  // Delegate subagent tools to the dedicated boxed card (Claude Code style)
+  if (toolName === 'task' || toolName === 'invoke_subagent' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents') {
+    return (
+      <SubagentToolCard
+        toolName={toolName}
+        args={args}
+        status={status}
+        resultContent={resultContent}
+        onSelect={_onSelect}
+        defaultCollapsed={defaultCollapsed}
+      />
+    );
+  }
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
     write_file: { active: 'Creating', past: 'Created' },

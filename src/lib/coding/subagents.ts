@@ -132,6 +132,90 @@ export function updateBackgroundSubagent(subagentId: string, status: BackgroundS
   }
 }
 
+// ─── Live activity registry (UI progress) ───
+// A lightweight pub/sub that emits subagent lifecycle events so the UI can
+// render live progress (Claude Code / Codex style). Node-safe: uses a plain
+// EventTarget polyfill when window is unavailable (tests / Node).
+
+/** A single subagent's live activity state, mirrored to the UI. */
+export interface SubagentActivity {
+  id: string;
+  agentName: string;
+  description: string;
+  status: 'starting' | 'running' | 'completed' | 'failed';
+  step: number;
+  maxSteps: number;
+  /** Human-readable label of the tool currently executing, if any. */
+  currentTool?: string;
+  /** Files read so far (for display in the inspector). */
+  filesRead: string[];
+  startedAt: number;
+  endedAt?: number;
+  /** Short preview of the result (set on completion). */
+  resultPreview?: string;
+  /** Parent session ID (for filtering). */
+  sessionId?: string;
+  /** Shared ID across all subagents in the same batch_task call. */
+  batchId?: string;
+}
+
+const subagentActivities = new Map<string, SubagentActivity>();
+let activityTarget: EventTarget | null = null;
+
+function getActivityTarget(): EventTarget {
+  if (!activityTarget) {
+    // In Node (tests), EventTarget is available globally in Node 18+.
+    // In the browser/Tauri, it's always present.
+    const ET = (typeof window !== 'undefined' ? window.EventTarget : globalThis.EventTarget);
+    activityTarget = new ET();
+  }
+  return activityTarget;
+}
+
+const ACTIVITY_EVENT = 'subagent-activity';
+
+/** Subscribe to all subagent activity updates. Returns an unsubscribe fn. */
+export function subscribeSubagentActivity(cb: (activity: SubagentActivity) => void): () => void {
+  const target = getActivityTarget();
+  const handler = (e: Event) => cb((e as CustomEvent<SubagentActivity>).detail);
+  target.addEventListener(ACTIVITY_EVENT, handler);
+  return () => target.removeEventListener(ACTIVITY_EVENT, handler);
+}
+
+/** Emit a snapshot to all subscribers (internal). */
+function emitSubagentActivity(activity: SubagentActivity): void {
+  getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: activity }));
+}
+
+/** Register / update a subagent activity entry and emit to subscribers. */
+export function upsertSubagentActivity(activity: SubagentActivity): void {
+  subagentActivities.set(activity.id, activity);
+  emitSubagentActivity(activity);
+}
+
+/** Get a subagent activity by ID. */
+export function getSubagentActivity(id: string): SubagentActivity | undefined {
+  return subagentActivities.get(id);
+}
+
+/** List all subagent activities, optionally filtered by session. */
+export function listSubagentActivities(sessionId?: string): SubagentActivity[] {
+  const all = Array.from(subagentActivities.values());
+  if (sessionId) return all.filter((a) => a.sessionId === sessionId);
+  return all;
+}
+
+/** Clear activities for a session (call on session switch / clear). */
+export function clearSubagentActivities(sessionId?: string): void {
+  if (!sessionId) {
+    subagentActivities.clear();
+    return;
+  }
+  for (const [id, a] of subagentActivities) {
+    if (a.sessionId === sessionId) subagentActivities.delete(id);
+  }
+}
+
 /** Build a rich context seed from structured parent context. */
 function buildRichContextSeed(parentContext: ParentContext, contextSeed?: string): string | undefined {
   const parts: string[] = [];
@@ -183,6 +267,8 @@ export interface SubagentParams {
   parentSubagentId?: string;
   /** Optional role label for the agent graph (e.g. "reviewer"). */
   agentRole?: string;
+  /** Shared ID across all subagents in the same batch_task call (UI grouping). */
+  batchId?: string;
 }
 
 /** Structured context passed from parent to subagent for richer inheritance. */
@@ -229,7 +315,7 @@ function estimateTokenCount(text: string): number {
  * Uses the global model mutex so only one model call runs at a time.
  */
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
-  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed, depth = 0, parentContext } = params;
+  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed, depth = 0, parentContext, batchId } = params;
 
   const agentDef = getAgent(agentName);
   if (!agentDef) {
@@ -299,6 +385,23 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   const executor = new ToolExecutor(workspaceRoot, effectiveModel);
   executor.setModelName(effectiveModel);
 
+  // ─── Live activity registry ───
+  const activityId = generateSubagentId();
+  const activitySessionId = sessionId;
+  const activityEntry: SubagentActivity = {
+    id: activityId,
+    agentName,
+    description,
+    status: 'starting',
+    step: 0,
+    maxSteps,
+    filesRead: [],
+    startedAt: Date.now(),
+    sessionId: activitySessionId,
+    batchId,
+  };
+  upsertSubagentActivity(activityEntry);
+
   // Build initial messages
   let apiMessages: { role: string; content: string; tool_call_id?: string }[] = buildMessages(systemPrompt, description);
 
@@ -313,6 +416,11 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   for (let step = 0; step < maxSteps; step++) {
     executor.beginStep(step + 1);
     onStep?.(step + 1, maxSteps);
+
+    // Emit live activity update
+    activityEntry.status = 'running';
+    activityEntry.step = step + 1;
+    upsertSubagentActivity({ ...activityEntry });
 
     // Inject remaining-step budget reminder so the subagent can pace itself
     const remainingSteps = maxSteps - step;
@@ -430,6 +538,12 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           args = {};
         }
 
+        // Update live activity with current tool
+        if (toolName) {
+          activityEntry.currentTool = toolName;
+          upsertSubagentActivity({ ...activityEntry });
+        }
+
         subagentToolCallIds.add(tc.id);
 
         // Check this is an allowed tool
@@ -480,6 +594,8 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         // Track files read for parent context inheritance
         if (toolName === 'read_file' && !isError && primaryArg) {
           filesRead.add(primaryArg);
+          activityEntry.filesRead = Array.from(filesRead);
+          upsertSubagentActivity({ ...activityEntry });
         }
       }
 
@@ -551,6 +667,12 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
     executor.endStep();
   }
+
+  // Emit final activity state
+  activityEntry.status = completed ? 'completed' : 'failed';
+  activityEntry.endedAt = Date.now();
+  activityEntry.resultPreview = lastResult.slice(0, 300);
+  upsertSubagentActivity({ ...activityEntry });
 
   return { result: lastResult, stepsUsed, completed, filesRead: Array.from(filesRead) };
 }
@@ -636,10 +758,11 @@ export async function runBatchSubagents(
   }
 
   // Dispatch all in parallel — each with its own derived session ID
+  const batchId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const results = await Promise.all(
     tasks.map((task, i) => {
       const childSessionId = `${task.sessionId ?? 'default'}-sub-${i}`;
-      return runSubagent({ ...task, sessionId: childSessionId, depth: childDepth });
+      return runSubagent({ ...task, sessionId: childSessionId, depth: childDepth, batchId });
     }),
   );
 

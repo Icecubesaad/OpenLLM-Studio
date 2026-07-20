@@ -3943,6 +3943,20 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   );
 
   const handleOpenToolFile = useCallback((path: string, args: Record<string, unknown> = {}) => {
+    // Subagent tool cards route to the subagents inspector view (not a file).
+    const isSubagentTool =
+      typeof args.agent === 'string' ||
+      typeof args.tasks === 'string' ||
+      typeof args.subagentId === 'string' ||
+      typeof args.__raw === 'string' && (
+        args.__raw.includes('"agent"') ||
+        args.__raw.includes('"tasks"') ||
+        args.__raw.includes('"subagentId"')
+      );
+    if (isSubagentTool) {
+      onOpenInspectorView?.({ type: 'subagents' });
+      return;
+    }
     // Resolve the best file path (tool cards pass path in args or as the first arg).
     const filePath =
       (typeof args.path === 'string' && args.path) ||
