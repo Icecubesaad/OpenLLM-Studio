@@ -10,6 +10,13 @@ export const MAX_AGENT_STEPS = 80;
 export const MAX_PLAN_STEPS = 20;
 
 /**
+ * Max wall-clock time for a single model turn (codingAgentChat).
+ * Free/slow cloud models can hang for hours without a timeout — abort and
+ * surface a recoverable error so the user is never stuck on "Step 1" forever.
+ */
+export const MODEL_TURN_TIMEOUT_MS = 180_000;
+
+/**
  * Default local context-window floor when optimization settings are unavailable.
  * The live budget is Settings → Optimization → Context Length (`num_ctx`),
  * exposed via `getContextBudget` / AgentRunner `contextBudget`.

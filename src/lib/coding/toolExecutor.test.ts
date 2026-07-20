@@ -576,7 +576,7 @@ describe('ToolExecutor plan mode writes', () => {
       content: 'export const x = 1;\n',
       description: 'code',
     });
-    expect(out.result).toMatch(/Plan mode can only write plan documents/);
+    expect(out.result).toMatch(/Plan mode only allows writing plan documents/);
     expect(writeWorkspaceFile).not.toHaveBeenCalled();
   });
 });

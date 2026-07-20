@@ -106,6 +106,29 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     saveProjectContextMap(map);
     setContextFiles(files);
   }, [setContextFiles]);
+
+  // Restore pinned Sources when the workspace is set (incl. app restart via
+  // openllm-last-workspace-root). Without this, context only reloads on
+  // explicit project pick — restart left Sources empty even though localStorage
+  // still had the pins.
+  useEffect(() => {
+    if (!workspaceRoot) {
+      setContextFiles([]);
+      return;
+    }
+    const key = normalizeRoot(workspaceRoot) ?? workspaceRoot;
+    const map = loadProjectContextMap();
+    // Prefer exact key; fall back to any same-root variant (legacy casing).
+    let raw = map[key];
+    if (!raw) {
+      const hit = Object.entries(map).find(([k]) => normalizeRoot(k) === key);
+      raw = hit?.[1];
+    }
+    const loaded = (raw ?? []).filter(
+      (p) => typeof p === 'string' && p.trim().length > 0 && isPinableContextFilePath(p),
+    );
+    setContextFiles(loaded);
+  }, [workspaceRoot, setContextFiles]);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [chatLoading, setChatLoading] = useState(false);
@@ -607,7 +630,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     if (existingEmpty) {
       setActiveSessionId(existingEmpty.id);
       setHasActiveConversation(false);
-      persistContextFor(workspaceRoot, []);
+      // Keep project-pinned Sources — new chat ≠ clear context.
       return;
     }
 
@@ -625,8 +648,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     const projectSet = emptySessionIdsRef.current.get(workspaceRoot) ?? new Set<string>();
     projectSet.add(temp.id);
     emptySessionIdsRef.current.set(workspaceRoot, projectSet);
-    persistContextFor(workspaceRoot, []);
-  }, [workspaceRoot, selectedModel, addToast, sessions, persistContextFor]);
+    // Project-level pins stay; only explicit Remove / project delete clears them.
+  }, [workspaceRoot, selectedModel, addToast, sessions]);
 
   const handleSelectProject = useCallback((root: string) => {
     // Switching to a different project: show the loading state immediately and

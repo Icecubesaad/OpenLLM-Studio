@@ -165,6 +165,8 @@ export async function codingAgentChat(
   forceGrammar?: boolean,
   signal?: AbortSignal,
   streamId?: string,
+  /** Wall-clock cap for this model turn. 0 / omitted = no extra timeout. */
+  timeoutMs?: number,
 ): Promise<ChatCompletionResult> {
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
@@ -175,15 +177,48 @@ export async function codingAgentChat(
     forceGrammar: forceGrammar ?? false,
     streamId: streamId ?? null,
   });
-  if (!signal) return invokePromise;
+
+  // Race abort + optional timeout. Once settled, ignore late invoke results so
+  // Stop never leaves a "zombie" promise that re-enters the agent loop.
   return new Promise<ChatCompletionResult>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn();
+    };
+
+    const onAbort = () => {
+      settle(() => reject(new DOMException('Aborted', 'AbortError')));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
       return;
     }
-    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    invokePromise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    if (timeoutMs && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        settle(() =>
+          reject(
+            new Error(
+              `Model turn timed out after ${Math.round(timeoutMs / 1000)}s with no response. ` +
+                `The provider may be overloaded or stuck — try again, switch models, or press Stop.`,
+            ),
+          ),
+        );
+      }, timeoutMs);
+    }
+
+    invokePromise.then(
+      (value) => settle(() => resolve(value)),
+      (err) => settle(() => reject(err)),
+    );
   });
 }
 

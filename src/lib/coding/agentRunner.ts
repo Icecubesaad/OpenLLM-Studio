@@ -30,6 +30,7 @@ import {
   FAILED_EDIT_THRESHOLD,
   STUCK_RECOVERY_PROMPT,
   DEFAULT_EFFECTIVE_CTX,
+  MODEL_TURN_TIMEOUT_MS,
   applyOutputLimit,
 } from './agentConstants';
 import { getSystemPromptForModel } from './prompts';
@@ -319,6 +320,12 @@ export interface AgentRunnerCallbacks {
   onStuck?: (stuck: boolean) => void;
   /** The runner stopped (normally or on request). */
   onStop?: () => void;
+  /**
+   * Lightweight status for the UI while waiting on prep / the model.
+   * Keep labels user-facing (e.g. "Thinking…", "Preparing…") — never
+   * expose internal "waiting for model" wording.
+   */
+  onStatus?: (status: string | null) => void;
 }
 
 export interface AgentRunnerOptions {
@@ -513,6 +520,10 @@ export class AgentRunner {
       callbacks.onStreaming?.(streaming, content);
     };
 
+    const emitStatus = (status: string | null): void => {
+      callbacks.onStatus?.(status);
+    };
+
     const emitPlanChange = (): void => {
       callbacks.onPlanChange?.(this.currentPlan);
     };
@@ -648,11 +659,31 @@ export class AgentRunner {
     const grammarAlwaysOn = false;
     // Show streaming UI immediately so MCP tool listing never looks like a hang.
     emitStreaming(true, '');
+    emitStatus('Preparing…');
     callbacks.onStep?.(0);
 
-    const tools = await getToolsForModel(modelName, agentMode);
+    // Keep executor abort signal in sync for mid-tool Stop.
+    if (this.options.abortSignal) {
+      executor.setAbortSignal(this.options.abortSignal);
+    }
+
+    let tools: unknown[] = [];
 
     try {
+      try {
+        tools = await getToolsForModel(modelName, agentMode);
+      } catch (err) {
+        if (this.stopRequested) {
+          // Fall through to outer finally (clears isRunning).
+          return { completed: false, steps: 0, pendingEdits: [] };
+        }
+        throw err;
+      }
+      if (this.stopRequested) {
+        return { completed: false, steps: 0, pendingEdits: [] };
+      }
+      emitStatus('Thinking…');
+
       while (!this.stopRequested) {
         step++;
         callbacks.onStep?.(step);
@@ -661,6 +692,7 @@ export class AgentRunner {
         let hadEditThisStep = false;
         executor.beginStep(step);
         emitStreaming(true, '');
+        emitStatus('Thinking…');
 
         if (step > maxSteps) {
           const capMessage: AgentMessage = {
@@ -787,6 +819,7 @@ export class AgentRunner {
             const unlisten = this.options.listenAgentToken
               ? this.options.listenAgentToken((token: string) => {
                   if (this.stopRequested) return;
+                  if (streamed.length === 0) emitStatus(null);
                   streamed += token;
                   emitStreaming(true, streamed);
                 })
@@ -801,10 +834,12 @@ export class AgentRunner {
                 grammarAlwaysOn,
                 signal,
                 this.options.sessionId,
+                MODEL_TURN_TIMEOUT_MS,
               );
             } finally {
               unlisten?.();
             }
+            emitStatus(null);
             // Prefer the authoritative final content; fall back to streamed text.
             if (result && !result.content && streamed) result = { ...result, content: streamed };
             // UX-03: surface real usage when the backend provides metrics.
@@ -825,21 +860,37 @@ export class AgentRunner {
             break;
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') break;
-            lastErr = err;
-            if (attempt < 2 && !this.stopRequested) {
-              if (shouldCompact(chatMessages, this.contextBudget)) {
-                chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
-              }
-              await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            // Also treat generic abort messages as stop (some polyfills differ).
+            if (
+              err instanceof Error &&
+              (/aborted|aborterror/i.test(err.name) || /aborted|aborterror/i.test(err.message))
+            ) {
+              this.stopRequested = true;
+              break;
             }
+            lastErr = err;
+            const isTimeout =
+              err instanceof Error && /timed out after \d+s/i.test(err.message);
+            // Timeouts: do not burn two more full waits — fail the step fast.
+            if (isTimeout || attempt >= 2 || this.stopRequested) {
+              break;
+            }
+            if (shouldCompact(chatMessages, this.contextBudget)) {
+              chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
+            }
+            emitStatus(`Retrying… (${attempt + 2}/3)`);
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
           }
         }
 
         if (!result) {
           if (this.stopRequested) {
+            emitStatus(null);
+            emitStreaming(false, '');
             await rollbackCurrentStep();
             break;
           }
+          emitStatus(null);
           throw lastErr;
         }
 
@@ -853,6 +904,7 @@ export class AgentRunner {
         }
 
         if (this.stopRequested) {
+          emitStatus(null);
           emitStreaming(false, '');
           await rollbackCurrentStep();
           break;
@@ -1380,6 +1432,7 @@ export class AgentRunner {
         }
 
         if (this.stopRequested) {
+          emitStatus(null);
           emitStreaming(false, '');
           await rollbackCurrentStep();
           break;
@@ -1727,29 +1780,41 @@ export class AgentRunner {
         executor.endStep();
       }
     } catch (err) {
+      emitStatus(null);
       emitStreaming(false, '');
-      const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
-      const rawText = err instanceof Error
-        ? `${err.message}${cause ? ` (cause: ${cause})` : ''}`
-        : typeof err === 'string'
-        ? err
-        : `Failed to get response: ${JSON.stringify(err)}`;
-      // UX-01: classify gen failures so the bubble + Retry UI can show a
-      // actionable hint (API key vs model vs network) instead of a raw dump.
-      const classified = classifyGenerationError(rawText);
-      const errorMessage: AgentMessage = {
-        id: `msg-${Date.now()}-err`,
-        role: 'assistant',
-        content: `Error: ${classified}`,
-        createdAt: new Date().toISOString(),
-      };
-      sendMessage(errorMessage);
+      // Stop/abort is not an error bubble — the UI already cleared.
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && (/aborted|aborterror/i.test(err.name) || /aborted|aborterror/i.test(err.message)));
+      if (!this.stopRequested && !isAbort) {
+        const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+        const rawText = err instanceof Error
+          ? `${err.message}${cause ? ` (cause: ${cause})` : ''}`
+          : typeof err === 'string'
+          ? err
+          : `Failed to get response: ${JSON.stringify(err)}`;
+        // UX-01: classify gen failures so the bubble + Retry UI can show a
+        // actionable hint (API key vs model vs network) instead of a raw dump.
+        const classified = classifyGenerationError(rawText);
+        const errorMessage: AgentMessage = {
+          id: `msg-${Date.now()}-err`,
+          role: 'assistant',
+          content: `Error: ${classified}`,
+          createdAt: new Date().toISOString(),
+        };
+        sendMessage(errorMessage);
+      }
       await rollbackCurrentStep();
     } finally {
+      emitStatus(null);
+      emitStreaming(false, '');
       callbacks.onStep?.(0);
       callbacks.onToolDelta?.([]);
       this.isRunning = false;
       this.stopRequested = false;
+      if (onAbort && abortSignal) {
+        abortSignal.removeEventListener('abort', onAbort);
+      }
       callbacks.onStop?.();
     }
 

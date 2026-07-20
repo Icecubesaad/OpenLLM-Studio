@@ -931,6 +931,11 @@ export class ToolExecutor {
       result: redactSecrets(r.result),
     });
 
+    // Honor Stop immediately — do not start new tool work after abort.
+    if (this.abortSignal?.aborted) {
+      return redact({ result: 'Skipped: generation stopped by user' });
+    }
+
     // Check permission first
     let perm = this.getToolPermission(toolName);
 

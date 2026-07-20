@@ -335,29 +335,27 @@ function ContextStatusBar({
   );
 }
 
-const THINKING_WORDS = ['Thinking...', 'Analyzing...', 'Generating...', 'Formulating...'];
-
-function ThinkingIndicator() {
-  const [wordIndex, setWordIndex] = useState(0);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setWordIndex((i) => (i + 1) % THINKING_WORDS.length);
-    }, 1500);
-    return () => clearInterval(interval);
-  }, []);
-
+/** Single clean waiting pill — one spinner + one status label. No stacked loaders. */
+function WaitingIndicator({ label = 'Thinking…' }: { label?: string }) {
   return (
-    <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] w-fit backdrop-blur-sm shadow-sm mb-2 mt-1 transition-all duration-300 ease-in-out overflow-hidden min-w-[120px]">
-      <div className="relative flex items-center justify-center w-3 h-3 flex-shrink-0">
-        <span className="absolute inline-flex h-full w-full rounded-full bg-[#C15F3C] opacity-40 animate-ping"></span>
-        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#C15F3C]"></span>
-      </div>
-      <span className="text-[12px] text-[#e8e4dc] font-medium tracking-wide animate-pulse">
-        {THINKING_WORDS[wordIndex]}
+    <div
+      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] w-fit mt-1 mb-1"
+      data-testid="agent-thinking"
+    >
+      <span
+        className="inline-block w-3 h-3 rounded-full border-2 border-[#C15F3C] border-t-transparent animate-spin flex-shrink-0"
+        aria-hidden
+      />
+      <span className="text-[12px] text-[#a09d96] font-medium tracking-wide">
+        {label}
       </span>
     </div>
   );
+}
+
+/** @deprecated Use WaitingIndicator — kept so any residual call sites never crash. */
+function ThinkingIndicator(props?: { label?: string }) {
+  return <WaitingIndicator label={props?.label || 'Thinking…'} />;
 }
 
 /** Stable key for deduplicating tool calls while streaming.
@@ -1052,8 +1050,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [attaching, setAttaching] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  /** 'preparing' = context build before model; null once model tokens/tools start. */
-  const [prepStatus, setPrepStatus] = useState<'preparing' | null>(null);
+  /**
+   * Live status while waiting (prep / tools / model turn).
+   * User-facing only — never "waiting for model".
+   */
+  const [prepStatus, setPrepStatus] = useState<string | null>(null);
   const [streamingContent, setStreamingContent] = useState('');
   const [selectedModelInternal, setSelectedModelInternal] = useState('');
   const selectedModel = externalSelectedModel ?? selectedModelInternal;
@@ -2723,10 +2724,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         },
         onStreaming: (streaming, content) => {
           if (runGenerationRef.current !== generation) return;
+          // Never re-arm streaming UI after Stop invalidated this generation.
+          if (stopRequestedRef.current) return;
           isStreamingRef.current = streaming;
           setIsStreaming(streaming);
           if (streaming) {
-            setPrepStatus(null);
+            // Clear status pill once real tokens arrive.
+            if (content && content.trim()) {
+              setPrepStatus(null);
+            }
             // Prefer longer streamed text; avoid wiping panel listener content with ''.
             if (content && content.length >= streamingContentRef.current.length) {
               streamingContentRef.current = content;
@@ -2734,8 +2740,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             }
           }
         },
+        onStatus: (status) => {
+          if (runGenerationRef.current !== generation) return;
+          if (stopRequestedRef.current) return;
+          setPrepStatus(status);
+        },
         onToolDelta: (tools) => {
           if (runGenerationRef.current !== generation) return;
+          if (stopRequestedRef.current) return;
           setPrepStatus(null);
           // Merge so live command output / elapsed time survive tool-list refreshes.
           // Empty delta means "step tools finished" — keep completed cards until the
@@ -3291,34 +3303,27 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     if (!activeSession || !activeSessionId || (!messageToSend.trim() && !effectiveAttachment) || !!pendingApproval || !selectedModel) return;
 
-    // Queue message if agent is currently streaming
-    if (isStreaming || isStreamingRef.current) {
+    // Queue only when a run is genuinely active. Stale flags after a crash/stop
+    // used to permanently block send — clear them instead of queueing forever.
+    const runIsLive = Boolean(runLockRef.current) && (isStreaming || isStreamingRef.current) && !stopRequestedRef.current;
+    if (runIsLive) {
       setQueuedMessages((prev) => [...prev, messageToSend.trim()]);
       setInput('');
       const ta = inputRefA3.current;
       if (ta) { ta.style.height = 'auto'; }
       return;
     }
-
-    // After Stop, the previous loop may still be draining while runLock is set.
-    // Do not silently drop the user's next message — clear a stale lock, or queue.
-    if (runLockRef.current) {
-      if (stopRequestedRef.current || !isStreamingRef.current) {
-        runLockRef.current = null;
-        stopRequestedRef.current = false;
-      } else {
-        setQueuedMessages((prev) => [...prev, messageToSend.trim()]);
-        setInput('');
-        const ta = inputRefA3.current;
-        if (ta) { ta.style.height = 'auto'; }
-        return;
-      }
-    }
+    // Stale lock / streaming flags from a previous run — free them so send works.
+    runLockRef.current = null;
+    stopRequestedRef.current = false;
+    isStreamingRef.current = false;
+    if (isStreaming) setIsStreaming(false);
+    setPrepStatus(null);
 
     // P0: show streaming UI immediately so prep never looks like a dead hang.
     isStreamingRef.current = true;
     setIsStreaming(true);
-    setPrepStatus('preparing');
+    setPrepStatus('Preparing context…');
     streamingContentRef.current = '';
     earlyTokenBufferRef.current = '';
     streamSeqRef.current = 0;
@@ -3516,18 +3521,47 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       buildMcpToolsSystemMessage(),
       Promise.all(
         pinnedFiles.map(async (filePath) => {
+          // Support absolute paths (file picker) and workspace-relative pins.
+          const relPath = (() => {
+            const norm = filePath.replace(/\\/g, '/');
+            const root = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+            if (norm.toLowerCase().startsWith(root.toLowerCase() + '/')) {
+              return norm.slice(root.length + 1);
+            }
+            return filePath;
+          })();
           try {
-            let content = await readWorkspaceFile(filePath, workspaceRoot);
+            let content = await readWorkspaceFile(relPath, workspaceRoot);
             if (content.length > MAX_PINNED_FILE_CHARS) {
               content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
             }
-            return `<context_file path="${filePath}">\n${content}\n</context_file>`;
+            return `<context_file path="${relPath}">\n${content}\n</context_file>`;
           } catch {
-            return `<context_file path="${filePath}" error="unreadable" />`;
+            // Retry absolute path as-is if relative strip failed.
+            try {
+              let content = await readWorkspaceFile(filePath, workspaceRoot);
+              if (content.length > MAX_PINNED_FILE_CHARS) {
+                content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
+              }
+              return `<context_file path="${filePath}">\n${content}\n</context_file>`;
+            } catch {
+              return `<context_file path="${filePath}" error="unreadable" />`;
+            }
           }
         }),
       ),
     ]);
+
+    // User hit Stop during prep — do not start the agent loop.
+    if (stopRequestedRef.current) {
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setExecutingTools([]);
+      runningSessionIdRef.current = null;
+      setRunningSessionId(null);
+      return;
+    }
 
     const projectContextStr = projectContext ? buildProjectContextPrompt(projectContext) : '';
     const projectMemoryStr = formatMemoryBlock(projectMemory);
@@ -3549,7 +3583,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
 
     const contextFilesBlock = pinnedParts.length > 0
-      ? `<pinned_context_files>\n${pinnedParts.join('\n\n')}\n</pinned_context_files>`
+      ? [
+          '<pinned_context_files>',
+          'These files were explicitly pinned by the user as primary context for this project.',
+          'Treat them as ground truth for the task. Read them carefully BEFORE exploring other files.',
+          'Do NOT re-read them with read_file unless they may have changed on disk.',
+          '',
+          ...pinnedParts,
+          '</pinned_context_files>',
+        ].join('\n')
       : '';
 
     // loadAgentSkills already applied disabledIds; re-filter in case cache was stale.
@@ -3561,7 +3603,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     const envBlock = env ? '\n\n' + buildEnvBlock(env) : '';
 
-    const workspaceInfo = `Current workspace: ${workspaceRoot}${envBlock}${projectContextStr ? '\n' + projectContextStr : ''}${fileTreeStr}${codebaseMapStr ? '\n\n' + codebaseMapStr : ''}${projectMemoryStr ? '\n\n' + projectMemoryStr : ''}${rulesBlock ? '\n\n' + rulesBlock : ''}${contextFilesBlock ? '\n\n' + contextFilesBlock : ''}${skillCatalog ? '\n\n' + skillCatalog : ''}`;
+    // Put pinned context early (right after workspace root) so the model sees it
+    // before long file trees / maps that can push it out of the attention window.
+    const workspaceInfo = [
+      `Current workspace: ${workspaceRoot}`,
+      envBlock,
+      contextFilesBlock,
+      projectContextStr,
+      fileTreeStr,
+      codebaseMapStr,
+      projectMemoryStr,
+      rulesBlock,
+      skillCatalog,
+    ]
+      .filter((part) => typeof part === 'string' && part.trim().length > 0)
+      .join('\n\n');
 
     // A4: Auto-inject active file + selection into the user message so the
     // model has immediate context without spending a read_file turn.
@@ -3610,21 +3666,45 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       { role: 'user' as const, content: currentInput + autoContextSuffix },
     ];
 
+    // Re-check Stop after building messages (prep can take seconds).
+    if (stopRequestedRef.current) {
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setExecutingTools([]);
+      runningSessionIdRef.current = null;
+      setRunningSessionId(null);
+      return;
+    }
+
     // Tag this run's background processes so Stop can terminate them all.
     const runId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
       ? crypto.randomUUID()
       : `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const startExec = toolExecutorsRef.current[targetSessionId];
     if (startExec) startExec.setRunId(runId);
-    // Reset phase state machine for the new run; leave "preparing" until model/tools start.
+    // Immediate feedback until first token / tool card.
+    setPrepStatus('Thinking…');
     setAgentPhase(AgentPhase.explore);
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
     try {
       await loopPromise;
     } finally {
+      // ALWAYS clear run locks / streaming flags when the loop ends — normal
+      // finish, stop, error, or render crash. Leaving isStreaming true here
+      // permanently blocks the next send (messages get queued forever).
       runLockRef.current = null;
       if (startExec) startExec.setRunId(null);
+      stopRequestedRef.current = false;
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setAgentStep(0);
+      runningSessionIdRef.current = null;
+      setRunningSessionId(null);
+      onRunningChange?.(false);
+      onRunningSessionChange?.(null);
     }
 
     // Plan mode: load the plan the agent wrote under .openllm/plans/.
@@ -3666,7 +3746,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         planNameRef.current = planTitle;
       }
     }
-  }, [activeSession, activeSessionId, activeMessages, input, attachment, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions, isControlled, contextFiles, disabledSkillIds, getToolExecutor, contextBudget, lspEnabled, setLspEnabled, clearTurnChanges]);
+  }, [activeSession, activeSessionId, activeMessages, input, attachment, isStreaming, pendingApproval, selectedModel, agentMode, workspaceRoot, sessions, updateSessionMessages, resolveSessionId, runAgentLoop, dbSaveMessage, activeFilePath, activeSelection, resolveMentions, isControlled, contextFiles, disabledSkillIds, getToolExecutor, contextBudget, lspEnabled, setLspEnabled, clearTurnChanges, onRunningChange, onRunningSessionChange]);
 
   // Keep the imperative ref pointed at the latest handleSend closure so
   // external callers (AgentComposer in AgentTab, CodingWindow, etc.) can
@@ -3695,19 +3775,27 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
 
-    // Signal the runner (between tools / next model turn) AND abort the
-    // in-flight codingAgentChat promise.
+    // 1) Stop the runner loop (between tools / next model turn).
     try {
       agentRunnerRef.current?.stop();
     } catch { /* ignore */ }
-    abortControllerRef.current?.abort();
-    // Keep a fresh controller ready for the next send; do not leave a null
-    // ref or a subsequent run can start without an abort signal.
-    abortControllerRef.current = new AbortController();
 
+    // 2) Abort the in-flight codingAgentChat + any tools watching the signal.
+    // Keep the aborted controller until the run fully drains — do NOT replace
+    // it yet or mid-flight work can re-bind a fresh non-aborted signal.
+    const abortedController = abortControllerRef.current;
+    abortedController?.abort();
     const stopSessionId =
       runningSessionIdRef.current || resolveSessionId(activeSessionId);
+    if (stopSessionId) {
+      const stopExec = toolExecutorsRef.current[stopSessionId];
+      // Force executor to see aborted signal for any remaining tool starts.
+      if (stopExec && abortedController) {
+        stopExec.setAbortSignal(abortedController.signal);
+      }
+    }
 
+    // 3) Clear ALL run UI immediately — no leftover spinners / Stop button.
     setIsStreaming(false);
     setPrepStatus(null);
     flushStreamingPaint();
@@ -3716,9 +3804,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setStreamingContent('');
     streamSeqRef.current = 0;
     setAgentStep(0);
-    // Preserve command/tool cards after stop: mark in-flight tools as failed
-    // with a clear notice instead of wiping executingTools (which made
-    // CommandRunCard vanish in the same re-render as runningSessionId clear).
+    // Mark in-flight tools failed (keep history cards) — never leave "executing".
     setExecutingTools((prev) =>
       prev.map((t) =>
         t.status === 'pending' || t.status === 'executing'
@@ -3733,8 +3819,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setAgentPhase(AgentPhase.explore);
     runningSessionIdRef.current = null;
     setRunningSessionId(null);
+    // Parent (AgentTab) Stop button is driven by onRunningChange/onRunningSessionChange.
+    onRunningChange?.(false);
+    onRunningSessionChange?.(null);
 
-    // Kill background processes owned by the run (if any).
+    // 4) Kill background processes owned by the run.
     if (stopSessionId) {
       const stopExec = toolExecutorsRef.current[stopSessionId];
       if (stopExec) {
@@ -3748,7 +3837,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
     }
 
-    // Deny any pending approvals so the loop cannot resume tools.
+    // 5) Deny pending approvals so the loop cannot resume tools.
     if (approvalQueueRef.current.length > 0) {
       for (const entry of approvalQueueRef.current) {
         entry.resolve(false);
@@ -3757,46 +3846,78 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setPendingApproval(null);
     }
 
-    // Cancel local-model generation on the Rust side (token cancel).
+    // 6) Cancel local-model generation on the Rust side.
     stopChatGeneration().catch(() => {});
 
     const lock = runLockRef.current;
+    const settle = () => {
+      if (stopSessionId) {
+        const exec = toolExecutorsRef.current[stopSessionId];
+        if (exec) {
+          exec.rollbackStep().then((reverted) => {
+            if (reverted > 0) {
+              onEditsUpdate(exec.getPendingEdits());
+              onFileExplorerRefresh();
+            }
+          }).catch(() => {});
+        }
+        persistStoppedPartial(stopSessionId);
+      }
+      if (runLockRef.current === lock) {
+        runLockRef.current = null;
+      }
+      // Fresh controller only AFTER the old run has drained.
+      if (!abortControllerRef.current || abortControllerRef.current.signal.aborted) {
+        abortControllerRef.current = new AbortController();
+      }
+      // Final UI sweep in case a late callback slipped through.
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setAgentStep(0);
+      runningSessionIdRef.current = null;
+      setRunningSessionId(null);
+      onRunningChange?.(false);
+      onRunningSessionChange?.(null);
+      setExecutingTools((prev) =>
+        prev.map((t) =>
+          t.status === 'pending' || t.status === 'executing'
+            ? { ...t, status: 'failed' as const, output: `${t.output ? `${t.output}\n` : ''}[Stopped by user]` }
+            : t,
+        ),
+      );
+    };
+
     if (lock) {
-      // Do not null the lock until the loop settles — prevents a second send
-      // from starting a parallel run while stop is draining.
-      lock.catch(() => {}).then(() => {
-        if (stopSessionId) {
-          const exec = toolExecutorsRef.current[stopSessionId];
-          if (exec) {
-            exec.rollbackStep().then((reverted) => {
-              if (reverted > 0) {
-                onEditsUpdate(exec.getPendingEdits());
-                onFileExplorerRefresh();
-              }
-            }).catch(() => {});
-          }
-          persistStoppedPartial(stopSessionId);
-        }
-        if (runLockRef.current === lock) {
-          runLockRef.current = null;
-        }
-      });
-    } else if (stopSessionId) {
-      persistStoppedPartial(stopSessionId);
+      // Wait for the loop to exit, but never leave the UI stuck if it hangs.
+      lock.catch(() => {}).then(settle);
+    } else {
+      settle();
     }
 
-    // Failsafe: if the old loop never settles, free the lock so the next send works.
+    // Failsafe: free the lock even if the runner never settles (hung model call).
     window.setTimeout(() => {
-      if (!isStreamingRef.current) {
+      if (stopRequestedRef.current || !isStreamingRef.current) {
         if (!lock || runLockRef.current === lock || runLockRef.current) {
           runLockRef.current = null;
         }
+        if (!abortControllerRef.current || abortControllerRef.current.signal.aborted) {
+          abortControllerRef.current = new AbortController();
+        }
+        isStreamingRef.current = false;
+        setIsStreaming(false);
+        setPrepStatus(null);
+        setAgentStep(0);
+        runningSessionIdRef.current = null;
+        setRunningSessionId(null);
+        onRunningChange?.(false);
+        onRunningSessionChange?.(null);
       }
-    }, 800);
+    }, 1500);
 
     // Do NOT auto-flush the queue after stop — that felt like "generation
     // restarted". User can re-send explicitly.
-  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, flushStreamingPaint, resolveSessionId]);
+  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, flushStreamingPaint, resolveSessionId, onRunningChange, onRunningSessionChange]);
 
   // Keep imperative stop() always bound to the latest handleStop.
   useEffect(() => {
@@ -4441,32 +4562,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         })}
 
 
-        {/* Live stream/tools only when viewing the session that owns the run. */}
-        {showLiveRunUi && (agentStep > 0 || isStreaming) && (
-          <div className="flex items-center gap-1.5 px-1 py-0.5" data-testid={TEST_IDS.stepIndicator}>
-            {isStreaming && <Spinner className="w-3 h-3 text-[#C15F3C]" />}
-            <span className="text-[10px] text-[#C15F3C] font-medium">
-              {prepStatus === 'preparing'
-                ? 'Preparing context…'
-                : streamingContent
-                  ? 'Thinking'
-                  : (PHASE_LABELS[agentPhase] || 'Thinking')}
-            </span>
-            {agentStuck && (
-              <span
-                className="text-[9px] font-semibold text-[#f59e0b] bg-[rgba(245,158,11,0.12)] border border-[rgba(245,158,11,0.35)] rounded px-1.5 py-0.5"
-                title="Agent appears stuck — a recovery strategy prompt has been injected."
-                data-testid="agent-stuck-badge"
-              >
-                ⚠ Stuck
-              </span>
-            )}
-            <span className={agentStuck ? 'text-[9px] text-[#f59e0b] font-semibold' : 'text-[9px] text-[#6c6a64] font-mono ml-1'}>
-              {agentStuck ? 'Stuck' : ''}
-            </span>
-          </div>
-        )}
-
+        {/* Live stream — one loader max while waiting; prose once tokens arrive. */}
         {showLiveRunUi && isStreaming && (
           <div className="space-y-1" data-testid="agent-streaming">
             {streamingContent ? (
@@ -4475,9 +4571,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               </div>
             ) : executingTools.length === 0 ? (
               <div data-testid={TEST_IDS.thinkingIndicator}>
-                <ThinkingIndicator />
+                <WaitingIndicator
+                  label={
+                    agentStuck
+                      ? 'Stuck — recovering…'
+                      : prepStatus || PHASE_LABELS[agentPhase] || 'Thinking…'
+                  }
+                />
               </div>
             ) : null}
+          </div>
+        )}
+
+        {/* Waiting before isStreaming is fully armed (prep only). */}
+        {showLiveRunUi && !isStreaming && !!prepStatus && (
+          <div data-testid={TEST_IDS.stepIndicator}>
+            <WaitingIndicator label={prepStatus} />
           </div>
         )}
 
