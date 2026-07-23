@@ -4570,7 +4570,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     elapsedSecs={tool.elapsedSecs}
                     isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
                     onRun={() => resolveApproval('allow')}
-                    onSkip={() => resolveApproval('deny')}
+                    onSkip={() => resolveApproval('skip')}
                     onAutoApproveSession={() => {
                       setSessionAutoApproveCommands(true);
                       resolveApproval('allow');

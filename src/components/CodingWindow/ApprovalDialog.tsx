@@ -27,7 +27,7 @@ export type ApprovalResolution =
   | 'allow-prefix' // Allow all commands with the same first token this session
   | 'allow-session' // Allow all commands for the rest of the session
   | 'deny'         // Reject — agent should try a different approach
-  | 'skip';        // Reject and tell the agent to wrap up / finish
+  | 'skip';        // Skip this ONE command only — agent continues with the next task
 
 interface ApprovalDialogProps {
   request: ApprovalRequest;

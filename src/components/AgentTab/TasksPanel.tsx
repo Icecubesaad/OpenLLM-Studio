@@ -5,10 +5,9 @@ export interface TasksPanelProps {
   planRefreshKey?: number;
   /** Live checklist for the active chat only — never workspace-global task files. */
   plan?: PlanState | null;
-  onToggleStep?: (index: number) => void;
 }
 
-export function TasksPanel({ plan, onToggleStep }: TasksPanelProps) {
+export function TasksPanel({ plan }: TasksPanelProps) {
   const steps =
     plan?.status === 'completed'
       ? (plan.steps ?? []).map((s) => ({ ...s, done: true }))
@@ -58,7 +57,6 @@ export function TasksPanel({ plan, onToggleStep }: TasksPanelProps) {
           <PlanStepRow
             key={index}
             step={step}
-            onToggle={onToggleStep ? () => onToggleStep(index) : undefined}
           />
         ))}
       </div>
@@ -66,12 +64,10 @@ export function TasksPanel({ plan, onToggleStep }: TasksPanelProps) {
   );
 }
 
-function PlanStepRow({ step, onToggle }: { step: PlanStepState; onToggle?: () => void }) {
+function PlanStepRow({ step }: { step: PlanStepState }) {
   return (
     <div
-      className={`flex items-start gap-2 py-0.5 group ${onToggle ? 'cursor-pointer' : ''}`}
-      onClick={onToggle}
-      role={onToggle ? 'button' : undefined}
+      className="flex items-start gap-2 py-0.5 group"
       aria-pressed={step.done}
     >
       <div

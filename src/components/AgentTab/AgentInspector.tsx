@@ -30,14 +30,11 @@ interface AgentInspectorProps {
   onAddContextFile?: () => void;
   onViewChange?: (view: InspectorView) => void;
   onClose?: () => void;
-  onAcceptEdit?: (id: string) => void;
   onRejectEdit?: (id: string) => void;
   onRefreshEdits?: () => void;
-  onAcceptAll?: () => void | Promise<void>;
   onUndoAll?: () => void | Promise<void>;
   planRefreshKey?: number;
   plan?: PlanState | null;
-  agentMode?: 'plan' | 'build' | 'auto';
   commandHistory?: CommandHistoryItem[];
   commandBadgeCount?: number;
   onClearCommandBadge?: () => void;
@@ -94,7 +91,7 @@ const EMPTY_PENDING_EDITS: PendingEdit[] = [];
 const EMPTY_TURN: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onAcceptEdit: _onAcceptEdit, onRejectEdit, onRefreshEdits, onAcceptAll: _onAcceptAll, onUndoAll, planRefreshKey, plan, agentMode, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onRejectEdit, onRefreshEdits, onUndoAll, planRefreshKey, plan, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const turnChanges = turnChangesProp ?? EMPTY_TURN;
   const reviewItems = useMemo(() => {
@@ -124,11 +121,20 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
   // (e.g. Review → Diff → Back returns to Review, not Environment).
   const [viewHistory, setViewHistory] = useState<InspectorView[]>([]);
   const prevViewRef = useRef<InspectorView | null>(null);
+  // Flag: when set, the next controlledView change originated from an internal
+  // handleViewChange/openView call — skip the history push (it already pushed).
+  const internalNavRef = useRef(false);
 
   // When the controlled view changes externally (e.g. AgentTab calls
   // setInspectorView directly from a chat card click), push the previous
   // view onto the history stack so Back works.
   useEffect(() => {
+    if (internalNavRef.current) {
+      // This change came from handleViewChange/openView — already pushed.
+      internalNavRef.current = false;
+      prevViewRef.current = controlledView ?? null;
+      return;
+    }
     if (controlledView && prevViewRef.current && prevViewRef.current !== controlledView) {
       setViewHistory((prev) => [...prev, prevViewRef.current as InspectorView]);
     }
@@ -139,6 +145,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     openView: (next: InspectorView) => {
       setViewHistory((prev) => [...prev, internalView]);
       setInternalView(next);
+      internalNavRef.current = true;
       onViewChange?.(next);
     },
   }));
@@ -146,6 +153,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
   const handleViewChange = (next: InspectorView) => {
     setViewHistory((prev) => [...prev, view]);
     setInternalView(next);
+    internalNavRef.current = true;
     onViewChange?.(next);
   };
 
@@ -380,11 +388,9 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             contextFiles={contextFiles}
             planRefreshKey={planRefreshKey}
             plan={plan}
-            agentMode={agentMode}
             currentView={view}
             commandHistory={commandHistory}
             commandBadgeCount={commandBadgeCount}
-            selectedSkillCount={disabledSkillIds.size}
             onClearCommandBadge={onClearCommandBadge}
             onViewChange={handleViewChange}
           />
@@ -520,7 +526,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                     }}
                     className="w-full px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] border border-[rgba(250,249,245,0.08)] transition-colors"
                   >
-                    Undo this file
+                    {'editId' in view && onRejectEdit ? 'Undo this file' : 'Undo all changes'}
                   </button>
                 )}
               </div>
@@ -559,7 +565,6 @@ function EnvironmentPanel({
   currentView,
   commandHistory,
   commandBadgeCount,
-  selectedSkillCount,
   onClearCommandBadge,
   onViewChange,
 }: {
@@ -570,11 +575,9 @@ function EnvironmentPanel({
   contextFiles?: string[];
   planRefreshKey?: number;
   plan?: PlanState | null;
-  agentMode?: 'plan' | 'build' | 'auto';
   currentView: InspectorView;
   commandHistory?: CommandHistoryItem[];
   commandBadgeCount?: number;
-  selectedSkillCount?: number;
   onClearCommandBadge?: () => void;
   onViewChange: (view: InspectorView) => void;
 }) {
@@ -633,7 +636,6 @@ function EnvironmentPanel({
         <InspectorRow
           icon={<MonitorIcon />}
           label="Local"
-          chevron
           muted
         />
         {branchName && (
@@ -652,8 +654,8 @@ function EnvironmentPanel({
         {githubUrl && (
           <InspectorRow
             icon={<GlobeIcon />}
-            label="GitHub CLI unavailable"
-            muted
+            label="Open on GitHub"
+            onClick={() => window.open(githubUrl, '_blank', 'noopener,noreferrer')}
           />
         )}
       </div>
@@ -699,7 +701,6 @@ function EnvironmentPanel({
         <InspectorRow
           icon={<SkillsIcon className="w-4 h-4" />}
           label="Available skills"
-          badge={selectedSkillCount && selectedSkillCount > 0 ? selectedSkillCount : undefined}
           onClick={() => onViewChange({ type: 'skills' })}
         />
       </div>
@@ -907,6 +908,7 @@ function ReviewPanel({
               onClick={() => {
                 onViewChange({
                   type: 'diff',
+                  editId: edit.id,
                   path: edit.path,
                   oldText: edit.original ?? '',
                   newText: edit.proposed ?? '',

@@ -379,6 +379,17 @@ export async function createBranch(workspaceRoot: string, branchName: string): P
 }
 
 export async function agentLog(message: string): Promise<void> {
+  // Capture the last 50 agent log lines in localStorage so the diagnostic
+  // report export in Settings → About can include recent agent activity.
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem('openllm:agentLogs');
+      const logs: string[] = existing ? JSON.parse(existing) : [];
+      logs.push(`${new Date().toISOString()} ${message}`);
+      while (logs.length > 50) logs.shift();
+      localStorage.setItem('openllm:agentLogs', JSON.stringify(logs));
+    }
+  } catch { /* localStorage may be unavailable */ }
   return await invoke<void>('agent_log', { message });
 }
 

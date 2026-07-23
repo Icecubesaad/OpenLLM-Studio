@@ -1672,7 +1672,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 onClearCommandBadge={() => setCommandBadgeCount(0)}
                 onOpenGitDiff={handleOpenGitDiff}
                 plan={livePlan}
-                agentMode={agentMode}
                 disabledSkillIds={disabledSkillIds}
                 onDisabledSkillsChange={persistDisabledSkillIds}
                 skillRefreshKey={skillRefreshKey}
