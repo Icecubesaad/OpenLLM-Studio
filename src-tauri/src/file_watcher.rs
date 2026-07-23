@@ -10,8 +10,22 @@ use tauri::Emitter;
 /// Uses platform-native APIs (ReadDirectoryChangesW on Windows, FSEvents on macOS,
 /// inotify/kqueue on Linux) for instant notification.
 pub struct FileWatcherManager {
-    /// Active watchers keyed by workspace root path
+    /// Active watchers keyed by normalized workspace root path
     watchers: Arc<Mutex<HashMap<String, RecommendedWatcher>>>,
+}
+
+/// Normalize a path for use as a HashMap key. On Windows, paths are
+/// case-insensitive, so we lowercase the path to prevent duplicate
+/// watchers when the frontend sends the same path with different casing
+/// (e.g. "c:/Users/..." vs "c:/users/...").
+#[cfg(target_os = "windows")]
+fn normalize_watch_key(path: &str) -> String {
+    path.to_lowercase().replace('\\', "/")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn normalize_watch_key(path: &str) -> String {
+    path.to_string()
 }
 
 impl FileWatcherManager {
@@ -26,9 +40,10 @@ impl FileWatcherManager {
     /// coalesce into a single refresh.
     pub fn watch(&self, app_handle: tauri::AppHandle, path: String) -> Result<(), String> {
         let mut watchers = self.watchers.lock().map_err(|e| e.to_string())?;
+        let key = normalize_watch_key(&path);
 
-        // Stop any existing watcher for this workspace
-        if watchers.remove(&path).is_some() {
+        // Stop any existing watcher for this workspace (case-insensitive match)
+        if watchers.remove(&key).is_some() {
             println!("[WATCHER] Replacing existing watcher for {}", path);
         }
 
@@ -91,7 +106,7 @@ impl FileWatcherManager {
         .map_err(|e| format!("Failed to create watcher: {}", e))?;
 
         // Insert into map and start watching
-        watchers.insert(path.clone(), watcher);
+        watchers.insert(key.clone(), watcher);
 
         // Need to drop the lock before calling watch() since the watcher callback
         // may be called immediately
@@ -99,7 +114,7 @@ impl FileWatcherManager {
 
         // Re-acquire and start watching
         let mut watchers = self.watchers.lock().map_err(|e| e.to_string())?;
-        if let Some(w) = watchers.get_mut(&path) {
+        if let Some(w) = watchers.get_mut(&key) {
             w.watch(Path::new(&path), RecursiveMode::Recursive)
                 .map_err(|e| format!("Failed to watch path: {}", e))?;
         }
@@ -111,7 +126,8 @@ impl FileWatcherManager {
     /// Stop watching a workspace directory.
     pub fn unwatch(&self, path: &str) -> Result<(), String> {
         let mut watchers = self.watchers.lock().map_err(|e| e.to_string())?;
-        if watchers.remove(path).is_some() {
+        let key = normalize_watch_key(path);
+        if watchers.remove(&key).is_some() {
             println!("[WATCHER] Stopped watching: {}", path);
         }
         Ok(())
@@ -125,6 +141,9 @@ pub async fn start_workspace_watch(
     state: tauri::State<'_, FileWatcherManager>,
     workspace_root: String,
 ) -> Result<(), String> {
+    // Cache the canonicalized workspace root so validate_path doesn't
+    // re-canonicalize on every call (causes OneDrive/case mismatch errors).
+    crate::coding_commands::set_cached_workspace_root(std::path::Path::new(&workspace_root));
     state.watch(app_handle, workspace_root)
 }
 

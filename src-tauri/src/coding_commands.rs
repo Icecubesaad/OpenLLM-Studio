@@ -1,6 +1,7 @@
 use crate::policy::Policy;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -9,6 +10,55 @@ use rusqlite::Connection;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Cached canonicalized workspace root. Re-canonicalizing on every validate_path
+/// call causes intermittent "Path is outside workspace root" errors on Windows
+/// when OneDrive or path casing causes canonicalize() to return a different
+/// path than what the frontend sent. The root is set once when the workspace
+/// is opened and reused for all subsequent validations.
+static CACHED_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Set the cached canonicalized workspace root. Called when the workspace is
+/// opened or changed. After this, validate_path uses the cached root instead
+/// of re-canonicalizing on every call.
+pub fn set_cached_workspace_root(root: &Path) {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut cache = CACHED_ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some(canonical);
+}
+
+/// Get the cached canonicalized workspace root, or canonicalize the given
+/// root if no cache is set yet (first-call fallback).
+fn get_cached_root(workspace_root: &str) -> PathBuf {
+    let cache = CACHED_ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref cached) = *cache {
+        // Verify the cached root is still valid for this workspace_root.
+        // On Windows, compare case-insensitively.
+        #[cfg(target_os = "windows")]
+        {
+            let cached_str = cached.to_string_lossy().to_lowercase();
+            let root_str = PathBuf::from(workspace_root)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|_| workspace_root.to_lowercase());
+            if cached_str == root_str || root_str.starts_with(&cached_str) || cached_str.starts_with(&root_str) {
+                return cached.clone();
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            return cached.clone();
+        }
+    }
+    drop(cache);
+    // Fallback: canonicalize now and cache for next time.
+    let canonical = PathBuf::from(workspace_root)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(workspace_root));
+    let mut cache = CACHED_ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some(canonical.clone());
+    canonical
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileNode {
@@ -24,9 +74,7 @@ pub struct FileNode {
 /// Rejects parent-directory traversal (`..`), rejects absolute paths outside
 /// the workspace, and follows symlinks to detect escapes.
 fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let root = PathBuf::from(workspace_root)
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    let root = get_cached_root(workspace_root);
 
     let input = PathBuf::from(path);
 
@@ -113,9 +161,7 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
 /// Rejects parent-directory traversal (`..`), rejects absolute paths outside
 /// the workspace, and catches symlink escapes in the ancestor chain.
 fn validate_path_for_write(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let root = PathBuf::from(workspace_root)
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    let root = get_cached_root(workspace_root);
 
     let input = PathBuf::from(path);
 

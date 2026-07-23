@@ -19,6 +19,7 @@ interface PackageJson {
   scripts?: Record<string, string>;
   devDependencies?: Record<string, string>;
   dependencies?: Record<string, string>;
+  workspaces?: string[] | { packages?: string[] };
 }
 
 function joinPath(...parts: string[]): string {
@@ -53,85 +54,86 @@ function hasDependency(deps: Record<string, string> | undefined, name: string): 
   return Object.prototype.hasOwnProperty.call(deps, name);
 }
 
-export async function detectTestFramework(workspaceRoot: string): Promise<TestFramework> {
-  const pkg = await readPackageJson(workspaceRoot);
+export async function detectTestFramework(workspaceRoot: string): Promise<{ framework: TestFramework; subdir: string }> {
+  // Check root package.json first.
+  const rootPkg = await readPackageJson(workspaceRoot);
+  if (rootPkg) {
+    const framework = detectFrameworkFromPackageJson(rootPkg);
+    if (framework) return { framework, subdir: '' };
+  }
 
-  if (pkg) {
-    const scripts = pkg.scripts ?? {};
-    const devDeps = { ...pkg.dependencies, ...pkg.devDependencies };
-
-    if (hasScriptUsing(scripts, 'vitest') || hasDependency(devDeps, 'vitest')) {
-      return 'vitest';
-    }
-    if (hasScriptUsing(scripts, 'jest') || hasDependency(devDeps, 'jest')) {
-      return 'jest';
-    }
-    if (hasScriptUsing(scripts, 'mocha') || hasDependency(devDeps, 'mocha')) {
-      return 'mocha';
-    }
-    if (hasScriptUsing(scripts, 'playwright') || hasDependency(devDeps, '@playwright/test') || hasDependency(devDeps, 'playwright')) {
-      return 'playwright';
-    }
-    if (hasScriptUsing(scripts, 'pytest') || hasScriptUsing(scripts, 'py.test')) {
-      return 'pytest';
+  // Monorepo: check workspace subdirectories for test frameworks.
+  // Look for common workspace patterns: server/, client/, packages/*, apps/*
+  const workspaceCandidates = [
+    'server', 'client', 'backend', 'frontend',
+  ];
+  // Also check npm/yarn/pnpm workspaces field if present.
+  if (rootPkg?.workspaces) {
+    const globs = Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : rootPkg.workspaces.packages || [];
+    for (const g of globs) {
+      // Handle simple patterns like "packages/*" or "apps/*"
+      const dir = g.replace(/\/\*$/, '');
+      if (dir && !dir.includes('*')) workspaceCandidates.push(dir);
     }
   }
 
-  if (await fileExists(workspaceRoot, 'Cargo.toml')) {
-    return 'cargo';
+  for (const subdir of workspaceCandidates) {
+    const pkg = await readPackageJson(joinPath(workspaceRoot, subdir));
+    if (pkg) {
+      const framework = detectFrameworkFromPackageJson(pkg);
+      if (framework) return { framework, subdir };
+    }
   }
 
+  // Check for config files at root level.
   const vitestConfigs = ['vitest.config.ts', 'vitest.config.js', 'vitest.config.mjs', 'vitest.config.cjs'];
   for (const cfg of vitestConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'vitest';
+    if (await fileExists(workspaceRoot, cfg)) return { framework: 'vitest', subdir: '' };
   }
 
   const jestConfigs = ['jest.config.js', 'jest.config.ts', 'jest.config.json', 'jest.config.mjs', 'jest.config.cjs'];
   for (const cfg of jestConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'jest';
+    if (await fileExists(workspaceRoot, cfg)) return { framework: 'jest', subdir: '' };
   }
 
-  const playwrightConfigs = ['playwright.config.ts', 'playwright.config.js'];
-  for (const cfg of playwrightConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'playwright';
-  }
+  if (await fileExists(workspaceRoot, 'Cargo.toml')) return { framework: 'cargo', subdir: '' };
+  if (await fileExists(workspaceRoot, 'pyproject.toml')) return { framework: 'pytest', subdir: '' };
+  if (await fileExists(workspaceRoot, 'setup.py')) return { framework: 'pytest', subdir: '' };
+  if (await fileExists(workspaceRoot, 'requirements.txt')) return { framework: 'pytest', subdir: '' };
 
-  const mochaConfigs = ['.mocharc.js', '.mocharc.json', '.mocharc.yaml', '.mocharc.yml', '.mocharc.cjs'];
-  for (const cfg of mochaConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'mocha';
-  }
-
-  if (await fileExists(workspaceRoot, 'pyproject.toml')) {
-    return 'pytest';
-  }
-  if (await fileExists(workspaceRoot, 'setup.py')) {
-    return 'pytest';
-  }
-  if (await fileExists(workspaceRoot, 'requirements.txt')) {
-    return 'pytest';
-  }
-
-  return 'unknown';
+  return { framework: 'unknown', subdir: '' };
 }
 
-export async function buildTestCommand(framework: TestFramework, filter?: string): Promise<string> {
+function detectFrameworkFromPackageJson(pkg: PackageJson): TestFramework | null {
+  const scripts = pkg.scripts ?? {};
+  const devDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+  if (hasScriptUsing(scripts, 'vitest') || hasDependency(devDeps, 'vitest')) return 'vitest';
+  if (hasScriptUsing(scripts, 'jest') || hasDependency(devDeps, 'jest')) return 'jest';
+  if (hasScriptUsing(scripts, 'mocha') || hasDependency(devDeps, 'mocha')) return 'mocha';
+  if (hasScriptUsing(scripts, 'playwright') || hasDependency(devDeps, '@playwright/test') || hasDependency(devDeps, 'playwright')) return 'playwright';
+  if (hasScriptUsing(scripts, 'pytest') || hasScriptUsing(scripts, 'py.test')) return 'pytest';
+  return null;
+}
+
+export async function buildTestCommand(framework: TestFramework, filter?: string, subdir?: string): Promise<string> {
   const suffix = filter ? ` ${filter}` : '';
+  const cdPrefix = subdir ? `cd ${subdir} && ` : '';
   switch (framework) {
     case 'vitest':
-      return `npx vitest run${suffix}`;
+      return `${cdPrefix}npx vitest run${suffix}`;
     case 'jest':
-      return `npx jest${suffix}`;
+      return `${cdPrefix}npx jest${suffix}`;
     case 'mocha':
-      return `npx mocha${suffix}`;
+      return `${cdPrefix}npx mocha${suffix}`;
     case 'playwright':
-      return `npx playwright test${suffix}`;
+      return `${cdPrefix}npx playwright test${suffix}`;
     case 'cargo':
-      return filter ? `cargo test ${filter}` : 'cargo test';
+      return filter ? `${cdPrefix}cargo test ${filter}` : `${cdPrefix}cargo test`;
     case 'pytest':
-      return `python -m pytest${suffix}`;
+      return `${cdPrefix}python -m pytest${suffix}`;
     case 'unknown':
     default:
-      return `npm test${suffix}`;
+      return `${cdPrefix}npm test${suffix}`;
   }
 }
 
@@ -211,9 +213,9 @@ export async function runTests(
   workspaceRoot: string,
   options?: { filter?: string; timeoutSecs?: number }
 ): Promise<TestRunResult> {
-  const framework = await detectTestFramework(workspaceRoot);
-  const command = await buildTestCommand(framework, options?.filter);
-  const timeoutSecs = options?.timeoutSecs ?? 60;
+  const { framework, subdir } = await detectTestFramework(workspaceRoot);
+  const command = await buildTestCommand(framework, options?.filter, subdir);
+  const timeoutSecs = options?.timeoutSecs ?? 120;
 
   let stdout = '';
   let stderr = '';

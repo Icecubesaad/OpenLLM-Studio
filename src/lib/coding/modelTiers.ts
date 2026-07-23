@@ -217,6 +217,15 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'write_file',
     'run_command',
     'run_tests',
+    // Code intelligence + git (read-only / low-risk)
+    'search_codebase',
+    'find_symbol',
+    'get_callers',
+    'get_callees',
+    'get_implementations',
+    'blast_radius',
+    'git_status',
+    'git_diff',
   ];
 
   const full = [
@@ -230,6 +239,16 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'task',
     'websearch',
     'webfetch',
+    'memory_store',
+    'memory_recall',
+    'memory_forget',
+    // Git write ops + checkpoints + skill + MCP discovery
+    'git_commit',
+    'git_branch',
+    'create_checkpoint',
+    'undo_checkpoint',
+    'skill',
+    'search_mcp_tools',
   ];
 
   const cloud = Array.from(
@@ -239,6 +258,9 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
       'read_process_output',
       'list_processes',
       'glob',
+      'memory_store',
+      'memory_recall',
+      'memory_forget',
     ])
   );
 

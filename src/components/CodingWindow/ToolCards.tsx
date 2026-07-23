@@ -109,7 +109,6 @@ export function UnifiedToolCard({
     delete_path: { active: 'Deleting', past: 'Deleted' },
     rename_path: { active: 'Renaming', past: 'Renamed' },
     task: { active: 'Running subagent', past: 'Subagent finished' },
-    invoke_subagent: { active: 'Running subagent', past: 'Subagent finished' },
   };
   const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
 
@@ -267,14 +266,15 @@ export function UnifiedToolCard({
   // Build the primary one-line label. Never show past-tense "Created" while
   // the tool is still running; never show incomplete paths like "c:".
   const buildLabel = (): string => {
-    if (toolName === 'task' || toolName === 'invoke_subagent') {
-      const taskGoal = (typeof args.prompt === 'string' ? args.prompt : '') || 
-                       (typeof args.goal === 'string' ? args.goal : '') || 
-                       extractFromRaw('prompt') || 
-                       extractFromRaw('goal') || 
-                       extractFromRaw('Prompt') || '';
+    if (toolName === 'task') {
+      // The `task` tool's fields are `agent` + `description` (see tools.ts).
+      const taskGoal = (typeof args.description === 'string' ? args.description : '') ||
+                       extractFromRaw('description') || '';
+      const agentName = (typeof args.agent === 'string' ? args.agent : '') ||
+                        extractFromRaw('agent') || '';
+      const prefix = agentName ? `${isInProgress ? 'Running' : 'Ran'} ${agentName}` : (isInProgress ? 'Running subagent' : 'Subagent finished');
       if (!taskGoal) return isInProgress ? 'Running subagent…' : 'Subagent finished';
-      return `${isInProgress ? 'Running subagent' : 'Subagent finished'} "${truncate(taskGoal, 40)}"`;
+      return `${prefix} "${truncate(taskGoal, 40)}"`;
     }
     if (toolName === 'search_code' || toolName === 'grep') {
       if (!query) return isInProgress ? 'Searching…' : 'Searched codebase';
@@ -365,7 +365,7 @@ export function UnifiedToolCard({
         )}
         onClick={() => setExpanded(!expanded)}
       >
-        {toolName === 'task' || toolName === 'invoke_subagent' ? (
+        {toolName === 'task' ? (
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />

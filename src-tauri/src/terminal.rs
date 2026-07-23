@@ -852,16 +852,31 @@ async fn terminal_run_command_inner(
         let shell_exe = which_powershell();
         let is_powershell = shell_exe.to_lowercase().contains("pwsh")
             || shell_exe.to_lowercase().contains("powershell");
-        let mut c = TokioCommand::new(&shell_exe);
-        if is_powershell {
+        // If the command contains bash-style chaining (&&, ||, $(), ;;),
+        // use cmd.exe instead of PowerShell. cmd.exe supports && natively
+        // while PowerShell treats it as a syntax error. This prevents the
+        // agent's compound commands from failing silently.
+        let has_bash_constructs = command.contains("&&")
+            || command.contains("||")
+            || command.contains("$(")
+            || command.contains(";;");
+        if is_powershell && has_bash_constructs {
+            // Route to cmd.exe which supports && and || natively.
+            let mut c = TokioCommand::new("cmd.exe");
+            c.arg("/C").arg(&command);
+            c
+        } else if is_powershell {
+            let mut c = TokioCommand::new(&shell_exe);
             c.arg("-NoProfile")
                 .arg("-NonInteractive")
                 .arg("-Command")
                 .arg(&command);
+            c
         } else {
+            let mut c = TokioCommand::new(&shell_exe);
             c.arg("/C").arg(&command);
+            c
         }
-        c
     };
 
     #[cfg(not(target_os = "windows"))]
@@ -895,7 +910,14 @@ async fn terminal_run_command_inner(
     #[cfg(windows)]
     let job = windows_process_tree::create_job();
 
-    let max_time = max_time_secs.unwrap_or(30);
+    // Use a longer default timeout for Test/Install-classified commands since
+    // they often need more time (vitest cold-start, npm install, cargo build).
+    let default_timeout: u64 = match class {
+        CommandClass::Test => 120,
+        CommandClass::Install => 300,
+        _ => 30,
+    };
+    let max_time = max_time_secs.unwrap_or(default_timeout);
 
     let mut child = cmd
         .stdout(Stdio::piped())

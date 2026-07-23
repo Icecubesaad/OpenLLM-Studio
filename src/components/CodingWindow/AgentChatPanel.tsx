@@ -1133,7 +1133,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [pendingPlanContent, setPendingPlanContent] = useState<string | null>(null);
   const [planSendPending, setPlanSendPending] = useState(false);
   const [autoAcceptEdits, setAutoAcceptEdits] = useState(true);
-  const [sessionAutoApproveCommands, setSessionAutoApproveCommands] = useState(true);
+  const [sessionAutoApproveCommands, setSessionAutoApproveCommands] = useState(false);
 
   // Sync plan mode, trust tier, and permissions whenever access/mode changes.
   // Always reloads permissions so leaving readonly restores write tools.
@@ -1670,13 +1670,29 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
   // ─── Command approval queue ───
   const [pendingApproval, setPendingApproval] = useState<{ request: ApprovalRequest; toolCallId: string } | null>(null);
-  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean) => void; request: ApprovalRequest; toolCallId: string }>>([]);
+  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean | 'skip') => void; request: ApprovalRequest; toolCallId: string }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // Per-session prefix allowlist: when the user clicks "Allow prefix", all
+  // future commands starting with that prefix are auto-approved.
+  const sessionPrefixAllowlistRef = useRef<Set<string>>(new Set());
 
   // Enqueue an approval request from the runner and render the first one.
-  const enqueueApprovalRequest = useCallback((payload: ApprovalRequestPayload): Promise<boolean> => {
+  const enqueueApprovalRequest = useCallback((payload: ApprovalRequestPayload): Promise<boolean | 'skip'> => {
     return new Promise((resolve) => {
       if (sessionAutoApproveCommands) {
+        resolve(true);
+        return;
+      }
+      // Check prefix allowlist — if the command's prefix was previously
+      // approved, auto-approve without showing the dialog.
+      const cmdStr = payload.command;
+      const cleaned = cmdStr.replace(/^__[A-Z]+__/, '').trim();
+      const tokens = cleaned.split(/\s+/);
+      let prefix = tokens[0] || '';
+      if (tokens[0] === 'npx' || tokens[0] === 'node' || tokens[0] === 'python' || tokens[0] === 'python3') {
+        prefix = tokens.slice(0, 2).join(' ');
+      }
+      if (prefix && sessionPrefixAllowlistRef.current.has(prefix)) {
         resolve(true);
         return;
       }
@@ -1705,14 +1721,39 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   }, [sessionAutoApproveCommands]);
 
   // Resolve the current approval and show the next queued request, if any.
-  const resolveApproval = useCallback((approved: boolean) => {
+  const resolveApproval = useCallback((resolution: 'allow' | 'allow-prefix' | 'allow-session' | 'deny' | 'skip') => {
     const entry = approvalQueueRef.current.shift();
-    if (entry) {
-      entry.resolve(approved);
+    if (!entry) return;
+
+    // Handle prefix allowlist
+    if (resolution === 'allow-prefix' && entry.request.command) {
+      const cleaned = entry.request.command.replace(/^__[A-Z]+__/, '').trim();
+      const tokens = cleaned.split(/\s+/);
+      let prefix = tokens[0] || '';
+      if (tokens[0] === 'npx' || tokens[0] === 'node' || tokens[0] === 'python' || tokens[0] === 'python3') {
+        prefix = tokens.slice(0, 2).join(' ');
+      }
+      if (prefix) sessionPrefixAllowlistRef.current.add(prefix);
     }
+
+    // Handle session-wide auto-approve
+    if (resolution === 'allow-session') {
+      setSessionAutoApproveCommands(true);
+    }
+
+    // Resolve the promise: true for allow variants, false for deny, 'skip' for skip
+    if (resolution === 'skip') {
+      entry.resolve('skip');
+    } else if (resolution === 'deny') {
+      entry.resolve(false);
+    } else {
+      // allow, allow-prefix, allow-session
+      entry.resolve(true);
+    }
+
     const next = approvalQueueRef.current[0] ?? null;
     setPendingApproval(next ? { request: next.request, toolCallId: next.toolCallId } : null);
-  }, []);
+  }, [setSessionAutoApproveCommands]);
 
   // Ref to latest handleSend so Build from Plan can auto-submit
   const handleSendRef = useRef<(msg?: string) => Promise<void>>();
@@ -1807,6 +1848,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     currentPlanRef.current = null;
     onPlanUpdate?.(null);
     fetchedSessionIdsRef.current.clear();
+    // Reset per-session approval state so prefix allowlists from a previous
+    // session don't auto-approve commands in a new one.
+    sessionPrefixAllowlistRef.current.clear();
+    setSessionAutoApproveCommands(false);
+    // Clear pending approval dialogs from the previous session.
+    approvalQueueRef.current = [];
+    setPendingApproval(null);
   }, [workspaceRoot, onModelContextUsageChange, onPlanUpdate]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
@@ -1851,7 +1899,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const next = planStateFromTodoItems(todoItems, { goal: 'Tasks', status: 'active' });
       setLivePlanState(next);
       getToolExecutor(resolvedId || activeSessionId).setTodos(todoItems);
-    } else {
+    } else if (msgs.length > 0) {
+      // Only clear todos when we KNOW messages are loaded but have no
+      // todowrite calls. Don't clear when msgs is empty (still loading
+      // from DB) — that causes a brief flash of no todos.
       getToolExecutor(resolvedId || activeSessionId).setTodos([]);
     }
 
@@ -3773,6 +3824,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       agentRunnerRef.current?.stop();
     } catch { /* ignore */ }
 
+    // 1a) Auto-resolve any pending approval dialog so the loop can exit.
+    //     Without this, the agent loop is blocked at `await onNeedsApproval()`
+    //     and Stop appears to do nothing.
+    if (approvalQueueRef.current.length > 0) {
+      resolveApproval('skip');
+    }
+
     // 2) Abort the in-flight codingAgentChat + any tools watching the signal.
     // Keep the aborted controller until the run fully drains — do NOT replace
     // it yet or mid-flight work can re-bind a fresh non-aborted signal.
@@ -4511,11 +4569,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     output={tool.output}
                     elapsedSecs={tool.elapsedSecs}
                     isPendingApproval={!!pendingApproval && !pendingApproval.request.command?.startsWith('__') && tool.status === 'pending' && String(tool.args.command || '') === pendingApproval.request.command}
-                    onRun={() => resolveApproval(true)}
-                    onSkip={() => resolveApproval(false)}
+                    onRun={() => resolveApproval('allow')}
+                    onSkip={() => resolveApproval('deny')}
                     onAutoApproveSession={() => {
                       setSessionAutoApproveCommands(true);
-                      resolveApproval(true);
+                      resolveApproval('allow');
                     }}
                     onSelect={() => handleOpenToolFile(String(tool.args.command || ''), tool.args)}
                   />
@@ -4549,12 +4607,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           <div className="space-y-2" data-testid={TEST_IDS.commandApproval}>
             <ApprovalDialog
               request={pendingApproval.request}
-              onAllow={() => resolveApproval(true)}
-              onDeny={() => resolveApproval(false)}
-              onAutoApproveSession={sessionAutoApproveCommands ? undefined : () => {
-                setSessionAutoApproveCommands(true);
-                resolveApproval(true);
-              }}
+              onResolve={(resolution) => resolveApproval(resolution)}
             />
           </div>
         )}

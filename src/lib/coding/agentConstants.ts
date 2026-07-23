@@ -85,6 +85,7 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - Verify command success from the output before proceeding.
 - Handle errors gracefully and provide clear explanations.
 - Windows PowerShell Constraints: You are running in PowerShell. NEVER use \`&&\` to chain commands. It is unsupported and will fail. Use \`;\` instead to separate commands (e.g. \`npm install; npm run build\`).
+- run_command REJECTS Server-classified commands (npm run dev, npm start, npm run serve, vite, serve, wrangler). Use start_process for those.
 - For long-running processes (servers, dev servers, watchers): use start_process instead of run_command. start_process spawns the process in the background and returns immediately.
 - start_process takes an "id" (unique name you choose) and a "command". Use the same id for subsequent read_process_output and kill_process calls.
 - DO NOT poll read_process_output in an endless loop. Call read_process_output ONCE after starting the server to check for immediate crash errors. If the process is still \`[running]\`, assume it has started successfully and move on to your next task! Do not get stuck waiting for it.
@@ -96,6 +97,14 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - Add comments for complex logic.
 - Ensure code is production-ready, not just functional.
 - Consider edge cases and error handling.
+
+# Memory
+- You have memory_store and memory_recall tools for long-term knowledge across sessions.
+- Call memory_store when you learn a DURABLE fact: user preferences, project conventions, tech stack decisions, recurring patterns. NOT for task-specific state (use todowrite for that).
+- Call memory_recall at the start of a task to check if you have relevant stored context (e.g. "preferences", "conventions", "stack").
+- Only store facts that will matter in future sessions. Do not store ephemeral state like "currently editing auth.ts".
+- Examples of good memory: "user prefers functional style over classes", "project uses Prisma with SQLite", "tests run via vitest in server/ subdir".
+- Examples of bad memory: "read auth.ts in step 3", "currently working on login", "user said hello".
 
 # Completion
 - IMPORTANT: After finishing the task, you MUST call attempt_completion with a short, human summary of what you did (e.g. "Created README.md with project overview, setup steps, and scripts."). Never end silently after tools.
@@ -124,6 +133,7 @@ export const STUCK_RECOVERY_PROMPT = `[SYSTEM: You appear to be stuck — the sa
 Do NOT repeat the same tool call with the same arguments. A fresh approach is required.]`;
 
 export const MAX_TEXT_RETRIES = 3;
+export const MAX_EMPTY_RESPONSE_RETRIES = 1;
 export const REREAD_COOLDOWN_STEPS = 4;
 export const FAILED_EDIT_THRESHOLD = 2;
 
@@ -138,7 +148,22 @@ export function applyOutputLimit(text: string, cap?: number): string {
   const head = text.slice(0, half);
   const tail = text.slice(-half);
   const omitted = text.length - head.length - tail.length;
-  return `${head}\n... (${omitted} chars / ~${Math.round(omitted / 80)} lines omitted) ...\n${tail}`;
+
+  // Extract error lines from the truncated middle section so the agent
+  // can still see what went wrong even when the output is too long.
+  const middle = text.slice(half, -half);
+  const errorLines = middle
+    .split('\n')
+    .filter((line) =>
+      /^(error|err|fatal|panic|traceback|exception|failed|failure|typeerror|referenceerror|syntaxerror|cannot find|module not found|is not defined|unhandled|reject)/i.test(line.trim()),
+    )
+    .slice(0, 10); // cap at 10 error lines
+
+  const errorBlock = errorLines.length > 0
+    ? `\n--- Errors in truncated section ---\n${errorLines.join('\n')}\n---\n`
+    : '';
+
+  return `${head}${errorBlock}\n... (${omitted} chars / ~${Math.round(omitted / 80)} lines omitted) ...\n${tail}`;
 }
 
 export const COMPLETION_PATTERNS = [

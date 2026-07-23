@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback, useImperativeHandle, forwardRef } from 'react';
+import { useEffect, useState, useMemo, useCallback, useImperativeHandle, forwardRef, useRef } from 'react';
 import { GitStatusCard } from './GitStatusCard';
 import { DiffViewer } from '../CodingWindow/DiffViewer';
 import { SkillsPanel, SkillsIcon } from './SkillsPanel';
@@ -120,16 +120,46 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
     : setInternalDisabledSkillIds;
   const view = controlledView ?? internalView;
 
+  // Navigation history stack so the Back button returns to the previous view
+  // (e.g. Review → Diff → Back returns to Review, not Environment).
+  const [viewHistory, setViewHistory] = useState<InspectorView[]>([]);
+  const prevViewRef = useRef<InspectorView | null>(null);
+
+  // When the controlled view changes externally (e.g. AgentTab calls
+  // setInspectorView directly from a chat card click), push the previous
+  // view onto the history stack so Back works.
+  useEffect(() => {
+    if (controlledView && prevViewRef.current && prevViewRef.current !== controlledView) {
+      setViewHistory((prev) => [...prev, prevViewRef.current as InspectorView]);
+    }
+    prevViewRef.current = controlledView ?? null;
+  }, [controlledView]);
+
   useImperativeHandle(ref, () => ({
     openView: (next: InspectorView) => {
+      setViewHistory((prev) => [...prev, internalView]);
       setInternalView(next);
       onViewChange?.(next);
     },
   }));
 
   const handleViewChange = (next: InspectorView) => {
+    setViewHistory((prev) => [...prev, view]);
     setInternalView(next);
     onViewChange?.(next);
+  };
+
+  const handleBack = () => {
+    if (viewHistory.length > 0) {
+      const prev = viewHistory[viewHistory.length - 1];
+      setViewHistory((hist) => hist.slice(0, -1));
+      setInternalView(prev);
+      onViewChange?.(prev);
+    } else {
+      // No history — go to environment as the default home view.
+      setInternalView({ type: 'environment' });
+      onViewChange?.({ type: 'environment' });
+    }
   };
 
   const handleOpenGitDiff = useCallback((path: string) => {
@@ -297,7 +327,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={() => handleViewChange({ type: 'environment' })}
+                onClick={handleBack}
                 className="p-1 rounded-md text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
                 title="Back"
               >

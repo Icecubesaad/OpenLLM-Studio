@@ -104,6 +104,8 @@ const mockExecutor = {
   setStepNumber: vi.fn(),
   trackFileRead: vi.fn(),
   hasSessionRead: vi.fn(() => false),
+  getMemoryForContext: vi.fn(async () => ''),
+  autoLearnFromFailures: vi.fn(async () => {}),
 };
 
 vi.mock('./toolExecutor', () => {

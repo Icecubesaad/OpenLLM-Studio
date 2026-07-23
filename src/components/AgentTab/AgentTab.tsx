@@ -82,7 +82,18 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
-  const terminalHeight = 220;
+  const TERMINAL_HEIGHT_KEY = 'openllm:agentTerminalHeight';
+  const [terminalHeight, setTerminalHeight] = useState(() => {
+    if (typeof window === 'undefined') return 220;
+    const saved = window.localStorage.getItem(TERMINAL_HEIGHT_KEY);
+    if (!saved) return 220;
+    const parsed = parseInt(saved, 10);
+    return Number.isFinite(parsed) && parsed >= 120 && parsed <= 800 ? parsed : 220;
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(TERMINAL_HEIGHT_KEY, String(terminalHeight));
+  }, [terminalHeight]);
   const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
   const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [isRunning, setIsRunning] = useState(false);
@@ -538,6 +549,26 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     document.addEventListener('pointermove', onPointerMove);
     document.addEventListener('pointerup', onPointerUp);
   }, [inspectorWidth]);
+
+  const handleTerminalResize = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = terminalHeight;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const deltaY = startY - moveEvent.clientY; // Upward movement increases height
+      const newHeight = Math.max(120, Math.min(startHeight + deltaY, 800));
+      setTerminalHeight(newHeight);
+    };
+
+    const onPointerUp = () => {
+      document.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerup', onPointerUp);
+    };
+
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', onPointerUp);
+  }, [terminalHeight]);
 
   // Route agent tool activity into badges / history — but NEVER auto-open the
   // right sidebar for commands (or other tool events). Users found the panel
@@ -1117,6 +1148,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [sessions, activeSessionId]);
 
+  // Reset per-session badge state when switching sessions so the command
+  // badge from session A doesn't bleed into session B.
+  useEffect(() => {
+    setCommandBadgeCount(0);
+  }, [activeSessionId]);
+
   // Stable handler: passing an inline arrow here would make AgentChatPanel's
   // `onPlanUpdate` effect re-run on every render and loop infinitely (the
   // `setPlanRefreshKey(k => k + 1)` always produces a new value).
@@ -1589,7 +1626,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
             </div>
           )}
           {showTerminal && (
-            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.04)]">
+            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.04)] relative">
+              <div
+                className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-[rgba(193,95,60,0.5)] z-20 transition-colors group"
+                onPointerDown={handleTerminalResize}
+              >
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-[rgba(250,249,245,0.08)] group-hover:bg-[rgba(250,249,245,0.2)] transition-colors rounded-full" />
+              </div>
               <TerminalPanel workspaceRoot={workspaceRoot ?? ''} visible={showTerminal} />
             </div>
           )}

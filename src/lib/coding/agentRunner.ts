@@ -26,6 +26,7 @@ import {
   MAX_PLAN_STEPS,
   ACTION_HINT_PROMPT,
   MAX_TEXT_RETRIES,
+  MAX_EMPTY_RESPONSE_RETRIES,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
   STUCK_RECOVERY_PROMPT,
@@ -238,7 +239,17 @@ export function isToolLoop(
 ): { loop: boolean; reason: string } {
   if (toolCalls.length < 4) return { loop: false, reason: '' };
   const recent = toolCalls.slice(-windowSize);
-  const keys = recent.map((c) => `${c.name}:${c.args}`);
+  // Normalize args: parse JSON and re-serialize with sorted keys so minor
+  // formatting differences (whitespace, key order) don't prevent loop detection.
+  const normalizeArgs = (args: string): string => {
+    try {
+      const parsed = JSON.parse(args);
+      return JSON.stringify(parsed, Object.keys(parsed).sort());
+    } catch {
+      return args;
+    }
+  };
+  const keys = recent.map((c) => `${c.name}:${normalizeArgs(c.args)}`);
 
   // Three consecutive identical calls.
   for (let i = 2; i < keys.length; i++) {
@@ -311,7 +322,7 @@ export interface AgentRunnerCallbacks {
   /** The write_file tool finished streaming. */
   onStreamingWriteDone?: () => void;
   /** Called when a command/file operation needs interactive approval. Return true to approve. */
-  onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<boolean>;
+  onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<boolean | 'skip'>;
   /** Streamed stdout/stderr chunk from an approved command. */
   onCommandOutput?: (chunk: string, isStderr: boolean, toolCallId?: string) => void;
   /** Status heartbeat from an approved command (elapsed seconds). */
@@ -494,6 +505,7 @@ export class AgentRunner {
     const recentEdits = new Map<string, number>();
     const failedEditsPerFile = new Map<string, number>();
     let textOnlyRetries = 0;
+    let emptyResponseRetries = 0;
     let consecutiveNonUsefulTurns = 0;
     let successfulEdits = 0;
     let stepsWithoutEdit = 0;
@@ -640,6 +652,21 @@ export class AgentRunner {
     // Reset and try to parse a plan from the initial conversation. In plan
     // mode the model may also produce a plan in its first assistant response.
     this.currentPlan = null;
+    // First: hydrate from the executor's existing todos (which persist across
+    // runs since the executor is cached per session). This prevents the plan
+    // state from being lost when the user sends a new message — without this,
+    // todos set via todowrite in a previous run disappear from the UI because
+    // the plan was only parsed from message content (markdown checklists),
+    // not from the durable todo state on the executor.
+    const existingTodos = executor.getTodos();
+    if (existingTodos.length > 0) {
+      this.currentPlan = planStateFromTodoItems(existingTodos, {
+        goal: 'Tasks',
+        status: 'active',
+      });
+    }
+    // Then: try to parse a plan from message content (overrides todo hydration
+    // when the model emitted a markdown checklist in its response).
     for (const msg of initialMessages) {
       if (msg.role === 'system') continue;
       if (msg.content) {
@@ -684,6 +711,24 @@ export class AgentRunner {
       }
       emitStatus('Thinking…');
 
+      // Auto-inject long-term memory into the conversation so the agent
+      // has relevant context without needing to manually call memory_recall.
+      // This is injected once at the start of the run, not per-step.
+      try {
+        const memoryBlock = await executor.getMemoryForContext();
+        if (memoryBlock) {
+          chatMessages.push({
+            role: 'system',
+            content: memoryBlock,
+          });
+          agentLog(`Memory injected: ${memoryBlock.length} chars`).catch(() => {});
+        } else {
+          agentLog('Memory: no stored facts found').catch(() => {});
+        }
+      } catch {
+        // Memory load failure is non-critical — continue without it.
+      }
+
       while (!this.stopRequested) {
         step++;
         callbacks.onStep?.(step);
@@ -706,14 +751,18 @@ export class AgentRunner {
           break;
         }
 
+        // Estimate token count. JSON-heavy content (tool_calls arrays with
+        // repeated keys and punctuation) has a higher token-to-char ratio
+        // than plain text. Use /3.5 for tool_calls JSON, /4 for text.
         const currentCtxTokens = Math.ceil(
           chatMessages.reduce(
-            (s, m) =>
-              s +
-              (m.content?.length || 0) +
-              JSON.stringify((m as RunnerChatMessage).tool_calls || []).length,
+            (s, m) => {
+              const textLen = m.content?.length || 0;
+              const toolCallsJson = JSON.stringify((m as RunnerChatMessage).tool_calls || []);
+              return s + Math.ceil(textLen / 4) + Math.ceil(toolCallsJson.length / 3.5);
+            },
             0,
-          ) / 4,
+          ),
         );
 
         const ctxBudget = this.contextBudget;
@@ -1291,7 +1340,7 @@ export class AgentRunner {
           }
 
           if (needsApproval && cmd) {
-            let approved: boolean;
+            let approved: boolean | 'skip';
             if (this.options.autoApproveCommands) {
               approved = true;
             } else if (callbacks.onNeedsApproval) {
@@ -1307,7 +1356,10 @@ export class AgentRunner {
             }
             let resultContent: string;
             let approvedPendingEdit: PendingEdit | undefined;
-            if (approved) {
+            if (approved === 'skip') {
+              // User clicked "Skip" — skip THIS command only and continue.
+              resultContent = `[SYSTEM: The user skipped this command. Do NOT retry it. Continue with the next task or call attempt_completion if the work is done.]`;
+            } else if (approved) {
               let output: string;
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 output = await executor.runApprovedFileOperation(cmd);
@@ -1468,7 +1520,7 @@ export class AgentRunner {
           let searchHash = '';
           try {
             const a = JSON.parse(call.function.arguments) as Record<string, unknown>;
-            primaryArg = String(a.path || a.command || a.query || a.search || '');
+            primaryArg = String(a.path || a.command || a.query || a.search || a.pattern || a.file_pattern || a.url || a.skill_id || a.symbol_id || a.symbol_ids || a.message || a.name || a.stashRef || a.items || a.agent || '');
             if (call.function.name === 'read_file' && typeof a.offset === 'number') {
               primaryArg += `:${a.offset}`;
             }
@@ -1482,11 +1534,40 @@ export class AgentRunner {
           recentToolCalls.push({ name: call.function.name, args: call.function.arguments });
         }
 
+        // Auto-learn from tool failures: store lessons in memory so the agent
+        // doesn't repeat the same mistakes in future sessions. Non-blocking.
+        executor.autoLearnFromFailures(
+          toolResultMessages.map((r) => {
+            const call = toolCalls.find((c) => c.id === r.tool_call_id);
+            return {
+              toolName: call?.function.name || 'unknown',
+              args: call ? this.safeParseArgs(call.function.arguments) : undefined,
+              content: r.content,
+            };
+          }),
+        ).catch(() => {});
+
         const loopCheck = isToolLoop(recentToolCalls);
         if (loopCheck.loop) {
+          // Count how many times the loop detector has fired for this pattern.
+          const loopKey = loopCheck.reason;
+          const loopCount = (loopNudgesByKey.get(`loop:${loopKey}`) || 0) + 1;
+          loopNudgesByKey.set(`loop:${loopKey}`, loopCount);
+          if (loopCount >= 2) {
+            // Second time seeing the same loop — stop the agent.
+            const stopLoopMessage: AgentMessage = {
+              id: `msg-${Date.now()}-loop-stop`,
+              role: 'assistant',
+              content: `Stopping — stuck in a tool loop (${loopCheck.reason}) after being warned. You can continue by sending another message.`,
+              createdAt: new Date().toISOString(),
+            };
+            sendMessage(stopLoopMessage);
+            await rollbackCurrentStep();
+            break;
+          }
           chatMessages.push({
             role: 'system',
-            content: `[SYSTEM: You appear to be stuck in a tool loop (${loopCheck.reason}). STOP repeating the same pattern. Choose a different file, tool, or approach. If the task is done, call attempt_completion.]`,
+            content: `[SYSTEM: You appear to be stuck in a tool loop (${loopCheck.reason}). STOP repeating the same pattern. Choose a different file, tool, or approach. If the task is done, call attempt_completion. This is your ONLY warning — repeating again will stop the agent.]`,
           });
         }
 
@@ -1681,6 +1762,34 @@ export class AgentRunner {
         }
 
         if (toolCalls.length === 0 && !result.content) {
+          // Bug fix: previously this silently broke the loop with no retry.
+          // Now retry up to MAX_TEXT_RETRIES with a recovery prompt before
+          // giving up, so transient timeouts/stalls don't silently kill the
+          // agent.
+          if (emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
+            emptyResponseRetries++;
+            chatMessages.push({
+              role: 'system',
+              content:
+                '[SYSTEM: Your previous response was empty — no content and no tool calls. ' +
+                'This usually means the request timed out or stalled. ' +
+                'Output a single tool call or call attempt_completion. Do not explain.]',
+            });
+            executor.endStep();
+            continue;
+          }
+          // Exhausted retries — fall through to the original break logic
+          // but emit a visible message so the user knows it wasn't silent.
+          const emptyMessage: AgentMessage = {
+            id: `msg-${Date.now()}-empty`,
+            role: 'assistant',
+            content:
+              successfulEdits > 0
+                ? `Task may be incomplete — the model returned empty responses after ${emptyResponseRetries} retries. ${successfulEdits} edit(s) were made before this happened. You can continue by sending another message.`
+                : `The model returned empty responses after ${emptyResponseRetries} retries. You can continue by sending another message.`,
+            createdAt: new Date().toISOString(),
+          };
+          sendMessage(emptyMessage);
           if (successfulEdits > 0) {
             const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
             const doneMessage: AgentMessage = {
@@ -1694,6 +1803,8 @@ export class AgentRunner {
           executor.endStep();
           break;
         }
+        // Reset empty response retries when we get a valid response
+        emptyResponseRetries = 0;
 
         const usedNativeToolCalls = result.tool_calls.length > 0;
         const feedbackMessages = usedNativeToolCalls

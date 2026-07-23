@@ -17,6 +17,7 @@ import { runVerificationOrchestrator } from './verificationOrchestrator';
 import { clearSearchCodebase } from './codebaseIndex';
 import { getHybridIndex, clearHybridIndex } from './hybridIndex';
 import { runTests } from './testRunner';
+import { searchMcpTools } from './tools';
 import { createCheckpoint, undoCheckpoint } from './checkpoint';
 import { CodeGraph } from './codeGraph';
 import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
@@ -57,6 +58,7 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   read_process_output: 'read-only',
   list_processes: 'read-only',
   skill: 'read-only',
+  search_mcp_tools: 'read-only',
   attempt_completion: 'read-only',
   todowrite: 'read-only',
   memory_recall: 'read-only',
@@ -155,6 +157,11 @@ export class ToolExecutor {
 
   /** Agent run id that owns processes started by this executor. */
   private currentRunId: string | null = null;
+
+  /** Tracks files written in recent steps to detect and warn about
+   *  compounding overwrites with unrelated content. Keyed by lowercased
+   *  path, value is { content, step } from the last write. */
+  private recentlyWrittenFiles: Map<string, { content: string; step: number }> = new Map();
 
   /** Set of file paths the parent agent has read. Used to build context seed
    *  for subagents so they don't re-read files the parent already examined.
@@ -288,6 +295,132 @@ export class ToolExecutor {
       this.memoryStore = getMemoryStore(this.workspaceRoot);
     }
     return this.memoryStore;
+  }
+
+  /** Return all stored memory facts for auto-injection into agent context.
+   *  Called by AgentRunner at the start of each run so the agent sees
+   *  relevant memories without needing to manually call memory_recall. */
+  async getMemoryForContext(): Promise<string> {
+    try {
+      const facts = await this.memoryStoreTool().recallAll(50);
+      return this.memoryStoreTool().formatRecallBlock(facts);
+    } catch {
+      return '';
+    }
+  }
+
+  /** Auto-learn from tool failures. When a command or tool call fails with
+   *  a recoverable error, store a lesson in memory so the agent doesn't
+   *  repeat the same mistake in future sessions. This is the automatic
+   *  learning loop — the agent doesn't need to manually call memory_store
+   *  for common mistakes. */
+  async autoLearnFromFailures(
+    toolResults: Array<{ toolName: string; args?: Record<string, unknown>; content: string }>,
+  ): Promise<void> {
+    for (const tr of toolResults) {
+      const content = tr.content || '';
+      // Only learn from errors, not successes.
+      if (!content.toLowerCase().startsWith('error') && !content.includes('not recognized')) continue;
+
+      const command = String(tr.args?.command || '');
+      let stored = false;
+
+      // PowerShell && errors → store a lesson about using ; instead
+      if (command.includes('&&') && (content.includes("'&&'") || content.includes('token'))) {
+        await this.memoryStoreTool().addObservation(
+          'shell', 'requires',
+          'use semicolons (;) instead of && to chain commands — PowerShell does not support &&',
+          ['shell', 'powershell', 'windows'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Command classified as Server → store a lesson about start_process
+      if (content.includes('classified as') && content.includes('terminal_start_process')) {
+        const cmdStart = command.split(' ').slice(0, 3).join(' ');
+        await this.memoryStoreTool().addObservation(
+          'shell', 'requires',
+          `"${cmdStart}…" is classified as a long-running command — use start_process instead of run_command for it`,
+          ['shell', 'commands'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Bare filename write_file rejection → store a lesson about paths
+      if (tr.toolName === 'write_file' && content.includes('no directory path')) {
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          'always include the full relative path in write_file, not just a bare filename — bare filenames are blocked',
+          ['files', 'paths'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Overwrite guard → store a lesson about not overwriting
+      if (tr.toolName === 'write_file' && content.includes('completely different content')) {
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          'do not overwrite files with completely unrelated content — check the file path before writing',
+          ['files', 'paths'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Path is outside workspace root → store a lesson about path resolution
+      if (content.includes('outside workspace root')) {
+        const path = String(tr.args?.path || tr.args?.file || '');
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          `paths must be workspace-relative — "${path}" was rejected as outside workspace root. Use relative paths from the project root, never absolute paths`,
+          ['files', 'paths'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // edit_file search string not found → store a lesson about reading first
+      if (tr.toolName === 'edit_file' && content.includes('Search string not found')) {
+        const path = String(tr.args?.path || '');
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          `edit_file search strings must match exactly — read the file first and copy the exact text. Failed on "${path}"`,
+          ['files', 'editing'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // apply_patch hunk failure → store a lesson
+      if (tr.toolName === 'apply_patch' && content.includes('Could not find matching code')) {
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          'apply_patch hunks must match the file exactly — read the file first and copy exact text for the search section',
+          ['files', 'editing'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // General run_command failure with && → also catch stderr variants
+      if (tr.toolName === 'run_command' && command.includes('&&') &&
+          (content.includes('not recognized') || content.includes('syntax'))) {
+        await this.memoryStoreTool().addObservation(
+          'shell', 'requires',
+          'use semicolons (;) instead of && to chain commands — PowerShell does not support &&',
+          ['shell', 'powershell', 'windows'],
+        );
+        stored = true;
+        continue;
+      }
+
+      if (stored) {
+        console.log(`[AGENT] Auto-learned from ${tr.toolName} failure`);
+      }
+    }
   }
 
   /** Lazily build or return the code graph for the current workspace. */
@@ -498,6 +631,18 @@ export class ToolExecutor {
         // Plan mode: only allow plan documents under .openllm/plans/.
         // Rewrite bare plan.md / any .md path into that directory.
         let writeTargetPath = resolvedPath!;
+        // Guard: warn when writing to a bare filename (no directory path)
+        // that resolves to the workspace root. This is a common model mistake
+        // that creates junk files at the root instead of the intended subdirectory.
+        if (rawPath && !rawPath.includes('/') && !rawPath.includes('\\')
+            && rawPath.includes('.') && !this.planModeActive) {
+          return {
+            result:
+              `Error: "${rawPath}" has no directory path and would be written to the workspace root. ` +
+              `Include the full relative path, e.g. "src/${rawPath}" or "server/src/routes/${rawPath}". ` +
+              `Writing bare filenames to the root is blocked to prevent misplaced files.`,
+          };
+        }
         if (this.planModeActive) {
           const sourcePath = rawPath || resolvedPath || '';
           const rewritten = resolvePlanWritePath(sourcePath);
@@ -909,6 +1054,16 @@ export class ToolExecutor {
           tags: tags.length > 0 ? tags : undefined,
         });
         return { result: `Forgot ${removed} memory fact(s).` };
+      }
+
+      case 'search_mcp_tools': {
+        const query = typeof args.query === 'string' ? args.query : '';
+        if (!query.trim()) {
+          return { result: 'Error: search_mcp_tools requires a non-empty "query" argument.' };
+        }
+        const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.floor(args.limit) : 10;
+        const result = await searchMcpTools(query, limit);
+        return { result };
       }
 
       default:
@@ -1415,6 +1570,27 @@ export class ToolExecutor {
       const autoOverwriteExisting = fileExists && !overwrite;
 
       const normalizedContent = normalizeLineEndings(content);
+
+      // Overwrite guard: if this file was written in a recent step and the
+      // new content is completely different (doesn't share any prefix with
+      // the previous content), warn the model that it may be overwriting
+      // the wrong file.
+      const pathKey = path.replace(/\\/g, '/').toLowerCase();
+      const prevWrite = this.recentlyWrittenFiles.get(pathKey);
+      if (prevWrite && this.currentStepNumber - prevWrite.step < 3
+          && prevWrite.content.length > 50
+          && !normalizedContent.startsWith(prevWrite.content.substring(0, 50))) {
+        return {
+          result:
+            `Warning: You are overwriting "${this.relativizePath(path)}" with completely different content. ` +
+            `This file was written in step ${prevWrite.step} and the new content does not extend the old. ` +
+            `If you intended to write to a different file, include the correct path. ` +
+            `If this is intentional, call write_file again with overwrite=true.`,
+        };
+      }
+      // Record this write for future overwrite detection
+      this.recentlyWrittenFiles.set(pathKey, { content: normalizedContent, step: this.currentStepNumber });
+
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
       this.fileRegistry.recordWrite(path, this.currentStepNumber);
 

@@ -233,7 +233,7 @@ pub async fn run_tests(
     let (command, framework) = detect_test_command(&root)
         .ok_or_else(|| "No test framework detected (looked for package.json#test, Cargo.toml, pytest.ini, go.mod, tsconfig.json).".to_string())?;
 
-    let timeout = Duration::from_secs(timeout_secs.unwrap_or(60).min(300));
+    let timeout = Duration::from_secs(timeout_secs.unwrap_or(120).min(300));
 
     #[cfg(target_os = "windows")]
     let mut cmd = {

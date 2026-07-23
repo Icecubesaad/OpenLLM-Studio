@@ -46,6 +46,42 @@ async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
   }
 }
 
+/**
+ * Keyword-search the available MCP tools (the `search_mcp_tools` meta-tool's
+ * backend). Reuses the shared cache so it never blocks a step on a fresh
+ * listing. Ranks by simple substring relevance across the namespaced name,
+ * tool name, and description. Returns a formatted, ready-to-return string.
+ */
+export async function searchMcpTools(query: string, limit = 10): Promise<string> {
+  const tools = await fetchMcpToolsList();
+  if (tools.length === 0) {
+    return 'No MCP tools are currently available. Check that MCP servers are configured and running in Settings.';
+  }
+  const q = query.trim().toLowerCase();
+  const terms = q.split(/\s+/).filter(Boolean);
+  const scored = tools
+    .map((t) => {
+      const haystack = `${t.namespaced_name} ${t.tool_name} ${t.description ?? ''}`.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (haystack.includes(term)) score += 1;
+        if (t.tool_name.toLowerCase().includes(term)) score += 1; // tool-name match weighs more
+      }
+      return { t, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, limit));
+
+  if (scored.length === 0) {
+    return `No MCP tools matched "${query}". ${tools.length} MCP tools are available — try broader keywords.`;
+  }
+  const lines = scored.map(
+    ({ t }) => `- ${t.namespaced_name}: ${t.description?.trim() || '(no description)'}`
+  );
+  return `Found ${scored.length} MCP tool(s) matching "${query}":\n${lines.join('\n')}\n\nCall one by emitting a tool call with its namespaced name and the tool's own parameters.`;
+}
+
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
   prefix: string;
