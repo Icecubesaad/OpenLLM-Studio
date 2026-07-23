@@ -122,7 +122,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     let raw = map[key];
     if (!raw) {
       const hit = Object.entries(map).find(([k]) => normalizeRoot(k) === key);
-      raw = hit?.[1];
+      raw = hit?.[1] ?? [];
     }
     const loaded = (raw ?? []).filter(
       (p) => typeof p === 'string' && p.trim().length > 0 && isPinableContextFilePath(p),
@@ -1311,7 +1311,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   );
 
   return (
-    <div className="relative flex-1 flex flex-col min-h-0 bg-[#0e0e0d]">
+    <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#0e0e0d]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {leftPanelOpen && (
           <SessionSidebar
@@ -1462,7 +1462,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 </div>
 
                 <div
-                  className="flex-1 min-h-0 min-w-0 flex flex-col"
+                  className="flex-1 min-h-0 min-w-0 h-full flex flex-col overflow-hidden"
                   style={{ display: hasActiveConversation ? 'flex' : 'none' }}
                 >
                   <AgentWorkspace>{chatPanel}</AgentWorkspace>
@@ -1603,7 +1603,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
               className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-[rgba(193,95,60,0.5)] z-10 transition-colors"
               onPointerDown={handleInspectorResize}
             />
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">
               <AgentInspector
                 selectedModel={selectedModel}
                 view={inspectorView}

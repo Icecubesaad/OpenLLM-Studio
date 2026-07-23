@@ -1,0 +1,1292 @@
+[
+  {
+    "name": "machinelearning",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "machinelearning",
+    "description": "Machine Learning",
+    "over18": false,
+    "url": "https://reddit.com/r/machinelearning",
+    "category": "technology"
+  },
+  {
+    "name": "askreddit",
+    "subscribers": 30000000,
+    "active_accounts": 0,
+    "title": "askreddit",
+    "description": "Ask Reddit - high traffic",
+    "over18": false,
+    "url": "https://reddit.com/r/askreddit",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "todayilearned",
+    "subscribers": 20000000,
+    "active_accounts": 0,
+    "title": "todayilearned",
+    "description": "Today I Learned - high traffic",
+    "over18": false,
+    "url": "https://reddit.com/r/todayilearned",
+    "category": "general_promotion"
+  },
+  {
+    "name": "explainlikeimfive",
+    "subscribers": 15000000,
+    "active_accounts": 0,
+    "title": "explainlikeimfive",
+    "description": "Explain Like I'm 5 - high traffic",
+    "over18": false,
+    "url": "https://reddit.com/r/explainlikeimfive",
+    "category": "general_promotion"
+  },
+  {
+    "name": "technology",
+    "subscribers": 5000000,
+    "active_accounts": 0,
+    "title": "technology",
+    "description": "Technology news and discussion",
+    "over18": false,
+    "url": "https://reddit.com/r/technology",
+    "category": "technology"
+  },
+  {
+    "name": "ml",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "ml",
+    "description": "Machine Learning",
+    "over18": false,
+    "url": "https://reddit.com/r/ml",
+    "category": "technology"
+  },
+  {
+    "name": "business",
+    "subscribers": 2000000,
+    "active_accounts": 0,
+    "title": "business",
+    "description": "Business",
+    "over18": false,
+    "url": "https://reddit.com/r/business",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "startups",
+    "subscribers": 1000000,
+    "active_accounts": 0,
+    "title": "startups",
+    "description": "Startups - show your startup Saturday",
+    "over18": false,
+    "url": "https://reddit.com/r/startups",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "gadgets",
+    "subscribers": 1000000,
+    "active_accounts": 0,
+    "title": "gadgets",
+    "description": "Gadgets",
+    "over18": false,
+    "url": "https://reddit.com/r/gadgets",
+    "category": "technology"
+  },
+  {
+    "name": "programming",
+    "subscribers": 1000000,
+    "active_accounts": 0,
+    "title": "programming",
+    "description": "Programming",
+    "over18": false,
+    "url": "https://reddit.com/r/programming",
+    "category": "technology"
+  },
+  {
+    "name": "python",
+    "subscribers": 1000000,
+    "active_accounts": 0,
+    "title": "python",
+    "description": "Python",
+    "over18": false,
+    "url": "https://reddit.com/r/python",
+    "category": "technology"
+  },
+  {
+    "name": "lifehacks",
+    "subscribers": 1000000,
+    "active_accounts": 0,
+    "title": "lifehacks",
+    "description": "Life hacks",
+    "over18": false,
+    "url": "https://reddit.com/r/lifehacks",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "deals",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "deals",
+    "description": "Deals and discounts",
+    "over18": false,
+    "url": "https://reddit.com/r/deals",
+    "category": "general_promotion"
+  },
+  {
+    "name": "buyitforlife",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "buyitforlife",
+    "description": "Product recommendations and reviews",
+    "over18": false,
+    "url": "https://reddit.com/r/buyitforlife",
+    "category": "general_promotion"
+  },
+  {
+    "name": "bestof",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "bestof",
+    "description": "Best of Reddit content",
+    "over18": false,
+    "url": "https://reddit.com/r/bestof",
+    "category": "general_promotion"
+  },
+  {
+    "name": "entrepreneur",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "entrepreneur",
+    "description": "Entrepreneurship",
+    "over18": false,
+    "url": "https://reddit.com/r/entrepreneur",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "marketing",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "marketing",
+    "description": "Marketing",
+    "over18": false,
+    "url": "https://reddit.com/r/marketing",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "tech",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "tech",
+    "description": "Technology",
+    "over18": false,
+    "url": "https://reddit.com/r/tech",
+    "category": "technology"
+  },
+  {
+    "name": "webdev",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "webdev",
+    "description": "Web development",
+    "over18": false,
+    "url": "https://reddit.com/r/webdev",
+    "category": "technology"
+  },
+  {
+    "name": "javascript",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "javascript",
+    "description": "JavaScript",
+    "over18": false,
+    "url": "https://reddit.com/r/javascript",
+    "category": "technology"
+  },
+  {
+    "name": "learnprogramming",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "learnprogramming",
+    "description": "Learn programming",
+    "over18": false,
+    "url": "https://reddit.com/r/learnprogramming",
+    "category": "technology"
+  },
+  {
+    "name": "ai",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "ai",
+    "description": "AI",
+    "over18": false,
+    "url": "https://reddit.com/r/ai",
+    "category": "technology"
+  },
+  {
+    "name": "chatgpt",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "chatgpt",
+    "description": "ChatGPT",
+    "over18": false,
+    "url": "https://reddit.com/r/chatgpt",
+    "category": "technology"
+  },
+  {
+    "name": "productivity",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "productivity",
+    "description": "Productivity",
+    "over18": false,
+    "url": "https://reddit.com/r/productivity",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "android",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "android",
+    "description": "Android",
+    "over18": false,
+    "url": "https://reddit.com/r/android",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "iphone",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "iphone",
+    "description": "iPhone",
+    "over18": false,
+    "url": "https://reddit.com/r/iphone",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "askmen",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "askmen",
+    "description": "Ask Men",
+    "over18": false,
+    "url": "https://reddit.com/r/askmen",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "askwomen",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "askwomen",
+    "description": "Ask Women",
+    "over18": false,
+    "url": "https://reddit.com/r/askwomen",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "learnprogramming",
+    "subscribers": 500000,
+    "active_accounts": 0,
+    "title": "learnprogramming",
+    "description": "Learn programming",
+    "over18": false,
+    "url": "https://reddit.com/r/learnprogramming",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "smallbusiness",
+    "subscribers": 300000,
+    "active_accounts": 0,
+    "title": "smallbusiness",
+    "description": "Small business",
+    "over18": false,
+    "url": "https://reddit.com/r/smallbusiness",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "indiehackers",
+    "subscribers": 300000,
+    "active_accounts": 0,
+    "title": "indiehackers",
+    "description": "Indie hackers - show and tell",
+    "over18": false,
+    "url": "https://reddit.com/r/indiehackers",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "reactjs",
+    "subscribers": 300000,
+    "active_accounts": 0,
+    "title": "reactjs",
+    "description": "React",
+    "over18": false,
+    "url": "https://reddit.com/r/reactjs",
+    "category": "technology"
+  },
+  {
+    "name": "linux",
+    "subscribers": 300000,
+    "active_accounts": 0,
+    "title": "linux",
+    "description": "Linux",
+    "over18": false,
+    "url": "https://reddit.com/r/linux",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "shutupandtakemymoney",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "shutupandtakemymoney",
+    "description": "Products people want to buy",
+    "over18": false,
+    "url": "https://reddit.com/r/shutupandtakemymoney",
+    "category": "general_promotion"
+  },
+  {
+    "name": "sideproject",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "sideproject",
+    "description": "Side projects - share your work",
+    "over18": false,
+    "url": "https://reddit.com/r/sideproject",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "sales",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "sales",
+    "description": "Sales",
+    "over18": false,
+    "url": "https://reddit.com/r/sales",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "ecommerce",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "ecommerce",
+    "description": "E-commerce",
+    "over18": false,
+    "url": "https://reddit.com/r/ecommerce",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "nodejs",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "nodejs",
+    "description": "Node.js",
+    "over18": false,
+    "url": "https://reddit.com/r/nodejs",
+    "category": "technology"
+  },
+  {
+    "name": "openai",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "openai",
+    "description": "OpenAI",
+    "over18": false,
+    "url": "https://reddit.com/r/openai",
+    "category": "technology"
+  },
+  {
+    "name": "datascience",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "datascience",
+    "description": "Data science",
+    "over18": false,
+    "url": "https://reddit.com/r/datascience",
+    "category": "technology"
+  },
+  {
+    "name": "design",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "design",
+    "description": "Design",
+    "over18": false,
+    "url": "https://reddit.com/r/design",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "web_design",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "web_design",
+    "description": "Web design",
+    "over18": false,
+    "url": "https://reddit.com/r/web_design",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "graphic_design",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "graphic_design",
+    "description": "Graphic design",
+    "over18": false,
+    "url": "https://reddit.com/r/graphic_design",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "ios",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "ios",
+    "description": "iOS",
+    "over18": false,
+    "url": "https://reddit.com/r/ios",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "windows",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "windows",
+    "description": "Windows",
+    "over18": false,
+    "url": "https://reddit.com/r/windows",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "learnpython",
+    "subscribers": 200000,
+    "active_accounts": 0,
+    "title": "learnpython",
+    "description": "Learn Python",
+    "over18": false,
+    "url": "https://reddit.com/r/learnpython",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "promotion",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "promotion",
+    "description": "General promotion subreddit - self-promo allowed",
+    "over18": false,
+    "url": "https://reddit.com/r/promotion",
+    "category": "general_promotion"
+  },
+  {
+    "name": "awesome",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "awesome",
+    "description": "Awesome things",
+    "over18": false,
+    "url": "https://reddit.com/r/awesome",
+    "category": "general_promotion"
+  },
+  {
+    "name": "growthhacking",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "growthhacking",
+    "description": "Growth hacking",
+    "over18": false,
+    "url": "https://reddit.com/r/growthhacking",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "vuejs",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "vuejs",
+    "description": "Vue.js",
+    "over18": false,
+    "url": "https://reddit.com/r/vuejs",
+    "category": "technology"
+  },
+  {
+    "name": "angular",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "angular",
+    "description": "Angular",
+    "over18": false,
+    "url": "https://reddit.com/r/angular",
+    "category": "technology"
+  },
+  {
+    "name": "typescript",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "typescript",
+    "description": "TypeScript",
+    "over18": false,
+    "url": "https://reddit.com/r/typescript",
+    "category": "technology"
+  },
+  {
+    "name": "dev",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "dev",
+    "description": "Developer discussion",
+    "over18": false,
+    "url": "https://reddit.com/r/dev",
+    "category": "technology"
+  },
+  {
+    "name": "coding",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "coding",
+    "description": "Coding",
+    "over18": false,
+    "url": "https://reddit.com/r/coding",
+    "category": "technology"
+  },
+  {
+    "name": "computerscience",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "computerscience",
+    "description": "Computer science",
+    "over18": false,
+    "url": "https://reddit.com/r/computerscience",
+    "category": "technology"
+  },
+  {
+    "name": "deeplearning",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "deeplearning",
+    "description": "Deep Learning",
+    "over18": false,
+    "url": "https://reddit.com/r/deeplearning",
+    "category": "technology"
+  },
+  {
+    "name": "technologies",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "technologies",
+    "description": "Emerging technologies",
+    "over18": false,
+    "url": "https://reddit.com/r/technologies",
+    "category": "technology"
+  },
+  {
+    "name": "notion",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "notion",
+    "description": "Notion",
+    "over18": false,
+    "url": "https://reddit.com/r/notion",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "mobile",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "mobile",
+    "description": "Mobile",
+    "over18": false,
+    "url": "https://reddit.com/r/mobile",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "macos",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "macos",
+    "description": "macOS",
+    "over18": false,
+    "url": "https://reddit.com/r/macos",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "opensource",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "opensource",
+    "description": "Open source",
+    "over18": false,
+    "url": "https://reddit.com/r/opensource",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "needadvice",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "needadvice",
+    "description": "Need advice",
+    "over18": false,
+    "url": "https://reddit.com/r/needadvice",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "education",
+    "subscribers": 100000,
+    "active_accounts": 0,
+    "title": "education",
+    "description": "Education",
+    "over18": false,
+    "url": "https://reddit.com/r/education",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "promos",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "promos",
+    "description": "Product promotions and deals",
+    "over18": false,
+    "url": "https://reddit.com/r/promos",
+    "category": "general_promotion"
+  },
+  {
+    "name": "interesting",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "interesting",
+    "description": "Interesting things",
+    "over18": false,
+    "url": "https://reddit.com/r/interesting",
+    "category": "general_promotion"
+  },
+  {
+    "name": "digital_marketing",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "digital_marketing",
+    "description": "Digital marketing",
+    "over18": false,
+    "url": "https://reddit.com/r/digital_marketing",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "dropship",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "dropship",
+    "description": "Dropshipping",
+    "over18": false,
+    "url": "https://reddit.com/r/dropship",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "nextjs",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "nextjs",
+    "description": "Next.js",
+    "over18": false,
+    "url": "https://reddit.com/r/nextjs",
+    "category": "technology"
+  },
+  {
+    "name": "developers",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "developers",
+    "description": "Developers",
+    "over18": false,
+    "url": "https://reddit.com/r/developers",
+    "category": "technology"
+  },
+  {
+    "name": "software",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "software",
+    "description": "Software",
+    "over18": false,
+    "url": "https://reddit.com/r/software",
+    "category": "technology"
+  },
+  {
+    "name": "future",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "future",
+    "description": "Future tech",
+    "over18": false,
+    "url": "https://reddit.com/r/future",
+    "category": "technology"
+  },
+  {
+    "name": "ui_design",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "ui_design",
+    "description": "UI Design",
+    "over18": false,
+    "url": "https://reddit.com/r/ui_design",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "ux_design",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "ux_design",
+    "description": "UX Design",
+    "over18": false,
+    "url": "https://reddit.com/r/ux_design",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "freedesign",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "freedesign",
+    "description": "Free design",
+    "over18": false,
+    "url": "https://reddit.com/r/freedesign",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "minimalism",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "minimalism",
+    "description": "Minimalism",
+    "over18": false,
+    "url": "https://reddit.com/r/minimalism",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "obsidian",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "obsidian",
+    "description": "Obsidian",
+    "over18": false,
+    "url": "https://reddit.com/r/obsidian",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "minimalism",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "minimalism",
+    "description": "Minimalism",
+    "over18": false,
+    "url": "https://reddit.com/r/minimalism",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "software",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "software",
+    "description": "Software",
+    "over18": false,
+    "url": "https://reddit.com/r/software",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "selfhosted",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "selfhosted",
+    "description": "Self-hosted",
+    "over18": false,
+    "url": "https://reddit.com/r/selfhosted",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "nocode",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "nocode",
+    "description": "No-code tools",
+    "over18": false,
+    "url": "https://reddit.com/r/nocode",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "reviews",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "reviews",
+    "description": "Reviews",
+    "over18": false,
+    "url": "https://reddit.com/r/reviews",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "recommendations",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "recommendations",
+    "description": "Recommendations",
+    "over18": false,
+    "url": "https://reddit.com/r/recommendations",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "askengineers",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "askengineers",
+    "description": "Ask Engineers",
+    "over18": false,
+    "url": "https://reddit.com/r/askengineers",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "help",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "help",
+    "description": "Help",
+    "over18": false,
+    "url": "https://reddit.com/r/help",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "Iwanttolearn",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "Iwanttolearn",
+    "description": "I want to learn",
+    "over18": false,
+    "url": "https://reddit.com/r/Iwanttolearn",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "learnjavascript",
+    "subscribers": 50000,
+    "active_accounts": 0,
+    "title": "learnjavascript",
+    "description": "Learn JavaScript",
+    "over18": false,
+    "url": "https://reddit.com/r/learnjavascript",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "offers",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "offers",
+    "description": "Deals and offers",
+    "over18": false,
+    "url": "https://reddit.com/r/offers",
+    "category": "general_promotion"
+  },
+  {
+    "name": "cool",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "cool",
+    "description": "Cool stuff",
+    "over18": false,
+    "url": "https://reddit.com/r/cool",
+    "category": "general_promotion"
+  },
+  {
+    "name": "affiliatemarketing",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "affiliatemarketing",
+    "description": "Affiliate marketing",
+    "over18": false,
+    "url": "https://reddit.com/r/affiliatemarketing",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "onlineselling",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "onlineselling",
+    "description": "Online selling",
+    "over18": false,
+    "url": "https://reddit.com/r/onlineselling",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "softwareengineering",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "softwareengineering",
+    "description": "Software engineering",
+    "over18": false,
+    "url": "https://reddit.com/r/softwareengineering",
+    "category": "technology"
+  },
+  {
+    "name": "neuralnetworks",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "neuralnetworks",
+    "description": "Neural networks",
+    "over18": false,
+    "url": "https://reddit.com/r/neuralnetworks",
+    "category": "technology"
+  },
+  {
+    "name": "datasets",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "datasets",
+    "description": "Datasets",
+    "over18": false,
+    "url": "https://reddit.com/r/datasets",
+    "category": "technology"
+  },
+  {
+    "name": "emerging_tech",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "emerging_tech",
+    "description": "Emerging tech",
+    "over18": false,
+    "url": "https://reddit.com/r/emerging_tech",
+    "category": "technology"
+  },
+  {
+    "name": "logodesign",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "logodesign",
+    "description": "Logo design",
+    "over18": false,
+    "url": "https://reddit.com/r/logodesign",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "design_critiques",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "design_critiques",
+    "description": "Design critiques",
+    "over18": false,
+    "url": "https://reddit.com/r/design_critiques",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "userexperience",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "userexperience",
+    "description": "User experience",
+    "over18": false,
+    "url": "https://reddit.com/r/userexperience",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "usability",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "usability",
+    "description": "Usability",
+    "over18": false,
+    "url": "https://reddit.com/r/usability",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "designinspiration",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "designinspiration",
+    "description": "Design inspiration",
+    "over18": false,
+    "url": "https://reddit.com/r/designinspiration",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "todoist",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "todoist",
+    "description": "Todoist",
+    "over18": false,
+    "url": "https://reddit.com/r/todoist",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "getdisciplined",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "getdisciplined",
+    "description": "Discipline",
+    "over18": false,
+    "url": "https://reddit.com/r/getdisciplined",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "nopolitics",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "nopolitics",
+    "description": "No politics",
+    "over18": false,
+    "url": "https://reddit.com/r/nopolitics",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "tools",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "tools",
+    "description": "Tools",
+    "over18": false,
+    "url": "https://reddit.com/r/tools",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "apps",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "apps",
+    "description": "Apps",
+    "over18": false,
+    "url": "https://reddit.com/r/apps",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "automate",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "automate",
+    "description": "Automation",
+    "over18": false,
+    "url": "https://reddit.com/r/automate",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "feedback",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "feedback",
+    "description": "Feedback",
+    "over18": false,
+    "url": "https://reddit.com/r/feedback",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "suggest",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "suggest",
+    "description": "Suggestions",
+    "over18": false,
+    "url": "https://reddit.com/r/suggest",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "askacademia",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "askacademia",
+    "description": "Ask Academia",
+    "over18": false,
+    "url": "https://reddit.com/r/askacademia",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "advice",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "advice",
+    "description": "Advice",
+    "over18": false,
+    "url": "https://reddit.com/r/advice",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "showcase",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "showcase",
+    "description": "Showcase",
+    "over18": false,
+    "url": "https://reddit.com/r/showcase",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "testing",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "testing",
+    "description": "Testing",
+    "over18": false,
+    "url": "https://reddit.com/r/testing",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "getstudying",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "getstudying",
+    "description": "Get studying",
+    "over18": false,
+    "url": "https://reddit.com/r/getstudying",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "onlinelearning",
+    "subscribers": 30000,
+    "active_accounts": 0,
+    "title": "onlinelearning",
+    "description": "Online learning",
+    "over18": false,
+    "url": "https://reddit.com/r/onlinelearning",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "indie_makers",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "indie_makers",
+    "description": "Indie makers",
+    "over18": false,
+    "url": "https://reddit.com/r/indie_makers",
+    "category": "business_entrepreneurship"
+  },
+  {
+    "name": "interactiondesign",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "interactiondesign",
+    "description": "Interaction design",
+    "over18": false,
+    "url": "https://reddit.com/r/interactiondesign",
+    "category": "design_ux_ui"
+  },
+  {
+    "name": "zen",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "zen",
+    "description": "Zen habits",
+    "over18": false,
+    "url": "https://reddit.com/r/zen",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "productivityapps",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "productivityapps",
+    "description": "Productivity apps",
+    "over18": false,
+    "url": "https://reddit.com/r/productivityapps",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "bubble",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "bubble",
+    "description": "Bubble",
+    "over18": false,
+    "url": "https://reddit.com/r/bubble",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "zapier",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "zapier",
+    "description": "Zapier",
+    "over18": false,
+    "url": "https://reddit.com/r/zapier",
+    "category": "productivity_tools"
+  },
+  {
+    "name": "askprofessors",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "askprofessors",
+    "description": "Ask Professors",
+    "over18": false,
+    "url": "https://reddit.com/r/askprofessors",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "testimonials",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "testimonials",
+    "description": "Testimonials",
+    "over18": false,
+    "url": "https://reddit.com/r/testimonials",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "case",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "case",
+    "description": "Case studies",
+    "over18": false,
+    "url": "https://reddit.com/r/case",
+    "category": "feedback_reviews"
+  },
+  {
+    "name": "demo",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "demo",
+    "description": "Demo",
+    "over18": false,
+    "url": "https://reddit.com/r/demo",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "beta",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "beta",
+    "description": "Beta testing",
+    "over18": false,
+    "url": "https://reddit.com/r/beta",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "beta Testers",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "beta Testers",
+    "description": "Beta testers",
+    "over18": false,
+    "url": "https://reddit.com/r/beta Testers",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "studytools",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "studytools",
+    "description": "Study tools",
+    "over18": false,
+    "url": "https://reddit.com/r/studytools",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "elearning",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "elearning",
+    "description": "E-learning",
+    "over18": false,
+    "url": "https://reddit.com/r/elearning",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "learnuselesstalents",
+    "subscribers": 20000,
+    "active_accounts": 0,
+    "title": "learnuselesstalents",
+    "description": "Learn useless talents",
+    "over18": false,
+    "url": "https://reddit.com/r/learnuselesstalents",
+    "category": "showcase_demo"
+  },
+  {
+    "name": "buymyapps",
+    "subscribers": 5000,
+    "active_accounts": 0,
+    "title": "buymyapps",
+    "description": "Buy/sell apps and websites",
+    "over18": false,
+    "url": "https://reddit.com/r/buymyapps",
+    "category": "general_promotion"
+  }
+]

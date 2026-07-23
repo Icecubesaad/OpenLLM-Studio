@@ -25,7 +25,7 @@ export function CodingPage() {
           tab is the sole workspace. The editor tab code stays mounted in
           CodingWindow (hidden) for future reuse. */}
       <CustomTitleBar />
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         <CodingWindow categorizedModels={models} />
       </div>
     </div>

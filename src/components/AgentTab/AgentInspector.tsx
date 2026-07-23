@@ -340,7 +340,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 min-w-0 overflow-hidden overflow-x-hidden">
+      <div className="flex-1 min-h-0 min-w-0 h-full flex flex-col overflow-hidden overflow-x-hidden">
         {view.type === 'environment' && (
           <EnvironmentPanel
             pendingEdits={pendingEdits}

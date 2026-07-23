@@ -78,7 +78,6 @@ import { runSubagent } from '../../lib/coding/subagents';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
-import { PendingEditsPanel } from './PendingEditsPanel';
 import { ApprovalDialog, type ApprovalRequest } from './ApprovalDialog';
 import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
@@ -351,11 +350,6 @@ function WaitingIndicator({ label = 'Thinking…' }: { label?: string }) {
       </span>
     </div>
   );
-}
-
-/** @deprecated Use WaitingIndicator — kept so any residual call sites never crash. */
-function ThinkingIndicator(props?: { label?: string }) {
-  return <WaitingIndicator label={props?.label || 'Thinking…'} />;
 }
 
 /** Stable key for deduplicating tool calls while streaming.
@@ -1492,7 +1486,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   }, [isStreaming, queuedMessages]);
   const [showDiff, setShowDiff] = useState<string | null>(null);
   const [agentStep, setAgentStep] = useState(0);
-  const [showPendingBar, setShowPendingBar] = useState(false);
   const [showAcceptMenu, setShowAcceptMenu] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -3924,104 +3917,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     handleStopRef.current = handleStop;
   }, [handleStop]);
 
-  const handleAcceptEdit = useCallback(
-    (id: string) => {
-      onAcceptEdit(id);
-      setShowDiff(null);
-      setShowAcceptMenu(false);
-    },
-    [onAcceptEdit]
-  );
-
-  const handleRejectEdit = useCallback(
-    (id: string) => {
-      onRejectEdit(id);
-      setShowDiff(null);
-      setShowAcceptMenu(false);
-    },
-    [onRejectEdit]
-  );
-
-  const countRemainingHunks = useCallback((original: string, proposed: string) => {
-    const rows = annotateDiffHunks(computeLineDiff(original, proposed));
-    return rows.reduce((max, r) => Math.max(max, r.hunkIndex), -1) + 1;
-  }, []);
-
-  const handleAcceptHunk = useCallback(
-    async (editId: string, hunkIndex: number) => {
-      const exec = toolExecutorRef.current;
-      const ok = await exec.acceptHunk(
-        editId,
-        hunkIndex,
-        acceptHunkIntoBaseline,
-        countRemainingHunks,
-      );
-      if (ok) {
-        onEditsUpdate(exec.getPendingEdits());
-        const edit = exec.getAllEdits().find((e) => e.id === editId);
-        if (edit) onFileModified?.(edit.path);
-        else {
-          // Fully accepted — parent accept path may still track the id.
-          onAcceptEdit(editId);
-        }
-      }
-      setShowAcceptMenu(false);
-    },
-    [countRemainingHunks, onAcceptEdit, onEditsUpdate, onFileModified],
-  );
-
-  const handleRejectHunk = useCallback(
-    async (editId: string, hunkIndex: number) => {
-      const exec = toolExecutorRef.current;
-      const before = exec.getAllEdits().find((e) => e.id === editId);
-      const ok = await exec.rejectHunk(
-        editId,
-        hunkIndex,
-        rejectHunkContent,
-        countRemainingHunks,
-      );
-      if (ok) {
-        onEditsUpdate(exec.getPendingEdits());
-        if (before) {
-          onFileModified?.(before.path);
-          onFileExplorerRefresh();
-        }
-        // If the edit was fully removed (last hunk rejected), notify parent reject.
-        if (!exec.getAllEdits().some((e) => e.id === editId && e.status === 'pending')) {
-          if (!exec.getAllEdits().some((e) => e.id === editId)) {
-            onRejectEdit(editId);
-          }
-        }
-      }
-      setShowAcceptMenu(false);
-    },
-    [countRemainingHunks, onEditsUpdate, onFileExplorerRefresh, onFileModified, onRejectEdit],
-  );
-
   const activeDiffEdit = useMemo(() => {
     if (!showDiff) return undefined;
     return toolExecutor.getAllEdits().find((e) => e.id === showDiff);
   }, [showDiff, toolExecutor]);
 
   const pendingEditsList = toolExecutor.getPendingEdits();
-  const activePendingIndex = pendingEditsList.findIndex((edit) => edit.id === showDiff);
-
-  const handleAcceptAllEdits = useCallback(async () => {
-    const exec = toolExecutorRef.current;
-    const pending = exec.getPendingEdits();
-    if (pending.length > 0) {
-      recordTurnChanges(pending.map((e) => ({ ...e, status: 'accepted' as const })));
-    }
-    const acceptedPaths = pending.map((edit) => edit.path);
-    await exec.acceptAllPending();
-    onEditsUpdate(exec.getPendingEdits());
-    for (const path of acceptedPaths) {
-      onFileModified?.(path);
-    }
-    onFileExplorerRefresh();
-    setShowAcceptMenu(false);
-    setShowDiff(null);
-  }, [onEditsUpdate, onFileModified, onFileExplorerRefresh, recordTurnChanges]);
 
   const handleRejectAllEdits = useCallback(async () => {
     const exec = toolExecutorRef.current;
@@ -4138,10 +4039,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         });
       }
       setShowDiff(null);
-      setShowPendingBar(false);
     }
     if (pendingEditsList.length === 0) {
-      setShowPendingBar(false);
       setShowAcceptMenu(false);
     }
     prevPendingCountRef.current = allRecent.length;
