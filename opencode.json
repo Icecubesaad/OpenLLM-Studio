@@ -1,0 +1,31 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "onerouter": {
+      "id": "onerouter",
+      "name": "OneRouter",
+      "api": "openai",
+      "options": {
+        "apiKey": "sk-MxRWb46QrYziqoK4xxCKSe96May1lDUqUGpQRbEGmT0RZlaw",
+        "baseURL": "https://llm.onerouter.pro/v1"
+      },
+      "models": {
+        "qwen/qwen3.8-max-preview:free": {
+          "id": "qwen/qwen3.8-max-preview:free",
+          "name": "Qwen 3.8 Max Preview (Free)",
+          "tool_call": true,
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          },
+          "options": {
+            "provider": {
+              "service_tier": "standard"
+            }
+          }
+        }
+      }
+    }
+  },
+  "model": "onerouter/qwen/qwen3.8-max-preview:free"
+}

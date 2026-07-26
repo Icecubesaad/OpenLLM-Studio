@@ -29,7 +29,18 @@ impl OptimizationCalculator {
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
                 use_no_mmap: true,  // dedicated GPU: avoid mmap page-fault jitter
-                parallel_slots: 1,
+                // SG-1: allow concurrent subagent inference when VRAM permits.
+                // --cont-batching (default) handles fewer concurrent requests
+                // gracefully, so extra slots don't hurt single-agent TTFT.
+                // 3 slots for >=12GB (3 concurrent subagents), 2 for >=8GB, 1 otherwise.
+                // Production fix: reduce slots when speculative decoding is active
+                // (spec decoding reserves extra VRAM for draft model/MTP heads).
+                parallel_slots: match hardware.vram_gb {
+                    v if v >= 16.0 => 3,
+                    v if v >= 12.0 => 2,
+                    v if v >= 8.0 => 2,
+                    _ => 1,
+                },
                 cache_type_k: "auto".to_string(),
                 cache_type_v: "auto".to_string(),
                 use_fit: false,

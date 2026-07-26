@@ -424,6 +424,111 @@ export class ToolExecutor {
     return absPath;
   }
 
+  /**
+   * L3: Pre-write syntax check — fast balanced-delimiter validation.
+   * Catches the most common edit errors (unbalanced braces, brackets, parens,
+   * unclosed strings) in <1ms. Only runs on TS/JS/JSON/TSX/JSX files.
+   * Returns null if the content passes, or an error string describing the issue.
+   */
+  private preWriteSyntaxCheck(filePath: string, content: string): string | null {
+    const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
+    const CHECKABLE = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']);
+    if (!CHECKABLE.has(ext)) return null;
+    // Skip very short content (stubs, single-line files).
+    if (content.length < 50) return null;
+
+    // JSON: try a real parse (fast, definitive).
+    if (ext === '.json') {
+      try {
+        JSON.parse(content);
+        return null;
+      } catch (e) {
+        return `JSON parse error: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+
+    // TS/JS: balanced delimiter check (ignores strings, comments, template literals).
+    const stack: { char: string; line: number }[] = [];
+    const OPEN: Record<string, string> = { '{': '}', '[': ']', '(': ')' };
+    const CLOSE: Record<string, string> = { '}': '{', ']': '[', ')': '(' };
+    let inString: string | null = null; // ', ", or `
+    let inLineComment = false;
+    let inBlockComment = false;
+    let escaped = false;
+    let line = 1;
+
+    for (let i = 0; i < content.length; i++) {
+      const ch = content[i];
+      if (ch === '\n') { line++; inLineComment = false; continue; }
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+
+      if (inLineComment) continue;
+      if (inBlockComment) {
+        if (ch === '*' && content[i + 1] === '/') { inBlockComment = false; i++; }
+        continue;
+      }
+      if (inString) {
+        if (ch === inString) inString = null;
+        continue;
+      }
+
+      // Not in string or comment.
+      if (ch === '/' && content[i + 1] === '/') { inLineComment = true; continue; }
+      if (ch === '/' && content[i + 1] === '*') { inBlockComment = true; i++; continue; }
+      // Regex literal detection: / after =, (, [, ,, return, typeof, etc.
+      // Skip the regex body to avoid counting delimiters inside it.
+      if (ch === '/' && content[i + 1] !== '/' && content[i + 1] !== '*') {
+        // Look back for a regex-preceding token (simplified heuristic).
+        let j = i - 1;
+        while (j >= 0 && (content[j] === ' ' || content[j] === '\t')) j--;
+        const prevCh = j >= 0 ? content[j] : '';
+        const isRegexContext = prevCh === '' || '=([,;:!&|?+->~^%'.includes(prevCh) ||
+          content.slice(Math.max(0, j - 5), j + 1).match(/(?:return|typeof|case|in|of|new|delete|void|throw)$/);
+        if (isRegexContext) {
+          // Skip regex body until unescaped closing /
+          i++;
+          let inCharClass = false;
+          while (i < content.length) {
+            const rc = content[i];
+            if (rc === '\\') { i += 2; continue; }
+            if (rc === '[') inCharClass = true;
+            if (rc === ']') inCharClass = false;
+            if (rc === '/' && !inCharClass) break;
+            if (rc === '\n') break; // unterminated regex — let the real parser handle it
+            i++;
+          }
+          // Skip flags (g, i, m, s, u, y)
+          while (i + 1 < content.length && /[gimsuy]/.test(content[i + 1])) i++;
+          continue;
+        }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { inString = ch; continue; }
+
+      if (OPEN[ch]) {
+        stack.push({ char: ch, line });
+      } else if (CLOSE[ch]) {
+        const expected = CLOSE[ch];
+        const top = stack.pop();
+        if (!top) {
+          return `Unmatched '${ch}' at line ${line} — no opening '${expected}' found. Check for a missing '${expected}' earlier in the file.`;
+        }
+        if (top.char !== expected) {
+          return `Mismatched delimiter at line ${line}: found '${ch}' but expected '${OPEN[top.char]}' to close '${top.char}' from line ${top.line}.`;
+        }
+      }
+    }
+
+    if (inBlockComment) return 'Unclosed block comment (/* without matching */).';
+    if (inString && inString !== '`') return `Unclosed string literal (${inString}) — check for a missing closing quote.`;
+    if (stack.length > 0) {
+      const unclosed = stack[stack.length - 1];
+      return `Unclosed '${unclosed.char}' from line ${unclosed.line} — expected '${OPEN[unclosed.char]}' before end of file. ${stack.length} unclosed delimiter(s) total.`;
+    }
+
+    return null;
+  }
+
   getPendingEdits(): PendingEdit[] {
     return this.pendingEdits.filter((e) => e.status === 'pending');
   }
@@ -497,6 +602,11 @@ export class ToolExecutor {
         const writeContent = args.content as string | undefined;
         if (!writeContent || writeContent.trim().length === 0) {
           return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(resolvedPath!)}. You must provide the full file content. Try again with the complete content.` };
+        }
+        // L3: Pre-write syntax check — reject content with unbalanced delimiters.
+        const syntaxError = this.preWriteSyntaxCheck(resolvedPath!, writeContent);
+        if (syntaxError) {
+          return { result: `Error: write_file rejected — syntax error in generated content for ${this.relativizePath(resolvedPath!)}:\n${syntaxError}\nFix the syntax and try again.` };
         }
         // Hard cap: prevents the model from generating a massive file in one shot,
         // which causes inference to hang and frequently truncates mid-file.
@@ -1438,6 +1548,16 @@ export class ToolExecutor {
       if (proposed === original) {
         return {
           result: `Error: The edit would not change anything in ${this.relativizePath(path)}. The search and replace strings produce identical content. If you intended to make a change, read the file first to get the exact current content, then try again with a different replace string.`,
+        };
+      }
+
+      // L3: Pre-write syntax check on the RESULTING file content.
+      // Catches edits that break delimiter balance (e.g. removing a closing
+      // brace, adding an unclosed string). Rejects before writing to disk.
+      const editSyntaxError = this.preWriteSyntaxCheck(path, proposed);
+      if (editSyntaxError) {
+        return {
+          result: `Error: edit_file rejected — the edit would introduce a syntax error in ${this.relativizePath(path)}:\n${editSyntaxError}\nThe file was NOT modified. Fix the replacement string and try again.`,
         };
       }
 

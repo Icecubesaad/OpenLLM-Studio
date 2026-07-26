@@ -1,10 +1,11 @@
 import { codingAgentChat } from './tauri';
 import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
-import { getAgent, SUBAGENT_RESTRICTED_TOOLS, MAX_SUBAGENT_DEPTH, MAX_SUBAGENTS_PER_SESSION } from './agents';
+import { getAgent, SUBAGENT_RESTRICTED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
 import type { AgentDefinition } from './agents';
 import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
+import { runVerificationGate } from './verification';
 
 // ─── Per-session model mutex ───
 // Each session gets its own lock so subagents in different sessions can
@@ -93,14 +94,14 @@ function generateSubagentId(): string {
 /** Increment the subagent count for a session, enforcing the cap. */
 function incrementSessionCount(sessionId: string): boolean {
   const current = sessionSubagentCounts.get(sessionId) ?? 0;
-  if (current >= MAX_SUBAGENTS_PER_SESSION) return false;
+  if (current >= getMaxSubagentsPerSession()) return false;
   sessionSubagentCounts.set(sessionId, current + 1);
   return true;
 }
 
 /** Check if the session has reached its subagent cap. */
 export function isSessionAtCapacity(sessionId: string = 'default'): boolean {
-  return (sessionSubagentCounts.get(sessionId) ?? 0) >= MAX_SUBAGENTS_PER_SESSION;
+  return (sessionSubagentCounts.get(sessionId) ?? 0) >= getMaxSubagentsPerSession();
 }
 
 /** Get the current subagent count for a session. */
@@ -130,6 +131,30 @@ export function updateBackgroundSubagent(subagentId: string, status: BackgroundS
     handle.status = status;
     if (result) handle.result = result;
   }
+}
+
+/**
+ * Production fix: Clean up completed/failed background subagents that have
+ * been sitting in the map for longer than `maxAgeMs`. Prevents unbounded
+ * memory growth in long-running sessions with many subagent spawns.
+ * Call periodically (e.g. after each agent step or on session switch).
+ */
+export function cleanupBackgroundSubagents(maxAgeMs: number = 5 * 60 * 1000): number {
+  const now = Date.now();
+  let removed = 0;
+  for (const [id, handle] of backgroundSubagents) {
+    if (handle.status !== 'running' && now - handle.startedAt > maxAgeMs) {
+      backgroundSubagents.delete(id);
+      removed++;
+    }
+  }
+  // Also clean up session counts for sessions with no active subagents.
+  for (const [sessionId, count] of sessionSubagentCounts) {
+    if (count <= 0) {
+      sessionSubagentCounts.delete(sessionId);
+    }
+  }
+  return removed;
 }
 
 // ─── Live activity registry (UI progress) ───
@@ -325,11 +350,23 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // Enforce session subagent cap
   const sid = sessionId ?? 'default';
   if (!incrementSessionCount(sid)) {
-    return { result: `Error: Subagent spawn limit reached (${MAX_SUBAGENTS_PER_SESSION} per session). Complete remaining work directly.`, stepsUsed: 0, completed: false };
+    return { result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session). Complete remaining work directly.`, stepsUsed: 0, completed: false };
   }
 
   // Resolve effective model: explicit override > agent default > parent model
-  const effectiveModel = modelOverride ?? agentDef.model ?? modelName;
+  // SG-7: Model router — explore agents (read-only) can use a smaller, faster
+  // model for routine "find the function definition" tasks. The parent model
+  // is used for edit/general agents that need full reasoning capability.
+  // Configure via the agent definition's `model` field or the global
+  // EXPLORE_MODEL_OVERRIDE constant below.
+  const EXPLORE_MODEL_OVERRIDE: string | null = null; // Set to e.g. 'qwen3-4b' to route explore agents to a small model
+  const isExploreAgent = agentDef.name === 'explore' || (
+    agentDef.allowedTools !== 'all' &&
+    !agentDef.allowedTools.some((t) => ['write_file', 'edit_file', 'apply_patch', 'run_command'].includes(t))
+  );
+  const effectiveModel = modelOverride
+    ?? agentDef.model
+    ?? (isExploreAgent && EXPLORE_MODEL_OVERRIDE ? EXPLORE_MODEL_OVERRIDE : modelName);
   const effectiveCtx = getSubagentContextBudget(effectiveModel);
 
   // Support both maxTurns (Claude Code convention) and maxSteps (legacy)
@@ -341,10 +378,14 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     ? buildRichContextSeed(parentContext, contextSeed)
     : contextSeed;
 
-  // Inject parent context seed so subagent doesn't re-discover what parent knows
-  if (effectiveSeed) {
-    systemPrompt += `\n\n## Parent Context\nThe parent agent has already gathered this information. Do NOT re-read these files or re-run these searches:\n${effectiveSeed}`;
-  }
+  // SG-6: Parent context goes in the USER message, not the system prompt.
+  // This keeps the system prompt frozen across subagent steps so the KV
+  // cache prefix (system + tool schemas) can be reused via --cache-reuse.
+  // Previously it was appended to systemPrompt, which changed the prefix
+  // every time parent context differed between subagent spawns.
+  const parentContextBlock = effectiveSeed
+    ? `\n\n## Parent Context\nThe parent agent has already gathered this information. Do NOT re-read these files or re-run these searches:\n${effectiveSeed}`
+    : '';
 
   // Inject depth awareness so the subagent knows its nesting level
   if (depth > 0) {
@@ -402,13 +443,14 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   };
   upsertSubagentActivity(activityEntry);
 
-  // Build initial messages
-  let apiMessages: { role: string; content: string; tool_call_id?: string }[] = buildMessages(systemPrompt, description);
+  // Build initial messages — parent context goes in the user message (SG-6)
+  let apiMessages: { role: string; content: string; tool_call_id?: string }[] = buildMessages(systemPrompt, description + parentContextBlock);
 
   let stepsUsed = 0;
   let completed = false;
   let lastResult = '';
   const filesRead = new Set<string>();
+  const editedFilesThisSubagent = new Set<string>();
   const subagentToolCallIds = new Set<string>();
   const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
   let consecutiveErrors = 0;
@@ -479,9 +521,16 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       }
     }
 
-    // Compact context before it grows past the trigger threshold
+    // Compact context before it grows past the trigger threshold.
+    // SG-3: Use staged compaction to preserve plan state, verification
+    // results, and edited files across compaction (the old compactMessages
+    // lost all of this, causing subagents to re-do work).
     if (shouldCompact(apiMessages, effectiveCtx)) {
-      apiMessages = await compactMessages(apiMessages, effectiveModel);
+      const subagentCompactionState: CompactionState = {
+        editedFiles: Array.from(editedFilesThisSubagent),
+        planState: parentContext?.planState,
+      };
+      apiMessages = stagedCompact(apiMessages, effectiveCtx, subagentCompactionState);
     }
 
     let response: { content?: string; tool_calls?: Array<{ id: string; type?: string; function: { name: string; arguments?: string } }> } | undefined;
@@ -574,6 +623,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         // Track pending edits
         if (execResult.pendingEdit) {
           resultContent += ` [edit id: ${execResult.pendingEdit.id}]`;
+          // Track edited file paths for the verification gate (SG-2)
+          const editPath = String(args.path || args.file || '');
+          if (editPath) editedFilesThisSubagent.add(editPath);
         }
 
         const isError = resultContent.toLowerCase().startsWith('error');
@@ -633,6 +685,36 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     // would ramble/hallucinate after seeing the completion marker in context.
     const hadAttemptCompletion = toolCalls.some(tc => tc.function?.name === 'attempt_completion');
     if (hadAttemptCompletion) {
+      // ── Subagent verification gate (SG-2) ──
+      // Verify edited files before allowing the subagent to report "done".
+      // If verification fails, inject the error and let the subagent fix it
+      // (up to 2 extra steps). This prevents subagents from shipping broken
+      // code back to the parent agent.
+      if (editedFilesThisSubagent.size > 0 && step < maxSteps - 2) {
+        try {
+          const gate = await runVerificationGate({
+            workspaceRoot,
+            paths: Array.from(editedFilesThisSubagent),
+          });
+          if (!gate.passed) {
+            // Don't complete — inject error and let the subagent fix it.
+            const failSummary = gate.results
+              .filter((r) => !r.passed)
+              .map((r) => `${r.command}: ${(r.stderr || r.stdout).slice(0, 300)}`)
+              .join('\n');
+            apiMessages.push({
+              role: 'system',
+              content: `[SYSTEM: Verification FAILED. You cannot complete until these errors are fixed:\n${failSummary}\nFix the errors and try again.]`,
+            });
+            // Don't break — let the loop continue so the subagent can fix.
+            executor.endStep();
+            continue;
+          }
+        } catch {
+          // Verification infrastructure error — don't block completion.
+        }
+      }
+
       const attemptCall = toolCalls.find(tc => tc.function?.name === 'attempt_completion');
       let summary = 'Task complete';
       if (attemptCall) {
@@ -744,14 +826,14 @@ export async function runBatchSubagents(
 
   // Check session capacity
   const sessionId = tasks[0]?.sessionId ?? 'default';
-  const available = MAX_SUBAGENTS_PER_SESSION - getSessionSubagentCount(sessionId);
+  const available = getMaxSubagentsPerSession() - getSessionSubagentCount(sessionId);
   if (available < tasks.length) {
     return tasks.map((_, i) => i < available ? {
       result: '__PENDING__',
       stepsUsed: 0,
       completed: false,
     } : {
-      result: `Error: Subagent spawn limit reached (${MAX_SUBAGENTS_PER_SESSION} per session).`,
+      result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session).`,
       stepsUsed: 0,
       completed: false,
     });
@@ -959,6 +1041,208 @@ function buildCompactionSummary(messages: { role: string; content: string }[]): 
   return parts.length > 0
     ? parts.join('\n\n')
     : `(${messages.length} messages were compacted)`;
+}
+
+// ─── Staged compaction pipeline (4.5) ───
+// Replaces the lossy sliding-window approach with a 4-tier pipeline that
+// preserves plan state, verification results, todos, and decisions.
+// Modeled after opencode's compaction.ts (PRUNE_MINIMUM=20k, PROTECT=40k,
+// TOOL_OUTPUT_MAX=2k, TAIL_TURNS=2) but extended with structured state.
+
+const TOOL_RESULT_SNIP_THRESHOLD = 3000; // Tier 1: chars before snipping
+const MICROCOMPACT_RATIO = 0.60;         // Tier 2: budget ratio to trigger
+const STRUCTURED_SUMMARY_RATIO = 0.80;   // Tier 3: budget ratio to trigger
+const HARD_WINDOW_RATIO = 0.95;          // Tier 4: budget ratio (last resort)
+
+export interface CompactionState {
+  /** Current plan/todos that MUST survive compaction. */
+  planState?: string;
+  /** Verification results (pass/fail) that MUST survive compaction. */
+  verificationResults?: string[];
+  /** Files touched this run. */
+  editedFiles?: string[];
+  /** Key decisions made. */
+  decisions?: string[];
+  /** Open errors not yet resolved. */
+  openErrors?: string[];
+}
+
+/**
+ * Tier 1 — Snip: replace large tool results with 1-line summaries.
+ * The model can re-read files if it needs the full content.
+ */
+export function snipToolResults(
+  messages: { role: string; content: string; tool_call_id?: string }[],
+): { role: string; content: string; tool_call_id?: string }[] {
+  return messages.map((m) => {
+    if (m.role !== 'tool' || m.content.length <= TOOL_RESULT_SNIP_THRESHOLD) return m;
+    const firstLine = m.content.split('\n')[0].slice(0, 200);
+    const lines = m.content.split('\n').length;
+    return {
+      ...m,
+      content: `[Snipped: ${m.content.length} chars / ~${lines} lines] ${firstLine}...`,
+    };
+  });
+}
+
+/**
+ * Tier 2 — Microcompact: collapse consecutive read/search tool results
+ * into a single "Read N files: [list]" summary.
+ */
+export function microcompactReads(
+  messages: { role: string; content: string; tool_call_id?: string }[],
+): { role: string; content: string; tool_call_id?: string }[] {
+  const result: typeof messages = [];
+  let consecutiveReads: string[] = [];
+
+  const flushReads = () => {
+    if (consecutiveReads.length > 1) {
+      result.push({
+        role: 'tool',
+        content: `[Microcompacted: ${consecutiveReads.length} read/search results] Files: ${consecutiveReads.join(', ')}`,
+        tool_call_id: `micro-${Date.now()}`,
+      });
+    } else if (consecutiveReads.length === 1) {
+      // Single read — keep as-is (already in result from the loop below).
+    }
+    consecutiveReads = [];
+  };
+
+  for (const m of messages) {
+    // Detect if this is a read-only tool result by checking if the previous
+    // assistant message called a read tool. We use a heuristic: tool results
+    // that start with file content patterns or "Skipped:" are reads.
+    const isReadResult = m.role === 'tool' && (
+      m.content.startsWith('Skipped:') ||
+      m.content.startsWith('1|') ||
+      m.content.startsWith('// ') ||
+      m.content.startsWith('import ') ||
+      m.content.startsWith('export ') ||
+      m.content.startsWith('const ') ||
+      m.content.startsWith('function ') ||
+      m.content.startsWith('#') ||
+      m.content.startsWith('<') ||
+      m.content.startsWith('{') ||
+      m.content.includes('Total files:') ||
+      m.content.includes('matches found')
+    );
+
+    if (isReadResult && m.content.length > 200) {
+      const pathMatch = m.content.match(/^(?:Skipped: You already read |Reading )"?([^"\n]+)/);
+      consecutiveReads.push(pathMatch?.[1] || `read-${consecutiveReads.length}`);
+      if (consecutiveReads.length === 1) {
+        // Keep the first read in case we don't get a consecutive run.
+        result.push(m);
+      }
+    } else {
+      flushReads();
+      result.push(m);
+    }
+  }
+  flushReads();
+  return result;
+}
+
+/**
+ * Tier 3 — Structured summary: build a compaction summary that explicitly
+ * preserves plan state, verification results, todos, decisions, and errors.
+ * This is the key improvement over the lossy sliding window.
+ */
+export function buildStructuredSummary(
+  messages: { role: string; content: string }[],
+  state: CompactionState,
+): string {
+  const parts: string[] = [];
+
+  // Always preserve plan/todos.
+  if (state.planState) {
+    parts.push(`## Plan\n${state.planState}`);
+  }
+
+  // Preserve verification results.
+  if (state.verificationResults && state.verificationResults.length > 0) {
+    parts.push(`## Verification\n${state.verificationResults.join('\n')}`);
+  }
+
+  // Preserve edited files.
+  if (state.editedFiles && state.editedFiles.length > 0) {
+    parts.push(`## Files Touched\n${state.editedFiles.map(f => `- ${f}`).join('\n')}`);
+  }
+
+  // Preserve decisions.
+  if (state.decisions && state.decisions.length > 0) {
+    parts.push(`## Decisions\n${state.decisions.map(d => `- ${d}`).join('\n')}`);
+  }
+
+  // Preserve open errors.
+  if (state.openErrors && state.openErrors.length > 0) {
+    parts.push(`## Open Errors\n${state.openErrors.map(e => `- ${e}`).join('\n')}`);
+  }
+
+  // Extract file operations and key decisions from the messages being compacted.
+  const heuristic = buildCompactionSummary(messages);
+  if (heuristic && !heuristic.startsWith('(')) {
+    parts.push(`## Activity Summary\n${heuristic}`);
+  }
+
+  return parts.join('\n\n');
+}
+
+/**
+ * Staged compaction: apply tiers 1-4 based on context pressure.
+ * Returns compacted messages. Call this instead of slidingWindowCompactMessages
+ * when you want to preserve structured state across compaction.
+ */
+export function stagedCompact(
+  messages: { role: string; content: string; tool_call_id?: string }[],
+  effectiveCtx: number,
+  state: CompactionState,
+): { role: string; content: string; tool_call_id?: string }[] {
+  const totalTokens = estimateTokenCount(JSON.stringify(messages));
+  const ratio = totalTokens / effectiveCtx;
+
+  // Tier 1: Always snip large tool results (cheap, no information loss for the model).
+  let result = snipToolResults(messages);
+
+  if (ratio < MICROCOMPACT_RATIO) return result;
+
+  // Tier 2: Collapse consecutive reads.
+  result = microcompactReads(result);
+  const afterTier2 = estimateTokenCount(JSON.stringify(result));
+  if (afterTier2 / effectiveCtx < STRUCTURED_SUMMARY_RATIO) return result;
+
+  // Tier 3: Structured summary of middle messages.
+  // Preserve system messages, first user message, and last 2 turns.
+  const systemMessages = result.filter((m) => m.role === 'system');
+  const nonSystem = result.filter((m) => m.role !== 'system');
+  const firstUserIdx = nonSystem.findIndex((m) => m.role === 'user');
+  const firstUser = firstUserIdx >= 0 ? [nonSystem[firstUserIdx]] : [];
+
+  const preservedTail: typeof nonSystem = [];
+  let toolTurnCount = 0;
+  for (let i = nonSystem.length - 1; i >= 0 && toolTurnCount < 2; i--) {
+    preservedTail.unshift(nonSystem[i]);
+    if (nonSystem[i].role === 'assistant' && nonSystem[i].content) toolTurnCount++;
+  }
+
+  const firstIdx = firstUserIdx >= 0 ? firstUserIdx + 1 : 0;
+  const lastIdx = nonSystem.length - preservedTail.length;
+  const middle = nonSystem.slice(firstIdx, lastIdx);
+
+  if (middle.length > 0) {
+    const summary = buildStructuredSummary(middle, state);
+    const compactedMiddle = {
+      role: 'system' as const,
+      content: `[CONTEXT COMPACTION — Tier 3 structured summary]\n\n${summary}`,
+    };
+    result = [...systemMessages, ...firstUser, compactedMiddle, ...preservedTail];
+  }
+
+  const afterTier3 = estimateTokenCount(JSON.stringify(result));
+  if (afterTier3 / effectiveCtx < HARD_WINDOW_RATIO) return result;
+
+  // Tier 4: Hard sliding window (last resort).
+  return slidingWindowCompactMessages(result);
 }
 
 // ─── Sliding-window compaction ───

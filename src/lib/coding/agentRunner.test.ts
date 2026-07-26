@@ -32,7 +32,14 @@ vi.mock('./tauri', () => ({
   saveAgentMessage: vi.fn(),
   globSearch: vi.fn(),
   lspDocumentSymbols: vi.fn(),
-  loadPermissions: vi.fn(() => ({})),
+  loadPermissions: vi.fn(() => ({
+    write_file: 'allow',
+    edit_file: 'allow',
+    read_file: 'allow',
+    run_command: 'allow',
+    attempt_completion: 'allow',
+    todowrite: 'allow',
+  })),
 }));
 
 // Accumulate pending edits across mocked tool calls so getPendingEdits reflects reality.
@@ -101,6 +108,8 @@ const mockExecutor = {
   getPendingEdits: vi.fn(() => [...mockPendingEdits]),
   getTodos: vi.fn(() => [...mockTodos]),
   setStepNumber: vi.fn(),
+  hasSessionRead: vi.fn(() => false),
+  trackFileRead: vi.fn(),
 };
 
 vi.mock('./toolExecutor', () => {
@@ -115,9 +124,32 @@ vi.mock('./tools', async () => {
   const actual = await vi.importActual<typeof import('./tools')>('./tools');
   return {
     ...actual,
-    getToolsForModel: vi.fn(async () => []),
+    getToolsForModel: vi.fn(async () => [
+      { function: { name: 'read_file' } },
+      { function: { name: 'write_file' } },
+      { function: { name: 'edit_file' } },
+      { function: { name: 'run_command' } },
+      { function: { name: 'attempt_completion' } },
+      { function: { name: 'todowrite' } },
+      { function: { name: 'search_code' } },
+      { function: { name: 'list_directory' } },
+    ]),
   };
 });
+
+// Mock hooks (P-3) — no-op in tests.
+vi.mock('./hooks', () => ({
+  runPreToolUseHooks: vi.fn(async () => ({ action: 'allow' })),
+  runPostToolUseHooks: vi.fn(async () => ({})),
+  runPostToolBatchHooks: vi.fn(async () => ({})),
+  runStopHooks: vi.fn(async () => {}),
+  runUserPromptSubmitHooks: vi.fn(async () => ({})),
+}));
+
+// Mock verification (GAP 9 / 4.7) — always pass in tests.
+vi.mock('./verification', () => ({
+  runVerificationGate: vi.fn(async () => ({ passed: true, results: [] })),
+}));
 
 vi.mock('./subagents', async () => {
   const actual = await vi.importActual<typeof import('./subagents')>('./subagents');
@@ -359,7 +391,8 @@ describe('AgentRunner', () => {
       result: 'OK: wrote file',
       pendingEdit,
     });
-    codingAgentChat.mockResolvedValue({
+    mockPendingEdits.push(pendingEdit);
+    codingAgentChat.mockResolvedValueOnce({
       content: '',
       tool_calls: [
         {

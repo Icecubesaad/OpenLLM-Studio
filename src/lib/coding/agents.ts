@@ -128,8 +128,19 @@ export const SUBAGENT_RESTRICTED_TOOLS = new Set(['task', 'batch_task', 'todowri
 /** Maximum nesting depth for subagents (matches Claude Code's limit). */
 export const MAX_SUBAGENT_DEPTH = 5;
 
-/** Maximum total subagents per session (matches Claude Code's default). */
-export const MAX_SUBAGENTS_PER_SESSION = 200;
+/** Maximum total subagents per session.
+ *  SG-8: Lowered from 200 to 20. 200 was dangerously high — it could exhaust
+ *  context, memory, and inference slots. 20 is plenty for any realistic task
+ *  (Claude Code defaults much lower). Make configurable via setSubagentCap(). */
+let maxSubagentsPerSession = 20;
+export function getMaxSubagentsPerSession(): number {
+  return maxSubagentsPerSession;
+}
+export function setMaxSubagentsPerSession(cap: number): void {
+  maxSubagentsPerSession = Math.max(1, Math.min(200, Math.floor(cap)));
+}
+/** @deprecated Use getMaxSubagentsPerSession() for the live value. */
+export const MAX_SUBAGENTS_PER_SESSION = 20;
 
 /** Maximum parallel subagents in a batch_task call. */
 export const MAX_PARALLEL_SUBAGENTS = 3;

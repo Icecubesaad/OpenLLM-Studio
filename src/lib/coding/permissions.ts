@@ -4,6 +4,22 @@ import { CODING_TOOLS } from './tools';
 export type TrustLevel = 'low' | 'medium' | 'high';
 export const TRUST_LEVELS: TrustLevel[] = ['low', 'medium', 'high'];
 
+// ── P-2: Permission modes (Claude Code / Codex parity) ──
+// plan:          read-only, no mutations allowed
+// workspace-write: default — writes allowed in workspace, ask for terminal/destructive
+// untrusted:     ask for EVERYTHING (B2B default)
+// never-ask:     auto-approve all (only safe inside sandbox)
+export type PermissionMode = 'plan' | 'workspace-write' | 'untrusted' | 'never-ask';
+export const PERMISSION_MODES: PermissionMode[] = ['plan', 'workspace-write', 'untrusted', 'never-ask'];
+
+// ── P-2: Granular filesystem rules (Codex-style) ──
+export interface FsRule {
+  /** Glob pattern (e.g. "src/**", "*.test.ts", "node_modules/**"). */
+  pattern: string;
+  /** Permission for paths matching this pattern. */
+  permission: 'read' | 'write' | 'deny';
+}
+
 export interface ToolPermission {
   tool: string;
   allow: boolean;
@@ -275,4 +291,103 @@ export function checkPermission(
   permissions: PermissionsMap,
 ): ToolPermissionValue {
   return permissions[toolName] ?? DEFAULT_PERMISSIONS[toolName] ?? 'ask';
+}
+
+// ── P-2: Permission mode → tool permission map ──
+
+const READ_ONLY_TOOLS = new Set([
+  'read_file', 'list_directory', 'search_code', 'search_codebase',
+  'find_symbol', 'get_callers', 'get_callees', 'get_implementations',
+  'blast_radius', 'glob', 'grep', 'git_status', 'git_diff',
+  'memory_recall', 'search_mcp_tools', 'list_processes',
+  'read_process_output', 'attempt_completion', 'skill', 'todowrite',
+  'check_subagent', 'list_subagents',
+]);
+
+const WRITE_TOOLS = new Set([
+  'write_file', 'edit_file', 'apply_patch', 'batch_patch',
+  'create_directory', 'rename_path',
+]);
+
+const TERMINAL_TOOLS = new Set([
+  'run_command', 'run_tests', 'start_process', 'kill_process',
+]);
+
+const DESTRUCTIVE_TOOLS = new Set([
+  'delete_path', 'git_commit', 'git_branch', 'memory_store', 'memory_forget',
+]);
+
+/**
+ * Get tool permissions for a given permission mode.
+ * - plan: read-only, all mutations denied
+ * - workspace-write: reads + writes allowed, terminal/destructive ask
+ * - untrusted: everything asks (B2B default)
+ * - never-ask: everything allowed (sandbox-only)
+ */
+export function getPermissionsForMode(mode: PermissionMode): PermissionsMap {
+  const map: PermissionsMap = {};
+  const allTools = new Set([
+    ...CODING_TOOLS.map((t) => t.name),
+    ...Object.keys(DEFAULT_PERMISSIONS),
+  ]);
+
+  for (const tool of allTools) {
+    switch (mode) {
+      case 'plan':
+        map[tool] = READ_ONLY_TOOLS.has(tool) ? 'allow' : 'deny';
+        break;
+      case 'workspace-write':
+        if (READ_ONLY_TOOLS.has(tool) || WRITE_TOOLS.has(tool)) {
+          map[tool] = 'allow';
+        } else if (TERMINAL_TOOLS.has(tool) || DESTRUCTIVE_TOOLS.has(tool)) {
+          map[tool] = 'ask';
+        } else {
+          map[tool] = 'ask';
+        }
+        break;
+      case 'untrusted':
+        map[tool] = 'ask';
+        break;
+      case 'never-ask':
+        map[tool] = 'allow';
+        break;
+    }
+  }
+  return map;
+}
+
+/**
+ * P-2: Check a file path against granular fs rules (Codex-style).
+ * Returns the most specific matching rule's permission, or null if no rule matches.
+ * Rules are checked in order; first match wins.
+ */
+export function checkFsRule(
+  filePath: string,
+  rules: FsRule[],
+): 'read' | 'write' | 'deny' | null {
+  const normalized = filePath.replace(/\\/g, '/');
+  for (const rule of rules) {
+    if (globMatch(normalized, rule.pattern)) {
+      return rule.permission;
+    }
+  }
+  return null;
+}
+
+/**
+ * Minimal glob matcher supporting *, **, and ? wildcards.
+ * Converts glob to regex for matching.
+ */
+function globMatch(path: string, pattern: string): boolean {
+  const regexStr = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&') // escape regex specials
+    .replace(/\*\*/g, '{{GLOBSTAR}}')       // protect **
+    .replace(/\*/g, '[^/]*')                // * = anything except /
+    .replace(/\?/g, '[^/]')                 // ? = single char except /
+    .replace(/\{\{GLOBSTAR\}\}/g, '.*');    // ** = anything including /
+  try {
+    return new RegExp(`^${regexStr}$`).test(path);
+  } catch {
+    return false;
+  }
 }

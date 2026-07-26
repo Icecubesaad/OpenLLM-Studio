@@ -588,8 +588,8 @@ describe('depth tracking and session limits', () => {
     expect(MAX_SUBAGENT_DEPTH).toBe(5);
   });
 
-  it('exports MAX_SUBAGENTS_PER_SESSION as 200', () => {
-    expect(MAX_SUBAGENTS_PER_SESSION).toBe(200);
+  it('exports MAX_SUBAGENTS_PER_SESSION as 20 (SG-8: lowered from 200)', () => {
+    expect(MAX_SUBAGENTS_PER_SESSION).toBe(20);
   });
 
   it('tracks session subagent count', async () => {
@@ -616,7 +616,7 @@ describe('parentContext inheritance', () => {
     executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
   });
 
-  it('injects parentContext filesRead into the system prompt', async () => {
+  it('injects parentContext filesRead into the user message (SG-6: keeps system prompt frozen for cache reuse)', async () => {
     codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
 
     const parentContext: ParentContext = {
@@ -635,9 +635,15 @@ describe('parentContext inheritance', () => {
 
     const call = codingAgentChat.mock.calls[0];
     const messages = call[1];
+    // SG-6: parent context is in the user message (messages[1]), not the
+    // system prompt (messages[0]), so the system prompt stays frozen and
+    // the KV cache prefix can be reused across subagent steps.
+    const userMsg = messages[1]?.content || '';
+    expect(userMsg).toContain('/src/foo.ts');
+    expect(userMsg).toContain('grep("router")');
+    expect(userMsg).toContain('Phase 1: explore');
+    // System prompt should NOT contain parent context.
     const sysPrompt = messages[0]?.content || '';
-    expect(sysPrompt).toContain('/src/foo.ts');
-    expect(sysPrompt).toContain('grep("router")');
-    expect(sysPrompt).toContain('Phase 1: explore');
+    expect(sysPrompt).not.toContain('/src/foo.ts');
   });
 });

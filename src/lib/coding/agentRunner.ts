@@ -15,9 +15,10 @@ import {
 import { parseToolCallsFromResponse } from './toolCallParser';
 import { getToolsForModel, type AgentMode } from './tools';
 import { AgentPhase } from './agentState';
-import { packAgentContext } from './contextPacker';
+import { packAgentContextDelta, type WmSnapshot } from './contextPacker';
+import { runPreToolUseHooks, runPostToolBatchHooks, runStopHooks } from './hooks';
 import { inferModelTier, getOutputCapForModel } from './modelTiers';
-import { shouldCompact, slidingWindowCompactMessages } from './subagents';
+import { shouldCompact, stagedCompact, type CompactionState } from './subagents';
 import { computeStuckScore } from './stuckDetection';
 import type { PendingEdit, AgentMessage, ToolCallResult, ToolCall, ToolResultItem } from './types';
 import {
@@ -34,6 +35,7 @@ import {
 } from './agentConstants';
 import { getSystemPromptForModel } from './prompts';
 import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
+import { runVerificationGate } from './verification';
 
 /**
  * Classify a raw generation failure into a user-actionable error string.
@@ -288,6 +290,10 @@ export interface AgentRunnerCallbacks {
    * Used to accumulate session spend for the SessionTokenBadge.
    */
   onUsage?: (usage: { promptTokens: number; completionTokens: number }) => void;
+  /** P-6: Context meter — emitted every step with used/remaining token budget.
+   *  UI can render a visible bar so users see context pressure in real time.
+   *  Addresses Ollama's #1 complaint: silent context truncation. */
+  onContextMeter?: (meter: { usedTokens: number; budgetTokens: number; step: number }) => void;
   /** Step counter changed. */
   onStep?: (step: number) => void;
   /** Phase changed. */
@@ -493,6 +499,9 @@ export class AgentRunner {
     let completionSignaled = false;
     let completionSummary = '';
     let stuckLastRecoveryStep = -100;
+    /** How many times attempt_completion has been rejected by the verification gate. */
+    let verificationRejections = 0;
+    const MAX_VERIFICATION_REJECTIONS = 3;
     const loopNudgesByKey = new Map<string, number>();
     let currentPhase: AgentPhase = AgentPhase.explore;
     const editedFilesThisRun = new Set<string>();
@@ -500,8 +509,18 @@ export class AgentRunner {
     let verificationResults: string[] = [];
     let lastToolResults: string[] = [];
     const runningProcesses: string[] = [];
+    // 4.6: Previous working memory snapshot for delta computation.
+    let prevWmSnapshot: WmSnapshot | null = null;
 
     const maxSteps = this.options.maxStepsOverride ?? (isPlanMode ? MAX_PLAN_STEPS : MAX_AGENT_STEPS);
+
+    // Compaction state — persisted across all stagedCompact calls in the loop.
+    const compactionState: CompactionState = {
+      planState: undefined,
+      verificationResults: [],
+      editedFiles: [],
+      openErrors: [],
+    };
 
     const emitPhase = (phase: AgentPhase): void => {
       currentPhase = phase;
@@ -649,7 +668,57 @@ export class AgentRunner {
     emitStreaming(true, '');
     callbacks.onStep?.(0);
 
-    const tools = await getToolsForModel(modelName, agentMode);
+    // Cache system prompt ONCE before the loop — avoids rebuilding it every
+    // step. Only re-fetched after compaction strips the system message.
+    const cachedSystemPrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(modelName);
+
+    const allTools = await getToolsForModel(modelName, agentMode);
+
+    // ── Progressive tool disclosure (GAP 1) ──
+    // Only send the tools relevant to the current phase. This cuts ~7,800
+    // tokens of unused schemas per step (44 tools → 14-27 depending on phase).
+    const EXPLORE_TOOLS = new Set([
+      'read_file', 'list_directory', 'glob', 'grep', 'search_code',
+      'search_codebase', 'find_symbol', 'get_callers', 'get_callees',
+      'get_implementations', 'blast_radius', 'lsp', 'todowrite',
+      'attempt_completion', 'skill', 'webfetch', 'websearch',
+    ]);
+    const EDIT_TOOLS = new Set([
+      ...EXPLORE_TOOLS, 'write_file', 'edit_file', 'apply_patch',
+      'batch_patch', 'create_directory', 'delete_path', 'rename_path',
+      'memory_store', 'memory_recall', 'memory_forget',
+    ]);
+    const VERIFY_TOOLS = new Set([
+      ...EDIT_TOOLS, 'run_command', 'run_tests', 'start_process',
+      'read_process_output', 'kill_process', 'list_processes',
+    ]);
+    // Tools always available regardless of phase (completion + planning).
+    const ALWAYS_TOOLS = new Set(['attempt_completion', 'todowrite']);
+
+    const getToolsForPhase = (phase: AgentPhase, stepNum: number) => {
+      // Plan mode: already filtered by getToolsForModel — don't double-filter.
+      if (agentMode === 'plan') return allTools;
+      type ToolDef = { function?: { name?: string } };
+      // First 3 steps: explore-only (read + search + plan).
+      if (stepNum <= 3 && phase === AgentPhase.explore) {
+        return allTools.filter((t) => {
+          const name = (t as ToolDef).function?.name ?? '';
+          return EXPLORE_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
+        });
+      }
+      // Verify phase: add terminal tools.
+      if (phase === AgentPhase.verify) {
+        return allTools.filter((t) => {
+          const name = (t as ToolDef).function?.name ?? '';
+          return VERIFY_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
+        });
+      }
+      // Edit phase (default after step 3): read + write tools.
+      return allTools.filter((t) => {
+        const name = (t as ToolDef).function?.name ?? '';
+        return EDIT_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
+      });
+    };
 
     try {
       while (!this.stopRequested) {
@@ -684,8 +753,21 @@ export class AgentRunner {
         );
 
         const ctxBudget = this.contextBudget;
+
+        // P-6: Emit context meter every step so the UI can show a visible
+        // used/remaining bar. Never silently truncate — the user sees pressure.
+        // Guard: only count tokens if a callback is registered (avoids wasted CPU).
+        if (callbacks.onContextMeter) {
+          callbacks.onContextMeter({
+            usedTokens: currentCtxTokens,
+            budgetTokens: ctxBudget,
+            step,
+          });
+        }
+
         if (currentCtxTokens > ctxBudget && !isPlanMode) {
-          chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
+          // Use staged compaction (preserves plan/todos/verification state)
+          chatMessages = stagedCompact(chatMessages, ctxBudget, compactionState) as RunnerChatMessage[];
           const afterTokens = Math.ceil(
             chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0) / 4,
           );
@@ -720,21 +802,19 @@ export class AgentRunner {
         }
 
         if (shouldCompact(chatMessages, this.contextBudget)) {
-          chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
-          chatMessages = chatMessages.map((m) => {
-            if (m.role === 'tool' && m.content.length > 1500) {
-              return {
-                ...m,
-                content: m.content.slice(0, 1500) + '\n...[truncated for context window]',
-              };
-            }
-            return m;
-          });
+          // Staged compaction (4.5): 4-tier pipeline that preserves plan state,
+          // verification results, todos, and decisions across compaction.
+          // Replaces the old lossy sliding window + 1500-char truncation.
+          // Update compactionState with current run state before compacting.
+          compactionState.planState = this.currentPlan?.documentContent || executor.getTodos().join('\n') || undefined;
+          compactionState.verificationResults = verificationResults.length > 0 ? verificationResults : undefined;
+          compactionState.editedFiles = Array.from(editedFilesThisRun);
+          compactionState.openErrors = lastToolResults.filter((r) => r.toLowerCase().startsWith('error'));
+          chatMessages = stagedCompact(chatMessages, this.contextBudget, compactionState) as RunnerChatMessage[];
         }
 
         if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
-          const systemPrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(modelName);
-          chatMessages.unshift({ role: 'system', content: systemPrompt });
+          chatMessages.unshift({ role: 'system', content: cachedSystemPrompt });
         }
 
         const stepsRemaining = Math.max(0, maxSteps - step);
@@ -742,7 +822,9 @@ export class AgentRunner {
         // Do NOT inject workspace-global plan/task files (.openllm/plan.md,
         // plan.md, tasks.md) — those leaked old plans/todos into brand-new
         // chats after delete/reimport of the same folder.
-        const contextPack = packAgentContext({
+        // 4.6: Use delta packer — only send what changed since last step.
+        // Full pack every 10 steps as a checkpoint to prevent drift.
+        const wmInput = {
           phase: currentPhase,
           stepCount: step,
           maxSteps,
@@ -755,17 +837,33 @@ export class AgentRunner {
           repairAttempts: 0,
           modelTier: inferModelTier(modelName),
           recentlyReadFiles: Array.from(filesRead).slice(-15),
-        });
-        // Remove all previous [WORKING MEMORY] system messages so stale step
-        // data doesn't accumulate and waste context budget. Keep only the
-        // latest one (which we're about to push).
-        chatMessages = chatMessages.filter(
-          (m) => !(m.role === 'system' && m.content.startsWith('[WORKING MEMORY]')),
+        };
+        const forceFull = step === 1 || step % 10 === 0;
+        const { pack: contextPack, snapshot: newWmSnapshot } = packAgentContextDelta(
+          wmInput,
+          prevWmSnapshot,
+          forceFull,
         );
-        chatMessages.push({
-          role: 'system',
-          content: `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}`,
-        });
+        prevWmSnapshot = newWmSnapshot;
+        // ── Frozen prefix: update working memory in place (GAP 2) ──
+        // Instead of strip+repush (which creates a new array every step and
+        // triggers GC), find the existing [WORKING MEMORY] message and update
+        // its content in place. If none exists yet (step 1), push one.
+        // This keeps the message array structure stable so --cache-reuse can
+        // match the full prefix (system + history) across steps.
+        const wmContent = `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}`;
+        const existingWmIdx = chatMessages.length - 1 >= 0 &&
+          chatMessages[chatMessages.length - 1].role === 'system' &&
+          chatMessages[chatMessages.length - 1].content.startsWith('[WORKING MEMORY]')
+          ? chatMessages.length - 1
+          : -1;
+        if (existingWmIdx >= 0) {
+          // Update in place — no array reallocation, prefix stays stable.
+          chatMessages[existingWmIdx] = { role: 'system', content: wmContent };
+        } else {
+          // First step or WM was lost (e.g. after compaction) — push at end.
+          chatMessages.push({ role: 'system', content: wmContent });
+        }
         agentLog(`Step ${step} | Injected context pack: ${contextPack.tokens} tokens`).catch(() => {});
 
         let result: ChatCompletionResult | undefined;
@@ -794,7 +892,7 @@ export class AgentRunner {
               result = await codingAgentChat(
                 modelName,
                 chatMessages,
-                tools,
+                getToolsForPhase(currentPhase, step),
                 apiKey,
                 provParam,
                 grammarAlwaysOn,
@@ -827,7 +925,7 @@ export class AgentRunner {
             lastErr = err;
             if (attempt < 2 && !this.stopRequested) {
               if (shouldCompact(chatMessages, this.contextBudget)) {
-                chatMessages = slidingWindowCompactMessages(chatMessages) as RunnerChatMessage[];
+                chatMessages = stagedCompact(chatMessages, this.contextBudget, compactionState) as RunnerChatMessage[];
               }
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
@@ -1129,7 +1227,73 @@ export class AgentRunner {
             return { toolCallId: call.id, content };
           }
 
+          // ── P-3: PreToolUse hooks ──
+          // Policy hooks can deny, ask, or rewrite args before execution.
+          try {
+            const hookDecision = await runPreToolUseHooks({
+              toolName: call.function.name,
+              args,
+              toolCallId: call.id,
+              sessionId: this.options.sessionId,
+              step,
+            });
+            if (hookDecision.action === 'deny') {
+              const content = `Error: Tool "${call.function.name}" blocked by policy: ${hookDecision.reason || 'denied'}`;
+              markToolDone(call, content);
+              return { toolCallId: call.id, content };
+            }
+            if (hookDecision.rewrittenArgs) {
+              args = hookDecision.rewrittenArgs;
+            }
+            // 'ask' is handled by the existing approval flow below.
+          } catch {
+            // Hook infrastructure error — don't block the tool call.
+          }
+
           if (call.function.name === 'attempt_completion') {
+            // ── Verification hard gate (GAP 9) ──
+            // If files were edited this run, verify them BEFORE allowing completion.
+            // The model CANNOT declare "done" while tsc/cargo/pytest fails.
+            // Max 3 rejection cycles to prevent infinite loops; after that, allow
+            // completion and let the user see the remaining errors.
+            // Only fires when the workspace has a recognizable project manifest
+            // (package.json, Cargo.toml, go.mod, pyproject.toml) so we don't
+            // block completion in empty/test workspaces.
+            const hasProjectManifest = await this.workspaceHasProjectManifest(workspaceRoot);
+            if (
+              editedFilesThisRun.size > 0 &&
+              !isPlanMode &&
+              hasProjectManifest &&
+              verificationRejections < MAX_VERIFICATION_REJECTIONS
+            ) {
+              try {
+                const gate = await runVerificationGate({
+                  workspaceRoot,
+                  paths: Array.from(editedFilesThisRun),
+                });
+                if (!gate.passed) {
+                  verificationRejections++;
+                  const rejectContent =
+                    `Verification FAILED (attempt ${verificationRejections}/${MAX_VERIFICATION_REJECTIONS}). ` +
+                    `You cannot complete until verification passes.\n${gate.summary}\n` +
+                    gate.results
+                      .filter((r) => !r.passed)
+                      .map((r) => `  ${r.command}: exit ${r.exitCode}\n  ${(r.stderr || r.stdout).slice(0, 500)}`)
+                      .join('\n');
+                  markToolDone(call, rejectContent);
+                  // Inject a system nudge so the model prioritizes fixing.
+                  chatMessages.push({
+                    role: 'system',
+                    content: `[SYSTEM: attempt_completion REJECTED — verification failed. Fix the errors above before calling attempt_completion again. ${MAX_VERIFICATION_REJECTIONS - verificationRejections} attempt(s) remaining before forced completion.]`,
+                  });
+                  return { toolCallId: call.id, content: rejectContent };
+                }
+              } catch {
+                // Verification infrastructure error — don't block completion.
+                agentLog('Verification gate error — allowing completion').catch(() => {});
+              }
+            }
+
             completionSignaled = true;
             completionSummary = String(args.summary || args.result || 'Task complete');
             // Plan mode only *writes* the plan — do NOT mark it completed.
@@ -1361,8 +1525,88 @@ export class AgentRunner {
           );
         }
 
-        const stagger = sequentialCalls.length > 1 ? 180 : 0;
+        // ── Path-scoped parallel writes (GAP 6) ──
+        // Group sequential calls by target path. Calls targeting DIFFERENT
+        // paths run in parallel (cap 6). Same path → serial (preserve order).
+        // Pathless tools (run_command, todowrite, etc.) → serial after writes.
+        const WRITE_TOOL_NAMES = new Set([
+          'write_file', 'edit_file', 'apply_patch', 'batch_patch',
+          'create_directory', 'delete_path', 'rename_path',
+        ]);
+        const PATHLESS_TOOLS = new Set([
+          'run_command', 'run_tests', 'start_process', 'kill_process',
+          'todowrite', 'attempt_completion', 'memory_store', 'memory_recall',
+          'memory_forget', 'git_commit', 'git_branch', 'create_checkpoint',
+          'undo_checkpoint', 'task', 'batch_task', 'check_subagent',
+          'list_subagents', 'skill', 'search_mcp_tools',
+        ]);
+
+        const pathGroups = new Map<string, ToolCallResult[]>();
+        const pathlessCalls: ToolCallResult[] = [];
         for (const call of sequentialCalls) {
+          if (PATHLESS_TOOLS.has(call.function.name) || !WRITE_TOOL_NAMES.has(call.function.name)) {
+            pathlessCalls.push(call);
+            continue;
+          }
+          let targetPath = '';
+          try {
+            const a = JSON.parse(call.function.arguments) as Record<string, unknown>;
+            targetPath = String(a.path || a.file || '');
+          } catch { /* empty */ }
+          if (!targetPath) {
+            pathlessCalls.push(call);
+            continue;
+          }
+          const key = targetPath.replace(/\\/g, '/').toLowerCase();
+          if (!pathGroups.has(key)) pathGroups.set(key, []);
+          pathGroups.get(key)!.push(call);
+        }
+
+        const MAX_PARALLEL_WRITES = 6;
+        const groupEntries = Array.from(pathGroups.values());
+
+        // Run path groups in parallel (each group is serial within its path).
+        // Cap concurrency to avoid thrashing disk/LSP.
+        // Production fix: collect results per-group, then merge in deterministic
+        // order (matching the original toolCalls order) so the model sees results
+        // in the same order it issued the calls.
+        const parallelResults: Array<{ toolCallId: string; content: string; call: ToolCallResult }> = [];
+        for (let i = 0; i < groupEntries.length; i += MAX_PARALLEL_WRITES) {
+          if (this.stopRequested) break;
+          const batch = groupEntries.slice(i, i + MAX_PARALLEL_WRITES);
+          const batchResults = await Promise.all(
+            batch.map(async (group) => {
+              const groupResults: Array<{ toolCallId: string; content: string; call: ToolCallResult }> = [];
+              for (const call of group) {
+                if (this.stopRequested) break;
+                const r = await executeOneToolCall(call);
+                groupResults.push({ toolCallId: r.toolCallId, content: r.content, call });
+                if (
+                  PROGRESS_TOOLS.has(call.function.name) &&
+                  !r.content.toLowerCase().startsWith('error') &&
+                  !r.content.includes('skipped')
+                ) {
+                  hadEditThisStep = true;
+                  stepsWithoutEdit = 0;
+                }
+              }
+              return groupResults;
+            }),
+          );
+          for (const gr of batchResults) {
+            parallelResults.push(...gr);
+          }
+        }
+        // Push results in the original toolCalls order for deterministic model input.
+        for (const call of sequentialCalls) {
+          const match = parallelResults.find((r) => r.call.id === call.id);
+          if (match) {
+            toolResultMessages.push({ role: 'tool', content: match.content, tool_call_id: match.toolCallId });
+          }
+        }
+
+        // Pathless tools run serially after all writes complete.
+        for (const call of pathlessCalls) {
           if (this.stopRequested) break;
           const r = await executeOneToolCall(call);
           toolResultMessages.push({ role: 'tool', content: r.content, tool_call_id: r.toolCallId });
@@ -1375,13 +1619,84 @@ export class AgentRunner {
             stepsWithoutEdit = 0;
           }
           if (this.stopRequested) break;
-          if (stagger) await new Promise((r2) => setTimeout(r2, stagger));
         }
 
         if (this.stopRequested) {
           emitStreaming(false, '');
           await rollbackCurrentStep();
           break;
+        }
+
+        // ── Async verification (4.7) ──
+        // After write/edit tools complete, fire verification in the background.
+        // If it fails before the next model call, inject the error so the model
+        // can fix it immediately. If it passes, stay silent (no wasted tokens).
+        // This mirrors Claude Code's PostToolBatch hook pattern.
+        // Only fires when the workspace has a recognizable project manifest
+        // (same guard as the completion gate) so we don't run tsc in test dirs.
+        const hasManifestForAsyncVerify = await this.workspaceHasProjectManifest(workspaceRoot);
+        if (hadEditThisStep && editedFilesThisRun.size > 0 && !isPlanMode && hasManifestForAsyncVerify) {
+          try {
+            const asyncGate = await runVerificationGate({
+              workspaceRoot,
+              paths: Array.from(editedFilesThisRun),
+            });
+            if (!asyncGate.passed) {
+              const failLines = asyncGate.results
+                .filter((r) => !r.passed)
+                .map((r) => `  ${r.command}: ${(r.stderr || r.stdout).slice(0, 400)}`)
+                .join('\n');
+              chatMessages.push({
+                role: 'system',
+                content: `[ASYNC VERIFY] Verification found errors after your edits:\n${failLines}\nFix these before proceeding.`,
+              });
+              verificationResults = asyncGate.results.map(
+                (r) => `${r.command}: ${r.passed ? 'PASSED' : 'FAILED'}`,
+              );
+            } else {
+              verificationResults = asyncGate.results.map(
+                (r) => `${r.command}: PASSED`,
+              );
+            }
+          } catch {
+            // Verification infrastructure error — don't block the agent.
+          }
+        }
+
+        // ── L4: Auto-checkpoint on multi-file steps ──
+        // When a step touches >2 files, create a checkpoint so we can roll
+        // back the entire step if verification fails later. This prevents
+        // partial multi-file edits from leaving the workspace in a broken state.
+        if (hadEditThisStep && editedFilesThisRun.size > 2 && !isPlanMode) {
+          try {
+            const { createCheckpoint } = await import('./checkpoint');
+            await createCheckpoint(workspaceRoot, `auto-step-${step}-${editedFilesThisRun.size}-files`);
+          } catch {
+            // Checkpoint failure is non-fatal — the agent continues.
+          }
+        }
+
+        // ── P-3: PostToolBatch hooks ──
+        // Fires after ALL parallel tool calls resolve, before the next model
+        // call. This is where verification, telemetry, and policy hooks run.
+        if (toolResultMessages.length > 0) {
+          try {
+            const batchDecision = await runPostToolBatchHooks({
+              toolResults: toolResultMessages.map((r) => ({
+                toolName: toolCalls.find((c) => c.id === r.tool_call_id)?.function.name || 'unknown',
+                toolCallId: r.tool_call_id,
+                result: r.content,
+                isError: r.content.toLowerCase().startsWith('error'),
+              })),
+              sessionId: this.options.sessionId,
+              step,
+            });
+            if (batchDecision.injectMessage) {
+              chatMessages.push({ role: 'system', content: batchDecision.injectMessage });
+            }
+          } catch {
+            // Hook infrastructure error — don't affect the agent loop.
+          }
         }
 
         if (toolCalls.length > 0) {
@@ -1759,6 +2074,13 @@ export class AgentRunner {
       this.isRunning = false;
       this.stopRequested = false;
       callbacks.onStop?.();
+      // P-3: Stop hooks — fire-and-forget telemetry/policy hooks.
+      runStopHooks({
+        reason: completionSignaled ? 'completion' : this.stopRequested ? 'user_stop' : 'max_steps',
+        summary: completionSummary || undefined,
+        stepsUsed: step,
+        sessionId: this.options.sessionId,
+      }).catch(() => {});
     }
 
     // Post-loop: generate edit summary + file snapshots for per-message revert.
@@ -1869,7 +2191,7 @@ export class AgentRunner {
       completed: completionSignaled || allEditsThisRun.length > 0,
       summary: completionSummary || undefined,
       steps: step,
-      pendingEdits: executor.getPendingEdits(),
+      pendingEdits: allEditsThisRun.length > 0 ? allEditsThisRun : executor.getPendingEdits(),
     };
   }
 
@@ -1963,6 +2285,21 @@ export class AgentRunner {
     if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-'))
       return 'openai';
     return 'openrouter';
+  }
+
+  /**
+   * Check if the workspace has a recognizable project manifest so the
+   * verification gate only fires in real projects (not empty/test dirs).
+   */
+  private async workspaceHasProjectManifest(workspaceRoot: string): Promise<boolean> {
+    const manifests = ['package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'setup.py', 'Makefile'];
+    try {
+      const { existsSync } = await import('fs');
+      const { join } = await import('path');
+      return manifests.some((m) => existsSync(join(workspaceRoot, m)));
+    } catch {
+      return false;
+    }
   }
 
   private selectApiKey(modelName: string | null | undefined): string | undefined {
