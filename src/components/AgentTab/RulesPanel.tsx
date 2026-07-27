@@ -101,18 +101,59 @@ export function RulesPanel({ workspaceRoot, selectedId, onSelectRule, selectedMo
     setIsGenerating(true);
     setGenerateError(null);
     try {
-      // If we have a model, use the AI to format the rule. Otherwise, just append raw text.
+      // Gather project context so the AI can generate project-specific rules
+      // instead of just parroting the user's input back as a single bullet.
+      let projectContext = '';
+      try {
+        const entries = await listWorkspaceFiles('.', workspaceRoot);
+        const fileNames = (entries as { name: string; type: string }[])
+          .filter((e) => e.type === 'file')
+          .map((e) => e.name);
+        // Read key manifest files to detect the tech stack
+        const manifestFiles = ['package.json', 'Cargo.toml', 'pyproject.toml', 'go.mod', 'tsconfig.json', 'Gemfile', 'pom.xml', 'build.gradle'];
+        const manifests: string[] = [];
+        for (const mf of manifestFiles) {
+          if (fileNames.includes(mf)) {
+            try {
+              const content = await readWorkspaceFile(mf, workspaceRoot);
+              // Truncate large manifests to keep the prompt lean
+              manifests.push(`--- ${mf} ---\n${content.slice(0, 800)}`);
+            } catch {}
+          }
+        }
+        const topLevelDirs = (entries as { name: string; type: string }[])
+          .filter((e) => e.type === 'directory' && !e.name.startsWith('.') && e.name !== 'node_modules')
+          .map((e) => e.name);
+        projectContext = `Project file listing (top level): ${fileNames.join(', ')}\nTop-level directories: ${topLevelDirs.join(', ')}`;
+        if (manifests.length > 0) {
+          projectContext += `\n\n${manifests.join('\n\n')}`;
+        }
+      } catch {
+        // If context gathering fails, proceed without it
+      }
+
+      // If we have a model, use the AI to generate well-formed rules.
+      // Otherwise, just append raw text.
       let generatedRule = '';
       if (resolvedModel) {
+        const systemContent = `You are an AI assistant helping a developer write project rules for an AI coding agent (AGENTS.md).
+
+Based on the user's instruction and the project context, generate a set of well-formed Markdown rules. Output ONLY the raw markdown lines, each starting with "- ". Do not wrap in code blocks. Do not add headings or commentary.
+
+Guidelines:
+- If the user's request is specific (e.g. "Always use TypeScript interfaces"), generate 1-3 concise rules that capture the intent.
+- If the user's request is broad (e.g. "generate rules for this project"), analyze the project context (tech stack, frameworks, file structure) and generate 5-12 rules that are genuinely useful for this specific project. Cover: naming conventions, file organization, testing approach, code style, framework-specific patterns, error handling, and any other conventions visible from the project structure.
+- Keep each rule concise and actionable — one sentence max per rule.
+- Do not over-generate. Only add rules that are genuinely relevant to THIS project.
+- Do not repeat rules that would already be obvious to a competent developer.`;
+
+        const userContent = projectContext
+          ? `Project context:\n${projectContext}\n\nUser instruction: ${newRuleInput}`
+          : `User instruction: ${newRuleInput}`;
+
         const messages = [
-          {
-            role: 'system',
-            content: 'You are an AI assistant helping a developer write project rules. Convert the user\'s raw instruction into a concise, well-formatted Markdown bullet point that can be appended to AGENTS.md. Output ONLY the raw markdown string, starting with "- ". Do not wrap in ```markdown blocks. Keep it clear, active, and direct.',
-          },
-          {
-            role: 'user',
-            content: newRuleInput,
-          },
+          { role: 'system', content: systemContent },
+          { role: 'user', content: userContent },
         ];
 
         const apiKey = openRouterApiKey || claudeApiKey || openAiApiKey || undefined;

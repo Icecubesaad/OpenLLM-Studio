@@ -37,6 +37,36 @@ describe('redactSecrets', () => {
     const text = 'hello world test 123';
     expect(redactSecrets(text)).toBe(text);
   });
+
+  it('does not redact long filenames in git status output', () => {
+    // Regression: the generic api_key catch-all matched the 34-char stem of
+    // AGENTIC_TAB_FINAL_AUDIT_2026-07-18.md, turning a git_status tool result
+    // into "[REDACTED_API_KEY].md". Filenames must never be redacted.
+    const text = ' M AGENTIC_TAB_FINAL_AUDIT_2026-07-18.md\n?? .research/';
+    const out = redactSecrets(text);
+    expect(out).toBe(text);
+    expect(out).not.toContain('[REDACTED_API_KEY]');
+  });
+
+  it('does not redact 40-char git commit hashes', () => {
+    // Regression: the generic aws_secret catch-all matched exactly-40-char
+    // hex SHA-1 commit hashes, turning "git log" output into
+    // "[REDACTED_AWS_SECRET]". Commit hashes must not be redacted.
+    const text = 'commit 05a29056d512d913396a0bf4e1b6441e5650bac9 (HEAD -> opencode-parity)';
+    const out = redactSecrets(text);
+    expect(out).toBe(text);
+    expect(out).not.toContain('[REDACTED_AWS_SECRET]');
+  });
+
+  it('still redacts a labeled generic api key assignment', () => {
+    const text = 'api_key: abcdefghijklmnopqrstuvwxyz0123456789xyz';
+    expect(redactSecrets(text)).toContain('[REDACTED_API_KEY]');
+  });
+
+  it('still redacts a labeled aws secret access key', () => {
+    const text = 'aws_secret_access_key = ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890abcd';
+    expect(redactSecrets(text)).toContain('[REDACTED_AWS_SECRET]');
+  });
 });
 
 describe('parseAgentsMd', () => {

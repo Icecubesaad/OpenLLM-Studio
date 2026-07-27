@@ -48,22 +48,22 @@ describe('detectTestFramework', () => {
 
   it('detects vitest from devDependencies', async () => {
     mockPackageJson({ devDependencies: { vitest: '^1.0.0' } });
-    expect(await detectTestFramework('/repo')).toBe('vitest');
+    expect((await detectTestFramework('/repo')).framework).toBe('vitest');
   });
 
   it('detects jest from a test script', async () => {
     mockPackageJson({ scripts: { test: 'jest --coverage' } });
-    expect(await detectTestFramework('/repo')).toBe('jest');
+    expect((await detectTestFramework('/repo')).framework).toBe('jest');
   });
 
   it('detects mocha from dependency', async () => {
     mockPackageJson({ devDependencies: { mocha: '^10.0.0' } });
-    expect(await detectTestFramework('/repo')).toBe('mocha');
+    expect((await detectTestFramework('/repo')).framework).toBe('mocha');
   });
 
   it('detects playwright from dependency', async () => {
     mockPackageJson({ devDependencies: { '@playwright/test': '^1.0.0' } });
-    expect(await detectTestFramework('/repo')).toBe('playwright');
+    expect((await detectTestFramework('/repo')).framework).toBe('playwright');
   });
 
   it('detects pytest from pyproject.toml when no package.json', async () => {
@@ -72,7 +72,7 @@ describe('detectTestFramework', () => {
       if (path.endsWith('pyproject.toml')) return '[tool.pytest.ini_options]';
       throw new Error('ENOENT');
     });
-    expect(await detectTestFramework('/repo')).toBe('pytest');
+    expect((await detectTestFramework('/repo')).framework).toBe('pytest');
   });
 
   it('detects cargo from Cargo.toml', async () => {
@@ -81,7 +81,7 @@ describe('detectTestFramework', () => {
       if (path.endsWith('Cargo.toml')) return '[package]';
       throw new Error('ENOENT');
     });
-    expect(await detectTestFramework('/repo')).toBe('cargo');
+    expect((await detectTestFramework('/repo')).framework).toBe('cargo');
   });
 
   it('detects jest config file when package.json has no clues', async () => {
@@ -89,12 +89,12 @@ describe('detectTestFramework', () => {
       'package.json': '{}',
       'jest.config.js': 'module.exports = {};',
     });
-    expect(await detectTestFramework('/repo')).toBe('jest');
+    expect((await detectTestFramework('/repo')).framework).toBe('jest');
   });
 
   it('returns unknown when nothing matches', async () => {
     vi.mocked(readWorkspaceFile).mockRejectedValue(new Error('ENOENT'));
-    expect(await detectTestFramework('/repo')).toBe('unknown');
+    expect((await detectTestFramework('/repo')).framework).toBe('unknown');
   });
 });
 
@@ -181,7 +181,7 @@ describe('runTests', () => {
     expect(result.exitCode).toBe(0);
     expect(result.passed).toBe(4);
     expect(result.failed).toBe(0);
-    expect(terminalRunCommand).toHaveBeenCalledWith('npx vitest run src/lib/coding', '/repo', 60);
+    expect(terminalRunCommand).toHaveBeenCalledWith('npx vitest run src/lib/coding', '/repo', 120);
   });
 
   it('falls back to child_process.spawn when terminalRunCommand fails', async () => {

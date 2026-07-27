@@ -76,7 +76,7 @@ const mockExecutor = {
         addedLines: 1,
         removedLines: 0,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       };
       mockPendingEdits.push(edit);
       return { result: 'OK: wrote file', pendingEdit: edit };
@@ -98,18 +98,21 @@ const mockExecutor = {
         addedLines: 1,
         removedLines: 0,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       };
       mockPendingEdits.push(edit);
       return { result: 'OK: wrote file after approval', pendingEdit: edit };
     }
     return { result: 'OK: mock approved tool result' };
   }),
-  getPendingEdits: vi.fn(() => [...mockPendingEdits]),
+  getPendingEdits: vi.fn(() => mockPendingEdits.filter((e) => e.status === 'pending')),
+  getAllEdits: vi.fn(() => [...mockPendingEdits]),
   getTodos: vi.fn(() => [...mockTodos]),
   setStepNumber: vi.fn(),
   hasSessionRead: vi.fn(() => false),
   trackFileRead: vi.fn(),
+  getMemoryForContext: vi.fn(async () => ''),
+  autoLearnFromFailures: vi.fn(async () => {}),
 };
 
 vi.mock('./toolExecutor', () => {
@@ -385,7 +388,7 @@ describe('AgentRunner', () => {
       addedLines: 1,
       removedLines: 0,
       editCount: 1,
-      status: 'pending',
+      status: 'accepted',
     };
     mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
       result: 'OK: wrote file',
@@ -1380,8 +1383,9 @@ describe('AgentRunner', () => {
 });
 
 describe('isPlanMarkdownPath', () => {
-  it('matches plan.md and *plan*.md / todo files', () => {
+  it('matches plan.md, .openllm/plans/*, *plan*.md / todo files', () => {
     expect(isPlanMarkdownPath('plan.md')).toBe(true);
+    expect(isPlanMarkdownPath('.openllm/plans/discord-app.md')).toBe(true);
     expect(isPlanMarkdownPath('docs/launch-plan.md')).toBe(true);
     expect(isPlanMarkdownPath('TODO.md')).toBe(true);
     expect(isPlanMarkdownPath('src/app.tsx')).toBe(false);

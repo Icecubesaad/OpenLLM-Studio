@@ -463,15 +463,21 @@ export function UnifiedToolCard({
   // the tool is still running; never show incomplete paths like "c:".
   const buildLabel = (): string => {
     if (toolName === 'task' || toolName === 'invoke_subagent') {
-      const taskGoal = (typeof args.prompt === 'string' ? args.prompt : '') ||
+      // Support both subagents-branch fields (prompt/goal) and parity `agent`+`description`.
+      const taskGoal = (typeof args.description === 'string' ? args.description : '') ||
+                       (typeof args.prompt === 'string' ? args.prompt : '') ||
                        (typeof args.goal === 'string' ? args.goal : '') ||
-                       (typeof args.description === 'string' ? args.description : '') ||
+                       extractFromRaw('description') ||
                        extractFromRaw('prompt') ||
                        extractFromRaw('goal') ||
-                       extractFromRaw('description') ||
                        extractFromRaw('Prompt') || '';
+      const agentName = (typeof args.agent === 'string' ? args.agent : '') ||
+                        extractFromRaw('agent') || '';
+      const prefix = agentName
+        ? `${isInProgress ? 'Running' : 'Ran'} ${agentName}`
+        : (isInProgress ? 'Running subagent' : 'Subagent finished');
       if (!taskGoal) return isInProgress ? 'Running subagent…' : 'Subagent finished';
-      return `${isInProgress ? 'Running subagent' : 'Subagent finished'} "${truncate(taskGoal, 40)}"`;
+      return `${prefix} "${truncate(taskGoal, 40)}"`;
     }
     if (toolName === 'batch_task') {
       const tasksRaw = (typeof args.tasks === 'string' ? args.tasks : '') || '';

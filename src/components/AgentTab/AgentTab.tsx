@@ -82,7 +82,18 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
-  const terminalHeight = 220;
+  const TERMINAL_HEIGHT_KEY = 'openllm:agentTerminalHeight';
+  const [terminalHeight, setTerminalHeight] = useState(() => {
+    if (typeof window === 'undefined') return 220;
+    const saved = window.localStorage.getItem(TERMINAL_HEIGHT_KEY);
+    if (!saved) return 220;
+    const parsed = parseInt(saved, 10);
+    return Number.isFinite(parsed) && parsed >= 120 && parsed <= 800 ? parsed : 220;
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(TERMINAL_HEIGHT_KEY, String(terminalHeight));
+  }, [terminalHeight]);
   const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
   const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [isRunning, setIsRunning] = useState(false);
@@ -106,6 +117,29 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     saveProjectContextMap(map);
     setContextFiles(files);
   }, [setContextFiles]);
+
+  // Restore pinned Sources when the workspace is set (incl. app restart via
+  // openllm-last-workspace-root). Without this, context only reloads on
+  // explicit project pick — restart left Sources empty even though localStorage
+  // still had the pins.
+  useEffect(() => {
+    if (!workspaceRoot) {
+      setContextFiles([]);
+      return;
+    }
+    const key = normalizeRoot(workspaceRoot) ?? workspaceRoot;
+    const map = loadProjectContextMap();
+    // Prefer exact key; fall back to any same-root variant (legacy casing).
+    let raw = map[key];
+    if (!raw) {
+      const hit = Object.entries(map).find(([k]) => normalizeRoot(k) === key);
+      raw = hit?.[1] ?? [];
+    }
+    const loaded = (raw ?? []).filter(
+      (p) => typeof p === 'string' && p.trim().length > 0 && isPinableContextFilePath(p),
+    );
+    setContextFiles(loaded);
+  }, [workspaceRoot, setContextFiles]);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [chatLoading, setChatLoading] = useState(false);
@@ -516,6 +550,26 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     document.addEventListener('pointerup', onPointerUp);
   }, [inspectorWidth]);
 
+  const handleTerminalResize = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = terminalHeight;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const deltaY = startY - moveEvent.clientY; // Upward movement increases height
+      const newHeight = Math.max(120, Math.min(startHeight + deltaY, 800));
+      setTerminalHeight(newHeight);
+    };
+
+    const onPointerUp = () => {
+      document.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerup', onPointerUp);
+    };
+
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', onPointerUp);
+  }, [terminalHeight]);
+
   // Route agent tool activity into badges / history — but NEVER auto-open the
   // right sidebar for commands (or other tool events). Users found the panel
   // jumping on every `run_command` distracting; badges still light up so they
@@ -607,7 +661,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     if (existingEmpty) {
       setActiveSessionId(existingEmpty.id);
       setHasActiveConversation(false);
-      persistContextFor(workspaceRoot, []);
+      // Keep project-pinned Sources — new chat ≠ clear context.
       return;
     }
 
@@ -625,8 +679,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     const projectSet = emptySessionIdsRef.current.get(workspaceRoot) ?? new Set<string>();
     projectSet.add(temp.id);
     emptySessionIdsRef.current.set(workspaceRoot, projectSet);
-    persistContextFor(workspaceRoot, []);
-  }, [workspaceRoot, selectedModel, addToast, sessions, persistContextFor]);
+    // Project-level pins stay; only explicit Remove / project delete clears them.
+  }, [workspaceRoot, selectedModel, addToast, sessions]);
 
   const handleSelectProject = useCallback((root: string) => {
     // Switching to a different project: show the loading state immediately and
@@ -1094,6 +1148,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [sessions, activeSessionId]);
 
+  // Reset per-session badge state when switching sessions so the command
+  // badge from session A doesn't bleed into session B.
+  useEffect(() => {
+    setCommandBadgeCount(0);
+  }, [activeSessionId]);
+
   // Stable handler: passing an inline arrow here would make AgentChatPanel's
   // `onPlanUpdate` effect re-run on every render and loop infinitely (the
   // `setPlanRefreshKey(k => k + 1)` always produces a new value).
@@ -1288,7 +1348,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   );
 
   return (
-    <div className="relative flex-1 flex flex-col min-h-0 bg-[#0e0e0d]">
+    <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#0e0e0d]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {leftPanelOpen && (
           <SessionSidebar
@@ -1439,7 +1499,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 </div>
 
                 <div
-                  className="flex-1 min-h-0 min-w-0 flex flex-col"
+                  className="flex-1 min-h-0 min-w-0 h-full flex flex-col overflow-hidden"
                   style={{ display: hasActiveConversation ? 'flex' : 'none' }}
                 >
                   <AgentWorkspace>{chatPanel}</AgentWorkspace>
@@ -1566,7 +1626,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
             </div>
           )}
           {showTerminal && (
-            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.04)]">
+            <div style={{ height: terminalHeight }} className="flex-shrink-0 border-t border-[rgba(250,249,245,0.04)] relative">
+              <div
+                className="absolute top-0 left-0 right-0 h-1.5 cursor-ns-resize hover:bg-[rgba(193,95,60,0.5)] z-20 transition-colors group"
+                onPointerDown={handleTerminalResize}
+              >
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 mt-0.5 bg-[rgba(250,249,245,0.08)] group-hover:bg-[rgba(250,249,245,0.2)] transition-colors rounded-full" />
+              </div>
               <TerminalPanel workspaceRoot={workspaceRoot ?? ''} visible={showTerminal} />
             </div>
           )}
@@ -1580,7 +1646,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
               className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-[rgba(193,95,60,0.5)] z-10 transition-colors"
               onPointerDown={handleInspectorResize}
             />
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">
               <AgentInspector
                 selectedModel={selectedModel}
                 view={inspectorView}
@@ -1606,7 +1672,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 onClearCommandBadge={() => setCommandBadgeCount(0)}
                 onOpenGitDiff={handleOpenGitDiff}
                 plan={livePlan}
-                agentMode={agentMode}
                 disabledSkillIds={disabledSkillIds}
                 onDisabledSkillsChange={persistDisabledSkillIds}
                 skillRefreshKey={skillRefreshKey}

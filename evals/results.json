@@ -8,7 +8,7 @@
     {
       "taskId": "regression-sandbox-blocks-dangerous",
       "passed": true,
-      "durationMs": 0,
+      "durationMs": 1,
       "expectations": [
         {
           "type": "output_contains",

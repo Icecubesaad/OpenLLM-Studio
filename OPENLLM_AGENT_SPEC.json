@@ -1,0 +1,169 @@
+{
+  "$schema": "https://openllm.studio/spec/agent-card/v1",
+  "spec_version": "1.1",
+  "scope": "This document describes ONLY the OPENLLM coding agent — its loop, modes, tools, capabilities, and safety model. It does NOT describe the surrounding desktop application, business model, distribution, or cluster infrastructure.",
+  "source_of_truth": "src/lib/coding/agents.ts, agentRunner.ts, toolExecutor.ts, tools.ts (branch opencode-parity)",
+  "agent": {
+    "id": "openllm-coding-agent",
+    "name": "OPENLLM Coding Agent",
+    "kind": "autonomous tool-calling coding agent",
+    "description": "A multi-step, multi-agent coding agent that edits a local workspace via LLM tool-calling. The model emits tool calls; a ToolExecutor executes them against the workspace; results are fed back; the loop repeats until the model calls attempt_completion. Model inference is pluggable (local llama.cpp or any OpenAI-compatible provider via user-supplied keys).",
+    "orchestrator": "src/lib/coding/agentRunner.ts",
+    "stateful": true,
+    "interaction_model": "human-in-the-loop chat. Auto-approve is the default approval mode. A user 'Stop' halts generation and rolls back the in-flight step's edits."
+  },
+  "loop": {
+    "type": "tool-calling REPL",
+    "flow": "LLM emits tool calls -> ToolExecutor executes -> results fed back -> repeat until 'attempt_completion'",
+    "max_steps_default": 50,
+    "compaction": "sliding-window summarization drops stale [WORKING MEMORY] blocks; /compact command available",
+    "stuck_detection": true,
+    "verify_fix_loop": true
+  },
+  "modes": {
+    "primary": [
+      {
+        "name": "build",
+        "description": "Full coding agent with all built-in tools. Default mode.",
+        "allowed_tools": "all",
+        "max_steps": 50
+      },
+      {
+        "name": "plan",
+        "description": "Read-only exploration + planning. Writes a plan file under .openllm/plans/ but makes no source edits.",
+        "allowed_tools": ["read_file", "list_directory", "glob", "grep", "search_code", "search_codebase", "find_symbol", "get_callers", "lsp", "todowrite", "write_file"],
+        "max_steps": 15
+      }
+    ],
+    "subagents": [
+      {
+        "name": "general",
+        "description": "Focused subtask executor with full file tools. Spawned via the 'task' tool.",
+        "max_steps": 25,
+        "restricted_tools": ["task", "todowrite", "attempt_completion"]
+      },
+      {
+        "name": "explore",
+        "description": "Fast read-only research subagent.",
+        "max_steps": 15,
+        "restricted_tools": ["task", "todowrite", "attempt_completion"]
+      }
+    ],
+    "hidden_internal": [
+      "compaction — summarizes conversation history to save context space",
+      "title — generates a short session title from the first user message"
+    ],
+    "subagent_rules": "Subagents never receive task, todowrite, or attempt_completion. Subagents serialize within a session. Per-session model mutex prevents concurrent model calls."
+  },
+  "capabilities": {
+    "code_intelligence": {
+      "implemented": true,
+      "features": ["symbol lookup (find_symbol)", "callers (get_callers)", "callees (get_callees)", "implementations (get_implementations)", "blast_radius impact analysis", "LSP tool", "language server integration"]
+    },
+    "code_search": {
+      "implemented": true,
+      "features": ["regex grep", "glob", "hybrid text+vector codebase index (BM25 + embedding)", "git_status", "git_diff"]
+    },
+    "planning": {
+      "implemented": true,
+      "features": ["hierarchical dependency-ordered plan", "per-step verification functions", "todo list (todowrite)"]
+    },
+    "self_verification": {
+      "implemented": true,
+      "features": ["typecheck (tsc --noEmit)", "cargo check", "pytest", "go build", "node --check", "lint", "file_exists", "contains", "custom command", "post-edit verification gate with retries", "auto-inferred per file extension"]
+    },
+    "checkpointing": {
+      "implemented": true,
+      "features": ["create_checkpoint", "undo_checkpoint", "change transactions (reversible edits)"]
+    },
+    "memory": {
+      "implemented": true,
+      "features": ["workspace-scoped persistent memory at .openllm/memory.md", "store/recall/forget", "project rules (.openllm rules)", "custom skills + marketplace"]
+    },
+    "multi_agent": {
+      "implemented": true,
+      "features": ["spawn subagents via 'task' tool (general/explore)", "per-session model mutex", "subagents serialize within a session"]
+    },
+    "mcp": {
+      "implemented": true,
+      "features": ["connect MCP servers", "per-server tool permissions", "progressive tool discovery when a server exposes >30 tools"]
+    },
+    "terminal": {
+      "implemented": true,
+      "features": ["run_command (blocking)", "start_process (background)", "read_process_output", "kill_process", "run_tests", "list_processes"]
+    },
+    "network_tools": {
+      "implemented": true,
+      "features": ["webfetch", "websearch", "git_commit"]
+    }
+  },
+  "tools": {
+    "built_in": [
+      {"name": "read_file", "risk": "read-only", "mutating": false},
+      {"name": "list_directory", "risk": "read-only", "mutating": false},
+      {"name": "glob", "risk": "read-only", "mutating": false},
+      {"name": "grep", "risk": "read-only", "mutating": false},
+      {"name": "search_code", "risk": "read-only", "mutating": false},
+      {"name": "search_codebase", "risk": "read-only", "mutating": false},
+      {"name": "find_symbol", "risk": "read-only", "mutating": false},
+      {"name": "get_callers", "risk": "read-only", "mutating": false},
+      {"name": "get_callees", "risk": "read-only", "mutating": false},
+      {"name": "get_implementations", "risk": "read-only", "mutating": false},
+      {"name": "blast_radius", "risk": "read-only", "mutating": false},
+      {"name": "lsp", "risk": "read-only", "mutating": false},
+      {"name": "git_status", "risk": "read-only", "mutating": false},
+      {"name": "git_diff", "risk": "read-only", "mutating": false},
+      {"name": "read_process_output", "risk": "read-only", "mutating": false},
+      {"name": "list_processes", "risk": "read-only", "mutating": false},
+      {"name": "skill", "risk": "read-only", "mutating": false},
+      {"name": "attempt_completion", "risk": "read-only", "mutating": false},
+      {"name": "todowrite", "risk": "read-only", "mutating": false},
+      {"name": "memory_recall", "risk": "read-only", "mutating": false},
+      {"name": "write_file", "risk": "workspace-write", "mutating": true},
+      {"name": "edit_file", "risk": "workspace-write", "mutating": true},
+      {"name": "apply_patch", "risk": "workspace-write", "mutating": true},
+      {"name": "batch_patch", "risk": "workspace-write", "mutating": true},
+      {"name": "create_directory", "risk": "workspace-write", "mutating": true},
+      {"name": "rename_path", "risk": "workspace-write", "mutating": true},
+      {"name": "memory_store", "risk": "workspace-write", "mutating": true},
+      {"name": "git_branch", "risk": "workspace-write", "mutating": true},
+      {"name": "create_checkpoint", "risk": "workspace-write", "mutating": false},
+      {"name": "undo_checkpoint", "risk": "workspace-write", "mutating": true},
+      {"name": "delete_path", "risk": "destructive", "mutating": true},
+      {"name": "memory_forget", "risk": "destructive", "mutating": true},
+      {"name": "run_command", "risk": "terminal", "mutating": true},
+      {"name": "run_tests", "risk": "terminal", "mutating": true},
+      {"name": "start_process", "risk": "terminal", "mutating": true},
+      {"name": "kill_process", "risk": "terminal", "mutating": true},
+      {"name": "webfetch", "risk": "network", "mutating": false},
+      {"name": "websearch", "risk": "network", "mutating": false},
+      {"name": "git_commit", "risk": "network", "mutating": true},
+      {"name": "task", "risk": "network", "mutating": true, "note": "spawns a subagent"}
+    ],
+    "dynamic": {
+      "mcp": "any tools exposed by connected MCP servers, permissioned per server/tool"
+    }
+  },
+  "safety": {
+    "permission_model": {
+      "implemented": true,
+      "model": "per-tool permission map keyed by workspace root; values allow|deny|ask; defaults resolve through namespaced tool -> server -> tool-name",
+      "trust_levels": true,
+      "auto_approve_default": true
+    },
+    "secret_redaction": {
+      "implemented": true,
+      "scope": "run logs and crash reports (redactSecrets)"
+    },
+    "os_sandbox": {
+      "implemented": false,
+      "note": "sandbox.ts is a COMMAND-RISK POLICY only, not OS isolation. An approved run_command executes on the real host OS. No seccomp/Docker/sandbox-exec/AppContainer boundary. Do NOT describe as 'sandboxed execution'.",
+      "dangerous_command_blocking": true,
+      "dangerous_patterns": ["rm -rf /", "rm with -r/-f outside workspace", "del /s /q C:", "format C:", "mkfs"]
+    },
+    "network_control": {
+      "network_requires_approval": true,
+      "network_allowlist_optional": true
+    }
+  }
+}

@@ -1,8 +1,12 @@
 /**
  * ApprovalDialog — tiered approval UI for agent actions.
  *
- * Displays a risk-tier badge, the action description, and Allow / Deny buttons.
- * Supports read-only, workspace-write, network, and dangerous tiers.
+ * Displays a risk-tier badge, the action description, and tiered approval:
+ * - Allow (run once)
+ * - Allow prefix (allow all commands with the same first token, e.g. "npm")
+ * - Auto-approve for session (allow all commands for the rest of the session)
+ * - Deny (reject, agent must find another approach)
+ * - Skip (reject and tell the agent to wrap up / generate final summary)
  */
 
 import React from 'react';
@@ -17,11 +21,17 @@ export interface ApprovalRequest {
   command?: string;
 }
 
+/** The resolution the user chose for an approval request. */
+export type ApprovalResolution =
+  | 'allow'        // Run this one command
+  | 'allow-prefix' // Allow all commands with the same first token this session
+  | 'allow-session' // Allow all commands for the rest of the session
+  | 'deny'         // Reject — agent should try a different approach
+  | 'skip';        // Skip this ONE command only — agent continues with the next task
+
 interface ApprovalDialogProps {
   request: ApprovalRequest;
-  onAllow: () => void;
-  onDeny: () => void;
-  onAutoApproveSession?: () => void;
+  onResolve: (resolution: ApprovalResolution) => void;
 }
 
 const TIER_STYLES: Record<ApprovalTier, { badge: string; label: string; icon: React.ReactNode }> = {
@@ -64,8 +74,23 @@ const TIER_STYLES: Record<ApprovalTier, { badge: string; label: string; icon: Re
   },
 };
 
-export function ApprovalDialog({ request, onAllow, onDeny, onAutoApproveSession }: ApprovalDialogProps): React.ReactElement {
+/** Extract the prefix (first token) from a command string for "allow prefix" */
+function getCommandPrefix(command?: string): string {
+  if (!command) return '';
+  // Strip __TOOL__/__DELETE__/__RENAME__ prefixes
+  const cleaned = command.replace(/^__[A-Z]+__/, '');
+  const tokens = cleaned.trim().split(/\s+/);
+  if (tokens.length === 0) return '';
+  // For npx/node, include the next token so "npx vitest" is the prefix, not just "npx"
+  if (tokens[0] === 'npx' || tokens[0] === 'node' || tokens[0] === 'python' || tokens[0] === 'python3') {
+    return tokens.slice(0, 2).join(' ');
+  }
+  return tokens[0];
+}
+
+export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): React.ReactElement {
   const style = TIER_STYLES[request.tier];
+  const prefix = getCommandPrefix(request.command);
   return (
     <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden" data-testid="approval-dialog">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
@@ -77,40 +102,71 @@ export function ApprovalDialog({ request, onAllow, onDeny, onAutoApproveSession 
         <p className="text-[12px] text-[#e8e4dc]">{request.title}</p>
         <p className="text-[11px] text-[#B1ADA1]">{request.description}</p>
         {request.command && (
-          <code className="block mt-1 text-[11px] text-[#e8e4dc] font-mono">{request.command}</code>
+          <code className="block mt-1 text-[11px] text-[#e8e4dc] font-mono break-all">{request.command}</code>
         )}
       </div>
-      <div className="flex items-center gap-2 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+        {/* Allow once */}
         <button
-          onClick={onAllow}
-          className="click-scale flex items-center gap-1 px-3 py-1 bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] text-[11px] font-medium rounded-lg transition-all"
+          onClick={() => onResolve('allow')}
+          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] text-[11px] font-medium rounded-lg transition-all"
+          title="Run this command once"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
           </svg>
-          Allow
+          Allow once
         </button>
+
+        {/* Allow prefix */}
+        {prefix && !request.command?.startsWith('__') && (
+          <button
+            onClick={() => onResolve('allow-prefix')}
+            className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#D4A843]/10 hover:bg-[#D4A843]/20 text-[#D4A843] text-[11px] font-medium rounded-lg transition-all"
+            title={`Allow all "${prefix}" commands for the rest of this session`}
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            Allow "{prefix}" commands
+          </button>
+        )}
+
+        {/* Allow all for session */}
         <button
-          onClick={onDeny}
-          className="click-scale flex items-center gap-1 px-3 py-1 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          onClick={() => onResolve('allow-session')}
+          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all"
+          title="Automatically approve all commands for the rest of this session"
+        >
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+          Auto-approve session
+        </button>
+
+        {/* Deny — agent must try a different approach */}
+        <button
+          onClick={() => onResolve('deny')}
+          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
+          title="Reject — the agent will try a different approach"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
           Deny
         </button>
-        {onAutoApproveSession && (
-          <button
-            onClick={onAutoApproveSession}
-            className="click-scale flex items-center gap-1 px-3 py-1 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all ml-auto"
-            title="Automatically approve all commands for the rest of this session"
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            Auto-approve for session
-          </button>
-        )}
+
+        {/* Skip — skip this command only, agent continues */}
+        <button
+          onClick={() => onResolve('skip')}
+          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#E07070]/10 hover:bg-[#E07070]/20 text-[#E07070] text-[11px] font-medium rounded-lg transition-all ml-auto"
+          title="Skip this command — the agent will continue with the next task"
+        >
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+          </svg>
+          Skip
+        </button>
       </div>
     </div>
   );

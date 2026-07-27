@@ -145,7 +145,7 @@ function App() {
         <div className="flex h-full overflow-hidden">
           <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
           
-          <div className="flex-1 min-h-0">
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {currentPage === 'library' && (
               <ErrorBoundary label="Models" compact>
                 <Suspense fallback={<PageLoader />}>
@@ -171,7 +171,7 @@ function App() {
               </div>
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
-            <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full">
+            <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full min-h-0 flex flex-col overflow-hidden">
               <ErrorBoundary label="Code" compact>
                 <CodingPage />
               </ErrorBoundary>

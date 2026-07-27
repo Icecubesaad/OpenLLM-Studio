@@ -572,7 +572,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
   }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal]);
 
   return (
-    <div className="flex flex-col h-full bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
+    <div className="flex flex-col h-full min-h-0 bg-[#141413] text-[#e8e4dc] overflow-hidden relative" ref={containerRef}>
 
       {/* Keep AgentTab mounted across Editor/Agent tab switches. */}
       <div

@@ -525,6 +525,162 @@ export function SettingsPage() {
                     </p>
                   </div>
                 </SectionCard>
+
+                {/* Report a Bug */}
+                <SectionCard>
+                  <SectionTitle hint="Found a bug? Report it directly from the app.">Report a Bug</SectionTitle>
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs text-[#a09d96] mb-1.5">What happened?</label>
+                      <textarea
+                        id="bug-description"
+                        className="w-full bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg p-3 text-sm text-[#e8e4dc] placeholder:text-[#4a4844] focus:outline-none focus:border-[rgba(250,249,245,0.2)] min-h-[100px] resize-y"
+                        placeholder="Describe the bug — what were you doing, what did you expect, what happened instead?"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#a09d96] mb-1.5">Steps to reproduce (optional)</label>
+                      <textarea
+                        id="bug-steps"
+                        className="w-full bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg p-3 text-sm text-[#e8e4dc] placeholder:text-[#4a4844] focus:outline-none focus:border-[rgba(250,249,245,0.2)] min-h-[60px] resize-y"
+                        placeholder="1. Open project...&#10;2. Click Run...&#10;3. ..."
+                      />
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={() => {
+                          const desc = (document.getElementById('bug-description') as HTMLTextAreaElement)?.value?.trim() || '';
+                          const steps = (document.getElementById('bug-steps') as HTMLTextAreaElement)?.value?.trim() || '';
+                          if (!desc) return;
+                          const title = encodeURIComponent(`[Bug] ${desc.slice(0, 80)}`);
+                          const body = encodeURIComponent(
+                            `## Bug Description\n${desc}\n\n` +
+                            (steps ? `## Steps to Reproduce\n${steps}\n\n` : '') +
+                            `## Environment\n- App: OpenLLM Studio v${APP_VERSION}\n- OS: ${navigator.platform}\n- Date: ${new Date().toISOString()}\n`
+                          );
+                          window.open(`https://github.com/Icecubesaad/OpenLLM-Studio/issues/new?title=${title}&body=${body}`, '_blank');
+                        }}
+                        className="px-4 py-2 text-sm font-medium rounded-lg bg-[#C15F3C] text-white hover:bg-[#D06A47] transition-colors"
+                      >
+                        Open Bug Report
+                      </button>
+                      <span className="text-xs text-[#6c6a64]">
+                        Opens a pre-filled GitHub issue with your app version and OS info
+                      </span>
+                    </div>
+                  </div>
+                </SectionCard>
+
+                {/* Send Feedback */}
+                <SectionCard>
+                  <SectionTitle hint="Ideas, feature requests, or general feedback.">Send Feedback</SectionTitle>
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        { label: 'Feature Request', template: 'feature_request.yml', icon: 'M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z' },
+                        { label: 'Bug Report', template: 'bug_report.yml', icon: 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z' },
+                        { label: 'General Feedback', template: '', icon: 'M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z' },
+                      ].map((item) => (
+                        <button
+                          key={item.label}
+                          onClick={() => {
+                            const base = 'https://github.com/Icecubesaad/OpenLLM-Studio/issues/new';
+                            const url = item.template ? `${base}?template=${item.template}` : base;
+                            window.open(url, '_blank');
+                          }}
+                          className="flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] hover:text-[#e8e4dc] transition-colors border border-[rgba(250,249,245,0.06)]"
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d={item.icon} />
+                          </svg>
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-[#6c6a64]">
+                      Feedback opens a GitHub issue. You can also email{' '}
+                      <a href="mailto:hello@openllm.studio" className="text-[#C15F3C] hover:underline">hello@openllm.studio</a>
+                    </p>
+                  </div>
+                </SectionCard>
+
+                {/* Community */}
+                <SectionCard>
+                  <SectionTitle hint="Connect with other users and the team.">Community</SectionTitle>
+                  <div className="grid grid-cols-2 gap-3">
+                    {[
+                      { label: 'GitHub', url: 'https://github.com/Icecubesaad/OpenLLM-Studio', icon: 'M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576C20.566 21.797 24 17.3 24 12c0-6.627-5.373-12-12-12z' },
+                      { label: 'Discord', url: 'https://discord.gg/openllm', icon: 'M20.317 4.37a19.791 19.791 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128 10.2 10.2 0 00.372-.292.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z' },
+                      { label: 'Documentation', url: 'https://openllm.studio/docs', icon: 'M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253' },
+                      { label: 'Email Support', url: 'mailto:hello@openllm.studio', icon: 'M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z' },
+                    ].map((link) => (
+                      <a
+                        key={link.label}
+                        href={link.url}
+                        target={link.url.startsWith('mailto') ? undefined : '_blank'}
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-3 px-4 py-3 rounded-lg bg-[#252320] hover:bg-[#2c2a26] border border-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.12)] transition-all group"
+                      >
+                        <svg className="w-5 h-5 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="currentColor" viewBox="0 0 24 24">
+                          <path d={link.icon} />
+                        </svg>
+                        <span className="text-sm text-[#B1ADA1] group-hover:text-[#e8e4dc] transition-colors">{link.label}</span>
+                      </a>
+                    ))}
+                  </div>
+                </SectionCard>
+
+                {/* Crash / Debug Report */}
+                <SectionCard>
+                  <SectionTitle hint="Export a diagnostic bundle if the app crashed or is misbehaving.">Export Diagnostics</SectionTitle>
+                  <div className="space-y-3">
+                    <p className="text-xs text-[#a09d96] leading-relaxed">
+                      Generates a text summary with your app version, OS, hardware info, and recent agent logs.
+                      No personal data, API keys, or file contents are included. Attach this to your bug report.
+                    </p>
+                    <button
+                      onClick={() => {
+                        const lines: string[] = [];
+                        lines.push('=== OpenLLM Studio Diagnostic Report ===');
+                        lines.push(`App Version: ${APP_VERSION}`);
+                        lines.push(`Platform: ${navigator.platform}`);
+                        lines.push(`User Agent: ${navigator.userAgent}`);
+                        lines.push(`Date: ${new Date().toISOString()}`);
+                        lines.push('');
+                        lines.push('=== Recent Agent Logs ===');
+                        // The agent logs are stored in the console — grab the last
+                        // agent log lines if available from localStorage.
+                        try {
+                          const logs = localStorage.getItem('openllm:agentLogs');
+                          if (logs) {
+                            const parsed = JSON.parse(logs);
+                            const recent = Array.isArray(parsed) ? parsed.slice(-50) : [];
+                            lines.push(...recent.map((l: string, i: number) => `${i + 1}. ${l}`));
+                          } else {
+                            lines.push('(no agent logs captured)');
+                          }
+                        } catch {
+                          lines.push('(failed to read agent logs)');
+                        }
+                        lines.push('');
+                        lines.push('=== End Report ===');
+                        const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `openllm-studio-diagnostic-${Date.now()}.txt`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="px-4 py-2 text-sm font-medium rounded-lg bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] hover:text-[#e8e4dc] transition-colors border border-[rgba(250,249,245,0.08)] flex items-center gap-2"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                      </svg>
+                      Export Diagnostic Report
+                    </button>
+                  </div>
+                </SectionCard>
               </>
             )}
           </div>

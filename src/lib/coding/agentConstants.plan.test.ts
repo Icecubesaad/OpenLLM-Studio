@@ -7,7 +7,7 @@ describe('plan/build prompts for empty workspace UX', () => {
     expect(PLAN_PROMPT).toMatch(/EMPTY/i);
     expect(PLAN_PROMPT).toMatch(/greenfield/i);
     expect(PLAN_PROMPT).toMatch(/attempt_completion/);
-    expect(PLAN_PROMPT).toMatch(/plan\.md/);
+    expect(PLAN_PROMPT).toMatch(/\.openllm\/plans\//);
   });
 
   it('SYSTEM_PROMPT tells agents to skip exploration on empty workspaces', () => {

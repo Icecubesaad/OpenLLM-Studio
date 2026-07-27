@@ -60,12 +60,39 @@ describe('getToolAllowlist', () => {
     expect(tools).not.toContain('batch_patch');
   });
 
+  it('includes code-intelligence and read-only git tools at standard tier', () => {
+    const tools = getToolAllowlist('standard');
+    expect(tools).toContain('search_codebase');
+    expect(tools).toContain('find_symbol');
+    expect(tools).toContain('get_callers');
+    expect(tools).toContain('get_callees');
+    expect(tools).toContain('get_implementations');
+    expect(tools).toContain('blast_radius');
+    expect(tools).toContain('git_status');
+    expect(tools).toContain('git_diff');
+    // Write git ops stay at full
+    expect(tools).not.toContain('git_commit');
+    expect(tools).not.toContain('git_branch');
+  });
+
   it('allows full models to use advanced tools', () => {
     const tools = getToolAllowlist('full');
     expect(tools).toContain('batch_patch');
     expect(tools).toContain('start_process');
     expect(tools).toContain('task');
     expect(tools).toContain('websearch');
+    expect(tools).toContain('memory_store');
+    expect(tools).toContain('memory_recall');
+  });
+
+  it('includes git write ops, checkpoints, skill, and MCP discovery at full tier', () => {
+    const tools = getToolAllowlist('full');
+    expect(tools).toContain('git_commit');
+    expect(tools).toContain('git_branch');
+    expect(tools).toContain('create_checkpoint');
+    expect(tools).toContain('undo_checkpoint');
+    expect(tools).toContain('skill');
+    expect(tools).toContain('search_mcp_tools');
   });
 
   it('allows cloud models to use LSP and web tools', () => {
@@ -74,6 +101,8 @@ describe('getToolAllowlist', () => {
     expect(tools).toContain('websearch');
     expect(tools).toContain('webfetch');
     expect(tools).toContain('batch_patch');
+    expect(tools).toContain('memory_store');
+    expect(tools).toContain('memory_recall');
   });
 });
 

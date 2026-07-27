@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Discord Community
+    url: https://discord.gg/openllm
+    about: Chat with other users and get quick help.
+  - name: Email Support
+    url: mailto:hello@openllm.studio
+    about: For account, licensing, or private issues.

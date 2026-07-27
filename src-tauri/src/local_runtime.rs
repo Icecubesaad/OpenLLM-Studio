@@ -536,7 +536,10 @@ ws ::= [ \t\n]*"#
         // after emitting the final chunk without closing the connection.
         // Set generously so slow CPU-only inference (large prompts on a
         // 7B model) doesn't get cut off before its first token arrives.
-        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        // Must be >= MODEL_TURN_TIMEOUT_MS (180s) from agentConstants.ts
+        // so slow cloud models (free-tier OpenRouter, large context) don't
+        // get their stream force-closed before the first token arrives.
+        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
         loop {
             // Read next chunk with a stall timeout to prevent infinite hangs.

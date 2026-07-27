@@ -203,6 +203,20 @@ export class MemoryStore {
       .slice(0, limit);
   }
 
+  /** Return all stored facts, most recent first. Used to inject the full
+   *  memory into the agent's context at the start of a run so the agent
+   *  doesn't need to manually call memory_recall. */
+  async recallAll(limit = 50): Promise<MemoryFact[]> {
+    const dump = await this.loadDump();
+    const all: MemoryFact[] = [];
+    for (const facts of Object.values(dump.graph.entities)) {
+      all.push(...facts);
+    }
+    return all
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+      .slice(0, limit);
+  }
+
   async forget(filters: Partial<Omit<MemoryFact, 'id' | 'timestamp'>>): Promise<number> {
     const dump = await this.loadDump();
     let removed = 0;
