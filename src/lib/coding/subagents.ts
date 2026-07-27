@@ -6,6 +6,18 @@ import type { AgentDefinition } from './agents';
 import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
+// Compaction: import for local use in runSubagent + re-export for stable API.
+import {
+  COMPACTION_TRIGGER_RATIO,
+  MIN_COMPACTION_MESSAGES,
+  shouldCompact,
+  compactMessages,
+  fullReplaceCompact,
+  estimateConversationTokens,
+  compactToolResultForHistory,
+  isHealthyCompactionSummary,
+  buildHeuristicCompactionSummary,
+} from './compaction';
 
 // ─── Per-session model mutex ───
 // Each session gets its own lock so subagents in different sessions can
@@ -902,115 +914,22 @@ function isCompletionText(text: string): boolean {
   return COMPLETION_PATTERNS.some((p) => p.test(text));
 }
 
-// ─── Auto-compaction ───
+// ─── Auto-compaction (full-replace + staged pipeline) ───
+// Core full-replace logic lives in ./compaction.ts. Re-exported for stable API.
 
-export const COMPACTION_TRIGGER_RATIO = 0.75;
-export const MIN_COMPACTION_MESSAGES = 8;
+export {
+  COMPACTION_TRIGGER_RATIO,
+  MIN_COMPACTION_MESSAGES,
+  shouldCompact,
+  compactMessages,
+  fullReplaceCompact,
+  estimateConversationTokens,
+  compactToolResultForHistory,
+  isHealthyCompactionSummary,
+  buildHeuristicCompactionSummary,
+};
 
-/**
- * Check if messages should be compacted.
- * Returns true if total estimated tokens > ratio * effectiveCtx.
- */
-export function shouldCompact(
-  messages: { role: string; content: string }[],
-  effectiveCtx: number,
-): boolean {
-  if (messages.length < MIN_COMPACTION_MESSAGES) return false;
-  const total = estimateTokenCount(JSON.stringify(messages));
-  return total > effectiveCtx * COMPACTION_TRIGGER_RATIO;
-}
-
-/**
- * Compact middle messages, optionally using an LLM for summarization.
- * Preserves the first user message + last 2 tool turns + all system messages.
- * When modelName is provided, uses the compaction agent (a text-only model call)
- * to produce a rich summary instead of the heuristic aggregation.
- */
-export async function compactMessages(
-  messages: { role: string; content: string; tool_call_id?: string }[],
-  modelName?: string,
-): Promise<{ role: string; content: string; tool_call_id?: string }[]> {
-  // Separate system messages (preserve them)
-  const systemMessages = messages.filter((m) => m.role === 'system');
-  const nonSystem = messages.filter((m) => m.role !== 'system');
-
-  // Find first user message
-  const firstUserIdx = nonSystem.findIndex((m) => m.role === 'user');
-  const firstUser = firstUserIdx >= 0 ? [nonSystem[firstUserIdx]] : [];
-
-  // Keep last 2 tool turns (a tool turn = assistant + following tool messages)
-  const preservedTail: typeof nonSystem = [];
-  let toolTurnCount = 0;
-  for (let i = nonSystem.length - 1; i >= 0 && toolTurnCount < 2; i--) {
-    const m = nonSystem[i];
-    preservedTail.unshift(m);
-    if (m.role === 'tool') {
-      // Count backwards: this tool message is part of a turn. The turn starts
-      // at the preceding assistant message.
-    }
-    if (m.role === 'assistant' && m.content) {
-      toolTurnCount++;
-    }
-  }
-
-  // Middle messages are what remains between first user and preserved tail
-  const firstIdx = firstUserIdx >= 0 ? firstUserIdx + 1 : 0;
-  const lastIdx = nonSystem.length - preservedTail.length;
-  const middle = nonSystem.slice(firstIdx, lastIdx);
-
-  if (middle.length === 0) return messages;
-
-  // Try LLM-based summarization first
-  let summary: string;
-  if (modelName) {
-    try {
-      summary = await compactWithLLM(middle, modelName);
-    } catch {
-      summary = buildCompactionSummary(middle);
-    }
-  } else {
-    summary = buildCompactionSummary(middle);
-  }
-
-  const compactedMiddle: { role: string; content: string } = {
-    role: 'system',
-    content: `[CONTEXT COMPACTION — REFERENCE ONLY] The following is a summary of earlier conversation that has been compacted to save space:\n\n${summary}`,
-  };
-
-  return [
-    ...systemMessages,
-    ...firstUser,
-    compactedMiddle,
-    ...preservedTail,
-  ];
-}
-
-/**
- * Call the model with the compaction agent's system prompt to produce a
- * rich summary of the middle messages. No tools, no mutex — just a single
- * text generation call.
- */
-async function compactWithLLM(
-  middle: { role: string; content: string }[],
-  modelName: string,
-): Promise<string> {
-  const { codingAgentChat } = await import('./tauri');
-  const { getAgent } = await import('./agents');
-  const compactionAgent = getAgent('compaction');
-  const systemPrompt = compactionAgent?.systemPrompt ||
-    'Summarize the following conversation preserving ALL important details: ' +
-    'file paths, function names, bug descriptions, decisions made, and current task state.';
-
-  const messages: { role: string; content: string }[] = [
-    { role: 'system', content: systemPrompt },
-    ...middle.map(m => ({ role: m.role, content: m.content })),
-    { role: 'user', content: 'Summarize the above conversation. Include all file paths, function names, decisions, and current task state.' },
-  ];
-
-  const response = await codingAgentChat(modelName, messages, [], null, null, undefined, undefined);
-  return response.content?.trim() || buildCompactionSummary(middle);
-}
-
+/** Heuristic activity summary used by stagedCompact Tier 3. */
 function buildCompactionSummary(messages: { role: string; content: string }[]): string {
   const fileOps: string[] = [];
   const decisions: string[] = [];
@@ -1022,7 +941,6 @@ function buildCompactionSummary(messages: { role: string; content: string }[]): 
         fileOps.push(c.split('\n')[0]);
       }
     } else if (m.role === 'assistant') {
-      // Extract key decisions and conclusions
       const sentences = c.split(/[.!?\n]+/).filter((s) => s.trim().length > 20);
       if (sentences.length > 0) {
         decisions.push(sentences.slice(0, 2).join('. '));

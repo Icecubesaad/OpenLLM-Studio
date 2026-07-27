@@ -63,6 +63,7 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   read_process_output: 'allow',
   kill_process: 'allow',
   list_processes: 'allow',
+  monitor: 'allow',
   skill: 'allow',
   git_status: 'allow',
   git_diff: 'allow',
@@ -88,6 +89,7 @@ export const READONLY_DENIED_TOOLS: string[] = [
   'run_tests',
   'start_process',
   'kill_process',
+  'monitor',
   'git_commit',
   'git_branch',
   'create_checkpoint',
@@ -310,7 +312,7 @@ const WRITE_TOOLS = new Set([
 ]);
 
 const TERMINAL_TOOLS = new Set([
-  'run_command', 'run_tests', 'start_process', 'kill_process',
+  'run_command', 'run_tests', 'start_process', 'kill_process', 'monitor',
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set([

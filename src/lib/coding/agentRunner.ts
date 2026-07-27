@@ -19,6 +19,11 @@ import { packAgentContextDelta, type WmSnapshot } from './contextPacker';
 import { runPreToolUseHooks, runPostToolBatchHooks, runStopHooks } from './hooks';
 import { inferModelTier, getOutputCapForModel } from './modelTiers';
 import { shouldCompact, stagedCompact, type CompactionState } from './subagents';
+import {
+  fullReplaceCompact,
+  estimateConversationTokens,
+  compactToolResultForHistory,
+} from './compaction';
 import { computeStuckScore } from './stuckDetection';
 import type { PendingEdit, AgentMessage, ToolCallResult, ToolCall, ToolResultItem } from './types';
 import {
@@ -39,6 +44,15 @@ import { getSystemPromptForModel } from './prompts';
 import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
 import { runVerificationGate } from './verification';
 import { isPlanMarkdownPath } from './planPaths';
+import {
+  createReminderRunState,
+  DEFAULT_REMINDER_POLICY,
+  evaluateTodoGate,
+  evaluateTodoNudge,
+  systemReminderMessage,
+  type ReminderPolicy,
+  type ReminderRunState,
+} from './reminders';
 
 /**
  * Classify a raw generation failure into a user-actionable error string.
@@ -519,9 +533,18 @@ export class AgentRunner {
     let completionSignaled = false;
     let completionSummary = '';
     let stuckLastRecoveryStep = -100;
+    // P1: system reminders (todo nudge + todo gate) for this user prompt.
+    const reminderPolicy: ReminderPolicy = DEFAULT_REMINDER_POLICY;
+    const reminderState: ReminderRunState = createReminderRunState(
+      executor.getTodos().length > 0 || (this.options.initialTodos?.length ?? 0) > 0,
+    );
     /** How many times attempt_completion has been rejected by the verification gate. */
     let verificationRejections = 0;
     const MAX_VERIFICATION_REJECTIONS = 3;
+    /** Last provider-reported prompt tokens — preferred over char estimates for compaction. */
+    let lastObservedPromptTokens = 0;
+    /** Avoid re-running expensive LLM full-replace every step after a successful pass. */
+    let lastFullReplaceStep = -100;
     const loopNudgesByKey = new Map<string, number>();
     let currentPhase: AgentPhase = AgentPhase.explore;
     const editedFilesThisRun = new Set<string>();
@@ -611,7 +634,13 @@ export class AgentRunner {
       const path = String(toolArgs.path || toolArgs.file || '');
       const command = String(toolArgs.command || '');
 
-      if (toolName === 'run_command' || toolName === 'run_tests' || toolName === 'start_process' || toolName === 'kill_process') {
+      if (
+        toolName === 'run_command' ||
+        toolName === 'run_tests' ||
+        toolName === 'start_process' ||
+        toolName === 'kill_process' ||
+        toolName === 'monitor'
+      ) {
         const output = command && toolResult.startsWith('Command:')
           ? toolResult.slice(toolResult.indexOf('\n') + 1)
           : toolResult;
@@ -736,7 +765,7 @@ export class AgentRunner {
     ]);
     const VERIFY_TOOLS = new Set([
       ...EDIT_TOOLS, 'run_command', 'run_tests', 'start_process',
-      'read_process_output', 'kill_process', 'list_processes',
+      'read_process_output', 'kill_process', 'list_processes', 'monitor',
     ]);
     // Tools always available regardless of phase (completion + planning).
     const ALWAYS_TOOLS = new Set(['attempt_completion', 'todowrite']);
@@ -811,6 +840,21 @@ export class AgentRunner {
         emitStreaming(true, '');
         emitStatus('Thinking…');
 
+        // P1: between-turn monitor events → system reminders (skip step 1).
+        if (step > 1 && typeof executor.drainMonitorReminders === 'function') {
+          try {
+            const monReminders = await executor.drainMonitorReminders();
+            for (const body of monReminders) {
+              chatMessages.push({
+                role: 'system',
+                content: systemReminderMessage(body),
+              });
+            }
+          } catch {
+            // Monitor drain is best-effort.
+          }
+        }
+
         if (step > maxSteps) {
           const capMessage: AgentMessage = {
             id: `msg-${Date.now()}-cap`,
@@ -823,25 +867,23 @@ export class AgentRunner {
           break;
         }
 
-        // Estimate token count. JSON-heavy content (tool_calls arrays with
-        // repeated keys and punctuation) has a higher token-to-char ratio
-        // than plain text. Use /3.5 for tool_calls JSON, /4 for text.
-        const currentCtxTokens = Math.ceil(
-          chatMessages.reduce(
-            (s, m) => {
-              const textLen = m.content?.length || 0;
-              const toolCallsJson = JSON.stringify((m as RunnerChatMessage).tool_calls || []);
-              return s + Math.ceil(textLen / 4) + Math.ceil(toolCallsJson.length / 3.5);
-            },
-            0,
-          ),
-        );
-
+        // Prefer provider-reported prompt tokens when available; otherwise estimate.
+        const estimatedTokens = estimateConversationTokens(chatMessages);
+        const currentCtxTokens = Math.max(estimatedTokens, lastObservedPromptTokens);
         const ctxBudget = this.contextBudget;
+
+        // Refresh structured state used by stagedCompact Tier 3.
+        compactionState.planState =
+          this.currentPlan?.documentContent || executor.getTodos().join('\n') || undefined;
+        compactionState.verificationResults =
+          verificationResults.length > 0 ? verificationResults : undefined;
+        compactionState.editedFiles = Array.from(editedFilesThisRun);
+        compactionState.openErrors = lastToolResults.filter((r) =>
+          r.toLowerCase().startsWith('error'),
+        );
 
         // P-6: Emit context meter every step so the UI can show a visible
         // used/remaining bar. Never silently truncate — the user sees pressure.
-        // Guard: only count tokens if a callback is registered (avoids wasted CPU).
         if (callbacks.onContextMeter) {
           callbacks.onContextMeter({
             usedTokens: currentCtxTokens,
@@ -850,19 +892,87 @@ export class AgentRunner {
           });
         }
 
-        if (currentCtxTokens > ctxBudget && !isPlanMode) {
-          // Use staged compaction (preserves plan/todos/verification state)
-          chatMessages = stagedCompact(chatMessages, ctxBudget, compactionState) as RunnerChatMessage[];
-          const afterTokens = Math.ceil(
-            chatMessages.reduce((s, m) => s + (m.content?.length || 0), 0) / 4,
+        const shrinkToolTails = (msgs: RunnerChatMessage[]): RunnerChatMessage[] =>
+          msgs.map((m) =>
+            m.role === 'tool' && m.content.length > 0
+              ? { ...m, content: compactToolResultForHistory(m.content) }
+              : m,
           );
-          const trimmedMessage: AgentMessage = {
-            id: `msg-${Date.now()}-ctx`,
-            role: 'assistant',
-            content: `Context exceeded ${ctxBudget.toLocaleString()} tokens. Compaction reduced from ~${currentCtxTokens.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens. Continuing.`,
-            createdAt: new Date().toISOString(),
-          };
-          sendMessage(trimmedMessage);
+
+        const runFullReplace = async (): Promise<boolean> => {
+          try {
+            emitStatus('Compacting context…');
+            const fr = await fullReplaceCompact(chatMessages, {
+              modelName,
+              apiKey: this.selectApiKey(modelName) ?? null,
+              provider: this.detectProvider(modelName),
+              signal: this.options.abortSignal,
+            });
+            if (!fr.summary && fr.tokensAfter >= fr.tokensBefore) return false;
+            chatMessages = shrinkToolTails(fr.messages as RunnerChatMessage[]);
+            lastFullReplaceStep = step;
+            lastObservedPromptTokens = 0;
+            agentLog(
+              `Step ${step} | Full-replace ${fr.tokensBefore}→${fr.tokensAfter} (llm=${fr.usedLlm}, attempts=${fr.attempts})`,
+            ).catch(() => {});
+            sendMessage({
+              id: `msg-${Date.now()}-ctx`,
+              role: 'assistant',
+              content: `Context compacted for the model: ~${fr.tokensBefore.toLocaleString()} → ~${fr.tokensAfter.toLocaleString()} tokens. Continuing with a structured summary of earlier work.`,
+              createdAt: new Date().toISOString(),
+            });
+            return true;
+          } catch (err) {
+            agentLog(
+              `Step ${step} | Full-replace failed: ${err instanceof Error ? err.message : String(err)}`,
+            ).catch(() => {});
+            return false;
+          }
+        };
+
+        // Hard overflow (>100%): prefer LLM full-replace, fall back to stagedCompact.
+        if (currentCtxTokens > ctxBudget && !isPlanMode) {
+          const before = currentCtxTokens;
+          let didFull = false;
+          if (step - lastFullReplaceStep >= 3) {
+            didFull = await runFullReplace();
+          }
+          if (!didFull) {
+            chatMessages = shrinkToolTails(
+              stagedCompact(chatMessages, ctxBudget, compactionState) as RunnerChatMessage[],
+            );
+            lastFullReplaceStep = step;
+          }
+          const afterTokens = estimateConversationTokens(chatMessages);
+          if (!didFull) {
+            sendMessage({
+              id: `msg-${Date.now()}-ctx`,
+              role: 'assistant',
+              content: `Context exceeded ${ctxBudget.toLocaleString()} tokens. Compaction reduced from ~${before.toLocaleString()} to ~${afterTokens.toLocaleString()} tokens. Continuing.`,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        } else if (
+          !isPlanMode &&
+          shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens)
+        ) {
+          // Soft trigger (~75%): cheap staged snip first, then LLM full-replace
+          // if still under pressure (Grok-style long-session memory).
+          chatMessages = stagedCompact(
+            chatMessages,
+            ctxBudget,
+            compactionState,
+          ) as RunnerChatMessage[];
+          if (
+            shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens) &&
+            step - lastFullReplaceStep >= 4
+          ) {
+            const ok = await runFullReplace();
+            if (!ok) {
+              chatMessages = shrinkToolTails(chatMessages);
+              lastFullReplaceStep = step;
+            }
+          }
         }
 
         const STALL_AFTER_EDIT_THRESHOLD = 15;
@@ -884,18 +994,6 @@ export class AgentRunner {
           sendMessage(stuckMessage);
           await rollbackCurrentStep();
           break;
-        }
-
-        if (shouldCompact(chatMessages, this.contextBudget)) {
-          // Staged compaction (4.5): 4-tier pipeline that preserves plan state,
-          // verification results, todos, and decisions across compaction.
-          // Replaces the old lossy sliding window + 1500-char truncation.
-          // Update compactionState with current run state before compacting.
-          compactionState.planState = this.currentPlan?.documentContent || executor.getTodos().join('\n') || undefined;
-          compactionState.verificationResults = verificationResults.length > 0 ? verificationResults : undefined;
-          compactionState.editedFiles = Array.from(editedFilesThisRun);
-          compactionState.openErrors = lastToolResults.filter((r) => r.toLowerCase().startsWith('error'));
-          chatMessages = stagedCompact(chatMessages, this.contextBudget, compactionState) as RunnerChatMessage[];
         }
 
         if (chatMessages.length === 0 || chatMessages[0].role !== 'system') {
@@ -996,6 +1094,9 @@ export class AgentRunner {
             if (result?.metrics) {
               const promptTokens = Number(result.metrics.prompt_tokens) || 0;
               const completionTokens = Number(result.metrics.eval_tokens) || 0;
+              if (promptTokens > 0) {
+                lastObservedPromptTokens = promptTokens;
+              }
               if (promptTokens > 0 || completionTokens > 0) {
                 callbacks.onUsage?.({ promptTokens, completionTokens });
               }
@@ -1025,12 +1126,17 @@ export class AgentRunner {
             if (isTimeout || attempt >= 2 || this.stopRequested) {
               break;
             }
-            if (shouldCompact(chatMessages, this.contextBudget)) {
+            if (shouldCompact(chatMessages, this.contextBudget, lastObservedPromptTokens)) {
               chatMessages = stagedCompact(
                 chatMessages,
                 this.contextBudget,
                 compactionState,
               ) as RunnerChatMessage[];
+              chatMessages = chatMessages.map((m) =>
+                m.role === 'tool' && m.content.length > 0
+                  ? { ...m, content: compactToolResultForHistory(m.content) }
+                  : m,
+              );
             }
             emitStatus(`Retrying… (${attempt + 2}/3)`);
             await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
@@ -1206,6 +1312,7 @@ export class AgentRunner {
           'run_command',
           'start_process',
           'kill_process',
+          'monitor',
           'run_tests',
           'delete_path',
           'rename_path',
@@ -1246,7 +1353,7 @@ export class AgentRunner {
             return AgentPhase.edit;
           }
 
-          if (['run_command', 'run_tests', 'start_process', 'kill_process'].includes(name)) {
+          if (['run_command', 'run_tests', 'start_process', 'kill_process', 'monitor'].includes(name)) {
             return AgentPhase.verify;
           }
 
@@ -1646,7 +1753,7 @@ export class AgentRunner {
           'create_directory', 'delete_path', 'rename_path',
         ]);
         const PATHLESS_TOOLS = new Set([
-          'run_command', 'run_tests', 'start_process', 'kill_process',
+          'run_command', 'run_tests', 'start_process', 'kill_process', 'monitor',
           'todowrite', 'attempt_completion', 'memory_store', 'memory_recall',
           'memory_forget', 'git_commit', 'git_branch', 'create_checkpoint',
           'undo_checkpoint', 'task', 'batch_task', 'check_subagent',
@@ -2052,6 +2159,27 @@ export class AgentRunner {
           // text-only turn is a conclusion, not a lazy stall — terminate instead
           // of re-prompting with ACTION_HINT and burning filler turns (Steps 5-7).
           const workWasDone = loopHistory.length > 0 || filesRead.size > 0 || successfulEdits > 0;
+
+          // P1 TodoGate: open todos + text-only end → nudge instead of finishing.
+          if (workWasDone || executor.getTodos().length > 0) {
+            const gate = evaluateTodoGate({
+              policy: reminderPolicy,
+              state: reminderState,
+              textOnly: true,
+              todos: executor.getTodos(),
+              workWasDone,
+              completionSignaled,
+            });
+            if (gate.fire) {
+              chatMessages.push(
+                { role: 'assistant', content: result.content },
+                { role: 'system', content: systemReminderMessage(gate.reminder) },
+              );
+              executor.endStep();
+              continue;
+            }
+          }
+
           if (step === 1 && !hasCodeBlock && !hasToolRef && !hasCodingKeywords) {
             await rollbackCurrentStep();
             break;
@@ -2202,6 +2330,24 @@ export class AgentRunner {
         const calledTools = toolCalls.map((c) => c.function.name);
         const hasOnlyNeutralTools =
           calledTools.length > 0 && calledTools.every((name) => READ_ONLY_TOOLS.has(name));
+
+        // P1 TodoNudge: multi-step work without todowrite → soft reminder.
+        if (toolCalls.length > 0 && !completionSignaled) {
+          const nudge = evaluateTodoNudge({
+            policy: reminderPolicy,
+            state: reminderState,
+            step,
+            hadToolCalls: true,
+            calledTodoWrite: calledTools.includes('todowrite'),
+            todos: executor.getTodos(),
+          });
+          if (nudge.fire) {
+            chatMessages.push({
+              role: 'system',
+              content: systemReminderMessage(nudge.reminder),
+            });
+          }
+        }
 
         if (hadEditThisStep) {
           stepsWithoutEdit = 0;
@@ -2388,6 +2534,7 @@ export class AgentRunner {
       'run_command',
       'start_process',
       'kill_process',
+      'monitor',
       'run_tests',
       'delete_path',
       'rename_path',

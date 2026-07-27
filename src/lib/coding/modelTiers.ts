@@ -233,6 +233,7 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'batch_patch',
     'start_process',
     'kill_process',
+    'monitor',
     'delete_path',
     'rename_path',
     'create_directory',

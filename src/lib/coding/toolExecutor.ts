@@ -1,6 +1,30 @@
 import * as codingTauri from './tauri';
 import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses, terminalKillOwnedProcesses, listenToCommandOutput, listenToCommandStatus, listenToCommandExit } from './terminal';
 import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExitEvent } from './terminal';
+import {
+  applyShellCwd,
+  applyShellEnv,
+  detectShellPlatform,
+  extractLeadingExports,
+  formatCwdFooter,
+  isEnvKeyAllowed,
+  parseCwdMarker,
+  tryParsePureCd,
+  tryParsePureExport,
+  wrapCommandWithSessionState,
+  type ShellPlatform,
+} from './shellSession';
+import {
+  extractMonitorEvents,
+  formatMonitorEventReminder,
+  formatMonitorExitReminder,
+  formatMonitorStartMessage,
+  formatMonitorTimeoutReminder,
+  isMonitorTimedOut,
+  makeMonitorId,
+  validateMonitorInput,
+  type MonitorRecord,
+} from './monitors';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
@@ -85,6 +109,7 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   run_tests: 'terminal',
   start_process: 'terminal',
   kill_process: 'terminal',
+  monitor: 'terminal',
 
   // network
   webfetch: 'network',
@@ -197,6 +222,46 @@ export class ToolExecutor {
   /** Step number of the current agent turn; used when recording file events. */
   private currentStepNumber: number = 0;
 
+  /**
+   * Persistent shell working directory for run_command (session-scoped).
+   * Starts at workspace root; updated via pure `cd` or post-command cwd marker.
+   */
+  private shellCwd: string;
+  private shellPlatform: ShellPlatform;
+  /**
+   * Sticky env vars restored before each run_command (pure export / $env:).
+   * Blocked system keys never enter this map (see shellSession.BLOCKED_ENV_KEYS).
+   */
+  private shellEnv: Record<string, string> = {};
+  /** Background monitors started via the `monitor` tool. */
+  private monitors = new Map<string, MonitorRecord>();
+  private monitorSeq = 0;
+
+  /** Current shell cwd used for run_command (absolute path). */
+  getShellCwd(): string {
+    return this.shellCwd;
+  }
+
+  /** Sticky env snapshot (copy). */
+  getShellEnv(): Record<string, string> {
+    return { ...this.shellEnv };
+  }
+
+  /** Reset shell cwd back to workspace root (e.g. new agent run). */
+  resetShellCwd(): void {
+    this.shellCwd = this.workspaceRoot;
+  }
+
+  /** Clear sticky env (session reset). */
+  resetShellEnv(): void {
+    this.shellEnv = {};
+  }
+
+  /** Registered monitors (copy of records). */
+  getMonitors(): MonitorRecord[] {
+    return Array.from(this.monitors.values()).map((m) => ({ ...m }));
+  }
+
   trackFileRead(path: string): void {
     if (!this.recentFileReads) this.recentFileReads = new Set();
     this.recentFileReads.add(path);
@@ -278,6 +343,8 @@ export class ToolExecutor {
   constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
+    this.shellCwd = workspaceRoot;
+    this.shellPlatform = detectShellPlatform();
     this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
     this.memoryStore = getMemoryStore(workspaceRoot);
   }
@@ -1016,6 +1083,18 @@ export class ToolExecutor {
 
       case 'list_processes':
         return this.listProcessesTool();
+
+      case 'monitor':
+        return this.monitorTool({
+          command: String(args.command || ''),
+          description: String(args.description || ''),
+          timeoutMs:
+            args.timeout_ms != null ? Number(args.timeout_ms) : undefined,
+          persistent:
+            args.persistent === true ||
+            args.persistent === 'true' ||
+            args.persistent === 1,
+        });
 
       case 'task': {
         const agentName = (args.agent as string) || '';
@@ -2531,15 +2610,106 @@ export class ToolExecutor {
         }
       }
 
-      const result = await terminalRunCommand(command, this.workspaceRoot, maxTimeSecs);
+      // Persistent shell cwd + sticky env: run in current shellCwd with env
+      // prefix, capture final pwd via marker. Pure `cd` / pure `export` are
+      // pre-checked; state updates only after a successful exit (cwd) or on
+      // pure export parse (env).
+      const ranIn = this.shellCwd;
+      const pureCdTarget = tryParsePureCd(command, this.shellCwd);
+      if (pureCdTarget) {
+        const pre = applyShellCwd(
+          pureCdTarget,
+          this.shellCwd,
+          this.workspaceRoot,
+          this.shellPlatform,
+        );
+        if (pre.rejected) {
+          return (
+            `Error: cd target is outside the workspace root and was blocked.\n` +
+            `Workspace: ${this.workspaceRoot}\nRequested: ${pureCdTarget}\n` +
+            `Current shell cwd remains: ${this.shellCwd}`
+          );
+        }
+      }
+
+      // Pure export / $env: and leading exports in compound commands.
+      const pureExport = tryParsePureExport(command, this.shellPlatform);
+      const leading = extractLeadingExports(command, this.shellPlatform);
+      const envCandidate =
+        pureExport ??
+        (Object.keys(leading.exports).length > 0 ? leading.exports : null);
+      if (pureExport) {
+        const blockedKeys = Object.keys(pureExport).filter((k) => !isEnvKeyAllowed(k));
+        if (blockedKeys.length > 0 && blockedKeys.length === Object.keys(pureExport).length) {
+          return (
+            `Error: env key(s) blocked from sticky session state: ${blockedKeys.join(', ')}.\n` +
+            `System paths and loader overrides cannot persist across run_command.`
+          );
+        }
+      }
+
+      const wrapped = wrapCommandWithSessionState(
+        command,
+        this.shellPlatform,
+        this.shellEnv,
+      );
+      const result = await terminalRunCommand(wrapped, this.shellCwd, maxTimeSecs);
       if (!boundRunId) boundRunId = result.run_id;
 
-      let output = '';
-      if (result.stdout) output += result.stdout;
+      let combined = '';
+      if (result.stdout) combined += result.stdout;
       if (result.stderr) {
-        if (output) output += '\n';
-        output += `[stderr] ${result.stderr}`;
+        if (combined) combined += '\n';
+        combined += `[stderr] ${result.stderr}`;
       }
+
+      const { cleaned, cwd: markerCwd } = parseCwdMarker(combined);
+      let output = cleaned;
+
+      // Only update cwd after a successful (or non-timeout) command so failed
+      // cds do not stick the session in a missing directory.
+      const commandOk = !result.timed_out && result.exit_code === 0;
+      if (commandOk && markerCwd) {
+        const applied = applyShellCwd(
+          markerCwd,
+          this.shellCwd,
+          this.workspaceRoot,
+          this.shellPlatform,
+        );
+        if (!applied.rejected) {
+          this.shellCwd = applied.cwd;
+        }
+      } else if (commandOk && pureCdTarget) {
+        const applied = applyShellCwd(
+          pureCdTarget,
+          this.shellCwd,
+          this.workspaceRoot,
+          this.shellPlatform,
+        );
+        if (!applied.rejected) {
+          this.shellCwd = applied.cwd;
+        }
+      }
+
+      // Sticky env: apply pure export / leading exports after success.
+      let envKeysForFooter: string[] | undefined;
+      if (commandOk && envCandidate) {
+        const appliedEnv = applyShellEnv(envCandidate, this.shellEnv);
+        this.shellEnv = appliedEnv.env;
+        if (appliedEnv.applied.length > 0) {
+          envKeysForFooter = Object.keys(this.shellEnv);
+        }
+        if (appliedEnv.rejected.length > 0) {
+          output += `\n[shell env rejected (not sticky): ${appliedEnv.rejected.join(', ')}]`;
+        }
+      } else if (Object.keys(this.shellEnv).length > 0) {
+        envKeysForFooter = Object.keys(this.shellEnv);
+      }
+
+      const cwdChanged =
+        this.shellCwd.replace(/\\/g, '/').toLowerCase() !==
+        ranIn.replace(/\\/g, '/').toLowerCase();
+
       if (result.timed_out) {
         output += `\n\n[Command timed out after ${result.elapsed_secs}s]`;
       } else if (result.exit_code !== 0) {
@@ -2550,6 +2720,13 @@ export class ToolExecutor {
       if (result.truncated) {
         output += '\n[Output truncated at 50KB]';
       }
+      output += `\n${formatCwdFooter(
+        ranIn,
+        this.workspaceRoot,
+        this.shellCwd,
+        cwdChanged,
+        envKeysForFooter,
+      )}`;
 
       handlers?.onExit?.(result);
       return output;
@@ -2987,7 +3164,7 @@ export class ToolExecutor {
       return { result: 'Error: start_process requires "id" and "command" arguments.' };
     }
     try {
-      await terminalStartProcess(id, command, this.workspaceRoot, this.currentRunId ?? undefined);
+      await terminalStartProcess(id, command, this.shellCwd || this.workspaceRoot, this.currentRunId ?? undefined);
       return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
     } catch (err) {
       return { result: `Error starting process: ${err}` };
@@ -3000,6 +3177,13 @@ export class ToolExecutor {
     }
     try {
       const output = await terminalReadProcessOutput(id);
+      // Advance monitor surface cursor when the model explicitly reads.
+      const mon = this.monitors.get(id);
+      if (mon) {
+        const extracted = extractMonitorEvents(output, 0);
+        mon.surfacedChars = extracted.newSurfaced;
+        if (extracted.exited) mon.completedNotified = true;
+      }
       if (output.includes('[running]')) {
         return { result: `${output} — Server started successfully. Do NOT poll again. Proceed with your next task.` };
       }
@@ -3015,6 +3199,7 @@ export class ToolExecutor {
     }
     try {
       await terminalKillProcess(id);
+      this.monitors.delete(id);
       return { result: `Process ${id} killed.` };
     } catch (err) {
       return { result: `Error killing process: ${err}` };
@@ -3027,9 +3212,90 @@ export class ToolExecutor {
       if (ids.length === 0) {
         return { result: '[list_processes] No running background processes.' };
       }
-      return { result: `[list_processes] Running processes (${ids.length}):\n${ids.map((id) => `  - ${id}`).join('\n')}` };
+      const lines = ids.map((id) => {
+        const mon = this.monitors.get(id);
+        if (mon) {
+          return `  - ${id} [monitor: ${mon.description}]`;
+        }
+        return `  - ${id}`;
+      });
+      return { result: `[list_processes] Running processes (${ids.length}):\n${lines.join('\n')}` };
     } catch (err) {
       return { result: `Error listing processes: ${err}` };
     }
+  }
+
+  /** Start a background monitor (long-running watch with between-turn events). */
+  private async monitorTool(input: {
+    command: string;
+    description: string;
+    timeoutMs?: number;
+    persistent?: boolean;
+  }): Promise<{ result: string }> {
+    const validated = validateMonitorInput(input);
+    if (!validated.ok) {
+      return { result: `Error: ${validated.error}` };
+    }
+    this.monitorSeq += 1;
+    const id = makeMonitorId(input.description, this.monitorSeq);
+    try {
+      await terminalStartProcess(
+        id,
+        input.command,
+        this.shellCwd || this.workspaceRoot,
+        this.currentRunId ?? undefined,
+      );
+      const rec: MonitorRecord = {
+        id,
+        command: input.command,
+        description: input.description.trim(),
+        persistent: validated.persistent,
+        timeoutMs: validated.timeoutMs,
+        startedAt: Date.now(),
+        surfacedChars: 0,
+        completedNotified: false,
+      };
+      this.monitors.set(id, rec);
+      return { result: formatMonitorStartMessage(rec) };
+    } catch (err) {
+      return { result: `Error starting monitor: ${err}` };
+    }
+  }
+
+  /**
+   * Drain new monitor stdout into reminder body strings for the agent loop.
+   * Best-effort: failures for individual monitors are skipped.
+   */
+  async drainMonitorReminders(): Promise<string[]> {
+    const reminders: string[] = [];
+    const now = Date.now();
+    for (const rec of Array.from(this.monitors.values())) {
+      if (isMonitorTimedOut(rec, now) && !rec.completedNotified) {
+        reminders.push(formatMonitorTimeoutReminder(rec));
+        // Soft-complete so we don't spam timeout every turn; process may still run.
+        rec.completedNotified = true;
+        continue;
+      }
+      try {
+        const output = await terminalReadProcessOutput(rec.id);
+        const extracted = extractMonitorEvents(output, rec.surfacedChars);
+        rec.surfacedChars = extracted.newSurfaced;
+        for (const ev of extracted.events) {
+          reminders.push(formatMonitorEventReminder(rec, ev));
+        }
+        if (extracted.exited && !rec.completedNotified) {
+          reminders.push(formatMonitorExitReminder(rec, extracted.exitHint));
+          rec.completedNotified = true;
+        }
+      } catch {
+        // Process may have exited and been reaped — drop registry entry.
+        if (!rec.completedNotified) {
+          reminders.push(formatMonitorExitReminder(rec, '(no longer listed)'));
+          rec.completedNotified = true;
+        }
+        this.monitors.delete(rec.id);
+      }
+    }
+    return reminders;
   }
 }

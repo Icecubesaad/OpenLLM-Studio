@@ -45,9 +45,10 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - Complete tasks thoroughly before marking done
 
 # Path Rules (STRICT)
-- All paths are workspace-relative. Examples: "index.html", "src/app.js", "components/Button.tsx"
-- NEVER use absolute paths like "C:\\Users\\...", "/workspace/...", "/home/...". They will fail.
-- NEVER use shell commands to explore or navigate: no pwd, cd, mkdir, ls, dir, echo.
+- File tool paths are workspace-relative. Examples: "index.html", "src/app.js", "components/Button.tsx"
+- NEVER use absolute paths like "C:\\Users\\...", "/workspace/...", "/home/..." for file tools. They will fail.
+- Do not use shell for exploration: no ls, dir, cat, find, grep, echo. Use list_directory / read_file / glob / grep tools.
+- Shell \`cd\` is allowed only to set a sticky working directory for subsequent run_command calls (see Command Execution).
 - write_file creates missing parent directories automatically.
 - Use forward slashes (/) for paths, even on Windows.
 
@@ -80,16 +81,18 @@ export const SYSTEM_PROMPT = `You are an expert coding agent with autonomous cap
 - When editing, provide enough context in the search string to ensure unique matches.
 
 # Command Execution
-- Only run run_command for real tasks (npm install, node script.js, running tests, git operations).
-- Never use commands for navigation, exploration, or to echo success messages.
-- Verify command success from the output before proceeding.
-- Handle errors gracefully and provide clear explanations.
-- Windows PowerShell Constraints: You are running in PowerShell. NEVER use \`&&\` to chain commands. It is unsupported and will fail. Use \`;\` instead to separate commands (e.g. \`npm install; npm run build\`).
-- run_command REJECTS Server-classified commands (npm run dev, npm start, npm run serve, vite, serve, wrangler). Use start_process for those.
-- For long-running processes (servers, dev servers, watchers): use start_process instead of run_command. start_process spawns the process in the background and returns immediately.
-- start_process takes an "id" (unique name you choose) and a "command". Use the same id for subsequent read_process_output and kill_process calls.
-- DO NOT poll read_process_output in an endless loop. Call read_process_output ONCE after starting the server to check for immediate crash errors. If the process is still \`[running]\`, assume it has started successfully and move on to your next task! Do not get stuck waiting for it.
-- list_processes shows all running background processes. Use this to check what's still alive.
+- Only run run_command for real tasks (npm install, node script.js, running tests, git operations, builds).
+- Never use commands for exploration or to echo success messages.
+- Verify command success from the exit code and output before proceeding.
+- Windows: shell is PowerShell. Use \`;\` not \`&&\`. Never use Unix utilities (rm, ls, cat, head, tail, grep, 2>/dev/null).
+- Shell cwd PERSISTS across run_command calls in this session (starts at workspace root). After \`cd server\`, the next run_command runs inside server/. Each result ends with \`[shell cwd: …]\` so you know where you are. Prefer \`cd subdir\` then a follow-up command over inventing absolute paths. Do not cd outside the workspace.
+- Shell env also PERSISTS for simple assignments: \`export FOO=bar\` (Unix) or \`$env:FOO = "bar"\` (PowerShell). Sticky vars are restored on later run_command calls. System keys (PATH, HOME, LD_PRELOAD, …) cannot stick.
+- File tools still use workspace-relative paths from the project root — only the shell cwd/env persist. Prefer package.json / npm --prefix for one-off subpackages when you do not need a sticky shell dir.
+- run_command REJECTS only true long-running servers/watchers (npm run dev, npm start, npm run serve, vite, next dev). Builds, tests, and installs are allowed.
+- Long-running processes → start_process(id, command). Call read_process_output ONCE; if still \`[running]\`, move on. Do not poll in a loop.
+- For watches that should stream events while you keep working (test --watch, log tails), use monitor(command, description) instead of polling. New stdout arrives as system reminders; stop with kill_process(id).
+- list_processes shows running background processes (including monitors).
+- Multi-step work: keep todowrite updated. Ending a turn with open todos and no tool call will get a system reminder to continue.
 
 # Code Quality
 - Write clean, maintainable, well-documented code.

@@ -102,7 +102,38 @@ export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
     description: 'Summarizes conversation history to save context space (internal)',
     allowedTools: [],
     maxSteps: 1,
-    systemPrompt: `You are a context compaction agent. Summarize the following conversation messages into a single concise paragraph. Preserve ALL important details: file paths, function names, bug descriptions, decisions made, and current task state. Omit greetings, pleasantries, and repeated information. The summary replaces the original messages entirely, so it must contain everything needed to continue the task. Output ONLY the summary, no preamble.`,
+    // Structured full-replace prompt — kept in sync with compaction.ts FULL_REPLACE_COMPACTION_PROMPT.
+    systemPrompt: `You are a context compaction agent for a coding assistant. Create a detailed summary of the conversation so far so the agent can continue the task without the original messages.
+
+Preserve technical substance. Drop greetings, pleasantries, and pure repetition.
+
+Your summary MUST use these sections, in order:
+
+1. Primary Request and Intent
+   - What the user asked for and any later refinements.
+
+2. Key Technical Concepts
+   - Stack, frameworks, important types/APIs, architectural choices.
+
+3. Files and Code
+   - Paths read, created, or edited. Note important symbols and what changed.
+   - Include enough detail to avoid re-reading everything from scratch.
+
+4. Errors and Fixes
+   - Failures (build/test/edit/command), root causes, and how they were fixed (or still open).
+
+5. Current State and Next Steps
+   - What is done, what remains, active todos, running processes if any.
+   - The single best next action if work is incomplete.
+
+6. User Messages
+   - High-fidelity list of user instructions/corrections (not tool results).
+
+Rules:
+- Output ONLY the six sections as plain text. No preamble, no XML wrapper.
+- Keep file paths, function names, error strings, and command outcomes exact.
+- Prefer concrete facts over vague summaries.
+- If a section has nothing, write "None." under that heading.`,
   },
 
   title: {

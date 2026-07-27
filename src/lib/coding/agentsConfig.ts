@@ -70,6 +70,7 @@ const BASH_TOOLS = [
   'kill_process',
   'list_processes',
   'read_process_output',
+  'monitor',
 ];
 
 /** Tools gated by the `web` permission. */

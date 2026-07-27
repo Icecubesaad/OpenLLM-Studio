@@ -339,12 +339,29 @@ describe('compactMessages', () => {
     expect(compacted).toBeDefined();
   });
 
-  it('uses LLM summarization when modelName is provided', async () => {
-    codingAgentChat.mockResolvedValueOnce({ content: '  LLM summary  ', tool_calls: [] });
+  it('uses LLM full-replace summarization when modelName is provided', async () => {
+    const healthySummary = [
+      '1. Primary Request and Intent',
+      'Build a todo app with auth and tests for the coding agent.',
+      '2. Key Technical Concepts',
+      'React, vitest, local agent loop, structured full-replace compaction.',
+      '3. Files and Code',
+      '- Created src/app.tsx with the main application shell',
+      '- Edited src/auth.ts to add login helpers',
+      '4. Errors and Fixes',
+      '- Fixed missing import in auth.ts after the first build failure',
+      '5. Current State and Next Steps',
+      'Wire remaining tests then call attempt_completion with a summary.',
+      '6. User Messages',
+      '- Build a todo app with auth',
+      'padding '.repeat(30),
+    ].join('\n');
+    // Always resolve healthy so retries (if any) still pass the quality gate.
+    codingAgentChat.mockResolvedValue({ content: healthySummary, tool_calls: [] });
 
     const messages = [
       { role: 'user', content: 'first' },
-      { role: 'assistant', content: 'a1' },
+      { role: 'assistant', content: 'a1 exploring carefully' },
       { role: 'tool', content: 't1', tool_call_id: 'tc1' },
       { role: 'assistant', content: 'a2' },
       { role: 'tool', content: 't2', tool_call_id: 'tc2' },
@@ -356,10 +373,11 @@ describe('compactMessages', () => {
 
     const result = await compactMessages(messages, 'model-x');
 
-    expect(codingAgentChat).toHaveBeenCalledTimes(1);
+    expect(codingAgentChat).toHaveBeenCalled();
     const compacted = result.find((m) => m.role === 'system' && m.content.includes('CONTEXT COMPACTION'));
     expect(compacted).toBeDefined();
-    expect(compacted!.content).toContain('LLM summary');
+    expect(compacted!.content).toContain('Primary Request');
+    expect(compacted!.content).toContain('todo app');
   });
 });
 

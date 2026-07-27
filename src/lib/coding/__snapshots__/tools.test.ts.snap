@@ -881,6 +881,38 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
+      "description": "Start a background monitor that watches a long-running command. Each new stdout line is delivered as a system reminder between turns so you can keep working. Prefer selective filters in the command (e.g. grep --line-buffered). Use kill_process with the returned id to stop. Prefer monitor over polling read_process_output in a loop.",
+      "name": "monitor",
+      "parameters": {
+        "properties": {
+          "command": {
+            "description": "Shell command or script. Each stdout line is an event; exit ends the watch.",
+            "type": "string",
+          },
+          "description": {
+            "description": "Short human-readable description shown in every monitor reminder.",
+            "type": "string",
+          },
+          "persistent": {
+            "description": "Run until kill_process or session end (no timeout). Default false.",
+            "type": "boolean",
+          },
+          "timeout_ms": {
+            "description": "Kill the monitor after this deadline (ms). Default 36000000 (10h). Max 36000000. Ignored when persistent is true.",
+            "type": "number",
+          },
+        },
+        "required": [
+          "command",
+          "description",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
       "description": "Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.",
       "name": "memory_store",
       "parameters": {
@@ -1166,6 +1198,13 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
 - list_processes: List all running background process IDs. Returns only still-running processes (zombies are excluded).
   Parameters:
 
+
+- monitor: Start a background monitor that watches a long-running command. Each new stdout line is delivered as a system reminder between turns so you can keep working. Prefer selective filters in the command (e.g. grep --line-buffered). Use kill_process with the returned id to stop. Prefer monitor over polling read_process_output in a loop.
+  Parameters:
+    - command (string, required): Shell command or script. Each stdout line is an event; exit ends the watch.
+    - description (string, required): Short human-readable description shown in every monitor reminder.
+    - timeout_ms (number, optional): Kill the monitor after this deadline (ms). Default 36000000 (10h). Max 36000000. Ignored when persistent is true.
+    - persistent (boolean, optional): Run until kill_process or session end (no timeout). Default false.
 
 - memory_store: Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.
   Parameters:

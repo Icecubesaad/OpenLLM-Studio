@@ -165,6 +165,42 @@ export const PROCESS_TOOLS: ToolDefinition[] = [
     },
     parameters: {},
   },
+  {
+    name: 'monitor',
+    description:
+      'Start a background monitor that watches a long-running command. Each new stdout line is delivered as a system reminder between turns so you can keep working. Prefer selective filters in the command (e.g. grep --line-buffered). Use kill_process with the returned id to stop. Prefer monitor over polling read_process_output in a loop.',
+    systemMessageDescription: {
+      prefix:
+        'To watch a long-running command without polling, use monitor with command and a short description. Events arrive as system reminders; stop with kill_process(id).',
+      exampleArgs: [
+        ['command', 'npm run test -- --watch'],
+        ['description', 'watch unit tests'],
+        ['timeout_ms', '600000'],
+      ],
+    },
+    parameters: {
+      command: {
+        type: 'string',
+        required: true,
+        description: 'Shell command or script. Each stdout line is an event; exit ends the watch.',
+      },
+      description: {
+        type: 'string',
+        required: true,
+        description: 'Short human-readable description shown in every monitor reminder.',
+      },
+      timeout_ms: {
+        type: 'number',
+        required: false,
+        description: 'Kill the monitor after this deadline (ms). Default 36000000 (10h). Max 36000000. Ignored when persistent is true.',
+      },
+      persistent: {
+        type: 'boolean',
+        required: false,
+        description: 'Run until kill_process or session end (no timeout). Default false.',
+      },
+    },
+  },
 ];
 
 export const MEMORY_TOOLS: ToolDefinition[] = [
