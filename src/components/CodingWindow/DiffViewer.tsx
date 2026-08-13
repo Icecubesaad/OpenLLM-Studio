@@ -21,7 +21,7 @@ export interface DiffViewerProps {
  */
 function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'): ReactNode {
   const base =
-    tone === 'added' ? 'text-[#86efac]' : tone === 'removed' ? 'text-[#fca5a5]' : 'text-[#B1ADA1]';
+    tone === 'added' ? 'text-[#7AC090]' : tone === 'removed' ? 'text-[#E07070]' : 'text-[#a09d96]';
   // Tokenize roughly: strings, comments, keywords, numbers, rest
   const parts: Array<{ text: string; className: string }> = [];
   const re =
@@ -35,7 +35,7 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
     const tok = m[0];
     let cls = base;
     if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('/*')) {
-      cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#94a3b8]';
+      cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#6c6a64]';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
       cls = tone === 'added' ? 'text-[#bbf7d0]' : tone === 'removed' ? 'text-[#fecaca]' : 'text-[#c4b5fd]';
     } else if (/^\d/.test(tok)) {

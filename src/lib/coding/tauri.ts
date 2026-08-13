@@ -26,6 +26,55 @@ export async function openFileDialog(): Promise<string | null> {
   return selected;
 }
 
+export interface SandboxStatus {
+  active: boolean;
+  profile: string;
+}
+
+export async function applySandbox(
+  workspaceRoot: string,
+  networkEnabled = true,
+): Promise<{ applied: boolean; profile: string; already_active?: boolean }> {
+  return invoke('sandbox_apply', {
+    workspaceRoot,
+    profile: 'workspace',
+    allowedRead: [],
+    allowedWrite: [],
+    networkEnabled,
+  });
+}
+
+export async function getSandboxStatus(): Promise<SandboxStatus> {
+  return invoke('sandbox_status');
+}
+
+export interface DatabaseBackupInfo {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+/** Create a consistent snapshot of the app database (Settings → Backup). */
+export async function backupDatabase(): Promise<DatabaseBackupInfo> {
+  return invoke<DatabaseBackupInfo>('backup_database');
+}
+
+/** List database backups, newest first. */
+export async function listDatabaseBackups(): Promise<DatabaseBackupInfo[]> {
+  return invoke<DatabaseBackupInfo[]>('list_database_backups');
+}
+
+/** Restore the database from a backup file (takes effect after restart). */
+export async function restoreDatabase(backupPath: string): Promise<string> {
+  return invoke<string>('restore_database', { backupPath });
+}
+
+/** Delete a backup file (backend refuses paths outside the backups dir). */
+export async function deleteDatabaseBackup(backupPath: string): Promise<void> {
+  return invoke<void>('delete_database_backup', { backupPath });
+}
+
 export async function readWorkspaceFile(
   path: string,
   workspaceRoot: string
@@ -368,6 +417,11 @@ export async function gitCheckpoint(workspaceRoot: string, message: string): Pro
 
 export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
   return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
+}
+
+/** Keep the oldest `keepCount` messages of an agent session and delete the rest. */
+export async function truncateAgentSessionMessages(sessionId: string, keepCount: number): Promise<void> {
+  return await invoke<void>('truncate_agent_messages', { sessionId, keepCount });
 }
 
 export async function runGitCommand(workspaceRoot: string, args: string[]): Promise<string> {

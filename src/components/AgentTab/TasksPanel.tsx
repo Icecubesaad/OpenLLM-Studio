@@ -53,12 +53,14 @@ export function TasksPanel({ plan }: TasksPanelProps) {
         <div className="text-[11px] font-semibold text-[#a09d96] uppercase tracking-wider mb-2">
           This chat
         </div>
-        {steps.map((step, index) => (
-          <PlanStepRow
-            key={index}
-            step={step}
-          />
-        ))}
+        <div className="space-y-2" role="list" aria-label="Tasks for this chat">
+          {steps.map((step, index) => (
+            <PlanStepRow
+              key={index}
+              step={step}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -68,7 +70,8 @@ function PlanStepRow({ step }: { step: PlanStepState }) {
   return (
     <div
       className="flex items-start gap-2 py-0.5 group"
-      aria-pressed={step.done}
+      role="listitem"
+      aria-label={`${step.done ? 'Completed' : 'Pending'}: ${step.description}`}
     >
       <div
         className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 mt-0.5 border ${

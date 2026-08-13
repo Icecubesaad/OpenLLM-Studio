@@ -5,6 +5,7 @@ import { AgentComposer } from './AgentComposer';
 import { AgentChatPanel, type AgentChatPanelHandle, type AgentToolEvent } from '../CodingWindow/AgentChatPanel';
 import { AgentInspector } from './AgentInspector';
 import type { InspectorView } from '../../lib/coding/types';
+import { clearRewindPoints, type RewindPoint } from '../../lib/coding/rewindStore';
 import { TerminalPanel } from '../CodingWindow/TerminalPanel';
 import { useAppStore } from '../../store/appStore';
 import { openFolderDialog, openFileDialog, runGitCommand, writeWorkspaceFile } from '../../lib/coding/tauri';
@@ -31,6 +32,11 @@ import {
   saveProjectContextMap,
 } from '../../lib/coding/projectLocalState';
 import { addRecentProject } from '../../lib/coding/workspace';
+import {
+  clearSubagentActivities,
+  cleanupBackgroundSubagents,
+  subscribeSubagentCommandActivity,
+} from '../../lib/coding/subagents';
 
 interface AgentTabProps {
   workspaceRoot: string | null;
@@ -100,6 +106,21 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   /** PM-09: which session (if any) has a backgrounded agent run. */
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'environment' });
+  /** Codex-style rewind points for the active session, mirrored from AgentChatPanel. */
+  const [rewindPoints, setRewindPoints] = useState<RewindPoint[]>([]);
+  const [rewindBusy, setRewindBusy] = useState(false);
+  /** Rewind the active session to a checkpoint (files + conversation restored). */
+  const handleRewindTo = useCallback((pointId: string) => {
+    if (rewindBusy || !agentPanelRef.current) return;
+    setRewindBusy(true);
+    void agentPanelRef.current.rewindTo(pointId).finally(() => setRewindBusy(false));
+  }, [rewindBusy]);
+  /** Manual snapshot of the workspace (Codex `checkpoint`). */
+  const handleCreateCheckpoint = useCallback(() => {
+    if (!agentPanelRef.current) return;
+    setRewindBusy(true);
+    void agentPanelRef.current.createCheckpointNow().finally(() => setRewindBusy(false));
+  }, []);
   // Dynamically-tracked context files for the Sources panel (UX plan §4A).
   // Populated from read_file / search_code tool events emitted by the chat panel.
   const contextFiles = useAppStore((s) => s.agentContextFiles);
@@ -156,6 +177,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [chatLoading]);
   const [hasActiveConversation, setHasActiveConversation] = useState(false);
   const [mcpPageOpen, setMcpPageOpen] = useState(false);
+  // Bumped when the MCP page closes so the sidebar MCP row/panel picks up
+  // servers the user just installed, started, or stopped.
+  const [mcpRefreshKey, setMcpRefreshKey] = useState(0);
   const [disabledSkillIds, setDisabledSkillIds] = useState<string[]>([]);
   // Durable disable: seed from .openllm/skills.json on project open.
   useEffect(() => {
@@ -581,9 +605,17 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         command: event.command,
         output: event.output,
         timestamp: Date.now(),
+        sessionId: activeSessionId || undefined,
       };
-      setCommandHistory((prev) => [...prev, newItem]);
+      setCommandHistory((prev) => [...prev.slice(-499), newItem]);
       setCommandBadgeCount((c) => c + 1);
+      // The agent often runs git through run_command (e.g. `git add -A && git
+      // commit`) instead of the dedicated git_* tools. Refresh the Git status
+      // card so the sidebar stays live after those commands too.
+      const commandLine = (event.command || '').trim();
+      if (/^git(\s|$)/i.test(commandLine) || /\bgit\s+(add|commit|push|pull|checkout|branch|reset|revert|stash|merge|rebase|rm|mv)\b/i.test(commandLine)) {
+        setGitRefreshKey((k) => k + 1);
+      }
       // Intentionally no auto-switch — Commands badge lights up instead.
     } else if (event.type === 'edit') {
       setGitRefreshKey((k) => k + 1);
@@ -619,7 +651,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         persistContextFor(workspaceRoot, [...contextFilesRef.current, event.path]);
       }
     }
-  }, [setCommandHistory, workspaceRoot, persistContextFor, openInspector]);
+  }, [setCommandHistory, workspaceRoot, activeSessionId, persistContextFor, openInspector]);
 
   // Allow the Sources panel to drop a file from the agent's tracked context.
   const handleRemoveContextFile = useCallback((path: string) => {
@@ -799,6 +831,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     });
     // Remove from the empty-session tracker as well.
     emptySessionIdsRef.current.forEach((set) => set.delete(sessionId));
+    // Rewind points for a deleted session reference orphaned git refs — drop them.
+    clearRewindPoints(sessionId);
     try {
       await deleteAgentSession(sessionId);
     } catch (err) {
@@ -1154,6 +1188,45 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     setCommandBadgeCount(0);
   }, [activeSessionId]);
 
+  // Subagent registry hygiene. `clearSubagentActivities` and
+  // `cleanupBackgroundSubagents` were both exported but never called, so the
+  // module-level maps grew for the lifetime of the process and the Subagents
+  // panel kept rendering cards from projects the user had already left.
+  // Drop everything when the project changes, and reap finished background
+  // handles on an interval while the tab is mounted.
+  useEffect(() => {
+    clearSubagentActivities();
+    cleanupBackgroundSubagents(0);
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      cleanupBackgroundSubagents();
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Delegate terminal/test output is emitted by subagents.ts after a command
+  // completes. Keep it session-tagged in the shared history so the Command
+  // Output inspector can show delegated verification/build logs alongside the
+  // parent agent's own commands, without leaking them into another chat.
+  useEffect(() => {
+    return subscribeSubagentCommandActivity((event) => {
+      const item: CommandHistoryItem = {
+        id: crypto.randomUUID(),
+        command: event.command,
+        output: event.output,
+        timestamp: event.timestamp,
+        sessionId: event.sessionId,
+        agentName: event.agentName,
+      };
+      setCommandHistory((prev) => [...prev.slice(-499), item]);
+      if (!event.sessionId || event.sessionId === activeSessionId) {
+        setCommandBadgeCount((count) => count + 1);
+      }
+    });
+  }, [activeSessionId, setCommandHistory]);
+
   // Stable handler: passing an inline arrow here would make AgentChatPanel's
   // `onPlanUpdate` effect re-run on every render and loop infinitely (the
   // `setPlanRefreshKey(k => k + 1)` always produces a new value).
@@ -1344,6 +1417,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       disabledSkillIds={disabledSkillIds}
       onOpenInspectorView={openInspector}
       onModelContextUsageChange={setModelContextUsed}
+      onRewindPointsChange={setRewindPoints}
     />
   );
 
@@ -1377,7 +1451,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           {mcpPageOpen ? (
             <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-              <McpPage onClose={() => setMcpPageOpen(false)} initialTab="installed" />
+              <McpPage
+            onClose={() => {
+              setMcpPageOpen(false);
+              setMcpRefreshKey((k) => k + 1);
+            }}
+            initialTab="installed"
+          />
             </div>
           ) : (
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -1588,6 +1668,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         variant="inline"
                         messages={activeSessionMessages}
                         modelContextUsed={modelContextUsed}
+                        rewindPoints={rewindPoints}
+                        onRewindTo={handleRewindTo}
+                        onCreateCheckpoint={handleCreateCheckpoint}
                       />
                     </div>
                   </div>
@@ -1621,6 +1704,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   hasMessages={hasActiveConversation}
                   messages={activeSessionMessages}
                   modelContextUsed={modelContextUsed}
+                  rewindPoints={rewindPoints}
+                  onRewindTo={handleRewindTo}
+                  onCreateCheckpoint={handleCreateCheckpoint}
                 />
               )}
             </div>
@@ -1675,9 +1761,18 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 disabledSkillIds={disabledSkillIds}
                 onDisabledSkillsChange={persistDisabledSkillIds}
                 skillRefreshKey={skillRefreshKey}
-                activeSessionId={activeSessionId.startsWith('temp-') ? null : activeSessionId}
+                rewindPoints={rewindPoints}
+                onRewindTo={handleRewindTo}
+                onCreateCheckpoint={handleCreateCheckpoint}
+                rewindBusy={rewindBusy}
+                // Raw id (may be a `temp-` draft id) on purpose: passing null
+                // made listSubagentActivities() fall back to "every session",
+                // so a fresh chat showed subagent cards from other chats.
+                activeSessionId={activeSessionId || null}
                 onBrowseGlobalSkills={handleBrowseSkills}
                 onNewSkill={() => setNewSkillOpen(true)}
+                onOpenMcpPage={handleOpenPlugins}
+                mcpRefreshKey={mcpRefreshKey}
               />
             </div>
           </div>

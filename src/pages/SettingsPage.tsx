@@ -6,6 +6,8 @@ import { HfTokenSection } from '../components/HfTokenSection';
 import { EnvironmentVariablesSection } from '../components/EnvironmentVariablesSection';
 import { WebSearchSettingsSection } from '../components/WebSearchSettingsSection';
 import { RuntimeSection } from '../components/RuntimeSection';
+import { DiagnosticsSection } from '../components/DiagnosticsSection';
+import { BackupSection } from '../components/BackupSection';
 import { ModelStorageSection } from '../components/ModelStorageSection';
 import { ExternalModelsSection } from '../components/ExternalModelsSection';
 import { ModelManagementSection } from '../components/ModelManagementSection';
@@ -383,6 +385,8 @@ export function SettingsPage() {
                     </button>
                   </SectionCard>
                 )}
+                <DiagnosticsSection />
+                <BackupSection />
 
                 {/* User Profile */}
                 <SectionCard>

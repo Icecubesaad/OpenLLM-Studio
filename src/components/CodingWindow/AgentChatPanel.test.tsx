@@ -26,6 +26,8 @@ const mockStore = vi.hoisted(() => {
     customAgents: [],
     loadCustomAgents: vi.fn().mockResolvedValue(undefined),
     optimizationSettings: null,
+    recordAgentTurnChanges: vi.fn(),
+    clearAgentTurnChanges: vi.fn(),
   };
   return state;
 });
@@ -93,6 +95,7 @@ vi.mock('../../lib/coding/rules', () => ({
 
 vi.mock('../../lib/coding/skills', () => ({
   discoverSkills: vi.fn().mockResolvedValue([]),
+  loadAgentSkills: vi.fn().mockResolvedValue([]),
   formatSkillDefinitions: vi.fn().mockReturnValue(''),
 }));
 
@@ -191,7 +194,9 @@ const mockToolExecutor = vi.hoisted(() => {
     runApprovedFileOperation: vi.fn().mockResolvedValue('mock file operation'),
     executeToolWithPermission: vi.fn().mockResolvedValue({ result: 'OK: mock approved tool result' }),
     getPendingEdits: vi.fn().mockReturnValue([]),
+    getAllEdits: vi.fn().mockReturnValue([]),
     getTodos: vi.fn().mockReturnValue([]),
+    setTodos: vi.fn(),
     setStepNumber: vi.fn(),
   };
 });
@@ -383,7 +388,7 @@ describe('AgentChatPanel build-mode command approval flow', () => {
     expect(approvalDialog.textContent).toContain('npm test');
 
     // Click the Allow button.
-    const allowButton = screen.getByRole('button', { name: /Allow/i });
+    const allowButton = screen.getByRole('button', { name: /^Allow once$/i });
     await user.click(allowButton);
 
     // The command should have been executed via the executor.
@@ -416,7 +421,7 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
     approvedCommands.length = 0;
   });
 
-  it('fetches only the last page (limit 10) and shows a load error with retry on failure', async () => {
+  it('fetches the current 80-message page and shows a load error with retry on failure', async () => {
     mockCodingTauri.getAgentMessages.mockRejectedValue(new Error('db is locked'));
 
     renderPanel({
@@ -425,9 +430,9 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
       selectedModel: 'qwen2.5-coder',
     });
 
-    // It should have attempted a fetch with a page limit (not the whole history).
+    // It should have attempted a bounded page fetch, not the whole history.
     await waitFor(() => {
-      expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledWith('sess-a', expect.objectContaining({ limit: 10 }));
+      expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledWith('sess-a', expect.objectContaining({ limit: 80 }));
     });
 
     // The spinner must clear (never stuck) and an error card with Retry appears.
@@ -438,8 +443,8 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
     expect(screen.queryByText(/Loading conversation/i)).not.toBeInTheDocument();
   });
 
-  it('loads the last 10 messages then loads an older page on scroll-up', async () => {
-    const last10 = Array.from({ length: 10 }, (_, i) => ({
+  it('loads the latest 80 messages then loads an older page on scroll-up', async () => {
+    const lastPage = Array.from({ length: 80 }, (_, i) => ({
       id: `m-${i}`,
       session_id: 'sess-b',
       role: 'user',
@@ -447,17 +452,17 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
       tool_calls_json: null,
       created_at: new Date(Date.now() + i * 1000).toISOString(),
     }));
-    const older10 = Array.from({ length: 10 }, (_, i) => ({
+    const olderPage = Array.from({ length: 10 }, (_, i) => ({
       id: `o-${i}`,
       session_id: 'sess-b',
       role: 'user',
       content: `old ${i}`,
       tool_calls_json: null,
-      created_at: new Date(Date.now() - (20 - i) * 1000).toISOString(),
+      created_at: new Date(Date.now() - (90 - i) * 1000).toISOString(),
     }));
     mockCodingTauri.getAgentMessages
-      .mockResolvedValueOnce(last10) // initial last-10 fetch
-      .mockResolvedValueOnce(older10); // scroll-up fetch
+      .mockResolvedValueOnce(lastPage) // initial bounded fetch
+      .mockResolvedValueOnce(olderPage); // scroll-up fetch
 
     // Stateful controlled parent: echo onSessionsChange back into the prop so
     // hydrated messages actually render (mirrors how AgentTab owns sessions).
@@ -485,9 +490,9 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
     }
     render(<Harness />);
 
-    // Only the last page is loaded initially (10 messages, not 20).
+    // Only the bounded current page is loaded initially.
     await waitFor(() => {
-      expect(screen.getByText('msg 9')).toBeInTheDocument();
+      expect(screen.getByText('msg 79')).toBeInTheDocument();
     });
     expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('old 0')).not.toBeInTheDocument();
@@ -495,7 +500,7 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
     // Simulate scrolling to the top → triggers loadOlderMessages.
     const container = await screen.findByTestId('agent-messages');
     await act(async () => {
-      Object.defineProperty(container, 'scrollTop', { value: 0, configurable: true });
+      Object.defineProperty(container, 'scrollTop', { value: 0, writable: true, configurable: true });
       container.dispatchEvent(new Event('scroll'));
     });
 

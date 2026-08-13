@@ -58,12 +58,23 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   batch_task: 'ask',
   check_subagent: 'allow',
   list_subagents: 'allow',
+  wait_tasks: 'allow',
   lsp: 'ask',
-  start_process: 'allow',
+  // SEC: start_process spawns an arbitrary shell command just like run_command
+  // (see terminal_start_process). It MUST default to 'ask'; leaving it on
+  // 'allow' let the agent bypass the run_command approval gate entirely by
+  // routing the same command through start_process. This map is the fallback
+  // used by checkPermission() whenever a tool is missing from the effective
+  // permissions map — including the window before applyAccessPermissions()
+  // resolves on a freshly constructed ToolExecutor (permissions starts as {}).
+  start_process: 'ask',
   read_process_output: 'allow',
+  // kill_process only terminates ids in the agent's own process registry
+  // (terminal_kill_process validates against the workspace root), so it is
+  // not a privilege boundary — keep it friction-free.
   kill_process: 'allow',
   list_processes: 'allow',
-  monitor: 'allow',
+  monitor: 'ask',
   skill: 'allow',
   git_status: 'allow',
   git_diff: 'allow',
@@ -211,35 +222,45 @@ export function getPermissionsForTrustLevel(
         break;
       }
       case 'low':
-      default: {
-        // True read-only: allow exploration tools only; deny all mutations.
-        if (
-          tool.startsWith('read_') ||
-          tool === 'list_directory' ||
-          tool === 'search_code' ||
-          tool === 'search_codebase' ||
-          tool === 'find_symbol' ||
-          tool === 'get_callers' ||
-          tool === 'get_callees' ||
-          tool === 'get_implementations' ||
-          tool === 'blast_radius' ||
-          tool === 'glob' ||
-          tool === 'grep' ||
-          tool === 'git_status' ||
-          tool === 'git_diff' ||
-          tool === 'memory_recall' ||
-          tool === 'search_mcp_tools' ||
-          tool === 'list_processes' ||
-          tool === 'attempt_completion' ||
-          tool === 'skill' ||
-          tool === 'todowrite'
-        ) {
-          map[tool] = allowAll(tool, false);
-        } else {
-          map[tool] = deny(tool);
-        }
-        break;
-      }
+            default: {
+              // Low trust: reads are free, writes require confirmation, terminal/destructive denied.
+              if (
+                tool.startsWith('read_') ||
+                tool === 'list_directory' ||
+                tool === 'search_code' ||
+                tool === 'search_codebase' ||
+                tool === 'find_symbol' ||
+                tool === 'get_callers' ||
+                tool === 'get_callees' ||
+                tool === 'get_implementations' ||
+                tool === 'blast_radius' ||
+                tool === 'glob' ||
+                tool === 'grep' ||
+                tool === 'git_status' ||
+                tool === 'git_diff' ||
+                tool === 'memory_recall' ||
+                tool === 'search_mcp_tools' ||
+                tool === 'list_processes' ||
+                tool === 'attempt_completion' ||
+                tool === 'skill' ||
+                tool === 'todowrite'
+              ) {
+                map[tool] = allowAll(tool, false);
+              } else if (
+                tool === 'write_file' ||
+                tool === 'edit_file' ||
+                tool === 'apply_patch' ||
+                tool === 'batch_patch' ||
+                tool === 'create_directory' ||
+                tool === 'rename_path' ||
+                tool === 'memory_store'
+              ) {
+                map[tool] = ask(tool);
+              } else {
+                map[tool] = deny(tool);
+              }
+              break;
+            }
     }
   }
 
@@ -303,7 +324,7 @@ const READ_ONLY_TOOLS = new Set([
   'blast_radius', 'glob', 'grep', 'git_status', 'git_diff',
   'memory_recall', 'search_mcp_tools', 'list_processes',
   'read_process_output', 'attempt_completion', 'skill', 'todowrite',
-  'check_subagent', 'list_subagents',
+  'check_subagent', 'list_subagents', 'wait_tasks',
 ]);
 
 const WRITE_TOOLS = new Set([

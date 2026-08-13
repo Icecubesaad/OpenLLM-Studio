@@ -79,6 +79,14 @@ import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
 import { ApprovalDialog, type ApprovalRequest } from './ApprovalDialog';
+import {
+  createRewindPoint,
+  listRewindPoints,
+  rewindToPoint,
+  subscribeRewindStore,
+  type RewindPoint,
+} from '../../lib/coding/rewindStore';
+import { truncateAgentSessionMessages } from '../../lib/coding/tauri';
 import { ChatSessionTabs } from './ChatSessionTabs';
 import { AgentErrorBoundary } from './AgentErrorBoundary';
 
@@ -156,6 +164,12 @@ export interface AgentChatPanelHandle {
   runVerifyFixLoop: () => Promise<{ success: boolean; finalSummary: string }>;
   /** Return the current list of pending edits from the active tool executor. */
   getAllEdits: () => PendingEdit[];
+  /** Rewind the active session to a checkpoint: restores files + truncates the conversation. */
+  rewindTo: (pointId: string) => Promise<{ success: boolean; error?: string }>;
+  /** Manually snapshot the workspace now (Codex-style checkpoint). */
+  createCheckpointNow: () => Promise<boolean>;
+  /** Current rewind points for the active session (newest first). */
+  getRewindPoints: () => RewindPoint[];
   /** Force a re-fetch of the active session's messages from the DB. Used when
    * switching into this tab (which stays mounted) so stale in-memory state is
    * replaced with the latest persisted conversation. */
@@ -244,6 +258,9 @@ interface AgentChatPanelProps {
    * Pass null when no compact override — parent should fall back to raw transcript.
    */
   onModelContextUsageChange?: (usedTokens: number | null) => void;
+  /** Fired whenever the active session's rewind points change (create/rewind/session switch).
+   *  Lets the parent mirror the list into the composer dropdown + inspector. */
+  onRewindPointsChange?: (points: RewindPoint[]) => void;
 }
 
 /** Events surfaced to the parent for inspector reactivity (UX plan §3). */
@@ -668,7 +685,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   onSessionLoadChange,
   onOpenInspectorView,
   onModelContextUsageChange,
+  onRewindPointsChange,
 }: AgentChatPanelProps, ref) {
+  // Latest rewind-points callback, so the store subscription effect can stay
+  // mounted once and still see fresh closures from the parent.
+  const onRewindPointsChangeRef = useRef(onRewindPointsChange);
+  onRewindPointsChangeRef.current = onRewindPointsChange;
   // Data-testid constants for E2E testing
   const storeActiveFile = useAppStore((s) => s.activeFile);
   const storeSelection = useAppStore((s) => s.editorSelection);
@@ -1758,6 +1780,103 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // Ref to latest handleSend so Build from Plan can auto-submit
   const handleSendRef = useRef<(msg?: string) => Promise<void>>();
   const handleStopRef = useRef<() => void | Promise<void>>(() => {});
+
+  // ─── Rewind (Codex-style session checkpoints) ───
+  const rewindToRef = useRef<(id: string) => Promise<{ success: boolean; error?: string }>>(
+    async () => ({ success: false, error: 'Rewind not ready yet.' }),
+  );
+  const createCheckpointNowRef = useRef<() => Promise<boolean>>(async () => false);
+  const [rewindPoints, setRewindPoints] = useState<RewindPoint[]>([]);
+  const [rewindMenuOpen, setRewindMenuOpen] = useState(false);
+  const [rewindNotice, setRewindNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  // Keep the dropdown + inspector in sync with the store for the active session.
+  useEffect(() => {
+    const refresh = () => {
+      const sid = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      const points = sid ? listRewindPoints(sid) : [];
+      setRewindPoints(points);
+      onRewindPointsChangeRef.current?.(points);
+    };
+    refresh();
+    return subscribeRewindStore(refresh);
+  }, [resolveSessionId]);
+
+  // Auto-dismiss the rewind notice.
+  useEffect(() => {
+    if (!rewindNotice) return;
+    const t = window.setTimeout(() => setRewindNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [rewindNotice]);
+
+  /** Rewind the active session to a rewind point: halt the run, restore the
+   *  working tree, truncate the conversation (memory + DB), clear live state. */
+  const rewindTo = useCallback(
+    async (pointId: string): Promise<{ success: boolean; error?: string }> => {
+      const sessionId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      if (!sessionId || !workspaceRoot) {
+        return { success: false, error: 'No active session or workspace.' };
+      }
+      // Halt any in-flight run so late events can't fight the rewind.
+      agentRunnerRef.current?.stop();
+      try { handleStopRef.current?.(); } catch { /* best effort */ }
+      abortControllerRef.current?.abort();
+      runGenerationRef.current += 1;
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+
+      const result = await rewindToPoint(workspaceRoot, sessionId, pointId);
+      if (!result.success || !result.point) {
+        setRewindNotice({ tone: 'error', text: result.error ?? 'Rewind failed.' });
+        return { success: false, error: result.error };
+      }
+
+      const keepCount = result.point.messageIndex;
+      // Truncate the conversation in memory to before the rewound turn.
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? { ...s, messages: s.messages.slice(0, keepCount), lastActiveAt: new Date().toISOString() }
+            : s,
+        ),
+      );
+      // Clear live-run UI state.
+      setStreamingContent('');
+      setExecutingTools([]);
+      setLatestPlan(null);
+      clearTurnChanges();
+      // Persist the truncation so a reload does not resurrect rewound turns.
+      truncateAgentSessionMessages(sessionId, keepCount).catch(() => {});
+      setRewindMenuOpen(false);
+      setRewindNotice({ tone: 'ok', text: `Rewound to "${result.point.label}" — files and conversation restored.` });
+      onFileExplorerRefreshProp?.();
+      onEditsUpdate?.([]);
+      return { success: true };
+    },
+    [workspaceRoot, resolveSessionId, setSessions, clearTurnChanges, onFileExplorerRefreshProp, onEditsUpdate],
+  );
+  rewindToRef.current = rewindTo;
+
+  /** Manual snapshot (Codex `checkpoint`). Returns false when unavailable (non-git). */
+  const createCheckpointNow = useCallback(async (): Promise<boolean> => {
+    const sessionId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+    if (!sessionId || !workspaceRoot) return false;
+    const active = sessions.find((s) => s.id === sessionId);
+    const point = await createRewindPoint(
+      workspaceRoot,
+      sessionId,
+      active?.messages.length ?? 0,
+      'Manual checkpoint',
+    );
+    if (point) {
+      setRewindNotice({ tone: 'ok', text: 'Checkpoint created.' });
+      return true;
+    }
+    setRewindNotice({ tone: 'error', text: 'Checkpoint failed — requires a git workspace.' });
+    return false;
+  }, [resolveSessionId, workspaceRoot, sessions]);
+  createCheckpointNowRef.current = createCheckpointNow;
   /** Bumped on every stop so late tokens/tools from a killed run are ignored. */
   const runGenerationRef = useRef(0);
   const agentRunnerRef = useRef<InstanceType<typeof AgentRunner> | null>(null);
@@ -2104,6 +2223,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       void handleStopRef.current?.();
     },
     getAllEdits: () => toolExecutorRef.current.getPendingEdits(),
+    rewindTo: (pointId: string) => rewindToRef.current(pointId),
+    createCheckpointNow: () => createCheckpointNowRef.current(),
+    getRewindPoints: () => {
+      const sid = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      return sid ? listRewindPoints(sid) : [];
+    },
     refresh: () => {
       // Forget that we've already hydrated the active session so the load
       // effect re-fetches the latest from the DB. If no session is active yet,
@@ -3385,6 +3510,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     let targetSessionId = resolveSessionId(activeSessionId);
     let localMessages = activeMessages;
+    // Rewind checkpoint index: the message count BEFORE this turn's user
+    // message is appended — rewinding restores the conversation to this point.
+    const rewindMessageIndex = localMessages.length;
 
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
@@ -3519,6 +3647,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       dbSaveMessage(targetSessionId, userMessage);
     }
 
+    // ─── Rewind checkpoint (Codex-style): snapshot the workspace at the start
+    // of this turn so the user can rewind to it later. Fire-and-forget — a
+    // slow git stash must never block the run. No-ops when checkpoints are
+    // unavailable (non-git workspace in the Tauri runtime).
+    if (targetSessionId && !targetSessionId.startsWith('temp-')) {
+      void createRewindPoint(
+        workspaceRoot,
+        targetSessionId,
+        rewindMessageIndex,
+        compactTitleFallback(currentInput),
+      ).catch(() => {});
+    }
+
     // ─── Parallel prep (P1): cache + Promise.all so we don't serial-wait ───
     const fileTreeStr = fileTreeCacheRef.current?.workspaceRoot === workspaceRoot
       ? fileTreeCacheRef.current.tree
@@ -3642,7 +3783,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const enabledSkills = (disabledSkillIds && disabledSkillIds.length > 0)
       ? skills.filter((s) => !disabledSkillIds.includes(s.id))
       : skills;
-    getToolExecutor(activeSessionId).setAvailableSkills(enabledSkills);
+    // Register on `targetSessionId`, NOT `activeSessionId`. On the first send of
+    // a draft chat the temp id was already swapped for the real DB id above, but
+    // `activeSessionId` is a render-closure value and still holds the temp id.
+    // Using it registered the skills on a ToolExecutor that is never run, so the
+    // `skill` tool saw zero skills for the first message of every new chat.
+    getToolExecutor(targetSessionId).setAvailableSkills(enabledSkills);
     const skillCatalog = formatSkillDefinitions(enabledSkills);
 
     const envBlock = env ? '\n\n' + buildEnvBlock(env) : '';
@@ -4197,6 +4343,85 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 : undefined
             }
           />
+        </div>
+      )}
+
+      {/* Rewind toolbar — Codex-style session checkpoints (editor mode) */}
+      {!minimal && (
+        <div className="flex items-center gap-2 px-3 py-1.5 border-b border-[rgba(250,249,245,0.06)] bg-[#141413]">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setRewindMenuOpen((o) => !o)}
+              className="click-scale flex items-center gap-1.5 px-2 py-1 text-[11px] text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.05)] rounded-lg transition-all border border-[rgba(250,249,245,0.06)]"
+              title="Rewind the session to an earlier checkpoint (restores files + conversation)"
+              aria-label="Rewind session"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 8v8m3-9H5a1 1 0 00-1 1v7a1 1 0 001 1h4a1 1 0 001-1V9a1 1 0 00-1-1z" />
+              </svg>
+              <span>Rewind</span>
+              {rewindPoints.length > 0 && (
+                <span className="min-w-[16px] px-1 py-px rounded-full bg-[#C15F3C]/20 text-[#E8A090] text-[10px] font-mono text-center">
+                  {rewindPoints.length}
+                </span>
+              )}
+            </button>
+            {rewindMenuOpen && (
+              <div className="absolute top-full left-0 mt-1 z-50 w-72 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-2xl py-1 max-h-72 overflow-y-auto">
+                <div className="px-3 py-1.5 text-[10px] text-[#6c6a64] uppercase tracking-wider">
+                  Rewind to checkpoint
+                </div>
+                {rewindPoints.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-[#6c6a64]">
+                    No checkpoints yet — one is created automatically at the start of every turn.
+                  </div>
+                ) : (
+                  rewindPoints.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => void rewindTo(p.id)}
+                      className="click-scale w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-start gap-2"
+                      title={`Rewind to before "${p.label}" — restores files and removes this turn and everything after`}
+                    >
+                      <svg className="w-3 h-3 mt-0.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v5h5" />
+                      </svg>
+                      <span className="min-w-0">
+                        <span className="block text-[12px] text-[#e8e4dc] truncate">{p.label}</span>
+                        <span className="block text-[10px] text-[#6c6a64] font-mono mt-0.5">
+                          {new Date(p.timestamp).toLocaleString()}
+                        </span>
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void createCheckpointNow()}
+            className="click-scale flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)] rounded-lg transition-all border border-[rgba(250,249,245,0.06)]"
+            title="Create a manual checkpoint now"
+          >
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m-7-7h14" />
+            </svg>
+            <span>Checkpoint</span>
+          </button>
+          {rewindNotice && (
+            <span
+              className={`text-[11px] ${
+                rewindNotice.tone === 'ok' ? 'text-[#7AC090]' : 'text-[#E07070]'
+              }`}
+            >
+              {rewindNotice.text}
+            </span>
+          )}
         </div>
       )}
 

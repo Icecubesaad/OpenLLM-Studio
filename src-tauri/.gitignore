@@ -15,3 +15,6 @@
 test_*.sh
 TASK_*.md
 *.tmp
+
+# Updater signing keys — NEVER commit the private key
+/.tauri/

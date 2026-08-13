@@ -108,6 +108,9 @@ const mockExecutor = {
   getPendingEdits: vi.fn(() => mockPendingEdits.filter((e) => e.status === 'pending')),
   getAllEdits: vi.fn(() => [...mockPendingEdits]),
   getTodos: vi.fn(() => [...mockTodos]),
+  // Mirrors ToolExecutor.getCustomAgents — needed for the live task-tool
+  // roster passed into getToolsForModel by AgentRunner.
+  getCustomAgents: vi.fn(() => []),
   setStepNumber: vi.fn(),
   hasSessionRead: vi.fn(() => false),
   trackFileRead: vi.fn(),
@@ -425,6 +428,143 @@ describe('AgentRunner', () => {
     expect(result.pendingEdits.length).toBeGreaterThanOrEqual(1);
     expect(capturedEdits.length).toBeGreaterThanOrEqual(1);
     expect(capturedEdits[capturedEdits.length - 1].path).toBe('src/lib/new.ts');
+  });
+
+  it('fires post-edit verification without blocking the loop when the gate is slow', async () => {
+    const verification = await import('./verification');
+    const runVerificationGate = vi.mocked(verification.runVerificationGate);
+    // A gate that never settles (simulating a 30s+ project typecheck). The
+    // runner must NOT await it — the loop continues and completes normally.
+    runVerificationGate.mockResolvedValueOnce(
+      new Promise<never>(() => {}),
+    );
+
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'tc-verify-1',
+          type: 'function',
+          function: {
+            name: 'write_file',
+            arguments: JSON.stringify({ path: 'src/lib/a.ts', content: 'export const a = 1;' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'tc-verify-2',
+          type: 'function',
+          function: {
+            name: 'attempt_completion',
+            arguments: JSON.stringify({ summary: 'Done' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+    });
+    // Simulate a real project manifest so the async gate fires at all.
+    (runner as unknown as { workspaceHasProjectManifest: () => Promise<boolean> }).workspaceHasProjectManifest =
+      async () => true;
+
+    const startedAt = Date.now();
+    const result = await runner.run([{ role: 'user', content: 'write a file then finish' }]);
+    const elapsed = Date.now() - startedAt;
+
+    expect(result.completed).toBe(true);
+    // The gate was fired, but the run finished without waiting for it.
+    expect(runVerificationGate).toHaveBeenCalled();
+    expect(elapsed).toBeLessThan(5000);
+  });
+
+  it('injects post-edit verification failures into the next model call without stalling', async () => {
+    const verification = await import('./verification');
+    const runVerificationGate = vi.mocked(verification.runVerificationGate);
+    const capturedMessages: unknown[][] = [];
+
+    // First gate call (async post-edit) fails fast; later calls (completion
+    // hard gate) pass — the model must not be blocked from finishing after
+    // the failure was surfaced.
+    runVerificationGate.mockImplementation(async () => {
+      if (runVerificationGate.mock.calls.length === 1) {
+        return {
+          passed: false,
+          results: [
+            {
+              command: 'tsc --noEmit',
+              passed: false,
+              stdout: '',
+              stderr: 'error TS2339: Property x does not exist',
+            },
+          ],
+          summary: '1 of 1 verification command(s) failed.',
+        };
+      }
+      return { passed: true, results: [] };
+    });
+
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      capturedMessages.push(messages as unknown[]);
+      const call = codingAgentChat.mock.calls.length;
+      if (call === 1) {
+        return {
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-verify-fail-1',
+              type: 'function',
+              function: {
+                name: 'write_file',
+                arguments: JSON.stringify({ path: 'src/lib/b.ts', content: 'export const b = 2;' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        };
+      }
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-verify-fail-2',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+    });
+    (runner as unknown as { workspaceHasProjectManifest: () => Promise<boolean> }).workspaceHasProjectManifest =
+      async () => true;
+
+    const result = await runner.run([{ role: 'user', content: 'write then finish' }]);
+    expect(result.completed).toBe(true);
+
+    // The failure must appear in the model's context for the following turn.
+    const secondCall = capturedMessages[1];
+    expect(secondCall).toBeDefined();
+    const systemTexts = (secondCall as { role: string; content: string }[])
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content);
+    expect(systemTexts.some((t) => t.includes('[ASYNC VERIFY]'))).toBe(true);
+    expect(systemTexts.some((t) => t.includes('error TS2339'))).toBe(true);
   });
 
   it('reports running as true during execution and false after completion', async () => {
@@ -1405,6 +1545,12 @@ describe('planStateFromTodoItems', () => {
 
     const allDone = planStateFromTodoItems(['[x] One', '[x] Two']);
     expect(allDone.status).toBe('completed');
+
+    const active = planStateFromTodoItems(['[•] Implement', '[ ] Verify']);
+    expect(active.steps).toEqual([
+      { description: 'Implement', done: false, inProgress: true },
+      { description: 'Verify', done: false },
+    ]);
   });
 
   it('strips legacy [Project]/[Chat] prefixes', () => {

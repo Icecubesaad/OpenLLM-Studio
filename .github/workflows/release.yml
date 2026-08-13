@@ -1,87 +1,151 @@
-name: Release
+name: release
+
+# Build signed, auto-updatable installers and publish them to a GitHub Release.
+#
+# BEFORE FIRST USE (one-time, ~5 minutes):
+#   1. Push this repo to GitHub (the updater endpoint in tauri.conf.json is set
+#      to `https://github.com/OWNER/REPO/releases/latest/download/...` — replace
+#      OWNER/REPO with the real owner and repository name).
+#   2. Add two secrets to the repo (Settings → Secrets and variables → Actions):
+#        - TAURI_SIGNING_PRIVATE_KEY         (contents of src-tauri/.tauri/updater.key)
+#        - TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the key password you chose at generation)
+#      If the secrets are absent the build still runs and uploads unsigned
+#      installers — useful for beta; the app will show a SmartScreen/Gatekeeper
+#      warning on those builds. The updater signature is independent of OS code
+#      signing and still protects updates from tampering.
+#
+# To release: bump the version in src-tauri/tauri.conf.json (and package.json),
+# then `git tag v0.1.8 && git push origin v0.1.8`.
+
 on:
   push:
     tags:
       - 'v*'
 
 jobs:
-  release:
-    permissions:
-      contents: write
+  build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows-latest
-            args: ''
+            target: x86_64-pc-windows-msvc
+            arch: x86_64
           - platform: macos-latest
-            args: '--target aarch64-apple-darwin'
-          - platform: macos-latest
-            args: '--target x86_64-apple-darwin'
-          - platform: ubuntu-22.04
-            args: ''
-
+            target: aarch64-apple-darwin
+            arch: aarch64
+          - platform: macos-13
+            target: x86_64-apple-darwin
+            arch: x86_64
+          - platform: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
     runs-on: ${{ matrix.platform }}
+    env:
+      TAURI_TARGET: ${{ matrix.target }}
+      MANIFEST_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - name: Install dependencies (Ubuntu)
-        if: matrix.platform == 'ubuntu-22.04'
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: 'npm'
+          node-version: 20
+          cache: npm
 
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          key: ${{ matrix.platform }}-${{ matrix.args }}
+          targets: ${{ matrix.target }}
 
-      - name: Install frontend dependencies
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend deps
         run: npm ci
 
-      - name: Verify release token
+      - name: Build frontend
+        run: npm run build
+
+      # Fail loudly if the updater endpoint still has the OWNER/REPO
+      # placeholder — otherwise every release ships a 404 updater.
+      - name: Verify updater endpoint configured
         shell: bash
         run: |
-          if [ -z "${{ secrets.RELEASE_TOKEN }}" ]; then
-            echo "ERROR: RELEASE_TOKEN secret is not set!"
+          if grep -q 'OWNER/REPO' src-tauri/tauri.conf.json; then
+            echo "::error::Replace OWNER/REPO in src-tauri/tauri.conf.json with your real GitHub owner/repo (the URL your releases are published to) before tagging a release."
             exit 1
-          else
-            echo "RELEASE_TOKEN is configured (length: ${#RELEASE_TOKEN})"
           fi
-        env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
-      - name: Build and release
-        uses: tauri-apps/tauri-action@v0
+      - name: Build Tauri app (signed if secrets present)
+        run: npm run build:tauri
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'OpenLLM Studio ${{ github.ref_name }}'
-          releaseBody: 'See the assets to download and install this version.'
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      - name: Verify artifacts exist
+      # The Tauri v2 updater build REQUIRES the signing key (it produces the
+      # .sig + update manifest only when present). Fail fast with a clear
+      # message instead of an opaque compile error. Uses `secrets.*` directly
+      # in the condition — `env.*` here would always be empty because the
+      # secret is only injected into the Build step's env block.
+      - name: Require updater signing key
+        if: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY == '' }}
+        run: |
+          echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is not set. The updater build requires it."
+          echo "Add the two secrets from src-tauri/.tauri/updater.key (key contents + the password you chose when generating)."
+          exit 1
+
+      # The updater needs a manifest named exactly
+      # `{{target}}-{{arch}}-{{current_version}}` (no extension) so the static
+      # `releases/latest/download/...` endpoint resolves. Tauri writes it as
+      # e.g. openllm-studio_0.1.7_x64-setup.nsis.json — rename it here.
+      - name: Rename updater manifest
         shell: bash
         run: |
-          if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
-            ls -la src-tauri/target/release/bundle/msi/*.msi || echo "WARNING: No MSI artifact found"
-          elif [[ "${{ matrix.platform }}" == "macos-latest" ]]; then
-            ls -la src-tauri/target/release/bundle/dmg/*.dmg || echo "WARNING: No DMG artifact found"
-          elif [[ "${{ matrix.platform }}" == "ubuntu-22.04" ]]; then
-            ls -la src-tauri/target/release/bundle/appimage/*.AppImage || echo "WARNING: No AppImage found"
-            ls -la src-tauri/target/release/bundle/deb/*.deb || echo "WARNING: No DEB found"
+          set -euxo pipefail
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          # Find the generated update manifest(s) under the bundle dir and
+          # rename EACH to the static endpoint pattern the updater resolves:
+          # {{target}}-{{arch}}-{{current_version}}. Fail loudly if none exist
+          # (the signing key is required, so a missing manifest is a real bug,
+          # not an "unsigned build" case).
+          mapfile -t MANIFESTS < <(find src-tauri/target/release/bundle -name '*.json' -type f || true)
+          echo "Generated manifests: ${MANIFESTS[@]:-none}"
+          if [ ${#MANIFESTS[@]} -eq 0 ]; then
+            echo "::error::No updater manifest generated. Check that tauri-plugin-updater is configured and the signing key is present."
+            exit 1
           fi
+          RENAMED=""
+          for manifest in "${MANIFESTS[@]}"; do
+            name="${{ env.TAURI_TARGET }}-${{ env.MANIFEST_ARCH }}-$VERSION"
+            # Multiple manifests (e.g. .dmg + .app.tar.gz) need distinct names;
+            # append a short suffix when more than one is found.
+            if [ ${#MANIFESTS[@]} -gt 1 ]; then
+              name="${name}-$(basename "$manifest" | sed 's/[^a-zA-Z0-9]//g' | cut -c1-24)"
+            fi
+            mv "$manifest" "$name"
+            RENAMED="$RENAMED $name"
+          done
+          echo "MANIFEST_FILE=$(echo "$RENAMED" | xargs)" >> "$GITHUB_ENV"
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*.sig
+            ${{ env.MANIFEST_FILE }}
+          generate_release_notes: true

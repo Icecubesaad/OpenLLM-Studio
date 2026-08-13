@@ -31,6 +31,49 @@ fn rotate_logs(logs_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Return the tail of the crash log for diagnostics (Settings → Diagnostics).
+/// Combines the release-mode log redirect file with the always-on panic hook
+/// log so support can see what happened before a crash, even in dev builds.
+#[tauri::command]
+pub fn get_crash_log(
+    app: tauri::AppHandle,
+    max_lines: Option<usize>,
+) -> Result<String, String> {
+    use std::io::Read;
+    use tauri::Manager;
+
+    let max = max_lines.unwrap_or(200);
+    let mut collected: Vec<String> = Vec::new();
+
+    // Primary: release-mode log redirect file.
+    if let Ok(dir) = app.path().app_data_dir() {
+        let log_path = dir.join("logs").join("openllm-studio.log");
+        if let Ok(mut f) = std::fs::File::open(&log_path) {
+            let mut buf = String::new();
+            let _ = f.read_to_string(&mut buf);
+            collected.extend(buf.lines().map(|l| l.to_string()));
+        }
+    }
+
+    // Secondary: the panic hook log (always written, even in dev).
+    let panic_log = std::env::temp_dir().join("openllm-studio-panic.log");
+    if let Ok(mut f) = std::fs::File::open(&panic_log) {
+        let mut buf = String::new();
+        let _ = f.read_to_string(&mut buf);
+        if !buf.trim().is_empty() {
+            if !collected.is_empty() {
+                collected.push(String::new());
+            }
+            collected.push("── Panic log ──".to_string());
+            collected.extend(buf.lines().map(|l| l.to_string()));
+        }
+    }
+
+    // Return the most recent `max` lines.
+    let tail: Vec<String> = collected.into_iter().rev().take(max).collect();
+    Ok(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
+}
+
 pub fn init_logging(app_data_dir: &Path) -> Result<(LogRedirectGuards, PathBuf), String> {
     let logs_dir = app_data_dir.join("logs");
     fs::create_dir_all(&logs_dir)

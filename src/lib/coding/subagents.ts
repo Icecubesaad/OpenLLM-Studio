@@ -1,7 +1,7 @@
 import { codingAgentChat } from './tauri';
 import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
-import { getAgent, SUBAGENT_RESTRICTED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
+import { getAgent, SUBAGENT_RESTRICTED_TOOLS, SUBAGENT_REQUIRED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
 import type { AgentDefinition } from './agents';
 import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
@@ -95,12 +95,56 @@ export async function callWithMutex<T>(fn: () => Promise<T>, sessionId: string =
 // Tracks subagents dispatched with background:true so the parent can poll
 // their status via check_subagent / list_subagents tools.
 
+/** A text-only subagent reply at least this long counts as its final report. */
+const SUBAGENT_REPORT_MIN_CHARS = 80;
+
 const backgroundSubagents = new Map<string, BackgroundSubagentHandle>();
 const sessionSubagentCounts = new Map<string, number>();
 
 /** Generate a unique subagent ID. */
 function generateSubagentId(): string {
   return `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Build a short human-readable summary of a tool call's primary argument. */
+function summarizeToolCall(toolName: string, args: Record<string, unknown>): string {
+  const str = (k: string): string => {
+    const v = args[k];
+    return typeof v === 'string' ? v : '';
+  };
+  switch (toolName) {
+    case 'read_file':
+    case 'write_file':
+    case 'edit_file':
+    case 'apply_patch':
+    case 'create_directory':
+    case 'delete_path':
+    case 'rename_path':
+      return str('path') || str('file') || '';
+    case 'list_directory':
+      return str('path') || '.';
+    case 'grep':
+    case 'search_code':
+    case 'search_codebase':
+    case 'find_symbol':
+      return str('pattern') || str('query') || str('symbol') || '';
+    case 'glob':
+      return str('pattern') || '';
+    case 'run_command':
+    case 'run_tests':
+      return str('command') || '';
+    case 'get_callers':
+    case 'get_callees':
+    case 'get_implementations':
+    case 'blast_radius':
+      return str('symbol') || str('name') || '';
+    case 'lsp':
+      return `${str('operation') || ''} ${str('symbol') || str('path') || ''}`.trim();
+    case 'attempt_completion':
+      return 'done';
+    default:
+      return str('path') || str('query') || str('command') || str('name') || '';
+  }
 }
 
 /** Increment the subagent count for a session, enforcing the cap. */
@@ -145,6 +189,70 @@ export function updateBackgroundSubagent(subagentId: string, status: BackgroundS
   }
 }
 
+/** Outcome of a wait_tasks call, in the same order the IDs were requested. */
+export interface WaitTasksResult {
+  /** Handles that reached a terminal state (completed/failed), input order. */
+  handles: BackgroundSubagentHandle[];
+  /** IDs that were still running when the timeout elapsed. */
+  stillRunning: string[];
+  /** IDs that were never registered (typo or already cleaned up). */
+  unknown: string[];
+  /** True if the timeout elapsed before the wait condition was met. */
+  timedOut: boolean;
+  /** Wait mode used ('all' | 'any'). */
+  mode: 'all' | 'any';
+  elapsedMs: number;
+}
+
+/**
+ * Grok parity (get_task_output with wait_all / wait_any): block until every
+ * listed background subagent reaches a terminal state (mode 'all'), or until
+ * the first one does (mode 'any'), or until `timeoutMs` elapses. Polls the
+ * in-memory registry — no model calls, so this never contends with the
+ * parent's mutex.
+ */
+export async function waitForBackgroundSubagents(
+  taskIds: string[],
+  timeoutMs: number,
+  mode: 'all' | 'any' = 'all',
+): Promise<WaitTasksResult> {
+  const started = Date.now();
+  const deadline = started + Math.max(0, timeoutMs);
+  // Unknown (never-registered) IDs count as terminal — there is nothing to
+  // wait for; the tool formats them as errors. Only a registered-but-running
+  // handle actually blocks the wait.
+  const isTerminal = (h?: BackgroundSubagentHandle) => !h || h.status !== 'running';
+
+  // Poll every 150ms.
+  for (;;) {
+    const entries = taskIds.map((id) => ({ id, handle: getBackgroundSubagent(id) }));
+    const met = mode === 'any'
+      ? entries.some((e) => isTerminal(e.handle))
+      : entries.every((e) => isTerminal(e.handle));
+    if (met || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  const handles: BackgroundSubagentHandle[] = [];
+  const stillRunning: string[] = [];
+  const unknown: string[] = [];
+  for (const id of taskIds) {
+    const h = getBackgroundSubagent(id);
+    if (!h) unknown.push(id);
+    else if (h.status === 'running') stillRunning.push(id);
+    else handles.push(h);
+  }
+
+  return {
+    handles,
+    stillRunning,
+    unknown,
+    timedOut: stillRunning.length > 0 || (mode === 'all' && unknown.length > 0),
+    mode,
+    elapsedMs: Date.now() - started,
+  };
+}
+
 /**
  * Production fix: Clean up completed/failed background subagents that have
  * been sitting in the map for longer than `maxAgeMs`. Prevents unbounded
@@ -174,6 +282,16 @@ export function cleanupBackgroundSubagents(maxAgeMs: number = 5 * 60 * 1000): nu
 // render live progress (Claude Code / Codex style). Node-safe: uses a plain
 // EventTarget polyfill when window is unavailable (tests / Node).
 
+/** A single tool call made by a subagent, mirrored to the UI for in-card display. */
+export interface SubagentToolCall {
+  /** Tool name (e.g. "read_file", "grep"). */
+  name: string;
+  /** Short human-readable summary of the primary argument. */
+  summary: string;
+  /** Status of this individual call. */
+  status: 'running' | 'done' | 'error';
+}
+
 /** A single subagent's live activity state, mirrored to the UI. */
 export interface SubagentActivity {
   id: string;
@@ -186,6 +304,8 @@ export interface SubagentActivity {
   currentTool?: string;
   /** Files read so far (for display in the inspector). */
   filesRead: string[];
+  /** Ordered list of tool calls this subagent has made (for in-card display). */
+  toolCalls: SubagentToolCall[];
   startedAt: number;
   endedAt?: number;
   /** Short preview of the result (set on completion). */
@@ -199,6 +319,30 @@ export interface SubagentActivity {
 const subagentActivities = new Map<string, SubagentActivity>();
 let activityTarget: EventTarget | null = null;
 
+/**
+ * Retention cap for the activity registry.
+ *
+ * This map is module-level and used to live for the whole app process:
+ * `clearSubagentActivities` existed but was never called from app code, so a
+ * long session that spawned many subagents grew it without bound and the
+ * inspector had to render every historical card. Finished activities are now
+ * evicted oldest-first once the cap is exceeded; live ones are never evicted.
+ */
+const MAX_RETAINED_ACTIVITIES = 200;
+
+function pruneActivities(): void {
+  if (subagentActivities.size <= MAX_RETAINED_ACTIVITIES) return;
+  const finished = Array.from(subagentActivities.values())
+    .filter((a) => a.status === 'completed' || a.status === 'failed')
+    .sort((a, b) => (a.endedAt ?? a.startedAt) - (b.endedAt ?? b.startedAt));
+  let excess = subagentActivities.size - MAX_RETAINED_ACTIVITIES;
+  for (const activity of finished) {
+    if (excess <= 0) break;
+    subagentActivities.delete(activity.id);
+    excess--;
+  }
+}
+
 function getActivityTarget(): EventTarget {
   if (!activityTarget) {
     // In Node (tests), EventTarget is available globally in Node 18+.
@@ -210,6 +354,32 @@ function getActivityTarget(): EventTarget {
 }
 
 const ACTIVITY_EVENT = 'subagent-activity';
+const SUBAGENT_COMMAND_EVENT = 'subagent-command-output';
+
+/** A completed terminal/test invocation made by a subagent. */
+export interface SubagentCommandActivity {
+  sessionId?: string;
+  agentName: string;
+  command: string;
+  output: string;
+  timestamp: number;
+}
+
+/** Subscribe to terminal/test output produced by subagents. */
+export function subscribeSubagentCommandActivity(
+  cb: (command: SubagentCommandActivity) => void,
+): () => void {
+  const target = getActivityTarget();
+  const handler = (e: Event) => cb((e as CustomEvent<SubagentCommandActivity>).detail);
+  target.addEventListener(SUBAGENT_COMMAND_EVENT, handler);
+  return () => target.removeEventListener(SUBAGENT_COMMAND_EVENT, handler);
+}
+
+function emitSubagentCommandActivity(command: SubagentCommandActivity): void {
+  getActivityTarget().dispatchEvent(
+    new CustomEvent<SubagentCommandActivity>(SUBAGENT_COMMAND_EVENT, { detail: command }),
+  );
+}
 
 /** Subscribe to all subagent activity updates. Returns an unsubscribe fn. */
 export function subscribeSubagentActivity(cb: (activity: SubagentActivity) => void): () => void {
@@ -227,6 +397,7 @@ function emitSubagentActivity(activity: SubagentActivity): void {
 /** Register / update a subagent activity entry and emit to subscribers. */
 export function upsertSubagentActivity(activity: SubagentActivity): void {
   subagentActivities.set(activity.id, activity);
+  pruneActivities();
   emitSubagentActivity(activity);
 }
 
@@ -246,11 +417,14 @@ export function listSubagentActivities(sessionId?: string): SubagentActivity[] {
 export function clearSubagentActivities(sessionId?: string): void {
   if (!sessionId) {
     subagentActivities.clear();
-    return;
+  } else {
+    for (const [id, a] of subagentActivities) {
+      if (a.sessionId === sessionId) subagentActivities.delete(id);
+    }
   }
-  for (const [id, a] of subagentActivities) {
-    if (a.sessionId === sessionId) subagentActivities.delete(id);
-  }
+  // Notify subscribers so open panels re-read instead of showing stale cards.
+  // Neither consumer reads the event detail; they always re-list.
+  getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
 }
 
 /** Build a rich context seed from structured parent context. */
@@ -287,6 +461,12 @@ export interface SubagentParams {
   /** Session ID for per-session mutex isolation. Subagents in different
    *  sessions run in parallel; subagents in the same session serialize. */
   sessionId?: string;
+  /** Session ID used to tag this subagent's live activity for the UI panel.
+   *  Batch subagents run under a derived child `sessionId` (for mutex
+   *  parallelism) but must still be grouped under the PARENT session so the
+   *  Subagents panel — which filters by the active/parent session — shows
+   *  every batch member. Falls back to `sessionId` when unset. */
+  parentSessionId?: string;
   /** Optional per-call model override. Takes precedence over the agent's
    *  default model and the parent model. */
   modelOverride?: string;
@@ -306,6 +486,17 @@ export interface SubagentParams {
   agentRole?: string;
   /** Shared ID across all subagents in the same batch_task call (UI grouping). */
   batchId?: string;
+  /** Grok parity (resume_from): ID of a prior background subagent whose
+   *  transcript should seed this run. When set, runSubagent continues from the
+   *  prior run's conversation instead of starting fresh — saving repeated
+   *  exploration when the parent needs a subagent to keep digging. The prior
+   *  subagent must be a completed background subagent (its transcript is
+   *  captured on SubagentResult at the end of every run). */
+  resumeFrom?: string;
+  /** Raw prior transcript to resume from. Takes precedence over `resumeFrom`.
+   *  Useful for resuming a run that never went through the background registry
+   *  (e.g. a sync subagent whose result carried the transcript). */
+  resumeTranscript?: SubagentMessage[];
 }
 
 /** Structured context passed from parent to subagent for richer inheritance. */
@@ -333,6 +524,44 @@ export interface BackgroundSubagentHandle {
   childIds?: string[];
 }
 
+/** A single message in a subagent's conversation transcript. */
+export interface SubagentMessage {
+  role: string;
+  content: string;
+  tool_call_id?: string;
+}
+
+/**
+ * Cap on the transcript retained on SubagentResult/background handles.
+ *
+ * The full conversation (including every tool result) can reach the context
+ * budget; storing it all on every handle would multiply memory by the number
+ * of completed background subagents. We keep the leading system messages
+ * (system prompt + compaction summaries, which carry the plan/state) plus the
+ * most recent messages — exactly the context a resume run needs. Handles are
+ * additionally reaped by cleanupBackgroundSubagents (project switch + 5-min
+ * interval), so this is a belt-and-suspenders bound, not the only one.
+ */
+const MAX_RESUME_TRANSCRIPT_MESSAGES = 200;
+
+/** Cap a transcript for storage, preserving leading system messages + the tail. */
+function capTranscript(messages: SubagentMessage[]): SubagentMessage[] {
+  if (messages.length <= MAX_RESUME_TRANSCRIPT_MESSAGES) return messages;
+  const leadingSystem: SubagentMessage[] = [];
+  for (const m of messages) {
+    if (m.role === 'system') leadingSystem.push(m);
+    else break;
+  }
+  let tail = messages.slice(messages.length - (MAX_RESUME_TRANSCRIPT_MESSAGES - leadingSystem.length));
+  // A tail slice can begin with a `tool` result whose declaring assistant turn
+  // was truncated away. Replaying a dangling tool message on resume would be
+  // rejected by strict providers, so drop leading tool results from the tail.
+  while (tail.length > 0 && tail[0].role === 'tool') {
+    tail = tail.slice(1);
+  }
+  return [...leadingSystem, ...tail];
+}
+
 export interface SubagentResult {
   result: string;
   stepsUsed: number;
@@ -340,6 +569,9 @@ export interface SubagentResult {
   /** Files the subagent read during its run. Used by the parent agent to
    *  avoid re-reading files the subagent already examined. */
   filesRead?: string[];
+  /** Full conversation transcript at the end of the run. Captured so a later
+   *  run can resume from it via `resumeFrom`/`resumeTranscript` (Grok parity). */
+  transcript?: SubagentMessage[];
 }
 
 function estimateTokenCount(text: string): number {
@@ -352,17 +584,40 @@ function estimateTokenCount(text: string): number {
  * Uses the global model mutex so only one model call runs at a time.
  */
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
-  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, contextSeed, depth = 0, parentContext, batchId } = params;
+  const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, parentSessionId, contextSeed, depth = 0, parentContext, batchId, resumeFrom, resumeTranscript } = params;
 
   const agentDef = getAgent(agentName);
   if (!agentDef) {
     return { result: `Error: Unknown agent "${agentName}"`, stepsUsed: 0, completed: false };
   }
 
-  // Enforce session subagent cap
+  // Enforce session subagent cap. Background/batch children run on a DERIVED
+  // child sessionId (for mutex parallelism), but the spawn budget belongs to
+  // the PARENT session — otherwise the common background-by-default path would
+  // never count toward the cap and it would silently never bind.
   const sid = sessionId ?? 'default';
-  if (!incrementSessionCount(sid)) {
+  const countSession = parentSessionId ?? sid;
+  if (!incrementSessionCount(countSession)) {
     return { result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session). Complete remaining work directly.`, stepsUsed: 0, completed: false };
+  }
+
+  // ── GAP #13: Worktree isolation for parallel subagents ──
+  // If the agent definition requests worktree isolation, acquire an isolated
+  // worktree so parallel engineers don't conflict on the same files.
+  let effectiveWorkspaceRoot = workspaceRoot;
+  let worktreeId: string | null = null;
+  if (agentDef.isolation === 'worktree') {
+    try {
+      const { getAgentBrain } = await import('./agentBrain');
+      const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
+      const wtPath = await brain.acquireWorktree(`${agentName}-${Date.now().toString(36)}`);
+      if (wtPath) {
+        effectiveWorkspaceRoot = wtPath;
+        worktreeId = wtPath;
+      }
+    } catch {
+      // Worktree acquisition failure is non-fatal — fall back to shared workspace
+    }
   }
 
   // Resolve effective model: explicit override > agent default > parent model
@@ -435,12 +690,15 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // Create executor with all tools allowed (the restricted set is enforced by
   // the tool definitions sent to the model — the executor handles the full set
   // so that the subagent's tool output processing works for any allowed tool)
-  const executor = new ToolExecutor(workspaceRoot, effectiveModel);
+  const executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
   executor.setModelName(effectiveModel);
 
   // ─── Live activity registry ───
   const activityId = generateSubagentId();
-  const activitySessionId = sessionId;
+  // Tag the activity with the PARENT session so the Subagents panel (filtered
+  // by the active/parent session) shows batch members, even though the mutex
+  // runs under a derived child sessionId for parallelism.
+  const activitySessionId = parentSessionId ?? sessionId;
   const activityEntry: SubagentActivity = {
     id: activityId,
     agentName,
@@ -449,14 +707,40 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     step: 0,
     maxSteps,
     filesRead: [],
+    toolCalls: [],
     startedAt: Date.now(),
     sessionId: activitySessionId,
     batchId,
   };
   upsertSubagentActivity(activityEntry);
 
-  // Build initial messages — parent context goes in the user message (SG-6)
-  let apiMessages: { role: string; content: string; tool_call_id?: string }[] = buildMessages(systemPrompt, description + parentContextBlock);
+    // ── GAP #12: Inject brain context into subagent ──
+    // Subagents get memory recall + hunk summary + performance hints so they
+    // aren't starting from zero. Budget is smaller (800 tokens) to keep focus.
+    let brainContextBlock = '';
+    try {
+      const { getAgentBrain } = await import('./agentBrain');
+      const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
+      const brainCtx = await brain.getSubagentContext(description);
+      if (brainCtx) {
+        brainContextBlock = `\n\n## Brain Context\n${brainCtx}`;
+      }
+    } catch {
+      // Brain context injection is best-effort
+    }
+
+    // Build initial messages — parent context goes in the user message (SG-6).
+    // Fix 4 (Grok resume_from parity): when the parent asks to resume, seed the
+    // conversation from the prior run's transcript instead of starting fresh,
+    // so the subagent continues digging without repeating exploration.
+    let apiMessages: SubagentMessage[] = buildInitialMessages({
+      systemPrompt,
+      description,
+      parentContextBlock,
+      brainContextBlock,
+      resumeFrom,
+      resumeTranscript,
+    });
 
   let stepsUsed = 0;
   let completed = false;
@@ -548,11 +832,17 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     let response: { content?: string; tool_calls?: Array<{ id: string; type?: string; function: { name: string; arguments?: string } }> } | undefined;
     try {
       const mutexSessionId = sessionId ?? 'default';
+      // Use a UNIQUE stream ID for the subagent so its streaming tokens do NOT
+      // leak into the parent chat UI. The parent's agent-token listener filters
+      // by `stream_id !== activeSessionId` — if the subagent reused the parent's
+      // sessionId, its tool-call JSON would render as stray tool cards in the
+      // main conversation. Tagging it with the subagent activity ID isolates it.
+      const subagentStreamId = `${mutexSessionId}__${activityId}`;
       response = await callWithMutex(async () => {
         if (apiKey) {
-          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, mutexSessionId);
+          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId);
         }
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, mutexSessionId);
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId);
       }, mutexSessionId);
     } catch (err) {
       await executor.rollbackStep();
@@ -575,49 +865,99 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
     // Check for text-based completion patterns
     if (content && toolCalls.length === 0) {
-      // No tool calls — check if agent is done
+      // No tool calls — the subagent is reporting rather than working.
+      //
+      // Completion here must not depend solely on COMPLETION_PATTERNS: report
+      // style agents (explorer/architect/verifier) end with structured output
+      // like "RELEVANT FILES: …" or "VERDICT: PASS", which matches none of the
+      // prose patterns. Treating that as "keep going" made them loop until
+      // maxSteps, wasting the whole step budget and returning nothing useful.
+      //
+      // Policy: a text-only reply ends the run when the subagent has already
+      // done work (used a tool) or the reply is substantive. Only a short
+      // text-only reply with no work done gets one nudge to actually start.
       const trimmed = content.trim();
-      if (isCompletionText(trimmed) || step >= maxSteps - 1) {
+      const didWork = loopHistory.length > 0;
+      const substantive = trimmed.length >= SUBAGENT_REPORT_MIN_CHARS;
+      if (isCompletionText(trimmed) || didWork || substantive || step >= maxSteps - 1) {
         lastResult = trimmed;
         completed = true;
         break;
       }
+      apiMessages.push({ role: 'assistant', content: trimmed });
+      apiMessages.push({
+        role: 'system',
+        content:
+          '[SYSTEM: You replied with text but have not used any tool yet. Either make a concrete tool call now, or call attempt_completion with your findings.]',
+      });
+      executor.endStep();
+      continue;
     }
 
-    // Process tool calls
+    // Tools safe to run concurrently: pure reads/searches with no shared
+    // mutable state (mirrors the main loop's READ_ONLY_TOOLS set).
+    const PARALLEL_SAFE_TOOLS = new Set([
+      'read_file', 'list_directory', 'glob', 'grep', 'search_code',
+      'search_codebase', 'find_symbol', 'get_callers', 'get_callees',
+      'get_implementations', 'blast_radius', 'lsp', 'git_status', 'git_diff',
+      'memory_recall', 'webfetch', 'websearch', 'read_process_output',
+      'list_processes', 'check_subagent', 'list_subagents', 'wait_tasks',
+      'skill', 'search_mcp_tools',
+    ]);
+
+    // Process tool calls — read-only calls run CONCURRENTLY (Grok parity:
+    // a delegated explorer should fan out independent reads/searches instead
+    // of serializing them), while mutating/ordering-sensitive calls (edits,
+    // commands, completion) stay serial in original order. Tool results are
+    // still assembled in call order so the API pairing stays exact.
     if (toolCalls.length > 0) {
       let allResults: { role: string; content: string; tool_call_id?: string }[] = [];
       let hasSuccessfulTool = false;
 
-      for (const tc of toolCalls) {
-        const toolName = tc.function?.name;
-        let args: Record<string, unknown> = {};
-
+      // Parse args once and pre-register activity entries in call order so
+      // the UI card shows every requested call immediately.
+      const parsedArgs = toolCalls.map((tc) => {
         try {
-          args = JSON.parse(tc.function?.arguments || '{}');
+          return JSON.parse(tc.function?.arguments || '{}') as Record<string, unknown>;
         } catch {
-          args = {};
+          return {};
         }
-
-        // Update live activity with current tool
+      });
+      const callEntries: SubagentToolCall[] = [];
+      toolCalls.forEach((tc, i) => {
+        const toolName = tc.function?.name;
         if (toolName) {
+          const entry: SubagentToolCall = {
+            name: toolName,
+            summary: summarizeToolCall(toolName, parsedArgs[i]),
+            status: 'running',
+          };
           activityEntry.currentTool = toolName;
-          upsertSubagentActivity({ ...activityEntry });
+          activityEntry.toolCalls.push(entry);
+          callEntries.push(entry);
+        } else {
+          callEntries.push({ name: '', summary: '', status: 'running' });
         }
+      });
+      upsertSubagentActivity({ ...activityEntry, toolCalls: [...activityEntry.toolCalls] });
 
+      // Execute one tool call. Returns the content, error flag, and the
+      // command to surface (run_command/run_tests) for the command bridge.
+      const runOne = async (
+        tc: (typeof toolCalls)[number],
+        args: Record<string, unknown>,
+      ): Promise<{ resultContent: string; isError: boolean; command?: string }> => {
+        const toolName = tc.function?.name;
         subagentToolCallIds.add(tc.id);
 
-        // Check this is an allowed tool
+        // Allowed-tool gate (sync, never reaches the executor).
         if (!allowedTools.has(toolName)) {
-          allResults.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            content: `Error: Tool "${toolName}" is not available for this agent. Available tools: ${Array.from(allowedTools).join(', ')}`,
-          });
-          continue;
+          return {
+            resultContent: `Error: Tool "${toolName}" is not available for this agent. Available tools: ${Array.from(allowedTools).join(', ')}`,
+            isError: true,
+          };
         }
 
-        // Execute tool (subagents auto-approve all tools)
         const execResult = await executor.executeToolWithLimits(toolName, args);
         let resultContent = execResult.result;
 
@@ -641,27 +981,92 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         }
 
         const isError = resultContent.toLowerCase().startsWith('error');
+        let command: string | undefined;
+        if (toolName === 'run_command' || toolName === 'run_tests') {
+          command = typeof args.command === 'string' && args.command.trim()
+            ? args.command
+            : toolName === 'run_tests'
+              ? 'run_tests'
+              : 'command';
+        }
+        return { resultContent, isError, command };
+      };
+
+      // Partition indices: parallel-safe reads first, everything else serial.
+      const parallelIdx: number[] = [];
+      const serialIdx: number[] = [];
+      toolCalls.forEach((tc, i) => {
+        const name = tc.function?.name ?? '';
+        (PARALLEL_SAFE_TOOLS.has(name) ? parallelIdx : serialIdx).push(i);
+      });
+
+      // Execute — parallel batch concurrently, serial batch in order.
+      // Promise.allSettled (not Promise.all): one failing read must not
+      // discard the results its siblings already produced — a rejected call
+      // becomes an error result so the assembly loop still runs for every
+      // call (same pattern runBatchSubagents uses).
+      const outcomes = new Array<Awaited<ReturnType<typeof runOne>>>(toolCalls.length);
+      await Promise.allSettled(parallelIdx.map(async (i) => {
+        try {
+          outcomes[i] = await runOne(toolCalls[i], parsedArgs[i]);
+        } catch (err) {
+          outcomes[i] = {
+            resultContent: `Error: ${err instanceof Error ? err.message : String(err)}`,
+            isError: true,
+          };
+        }
+      }));
+      for (const i of serialIdx) {
+        try {
+          outcomes[i] = await runOne(toolCalls[i], parsedArgs[i]);
+        } catch (err) {
+          outcomes[i] = {
+            resultContent: `Error: ${err instanceof Error ? err.message : String(err)}`,
+            isError: true,
+          };
+        }
+      }
+
+      // Assemble in ORIGINAL call order: flip activity status, push tool
+      // results, surface commands, record loop history and file reads.
+      for (let i = 0; i < toolCalls.length; i++) {
+        const tc = toolCalls[i];
+        const toolName = tc.function?.name ?? '';
+        const args = parsedArgs[i];
+        const { resultContent, isError, command } = outcomes[i];
+
         if (!isError) hasSuccessfulTool = true;
 
-        allResults.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: resultContent,
-        });
+        // Flip this call's activity entry status
+        const entry = callEntries[i];
+        if (entry && entry.name === toolName && entry.status === 'running') {
+          entry.status = isError ? 'error' : 'done';
+        }
+
+        allResults.push({ role: 'tool', tool_call_id: tc.id, content: resultContent });
+
+        // Surface subagent terminal/test output in the Command Output history
+        if (command) {
+          emitSubagentCommandActivity({
+            sessionId: activitySessionId,
+            agentName,
+            command,
+            output: resultContent,
+            timestamp: Date.now(),
+          });
+        }
 
         // Track loop history
-        let primaryArg = '';
-        let searchHash = '';
-        primaryArg = String(args.path || args.command || args.query || args.search || '');
-        searchHash = String(args.search || '').slice(0, 80);
+        const primaryArg = String(args.path || args.command || args.query || args.search || '');
+        const searchHash = String(args.search || '').slice(0, 80);
         loopHistory.push({ toolName, primaryArg, searchHash, wasError: isError });
         // Track files read for parent context inheritance
         if (toolName === 'read_file' && !isError && primaryArg) {
           filesRead.add(primaryArg);
           activityEntry.filesRead = Array.from(filesRead);
-          upsertSubagentActivity({ ...activityEntry });
         }
       }
+      upsertSubagentActivity({ ...activityEntry, toolCalls: [...activityEntry.toolCalls] });
 
       // Update consecutive error counter
       consecutiveErrors = hasSuccessfulTool ? 0 : consecutiveErrors + 1;
@@ -678,16 +1083,6 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
       // Stream token to parent if callback provided
       onToken?.(content, agentName);
-    } else if (content) {
-      // Text-only response with no tool calls
-      apiMessages.push({ role: 'assistant', content });
-
-      // Check if we should continue
-      if (step >= maxSteps - 1) {
-        lastResult = content;
-        completed = true;
-        break;
-      }
     }
 
     // Check for completion via attempt_completion tool call.
@@ -763,13 +1158,38 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   }
 
   // Emit final activity state
-  activityEntry.status = completed ? 'completed' : 'failed';
-  activityEntry.endedAt = Date.now();
-  activityEntry.resultPreview = lastResult.slice(0, 300);
-  upsertSubagentActivity({ ...activityEntry });
+    activityEntry.status = completed ? 'completed' : 'failed';
+    activityEntry.endedAt = Date.now();
+    activityEntry.resultPreview = lastResult.slice(0, 300);
+    upsertSubagentActivity({ ...activityEntry });
 
-  return { result: lastResult, stepsUsed, completed, filesRead: Array.from(filesRead) };
-}
+    // ── GAP #13: Release worktree back to the pool ──
+    if (worktreeId) {
+      try {
+        const { getAgentBrain } = await import('./agentBrain');
+        const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
+        brain.releaseWorktree(worktreeId);
+      } catch {
+        // Worktree release failure is non-fatal
+      }
+    }
+
+    // Capture the final transcript so a later run can resume from here (Fix 4).
+    // Note: apiMessages may have been reassigned by stagedCompact — the compacted
+    // version is exactly the right thing to resume from. Capped for storage
+    // (leading system messages + tail) so handles don't retain every tool result.
+    // Caveat: assistant messages never carry tool_calls arrays (pre-existing
+    // live-loop shape), so a resumed transcript replays tool results by
+    // tool_call_id without their declaring assistant call — same shape the
+    // loop already sends each turn.
+    return {
+      result: lastResult,
+      stepsUsed,
+      completed,
+      filesRead: Array.from(filesRead),
+      transcript: capTranscript(apiMessages),
+    };
+  }
 
 /**
  * Run a subagent in the background. Returns a handle immediately.
@@ -851,16 +1271,30 @@ export async function runBatchSubagents(
     });
   }
 
-  // Dispatch all in parallel — each with its own derived session ID
+  // Dispatch all in parallel — each with its own derived session ID so they
+  // don't serialize on the mutex, but tagged with the PARENT session id so the
+  // Subagents panel (filtered by the active session) shows every member.
+  // Promise.allSettled guarantees one subagent throwing can't hide its siblings:
+  // a rejection is converted to a normal failed result instead of rejecting the
+  // whole batch.
   const batchId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const results = await Promise.all(
+  const parentSessionId = sessionId;
+  const settled = await Promise.allSettled(
     tasks.map((task, i) => {
       const childSessionId = `${task.sessionId ?? 'default'}-sub-${i}`;
-      return runSubagent({ ...task, sessionId: childSessionId, depth: childDepth, batchId });
+      return runSubagent({ ...task, sessionId: childSessionId, parentSessionId, depth: childDepth, batchId });
     }),
   );
 
-  return results;
+  return settled.map((outcome) => {
+    if (outcome.status === 'fulfilled') return outcome.value;
+    const err = outcome.reason;
+    return {
+      result: `Error: ${err instanceof Error ? err.message : String(err)}`,
+      stepsUsed: 0,
+      completed: false,
+    };
+  });
 }
 
 function getFilteredTools(agentDef: AgentDefinition, depth: number = 0): Set<string> {
@@ -880,7 +1314,16 @@ function getFilteredTools(agentDef: AgentDefinition, depth: number = 0): Set<str
     filtered = filtered.filter((n) => n !== 'task' && n !== 'batch_task');
   }
 
-  return new Set(filtered);
+  // Always grant the completion signal. Several agent definitions (explore,
+  // explorer, architect, general) omit attempt_completion from allowedTools
+  // even though their prompts require it; without this a subagent has no way
+  // to end its run except exhausting maxSteps.
+  const result = new Set(filtered);
+  for (const required of SUBAGENT_REQUIRED_TOOLS) {
+    if (CODING_TOOLS.some((t) => t.name === required)) result.add(required);
+  }
+
+  return result;
 }
 
 function loopDetectionKey(entry: { toolName: string; primaryArg: string; searchHash: string }): string {
@@ -896,6 +1339,61 @@ function buildMessages(
   return [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: description },
+  ];
+}
+
+/**
+ * Build the initial apiMessages for a subagent run.
+ *
+ * When the parent passes `resumeFrom` (a prior background subagent ID) or a
+ * raw `resumeTranscript`, the conversation is seeded from the prior run's
+ * transcript: the old system prompt is replaced with the current one, the
+ * conversation history (including compaction summaries) is preserved, and the
+ * new instructions arrive as a fresh user turn. Falls back to a clean start
+ * (with a note) when the requested transcript is unavailable.
+ */
+function buildInitialMessages(opts: {
+  systemPrompt: string;
+  description: string;
+  parentContextBlock: string;
+  brainContextBlock: string;
+  resumeFrom?: string;
+  resumeTranscript?: SubagentMessage[];
+}): SubagentMessage[] {
+  const fullDescription = opts.description + opts.parentContextBlock + opts.brainContextBlock;
+
+  // Priority: explicit transcript > background registry lookup by ID.
+  let prior = opts.resumeTranscript;
+  let resumeNote = '';
+  if (!prior && opts.resumeFrom) {
+    const handle = getBackgroundSubagent(opts.resumeFrom);
+    prior = handle?.result?.transcript;
+    if (!prior || prior.length === 0) {
+      resumeNote = `\n\n[NOTE: resume_from "${opts.resumeFrom}" has no recoverable transcript (it may have been cleaned up or never completed) — starting fresh.]`;
+    }
+  }
+
+  if (!prior || prior.length === 0) {
+    return buildMessages(opts.systemPrompt, fullDescription + resumeNote);
+  }
+
+  // Replace the prior system prompt with the current one (the agent definition
+  // or depth/effort injections may differ); keep the rest of the history. The
+  // prior run's per-step budget reminders ("[SYSTEM: You have N of M steps
+  // remaining]") are stale — the resumed run pushes its own each step — so
+  // drop them to avoid contradicting budgets in the model's context.
+  const history = (prior[0]?.role === 'system' ? prior.slice(1) : prior).filter(
+    (m) => !(m.role === 'system' && /You have \d+ of \d+ steps remaining/.test(m.content)),
+  );
+  return [
+    { role: 'system', content: opts.systemPrompt },
+    ...history,
+    {
+      role: 'user',
+      content:
+        `[RESUMING PREVIOUS SUBAGENT RUN — continue from where you left off. Do not redo work already shown above.]\n\n` +
+        fullDescription,
+    },
   ];
 }
 

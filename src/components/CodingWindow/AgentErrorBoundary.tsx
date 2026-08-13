@@ -20,7 +20,11 @@ export class AgentErrorBoundary extends React.Component<AgentErrorBoundaryProps,
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[AgentErrorBoundary] Caught error:', error, info);
+    // Rendering errors are contained for users. Keep rich diagnostics in dev
+    // without shipping arbitrary error/session content to production DevTools.
+    if (import.meta.env.DEV) {
+      console.error('[AgentErrorBoundary] Caught error:', error, info);
+    }
   }
 
   handleReload = () => {
@@ -30,7 +34,7 @@ export class AgentErrorBoundary extends React.Component<AgentErrorBoundaryProps,
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex flex-col items-center justify-center h-full bg-[#141413] p-8">
+        <div role="alert" className="flex flex-col items-center justify-center h-full bg-[#141413] p-8">
           <div className="max-w-md text-center space-y-4">
             <div className="w-12 h-12 mx-auto rounded-full bg-[#C15F3C]/20 flex items-center justify-center">
               <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -42,7 +46,7 @@ export class AgentErrorBoundary extends React.Component<AgentErrorBoundaryProps,
               The coding agent encountered an unexpected error. Your session data is preserved.
             </p>
             {this.state.error && (
-              <pre className="text-[11px] text-[#8FA1B8] bg-[#1a1a18] rounded-lg p-3 text-left overflow-auto max-h-[120px] border border-[rgba(250,249,245,0.07)]">
+              <pre className="text-[11px] text-[#a09d96] bg-[#1a1a18] rounded-lg p-3 text-left overflow-auto max-h-[120px] border border-[rgba(250,249,245,0.07)]">
                 {this.state.error.message}
               </pre>
             )}

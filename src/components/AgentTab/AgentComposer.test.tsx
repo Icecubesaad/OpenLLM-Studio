@@ -9,6 +9,12 @@ vi.mock('../../lib/coding/mentions', () => ({
   expandMentions: vi.fn((message: string) =>
     Promise.resolve(message.replace('@folder/src', '(folder src: a.ts, b.ts)')),
   ),
+  // The composer imports the full mentions API; stub the remainder so the
+  // mock factory matches the module's real exports.
+  detectMentionTrigger: vi.fn(() => null),
+  insertMention: vi.fn((text: string, _caret: number, value: string) => text),
+  fetchMentionSuggestions: vi.fn(async () => []),
+  invalidateMentionCache: vi.fn(),
 }));
 
 const mockedExpandMentions = vi.mocked(expandMentions);
@@ -45,13 +51,13 @@ describe('AgentComposer mention expansion', () => {
     const user = userEvent.setup();
     const { onSend } = renderComposer({ workspaceRoot: '/ws' });
 
-    const textarea = screen.getByPlaceholderText('Do anything');
+    const textarea = screen.getByPlaceholderText(/Do anything/);
     await user.type(textarea, 'look at @folder/src');
     await user.keyboard('{Enter}');
 
     await waitFor(() => {
       expect(mockedExpandMentions).toHaveBeenCalledWith('look at @folder/src', '/ws');
-      expect(onSend).toHaveBeenCalledWith('look at (folder src: a.ts, b.ts)');
+      expect(onSend).toHaveBeenCalledWith('look at (folder src: a.ts, b.ts)', undefined);
     });
   });
 });

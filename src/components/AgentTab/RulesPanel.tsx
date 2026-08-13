@@ -257,8 +257,15 @@ Guidelines:
           <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
             <RulesIcon className="w-5 h-5 text-[#E07070]" />
           </div>
-          <p className="text-[13px] text-[#6c6a64] mb-1.5">Failed to load rules</p>
-          <p className="text-[11px] text-[#4a4844] max-w-[220px]">{error}</p>
+          <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load rules</p>
+          <p className="text-[11px] text-[#6c6a64] max-w-[220px] break-words">{error}</p>
+          <button
+            type="button"
+            onClick={() => setRefreshKey((key) => key + 1)}
+            className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[11px] font-medium text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          >
+            Retry
+          </button>
         </div>
         {inputBar}
       </div>
@@ -340,7 +347,7 @@ Guidelines:
             <div className="text-[10px] text-[#4a4844] truncate mt-0.5">{selectedRule.path}</div>
           </div>
           <div className="flex-1 min-h-0 overflow-auto">
-            <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#B1ADA1]">
+            <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#a09d96]">
               <code>{selectedRule.content}</code>
             </pre>
           </div>

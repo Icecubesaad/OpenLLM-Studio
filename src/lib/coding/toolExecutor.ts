@@ -28,10 +28,16 @@ import {
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
+import {
+  TODO_NEWLINE_ITEM_RE,
+  TODO_COMMA_SPLIT_RE,
+  isTodoDone,
+  stripTodoMarker,
+} from './todoMarkers';
 import { getOutputCapForModel } from './modelTiers';
 import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
 import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
-import { runSubagent, runSubagentBackground, runBatchSubagents, getBackgroundSubagent, listBackgroundSubagents, isSessionAtCapacity, type BackgroundSubagentHandle } from './subagents';
+import { runSubagent, runSubagentBackground, runBatchSubagents, getBackgroundSubagent, listBackgroundSubagents, waitForBackgroundSubagents, isSessionAtCapacity, type BackgroundSubagentHandle } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
@@ -48,6 +54,10 @@ import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
 import { redactSecrets } from './safety';
 import { autoReviewEscalation } from './autoReview';
 import { MemoryStore, getMemoryStore } from './memoryStore';
+import { autoModeFastPath, type ClassifierContext } from './permissionClassifier';
+import { HunkTracker, getHunkTracker } from './hunkTracker';
+import { getAgentBrain } from './agentBrain';
+import { AGENT_ROLES, type AgentRole } from './agentTeam';
 import {
   isPlanMarkdownPath,
   isOpenllmPlansPath,
@@ -55,6 +65,31 @@ import {
   OPENLLM_PLANS_DIR,
 } from './planPaths';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/**
+ * A broad project request has several independent unknowns. Letting the model
+ * satisfy it with one generic explorer loses the parallelism and produces no
+ * real preflight plan. This guard catches the exact vague one-agent shape and
+ * sends it back to the model with an actionable batch_task correction.
+ */
+function requiresParallelDiscovery(agentName: string, description: string): boolean {
+  const text = description.trim().toLowerCase();
+  // Any broad exploration/research task should use batch_task with 2+ subagents
+  if (['explore', 'explorer'].includes(agentName.trim().toLowerCase())) {
+    return /\b(?:full|entire|whole|complete|all)\s+(?:project|codebase|repository)\b/.test(text)
+      || /\b(?:project|codebase|repository)\s+structure\b/.test(text)
+      || /\b(?:make|ship|prepare)\b.*\bproduction[-\s]?ready\b/.test(text)
+      || /\b(?:understand|audit)\b.*\b(?:the\s+)?(?:project|codebase|repository)\b/.test(text)
+      || /\b(?:explore|map|survey|inspect|discover|review|analyze)\b/.test(text);
+  }
+  // ANY single task that mentions multiple independent concerns should use batch_task
+  const hasMultipleConcerns = (text.match(/\b(and|also|plus|additionally|then)\b/g) || []).length >= 1
+    && /\b(?:test|build|config|security|deploy|ci|ui|api|backend|frontend|database|schema)\b/.test(text);
+  if (hasMultipleConcerns) return true;
+  // Any task that says "explore" or "research" for a broad scope
+  if (/\b(?:explore|research|investigate|audit|review)\b.*\b(?:project|codebase|app|application|system|module)\b/.test(text)) return true;
+  return false;
+}
 
 /** Risk classification for built-in coding tools. */
 export type ToolRiskClass =
@@ -112,14 +147,17 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   monitor: 'terminal',
 
   // network
-  webfetch: 'network',
-  websearch: 'network',
-  task: 'network',
-  batch_task: 'network',
-  check_subagent: 'network',
-  list_subagents: 'network',
-  git_commit: 'network',
-};
+    webfetch: 'network',
+    websearch: 'network',
+    task: 'network',
+    batch_task: 'network',
+    git_commit: 'network',
+
+    // read-only (subagent status checks — pure in-memory reads, no network/writes)
+    check_subagent: 'read-only',
+    list_subagents: 'read-only',
+    wait_tasks: 'read-only',
+  };
 
 /** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
 export function getToolRiskClass(toolName: string): ToolRiskClass {
@@ -217,7 +255,10 @@ export class ToolExecutor {
   private sandbox: Sandbox;
 
   /** Long-term memory store for this workspace. */
-  private memoryStore: MemoryStore | null = null;
+    private memoryStore: MemoryStore | null = null;
+
+    /** Hunk tracker for agent vs external change attribution (Grok parity). */
+      private hunkTracker: HunkTracker;
 
   /** Step number of the current agent turn; used when recording file events. */
   private currentStepNumber: number = 0;
@@ -346,8 +387,9 @@ export class ToolExecutor {
     this.shellCwd = workspaceRoot;
     this.shellPlatform = detectShellPlatform();
     this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
-    this.memoryStore = getMemoryStore(workspaceRoot);
-  }
+        this.memoryStore = getMemoryStore(workspaceRoot);
+        this.hunkTracker = getHunkTracker(workspaceRoot);
+      }
 
   /** Set the current agent step number so file events can be tagged. */
   setStepNumber(step: number): void {
@@ -523,6 +565,12 @@ export class ToolExecutor {
 
   setCustomAgents(agents: AgentDefinition[]): void {
     this.customAgents = agents;
+  }
+
+  /** Custom agents loaded from `.openllm/agents/*.md`. Used to build the live
+   *  delegation roster for the `task` tool description (Grok parity). */
+  getCustomAgents(): AgentDefinition[] {
+    return this.customAgents;
   }
 
   /** Store skills discovered from SKILL.md files for lookup by the `skill` tool. */
@@ -966,8 +1014,13 @@ export class ToolExecutor {
         // 1. Newline-separated: "[x] task one\n[ ] task two" (most common from large models)
         // 2. Comma-separated: "[x] task one, [ ] task two" (as shown in the tool description)
         // We detect which format was used and split accordingly.
-        // Check if the raw string has newline-separated checkbox items
-        const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawItems);
+        //
+        // The marker class MUST include the in-progress markers the tool
+        // description tells the model to use ([•], and the [-]/[.]/[~]
+        // variants models emit). Matching only [ ] and [x] meant a list whose
+        // 2nd..Nth lines were all in-progress failed newline detection and the
+        // whole multi-line checklist collapsed into a single garbled todo.
+        const hasNewlineSeparation = TODO_NEWLINE_ITEM_RE.test(rawItems);
         let items: string[];
         if (hasNewlineSeparation) {
           // Split by newlines, keeping each line as a todo item
@@ -975,7 +1028,7 @@ export class ToolExecutor {
         } else {
           // Comma-separated: split on commas that precede a checkbox marker
           // This avoids breaking items like "Identify frontend files (HTML, CSS, JS)"
-          items = rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+          items = rawItems.split(TODO_COMMA_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
         }
         // Todos are in-memory and chat/session-scoped (this ToolExecutor instance).
         // Do not persist to workspace files — that made todos global across chats.
@@ -1097,80 +1150,150 @@ export class ToolExecutor {
         });
 
       case 'task': {
-        const agentName = (args.agent as string) || '';
-        const description = (args.description as string) || '';
-        if (!agentName || !description) {
-          return { result: 'Error: task requires both "agent" and "description" arguments.' };
-        }
-        const agentDef = getAgent(agentName, this.customAgents);
-        if (!agentDef) {
-          const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
-          return { result: `Error: Unknown agent "${agentName}". Available agents: ${available}` };
-        }
-        // Check session capacity
-        if (isSessionAtCapacity(this.sessionId)) {
-          return { result: 'Error: Subagent spawn limit reached for this session. Complete remaining work directly.' };
-        }
-        // Build context seed from parent's recent file reads
-        const parentReads = Array.from(this.recentFileReads || []);
-        const contextSeed = parentReads.length > 0
-          ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
-          : undefined;
+              const agentName = (args.agent as string) || '';
+              const description = (args.description as string) || '';
+              if (!agentName || !description) {
+                return { result: 'Error: task requires both "agent" and "description" arguments.' };
+              }
 
-        // Background mode: return handle immediately, parent can poll later
-        if (agentDef.background) {
-          const handle = runSubagentBackground({
-            agentName,
-            description,
-            workspaceRoot: this.workspaceRoot,
-            modelName: this.modelName,
-            modelOverride: args.model as string | undefined,
-            apiKey: this.apiKey,
-            signal: this.abortSignal ?? undefined,
-            sessionId: this.sessionId,
-            contextSeed,
-            depth: 0,
-          });
-          return {
-            result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background. Use check_subagent with this ID to get results, or list_subagents to see all background subagents.\nTask: ${description.slice(0, 200)}`,
-          };
-        }
+              // Do not let a broad request collapse into the old generic
+              // `task(explorer, "Explore the full project structure")` path.
+              // That was the exact behavior in the reported run: no plan, one
+              // subagent, and no independent review of tests/config/operations.
+              // Return a prescriptive correction so the parent immediately
+              // creates its checklist and uses the now-available batch_task.
+              if (requiresParallelDiscovery(agentName, description)) {
+                const todoInstruction = this.todos.length === 0
+                  ? 'First call todowrite with a 3–5 item outcome checklist. '
+                  : 'Keep the current todowrite checklist and mark the discovery item in progress. ';
+                return {
+                  result:
+                    'Parallel discovery required: this is a broad project-level request, not one indivisible subtask. ' +
+                    todoInstruction +
+                    'Then call batch_task with 2–3 explicit independent scopes, for example: ' +
+                    '(1) explorer: architecture, entry points, runtime dependencies; ' +
+                    '(2) explorer: tests, build/CI, configuration, security, and operational risks; ' +
+                    '(3) explorer: user-facing flows and production-readiness gaps. ' +
+                    'batch_task runs them in the background and returns subagentIds — after dispatching, collect all results with wait_tasks(task_ids=[...], timeout_ms=120000), then synthesize a plan before editing. Do NOT retry this generic single explorer task.',
+                };
+              }
 
-        // Run subagent synchronously (from the tool's perspective)
-        const subResult = await runSubagent({
-          agentName,
-          description,
-          workspaceRoot: this.workspaceRoot,
-          modelName: this.modelName,
-          modelOverride: args.model as string | undefined,
-          apiKey: this.apiKey,
-          signal: this.abortSignal ?? undefined,
-          sessionId: this.sessionId,
-          contextSeed,
-          depth: 0,
-        });
-        const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+              // ── Agent Team: resolve role (explorer/architect/engineer/verifier) ──
+              const teamRole = (['explorer', 'architect', 'engineer', 'verifier'] as AgentRole[])
+                .find((r) => r === agentName || r === agentName.toLowerCase());
+              const roleDef = teamRole ? AGENT_ROLES[teamRole] : null;
 
-        // Include files the subagent read so the parent doesn't re-read them
-        const subagentReads = subResult.filesRead?.length
-          ? `\n\nFiles read by subagent:\n${subResult.filesRead.map(f => `  - ${this.relativizePath(f)}`).join('\n')}`
-          : '';
+              // Fall back to custom/built-in agent definitions
+              const agentDef = roleDef ? null : getAgent(agentName, this.customAgents);
+              if (!roleDef && !agentDef) {
+                const teamRoles = ['explorer', 'architect', 'engineer', 'verifier'];
+                const customAgents = listAgents(this.customAgents).map((a) => a.name);
+                const available = [...teamRoles, ...customAgents].join(', ');
+                return { result: `Error: Unknown agent "${agentName}". Available: ${available}` };
+              }
 
-        return {
-          result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}`,
-        };
-      }
+              // Check session capacity
+              if (isSessionAtCapacity(this.sessionId)) {
+                return { result: 'Error: Subagent spawn limit reached for this session. Complete remaining work directly.' };
+              }
+
+              // ── AgentBrain: resolve persona/role config ──
+              const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+              const subagentConfig = brain.resolveSubagent({
+                persona: agentName,
+                model: args.model as string | undefined,
+                instructions: description,
+              });
+
+              // Build context seed from parent's recent file reads
+              const parentReads = Array.from(this.recentFileReads || []);
+              const contextSeed = parentReads.length > 0
+                ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
+                : undefined;
+
+              // Role-specific system prompt (overrides default agent prompt)
+              const roleSystemPrompt = roleDef ? roleDef.systemPrompt : undefined;
+              const effectiveContextSeed = [
+                roleSystemPrompt,
+                subagentConfig.instructions,
+                contextSeed,
+              ].filter(Boolean).join('\n\n');
+
+              // Background by default (Grok parity): the parent keeps working
+              // while the child runs, then collects via wait_tasks. Pass
+              // background:false to block until the subagent completes (the
+              // old behavior). An agent definition flagged background:true
+              // always forces background.
+              const wantsBackground = args.background !== false || agentDef?.background === true;
+
+              if (wantsBackground) {
+                // Derived child session so the background subagent does NOT
+                // serialize on the parent's model mutex — otherwise "background"
+                // would block every parent API call and defeat the purpose
+                // (runBatchSubagents uses the same pattern). The parent session
+                // is kept as parentSessionId for UI grouping.
+                const derivedSession = `${this.sessionId}-bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                const handle = runSubagentBackground({
+                  agentName,
+                  description,
+                  workspaceRoot: this.workspaceRoot,
+                  modelName: subagentConfig.model || this.modelName,
+                  modelOverride: args.model as string | undefined,
+                  apiKey: this.apiKey,
+                  signal: this.abortSignal ?? undefined,
+                  sessionId: derivedSession,
+                  parentSessionId: this.sessionId,
+                  contextSeed: effectiveContextSeed || undefined,
+                  depth: 0,
+                  resumeFrom: args.resume_from as string | undefined,
+                });
+                return {
+                  result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background — keep working. Collect its result with wait_tasks(task_ids=["${handle.subagentId}"], timeout_ms=120000), or poll check_subagent(subagentId="${handle.subagentId}").\nTask: ${description.slice(0, 200)}`,
+                };
+              }
+
+              // Synchronous mode (background:false): block until the subagent completes
+              const subResult = await runSubagent({
+                agentName,
+                description,
+                workspaceRoot: this.workspaceRoot,
+                modelName: subagentConfig.model || this.modelName,
+                modelOverride: args.model as string | undefined,
+                apiKey: this.apiKey,
+                signal: this.abortSignal ?? undefined,
+                sessionId: this.sessionId,
+                contextSeed: effectiveContextSeed || undefined,
+                depth: 0,
+                resumeFrom: args.resume_from as string | undefined,
+              });
+              const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+
+              // Include files the subagent read so the parent doesn't re-read them
+              const subagentReads = subResult.filesRead?.length
+                ? `\n\nFiles read by subagent:\n${subResult.filesRead.map(f => `  - ${this.relativizePath(f)}`).join('\n')}`
+                : '';
+
+              return {
+                result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}` +
+                  `\n\n[REMINDER: If you have more independent subtasks, use batch_task to run them in parallel. ` +
+                  `batch_task is faster than calling task multiple times sequentially. ` +
+                  `Example: batch_task(tasks=[{agent:"explorer", description:"..."}, {agent:"explorer", description:"..."}])]`,
+              };
+            }
 
       case 'batch_task': {
         const tasksRaw = (args.tasks as string) || '';
         if (!tasksRaw) {
           return { result: 'Error: batch_task requires a "tasks" argument (JSON array of task objects).' };
         }
-        let tasks: Array<{ agent: string; description: string; model?: string }>;
+        let tasks: Array<{ agent: string; description: string; model?: string; resume_from?: string }>;
         try {
           tasks = JSON.parse(tasksRaw);
           if (!Array.isArray(tasks) || tasks.length === 0) {
             return { result: 'Error: batch_task "tasks" must be a non-empty JSON array.' };
+          }
+          if (tasks.length < 2) {
+            return { result: 'Error: batch_task is for PARALLEL work and needs AT LEAST 2 tasks. If you only have one subtask, use the `task` tool instead. Otherwise split the work into 2-3 independent tasks and retry batch_task.' };
           }
         } catch {
           return { result: `Error: batch_task "tasks" is not valid JSON. Provide a JSON array of {agent, description, model?} objects.` };
@@ -1199,19 +1322,70 @@ export class ToolExecutor {
           ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
           : undefined;
 
-        // Dispatch all subagents in parallel
+        // Background by default (Grok parity): dispatch all subagents, return
+        // their IDs immediately, and let the parent keep working while they
+        // run. The parent collects everything with wait_tasks. Pass
+        // background:false to block until every subagent returns.
+        const wantsBackground = args.background !== false;
+
+        if (wantsBackground) {
+          // ── AgentBrain: resolve personas + acquire worktrees for isolation ──
+          const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+          const batchBase = Date.now().toString(36);
+          const handles = tasks.map((t, i) => {
+            const cfg = brain.resolveSubagent({ persona: t.agent, model: t.model, instructions: t.description });
+            // Derived child session per member so none of them serialize on the
+            // parent's mutex (same pattern runBatchSubagents uses).
+            const derivedSession = `${this.sessionId}-bg-${batchBase}-${i}`;
+            return runSubagentBackground({
+              agentName: t.agent,
+              description: t.description,
+              workspaceRoot: this.workspaceRoot,
+              modelName: cfg.model || this.modelName,
+              modelOverride: t.model,
+              apiKey: this.apiKey,
+              signal: this.abortSignal ?? undefined,
+              sessionId: derivedSession,
+              parentSessionId: this.sessionId,
+              contextSeed: cfg.instructions
+                ? `${cfg.instructions}\n\n${contextSeed || ''}`
+                : contextSeed,
+              depth: 0,
+              resumeFrom: t.resume_from,
+            });
+          });
+          const ids = handles.map((h) => h.subagentId);
+          const idList = ids.map((id) => `"${id}"`).join(', ');
+          return {
+            result:
+              `[Background Batch: ${tasks.length} subagents] Dispatched in parallel. Keep working.\n` +
+              `IDs: ${ids.join(', ')}\n\n` +
+              `Collect all results with wait_tasks(task_ids=[${idList}], timeout_ms=120000), or poll each ID with check_subagent.\n\n` +
+              tasks.map((t, i) => `  ${i + 1}. ${handles[i].subagentId} [${t.agent}]: ${t.description.slice(0, 100)}`).join('\n'),
+          };
+        }
+
+        // Synchronous mode (background:false): block until all subagents return
+        // ── AgentBrain: resolve personas + acquire worktrees for isolation ──
+        const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
         const subResults = await runBatchSubagents(
-          tasks.map(t => ({
-            agentName: t.agent,
-            description: t.description,
-            workspaceRoot: this.workspaceRoot,
-            modelName: this.modelName,
-            modelOverride: t.model,
-            apiKey: this.apiKey,
-            signal: this.abortSignal ?? undefined,
-            sessionId: this.sessionId,
-            contextSeed,
-          })),
+          tasks.map(t => {
+            const cfg = brain.resolveSubagent({ persona: t.agent, model: t.model, instructions: t.description });
+            return {
+              agentName: t.agent,
+              description: t.description,
+              workspaceRoot: this.workspaceRoot,
+              modelName: cfg.model || this.modelName,
+              modelOverride: t.model,
+              apiKey: this.apiKey,
+              signal: this.abortSignal ?? undefined,
+              sessionId: this.sessionId,
+              contextSeed: cfg.instructions
+                ? `${cfg.instructions}\n\n${contextSeed || ''}`
+                : contextSeed,
+              resumeFrom: t.resume_from,
+            };
+          }),
           0, // parent depth
         );
 
@@ -1227,6 +1401,63 @@ export class ToolExecutor {
         return { result: summary };
       }
 
+      case 'wait_tasks': {
+        const rawIds = (args.task_ids as string) || '';
+        if (!rawIds) {
+          return { result: 'Error: wait_tasks requires a "task_ids" argument (JSON array of subagent IDs, e.g. ["sub-123","sub-456"]).' };
+        }
+        let ids: string[] = [];
+        try {
+          const parsed = JSON.parse(rawIds);
+          if (Array.isArray(parsed)) {
+            ids = parsed.map(String).filter(Boolean);
+          } else if (typeof parsed === 'string' && parsed.includes(',')) {
+            ids = parsed.split(',').map((s) => s.trim()).filter(Boolean);
+          } else {
+            ids = [String(parsed)];
+          }
+        } catch {
+          // Not JSON — fall back to comma-separated list
+          ids = rawIds.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+        if (ids.length === 0) {
+          return { result: 'Error: wait_tasks could not parse any subagent IDs from task_ids. Provide a JSON array like ["sub-123","sub-456"].' };
+        }
+        // Cap the batch so one misbehaving call cannot bloat the parent context
+        // (each result preview is up to 800 chars).
+        const MAX_WAIT_IDS = 10;
+        const truncatedCount = Math.max(0, ids.length - MAX_WAIT_IDS);
+        const waitIds = ids.slice(0, MAX_WAIT_IDS);
+        const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
+          ? Math.min(Math.round(args.timeout_ms), 600000)
+          : 120000;
+
+        const outcome = await waitForBackgroundSubagents(waitIds, timeoutMs, 'all');
+
+        const lines: string[] = [];
+        for (const h of outcome.handles) {
+          const status = h.status === 'completed' ? 'completed' : 'failed';
+          const result = h.result?.result ?? '(no result)';
+          const steps = h.result?.stepsUsed ?? 0;
+          lines.push(`[${h.subagentId}] [${h.agentName}] ${status} after ${steps} steps\n${result.slice(0, 800)}`);
+        }
+        if (outcome.stillRunning.length > 0) {
+          lines.push(`[STILL RUNNING after ${Math.round(outcome.elapsedMs / 1000)}s] ${outcome.stillRunning.join(', ')} — wait longer with wait_tasks or continue without them.`);
+        }
+        if (outcome.unknown.length > 0) {
+          lines.push(`[UNKNOWN IDS] ${outcome.unknown.join(', ')} — not found. Use list_subagents to see valid IDs.`);
+        }
+        if (truncatedCount > 0) {
+          lines.push(`[NOTE] ${truncatedCount} additional ID(s) omitted (cap ${MAX_WAIT_IDS}). Wait for them separately if needed.`);
+        }
+
+        return {
+          result:
+            `[wait_tasks] ${outcome.handles.length}/${ids.length} done${outcome.timedOut ? ' (timeout)' : ''} after ${Math.round(outcome.elapsedMs / 1000)}s\n\n` +
+            lines.join('\n\n'),
+        };
+      }
+
       case 'check_subagent': {
         const subagentId = (args.subagentId as string) || '';
         if (!subagentId) {
@@ -1238,7 +1469,7 @@ export class ToolExecutor {
         }
         if (handle.status === 'running') {
           const elapsed = Math.round((Date.now() - handle.startedAt) / 1000);
-          return { result: `Subagent "${handle.agentName}" (${subagentId}) is still running (${elapsed}s elapsed). Check again later.` };
+          return { result: `Subagent "${handle.agentName}" (${subagentId}) is still running (${elapsed}s elapsed). Use wait_tasks(task_ids=["${subagentId}"], timeout_ms=120000) to wait for it, or check again later.` };
         }
         const status = handle.status === 'completed' ? 'completed' : 'failed';
         const result = handle.result?.result ?? '(no result)';
@@ -1453,29 +1684,48 @@ export class ToolExecutor {
     }
 
     // Risky tools with 'ask' permission require interactive approval.
-    if (perm === 'ask') {
-      // For terminal tools, run the sandbox check first so obviously dangerous
-      // commands are blocked instead of being presented for approval.
-      if (riskClass === 'terminal') {
-        const decision = this.sandbox.evaluate(args.command as string);
-        if (!decision.allowed && !decision.needsApproval) {
-          return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
-        }
-      }
+        if (perm === 'ask') {
+          // Grok parity: run the auto-mode permission classifier first.
+          // If the classifier says 'allow', skip the interactive approval prompt.
+          const classifierCtx: ClassifierContext = {
+            toolName,
+            args,
+            command: typeof args.command === 'string' ? args.command : undefined,
+            workspaceRoot: this.workspaceRoot,
+          };
+          const fastPath = autoModeFastPath(classifierCtx);
+          if (fastPath && fastPath.verdict === 'allow') {
+            // Auto-approved by classifier — execute directly.
+            const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+            const out = await this.executeApprovedTool(toolName, args, approval.command);
+            return redact(this.postProcessToolOutput(out, toolName));
+          }
+          if (fastPath && fastPath.verdict === 'deny') {
+            return redact({ result: `Error: Auto-mode classifier denied: ${fastPath.reason}` });
+          }
 
-      const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-      const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
-      const review = autoReviewEscalation({
-        toolName,
-        command: approval.command,
-        path: args.path as string | undefined,
-        risk: reviewRisk,
-      });
-      if (review.verdict === 'deny') {
-        return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
-      }
-      return redact(approval);
-    }
+          // For terminal tools, run the sandbox check first so obviously dangerous
+          // commands are blocked instead of being presented for approval.
+          if (riskClass === 'terminal') {
+            const decision = this.sandbox.evaluate(args.command as string);
+            if (!decision.allowed && !decision.needsApproval) {
+              return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
+            }
+          }
+
+          const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+          const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
+          const review = autoReviewEscalation({
+            toolName,
+            command: approval.command,
+            path: args.path as string | undefined,
+            risk: reviewRisk,
+          });
+          if (review.verdict === 'deny') {
+            return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
+          }
+          return redact(approval);
+        }
 
     // perm === 'allow': execute the risky tool directly.
     const approval = await this.buildApprovalResponse(toolName, args, riskClass);
@@ -1931,7 +2181,13 @@ export class ToolExecutor {
       this.recentlyWrittenFiles.set(pathKey, { content: normalizedContent, step: this.currentStepNumber });
 
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
-      this.fileRegistry.recordWrite(path, this.currentStepNumber);
+            this.fileRegistry.recordWrite(path, this.currentStepNumber);
+            // Grok parity: track agent-authored hunks for change attribution.
+            this.hunkTracker.recordAgentHunk(
+              path, 1, normalizedContent.split('\n').length,
+              normalizedContent.split('\n').length, original ? original.split('\n').length : 0,
+              '', this.currentStepNumber, 'write_file',
+            );
 
       const relPath = this.relativizePath(path);
       const lintDiag = await this.getLintDiagnostics(relPath);
@@ -2397,11 +2653,16 @@ export class ToolExecutor {
     }
 
     try {
-      const result = await codingTauri.mcpCallTool(serverName, toolName, args);
-      return { result };
-    } catch (err) {
-      return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
-    }
+          // ── AgentBrain: check MCP server liveness before calling ──
+          const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+          if (!brain.checkMcpLiveness(serverName)) {
+            return { result: `Error: MCP server '${serverName}' is not responding (liveness check failed). Try again later or check the server.` };
+          }
+          const result = await codingTauri.mcpCallTool(serverName, toolName, args);
+          return { result };
+        } catch (err) {
+          return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
+        }
   }
 
   /** In-memory todo state for the current session. */
@@ -2512,7 +2773,9 @@ export class ToolExecutor {
   /** Format todos for display to the model. */
   private formatTodos(): string {
     if (this.todos.length === 0) return 'No todos set.';
-    const done = this.todos.filter((t) => /\[x\]/i.test(t)).length;
+    // Anchored: an unanchored /\[x\]/ counted items whose *text* mentioned
+    // "[x]" (e.g. "[ ] fix [x] parsing") as complete.
+    const done = this.todos.filter((t) => isTodoDone(t)).length;
     const total = this.todos.length;
     const lines = this.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n');
     return `Todo list (${done}/${total} complete):\n${lines}`;
@@ -2522,8 +2785,8 @@ export class ToolExecutor {
   getTodosAsMarkdown(): string {
     if (this.todos.length === 0) return '';
     return this.todos.map((t) => {
-      const isDone = /^\[x\]/i.test(t);
-      const text = t.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '');
+      const isDone = isTodoDone(t);
+      const text = stripTodoMarker(t);
       return `- [${isDone ? 'x' : ' '}] ${text}`;
     }).join('\n');
   }

@@ -368,6 +368,27 @@ export const mockHandlers: Record<
     return store.permissions[workspaceRoot] ?? {};
   },
 
+  // No-op in browser dev: the backend scope guard only exists in the Tauri build.
+  set_workspace_root: async () => undefined,
+
+  sandbox_status: async () => ({ active: false, profile: 'none' }),
+  sandbox_apply: async () => ({ applied: true, profile: 'workspace' }),
+  sandbox_validate_path: async () => undefined,
+
+  get_crash_log: async () => 'No crash log available (browser mock).',
+  'plugin:updater|check': async () => null,
+  'plugin:updater|install': async () => undefined,
+
+  backup_database: async () => ({
+    name: 'openllm-studio-backup-mock.db',
+    path: '/mock/backups/openllm-studio-backup-mock.db',
+    sizeBytes: 1024,
+    createdAt: new Date().toISOString(),
+  }),
+  list_database_backups: async () => [],
+  restore_database: async () => 'Mock: database restored. Restart the app for changes to take effect.',
+  delete_database_backup: async () => undefined,
+
   save_permission: async (args: Record<string, unknown>) => {
     const workspaceRoot = String(args.workspaceRoot ?? '');
     const toolName = String(args.toolName ?? '');

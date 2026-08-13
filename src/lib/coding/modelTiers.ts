@@ -226,6 +226,17 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'blast_radius',
     'git_status',
     'git_diff',
+    // Subagent orchestration. Standard (7–14B) local agents must be able to
+    // run the same preflight the system prompt requires: two independent
+    // discovery tasks in a batch, then synthesize a plan. The derived child
+    // session IDs in runBatchSubagents prevent the batch from serializing on
+    // the parent mutex; model-server capacity is governed by the existing
+    // batch cap (max 3), not by silently removing the capability.
+    'task',
+    'batch_task',
+    'check_subagent',
+    'list_subagents',
+    'wait_tasks',
   ];
 
   const full = [
@@ -237,7 +248,18 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'delete_path',
     'rename_path',
     'create_directory',
-    'task',
+    // ── Subagent orchestration ──
+    // `batch_task`, `check_subagent`, and `list_subagents` were missing from
+    // every tier, so filterToolsByModel() stripped them before the model ever
+    // saw them. The system prompts and the `task` tool description both tell
+    // the agent that batch_task is the PREFERRED way to delegate and that
+    // background subagents are polled via check_subagent — none of which was
+    // callable. Parallel delegation was silently impossible on every model.
+    // (`task` itself comes from the standard tier.)
+    'batch_task',
+    'check_subagent',
+    'list_subagents',
+    'wait_tasks',
     'websearch',
     'webfetch',
     'memory_store',

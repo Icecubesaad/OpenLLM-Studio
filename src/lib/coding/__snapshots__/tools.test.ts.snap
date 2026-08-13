@@ -687,12 +687,12 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete.",
+      "description": "Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Format: one item per line. Prefixes: [x] = done, [•] = in progress (only ONE at a time), [ ] = pending.",
       "name": "todowrite",
       "parameters": {
         "properties": {
           "items": {
-            "description": "Comma-separated list of todo items for this chat only. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"",
+            "description": "Newline-separated todo items. Prefixes: [x] done, [•] in progress (max 1), [ ] pending. Example: "[x] Research done\\n[•] Implement fix\\n[ ] Write tests"",
             "type": "string",
           },
         },
@@ -729,13 +729,28 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for deep research or complex sub-problems. For PARALLEL work, use batch_task instead. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). Agents with background:true run in the background — use check_subagent to get results.",
+      "description": "Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split.
+Available agents:
+- explorer: Read-only agent that maps the problem space and gathers context.
+- architect: Plans the implementation approach based on explorer findings.
+- engineer: Executes the implementation plan — writes code, runs commands.
+- verifier: Validates the implementation — runs tests, checks correctness.
+- build: Full coding agent with all tools — default behaviour
+- plan: Read-only exploration and planning. Creates a todo list but makes no edits.
+- general: Multi-step subtask agent. Runs a focused subtask with all file tools.
+- explore: Fast read-only research. Finds files, reads code, searches patterns. No edits.
+
+Subagents run in the BACKGROUND by default (background=true): the tool returns a subagentId immediately and you keep working. Collect the result later with wait_tasks(task_ids=[...], timeout_ms=...) or poll check_subagent(subagentId). Pass background=false to block until this subagent finishes. To continue a previous subagent's research instead of starting fresh, pass resume_from with its subagentId — it resumes from the prior transcript. Subagents do NOT see your conversation — include file paths, context, and expected output in the description.",
       "name": "task",
       "parameters": {
         "properties": {
           "agent": {
-            "description": "Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.",
+            "description": "Agent to use: "explorer" (read-only research), "architect" (plan approach), "engineer" (implement), "verifier" (test), "build" (all tools), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.",
             "type": "string",
+          },
+          "background": {
+            "description": "Run in the background (default true): returns a subagentId immediately so the parent keeps working; collect the result with wait_tasks(task_ids=["<id>"], timeout_ms=...). Set false to block until the subagent completes.",
+            "type": "boolean",
           },
           "description": {
             "description": "What the subtask agent should do. Be specific about the goal and expected output.",
@@ -743,6 +758,10 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
           },
           "model": {
             "description": "Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.",
+            "type": "string",
+          },
+          "resume_from": {
+            "description": "Optional subagentId of a prior background subagent whose transcript this run should resume from (Grok resume parity). The new subagent continues the prior conversation instead of starting fresh — use it when the same research/dig needs to continue. Requires the prior subagent to have completed.",
             "type": "string",
           },
         },
@@ -757,17 +776,44 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Dispatch multiple subagents in PARALLEL. Each runs independently and returns its own result. Use this when you have 2-3 independent tasks that can run concurrently (e.g. research file A while writing tests for file B). Results are returned in order. Max 3 concurrent subagents.",
+      "description": "DISPATCH MULTIPLE SUBAGENTS IN PARALLEL, IN THE BACKGROUND. THIS IS THE DEFAULT AND PREFERRED WAY TO DELEGATE. Use this for ANY work with 2+ independent parts. The tool returns the subagentIds immediately and you KEEP WORKING while they run; collect all results later with wait_tasks(task_ids=[...], timeout_ms=...) (or check_subagent per ID). Pass background=false to block until every subagent returns. Examples: explore frontend + explore backend; research module A + write tests for module B; audit security + audit performance. Min 2, max 3 concurrent subagents. Call this tool FIRST for most non-trivial tasks.",
       "name": "batch_task",
       "parameters": {
         "properties": {
+          "background": {
+            "description": "Run in the background (default true): returns all subagentIds immediately so the parent keeps working; collect with wait_tasks(task_ids=["<id1>","<id2>"], timeout_ms=...). Set false to block until all subagents finish.",
+            "type": "boolean",
+          },
           "tasks": {
-            "description": "JSON array of task objects, each with: agent (string), description (string), model (optional string). Max 3 tasks. Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]",
+            "description": "JSON array of task objects (AT LEAST 2, max 3), each with: agent (string), description (string), model (optional string), resume_from (optional string — subagentId of a prior completed background subagent to continue from). Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]",
             "type": "string",
           },
         },
         "required": [
           "tasks",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "WAIT FOR BACKGROUND SUBAGENTS AND COLLECT THEIR RESULTS. Pass the subagentIds returned by task/batch_task. Blocks until ALL listed subagents finish (or until the timeout_ms deadline). Use this instead of repeatedly polling check_subagent — it waits efficiently and returns every result at once. If the deadline passes, it reports which are still running so you can decide whether to wait longer or proceed.",
+      "name": "wait_tasks",
+      "parameters": {
+        "properties": {
+          "task_ids": {
+            "description": "JSON array of subagentIds to wait for, e.g. ["sub-123","sub-456"]. Can also be a comma-separated list.",
+            "type": "string",
+          },
+          "timeout_ms": {
+            "description": "Maximum milliseconds to wait (default 120000 = 2 minutes). On timeout, returns partial results with still-running IDs listed.",
+            "type": "number",
+          },
+        },
+        "required": [
+          "task_ids",
         ],
         "type": "object",
       },
@@ -1155,24 +1201,43 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
   Parameters:
     - stashRef (string, required): The stash ref returned by create_checkpoint
 
-- todowrite: Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete.
+- todowrite: Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Format: one item per line. Prefixes: [x] = done, [•] = in progress (only ONE at a time), [ ] = pending.
   Parameters:
-    - items (string, required): Comma-separated list of todo items for this chat only. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"
+    - items (string, required): Newline-separated todo items. Prefixes: [x] done, [•] in progress (max 1), [ ] pending. Example: "[x] Research done\\n[•] Implement fix\\n[ ] Write tests"
 
 - skill: Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.
   Parameters:
     - skill_id (string, required): The unique identifier of the skill to invoke.
     - parameters (string, optional): Optional JSON object containing parameters to pass to the skill.
 
-- task: Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for deep research or complex sub-problems. For PARALLEL work, use batch_task instead. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). Agents with background:true run in the background — use check_subagent to get results.
+- task: Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split.
+Available agents:
+- explorer: Read-only agent that maps the problem space and gathers context.
+- architect: Plans the implementation approach based on explorer findings.
+- engineer: Executes the implementation plan — writes code, runs commands.
+- verifier: Validates the implementation — runs tests, checks correctness.
+- build: Full coding agent with all tools — default behaviour
+- plan: Read-only exploration and planning. Creates a todo list but makes no edits.
+- general: Multi-step subtask agent. Runs a focused subtask with all file tools.
+- explore: Fast read-only research. Finds files, reads code, searches patterns. No edits.
+
+Subagents run in the BACKGROUND by default (background=true): the tool returns a subagentId immediately and you keep working. Collect the result later with wait_tasks(task_ids=[...], timeout_ms=...) or poll check_subagent(subagentId). Pass background=false to block until this subagent finishes. To continue a previous subagent's research instead of starting fresh, pass resume_from with its subagentId — it resumes from the prior transcript. Subagents do NOT see your conversation — include file paths, context, and expected output in the description.
   Parameters:
-    - agent (string, required): Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.
+    - agent (string, required): Agent to use: "explorer" (read-only research), "architect" (plan approach), "engineer" (implement), "verifier" (test), "build" (all tools), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.
     - description (string, required): What the subtask agent should do. Be specific about the goal and expected output.
     - model (string, optional): Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.
+    - background (boolean, optional): Run in the background (default true): returns a subagentId immediately so the parent keeps working; collect the result with wait_tasks(task_ids=["<id>"], timeout_ms=...). Set false to block until the subagent completes.
+    - resume_from (string, optional): Optional subagentId of a prior background subagent whose transcript this run should resume from (Grok resume parity). The new subagent continues the prior conversation instead of starting fresh — use it when the same research/dig needs to continue. Requires the prior subagent to have completed.
 
-- batch_task: Dispatch multiple subagents in PARALLEL. Each runs independently and returns its own result. Use this when you have 2-3 independent tasks that can run concurrently (e.g. research file A while writing tests for file B). Results are returned in order. Max 3 concurrent subagents.
+- batch_task: DISPATCH MULTIPLE SUBAGENTS IN PARALLEL, IN THE BACKGROUND. THIS IS THE DEFAULT AND PREFERRED WAY TO DELEGATE. Use this for ANY work with 2+ independent parts. The tool returns the subagentIds immediately and you KEEP WORKING while they run; collect all results later with wait_tasks(task_ids=[...], timeout_ms=...) (or check_subagent per ID). Pass background=false to block until every subagent returns. Examples: explore frontend + explore backend; research module A + write tests for module B; audit security + audit performance. Min 2, max 3 concurrent subagents. Call this tool FIRST for most non-trivial tasks.
   Parameters:
-    - tasks (string, required): JSON array of task objects, each with: agent (string), description (string), model (optional string). Max 3 tasks. Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]
+    - tasks (string, required): JSON array of task objects (AT LEAST 2, max 3), each with: agent (string), description (string), model (optional string), resume_from (optional string — subagentId of a prior completed background subagent to continue from). Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]
+    - background (boolean, optional): Run in the background (default true): returns all subagentIds immediately so the parent keeps working; collect with wait_tasks(task_ids=["<id1>","<id2>"], timeout_ms=...). Set false to block until all subagents finish.
+
+- wait_tasks: WAIT FOR BACKGROUND SUBAGENTS AND COLLECT THEIR RESULTS. Pass the subagentIds returned by task/batch_task. Blocks until ALL listed subagents finish (or until the timeout_ms deadline). Use this instead of repeatedly polling check_subagent — it waits efficiently and returns every result at once. If the deadline passes, it reports which are still running so you can decide whether to wait longer or proceed.
+  Parameters:
+    - task_ids (string, required): JSON array of subagentIds to wait for, e.g. ["sub-123","sub-456"]. Can also be a comma-separated list.
+    - timeout_ms (number, optional): Maximum milliseconds to wait (default 120000 = 2 minutes). On timeout, returns partial results with still-running IDs listed.
 
 - check_subagent: Check the status of a background subagent. Returns the result if the subagent has completed, or a running status if still in progress.
   Parameters:

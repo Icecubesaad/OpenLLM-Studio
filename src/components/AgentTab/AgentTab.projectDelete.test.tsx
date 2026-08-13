@@ -68,6 +68,8 @@ vi.mock('../../lib/coding/tauri', () => ({
   deleteWorkspacePath: vi.fn().mockResolvedValue(undefined),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
+  globSearch: vi.fn().mockResolvedValue([]),
+  readWorkspaceFile: vi.fn().mockResolvedValue(''),
 }));
 
 // NOTE: SessionSidebar is intentionally NOT mocked here so we exercise the real

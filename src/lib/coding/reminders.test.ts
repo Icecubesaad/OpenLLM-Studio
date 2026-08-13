@@ -42,6 +42,14 @@ describe('classifyTodoItems', () => {
     expect(c.pending).toEqual(['open', 'bare open']);
     expect(c.open).toEqual(['open', 'bare open']);
   });
+
+  it('tracks and strips the in-progress marker before pending todos', () => {
+    const c = classifyTodoItems(['[x] research', '[•] implement', '[ ] verify']);
+    expect(c.completed).toEqual(['research']);
+    expect(c.inProgress).toEqual(['implement']);
+    expect(c.pending).toEqual(['verify']);
+    expect(c.open).toEqual(['implement', 'verify']);
+  });
 });
 
 describe('evaluateTodoNudge', () => {

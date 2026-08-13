@@ -392,7 +392,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
             onClick={openRemote}
             disabled={remoteLoading}
             title="Open remote repository"
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#8a8a8a] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
               <circle cx="12" cy="12" r="10" />

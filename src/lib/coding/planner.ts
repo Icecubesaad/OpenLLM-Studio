@@ -162,6 +162,10 @@ export async function executeHierarchicalPlan(
   verifier: HierarchicalPlanVerifier,
   options?: {
     maxRetries?: number;
+    /** Upper bound on replan passes; stops the loop when a model keeps
+     *  returning plans that fail the same way (prevents an unbounded
+     *  hot loop / OOM). */
+    maxReplans?: number;
     onReplan?: (
       failedNode: PlanNode,
       context: { goal: string; previousResults: string[] }
@@ -169,7 +173,9 @@ export async function executeHierarchicalPlan(
   }
 ): Promise<HierarchicalPlanExecutionResult> {
   const maxRetries = options?.maxRetries ?? 1;
+  const maxReplans = options?.maxReplans ?? 3;
   const workingPlan = cloneHierarchicalPlan(plan);
+  let replansUsed = 0;
 
   while (true) {
     const allNodes = flattenNodes(workingPlan.nodes);
@@ -246,7 +252,8 @@ export async function executeHierarchicalPlan(
       continue;
     }
 
-    if (options?.onReplan) {
+    if (options?.onReplan && replansUsed < maxReplans) {
+      replansUsed++;
       const newPlan = await options.onReplan(node, {
         goal: workingPlan.goal,
         previousResults,
@@ -336,6 +343,10 @@ export async function executePlan(
   executor: PlanExecutor,
   options?: {
     maxRetries?: number;
+    /** Upper bound on replan passes; stops the loop when a model keeps
+     *  returning plans that fail the same way (prevents an unbounded
+     *  hot loop / OOM). */
+    maxReplans?: number;
     onReplan?: (
       failedStep: PlanStep,
       context: { goal: string; previousResults: string[] }
@@ -343,7 +354,9 @@ export async function executePlan(
   }
 ): Promise<PlanExecutionResult> {
   const maxRetries = options?.maxRetries ?? 1;
+  const maxReplans = options?.maxReplans ?? 3;
   const workingPlan = clonePlan(plan);
+  let replansUsed = 0;
 
   let index = 0;
   while (index < workingPlan.steps.length) {
@@ -385,7 +398,8 @@ export async function executePlan(
       continue;
     }
 
-    if (options?.onReplan) {
+    if (options?.onReplan && replansUsed < maxReplans) {
+      replansUsed++;
       const newPlan = await options.onReplan(step, {
         goal: workingPlan.goal,
         previousResults,

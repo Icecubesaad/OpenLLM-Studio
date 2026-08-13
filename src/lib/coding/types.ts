@@ -129,6 +129,10 @@ export interface CommandHistoryItem {
   command: string;
   output: string;
   timestamp: number;
+  /** Session that produced the command; enables per-chat sidebar filtering. */
+  sessionId?: string;
+  /** Present when a delegated subagent ran the command. */
+  agentName?: string;
 }
 
 export type InspectorView =
@@ -147,7 +151,9 @@ export type InspectorView =
   | { type: 'command'; selectedCommandId?: string }
   | { type: 'database' }
   | { type: 'tasks' }
-  | { type: 'subagents' };
+  | { type: 'subagents' }
+  | { type: 'mcp' }
+  | { type: 'rewind' };
 
 export function getLanguageFromPath(path: string | null | undefined): string {
   if (!path) return 'plaintext';

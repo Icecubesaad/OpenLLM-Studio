@@ -147,6 +147,22 @@ describe('executePlan', () => {
     expect(onReplan).toHaveBeenCalledTimes(1);
   });
 
+  it('stops replanning after maxReplans instead of looping forever', async () => {
+    const plan: AgentPlan = {
+      goal: 'Refactor',
+      steps: [
+        { id: 'a', number: 1, description: 'Old step', status: 'pending', retries: 0 },
+      ],
+    };
+
+    const executor = vi.fn().mockResolvedValue({ success: false, error: 'blocked' });
+    const onReplan = vi.fn(async () => plan);
+
+    const result = await executePlan(plan, executor, { maxRetries: 0, maxReplans: 2, onReplan });
+    expect(onReplan).toHaveBeenCalledTimes(2);
+    expect(result.completed).toBe(false);
+  });
+
   it('stops when replan returns null', async () => {
     const plan: AgentPlan = {
       goal: 'Refactor',
@@ -246,7 +262,9 @@ describe('generateHierarchicalPlan', () => {
 
 describe('executeHierarchicalPlan', () => {
   it('executes independent nodes in order', async () => {
-    const plan = generateHierarchicalPlan('Feature', '1. Step A\n2. Step B');
+    const plan = generateHierarchicalPlan('Feature', '1. Step A\n2. Step B', {
+      verificationFunctions: [{ id: 'vf', type: 'test' as const, description: 'passes' }],
+    });
     const executor: HierarchicalPlanExecutor = vi.fn(async () => ({ success: true, result: 'ok' }));
     const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
 
@@ -287,9 +305,29 @@ describe('executeHierarchicalPlan', () => {
     const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
     const onReplan = vi.fn(async () => generateHierarchicalPlan('Feature', '1. Fixed step'));
 
-    const result = await executeHierarchicalPlan(plan, executor, verifier, { maxRetries: 0, onReplan });
+    const result = await executeHierarchicalPlan(plan, executor, verifier, {
+      maxRetries: 0,
+      maxReplans: 1,
+      onReplan,
+    });
     expect(onReplan).toHaveBeenCalledTimes(1);
+    expect(result.completed).toBe(false);
     expect(result.plan.nodes.some((n) => n.description === 'Fixed step')).toBe(true);
+  });
+
+  it('stops replanning after maxReplans instead of looping forever', async () => {
+    const plan = generateHierarchicalPlan('Feature', '1. Broken step');
+    const executor: HierarchicalPlanExecutor = vi.fn(async () => ({ success: false, error: 'broken' }));
+    const verifier: HierarchicalPlanVerifier = vi.fn(async () => ({ passed: true }));
+    const onReplan = vi.fn(async () => generateHierarchicalPlan('Feature', '1. Fixed step'));
+
+    const result = await executeHierarchicalPlan(plan, executor, verifier, {
+      maxRetries: 0,
+      maxReplans: 2,
+      onReplan,
+    });
+    expect(onReplan).toHaveBeenCalledTimes(2);
+    expect(result.completed).toBe(false);
   });
 
   it('respects dependencies by waiting for prerequisites', async () => {

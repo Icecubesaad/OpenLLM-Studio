@@ -314,6 +314,10 @@ pub async fn read_workspace_file(
         return Err(format!("Path is not a file: {}", validated.display()));
     }
 
+    // SEC: sandbox scope check on the resolved (post-symlink) path.
+    // No-op unless sandbox_apply was called with a pinned workspace root.
+    let _ = crate::sandbox::validate_path(&validated, false)?;
+
     tokio::fs::read_to_string(&validated)
         .await
         .map_err(|e| format!("Failed to read file: {}", e))
@@ -335,6 +339,9 @@ pub async fn write_workspace_file(
             .await
             .map_err(|e| format!("Failed to create directory: {}", e))?;
     }
+
+    // SEC: sandbox write-scope check on the resolved path.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
 
     tokio::fs::write(&validated, content)
         .await
@@ -431,6 +438,9 @@ pub async fn apply_diff(
 
     let new_content = apply_fuzzy_edit(&original, &search, &replace)?;
 
+    // SEC: sandbox write-scope check — apply_diff writes to disk.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
+
     tokio::fs::write(&validated, &new_content)
         .await
         .map_err(|e| format!("Failed to write file: {}", e))?;
@@ -446,6 +456,9 @@ pub async fn create_workspace_directory(
 ) -> Result<(), String> {
     let _ = require_workspace_scope(&workspace_root, &path)?;
     let validated = validate_path_for_write(&path, &workspace_root)?;
+
+    // SEC: sandbox write-scope check.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
 
     tokio::fs::create_dir_all(&validated)
         .await
@@ -468,6 +481,9 @@ pub async fn delete_workspace_path(
     if validated == root {
         return Err("Cannot delete the workspace root directory".to_string());
     }
+
+    // SEC: sandbox write-scope check on the resolved path.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
 
     if validated.is_dir() {
         tokio::fs::remove_dir_all(&validated)
@@ -493,6 +509,10 @@ pub async fn rename_workspace_path(
     let _ = require_workspace_scope(&workspace_root, &new_path)?;
     let validated_old = validate_path(&old_path, &workspace_root)?;
     let validated_new = validate_path_for_write(&new_path, &workspace_root)?;
+
+    // SEC: sandbox scope checks — both ends must be inside the sandbox root.
+    let _ = crate::sandbox::validate_path(&validated_old, true)?;
+    let _ = crate::sandbox::validate_path(&validated_new, true)?;
 
     // Ensure the new path's parent directory exists
     if let Some(parent) = validated_new.parent() {
@@ -552,6 +572,12 @@ pub async fn duplicate_workspace_path(
             return Err("Could not find a unique copy name".to_string());
         }
     };
+
+    // SEC: sandbox scope checks — both source and destination must be inside
+    // the sandbox root (the destination derives from the validated source, so
+    // this is consistency with the other workspace mutators).
+    let _ = crate::sandbox::validate_path(&validated, true)?;
+    let _ = crate::sandbox::validate_path(&duplicate_path, true)?;
 
     if validated.is_file() {
         tokio::fs::copy(&validated, &duplicate_path)
@@ -1503,6 +1529,32 @@ pub async fn clear_agent_messages(
         rusqlite::params![session_id],
     )
     .map_err(|e| format!("Delete messages error: {}", e))?;
+    Ok(())
+}
+
+/// Keep the oldest `keep_count` messages of a session and delete the rest.
+///
+/// Used by the Rewind feature: after restoring a checkpoint, the persisted
+/// conversation must match the truncated in-memory one, otherwise a session
+/// reload resurrects the rewound-away turns.
+#[tauri::command]
+pub async fn truncate_agent_messages(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    keep_count: usize,
+) -> Result<(), String> {
+    let conn = open_db_connection(db_path.as_path())?;
+    conn.execute(
+        "DELETE FROM agent_messages \
+         WHERE session_id = ?1 AND id NOT IN ( \
+           SELECT id FROM agent_messages \
+           WHERE session_id = ?1 \
+           ORDER BY created_at ASC, rowid ASC \
+           LIMIT ?2 \
+         )",
+        rusqlite::params![session_id, keep_count as i64],
+    )
+    .map_err(|e| format!("Truncate messages error: {}", e))?;
     Ok(())
 }
 

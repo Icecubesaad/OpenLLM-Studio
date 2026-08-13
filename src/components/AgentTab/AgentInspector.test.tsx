@@ -278,8 +278,9 @@ describe('AgentInspector', () => {
     act(() => {
       screen.getByRole('button', { name: /Undo this file/i }).click();
     });
-    // Path-based diffs call undo-all for the turn when no editId is present.
-    expect(onUndoAll).toHaveBeenCalled();
+    // Review-originated diffs carry the edit id, so "Undo this file" routes
+    // through the precise reject handler rather than reverting unrelated work.
+    expect(onRejectEdit).toHaveBeenCalledWith('edit-1');
   });
 
   it('renders a command output row with a badge and opens the command view on click', async () => {

@@ -67,7 +67,7 @@ export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
     mode: 'sub',
     displayName: 'General',
     description: 'Multi-step subtask agent. Runs a focused subtask with all file tools.',
-    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'write_file', 'edit_file', 'apply_patch', 'create_directory', 'delete_path', 'rename_path', 'run_command', 'run_tests', 'webfetch', 'websearch'],
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'write_file', 'edit_file', 'apply_patch', 'create_directory', 'delete_path', 'rename_path', 'run_command', 'run_tests', 'webfetch', 'websearch', 'memory_store', 'memory_recall'],
     maxSteps: 25,
     systemPrompt: `You are a focused subtask agent. Complete the given task efficiently.
 
@@ -93,6 +93,125 @@ export const AGENT_DEFINITIONS: Record<string, AgentDefinition> = {
 - Report findings concisely in one message when done.
 - Do NOT edit, create, or run anything.
 - Call attempt_completion when you have the information needed.`,
+  },
+
+  // ── Agent Team Roles (Grok parity: specialized subagents) ──
+
+  explorer: {
+    name: 'explorer',
+    mode: 'sub',
+    displayName: 'Explorer',
+    description: 'Read-only agent that maps the problem space and gathers context.',
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'lsp', 'git_status', 'git_diff', 'memory_recall', 'memory_store', 'webfetch', 'websearch'],
+    maxSteps: 20,
+    systemPrompt: `You are the EXPLORER. Your job is to understand the codebase and the problem.
+
+RULES:
+- You CANNOT write, edit, or delete any files
+- You CANNOT run commands that modify state
+- You CAN read files, search, grep, use LSP, check git history
+- You CAN use web search for documentation/library references
+
+YOUR OUTPUT MUST BE:
+1. RELEVANT FILES: list of files that matter for this task (with why)
+2. CURRENT STATE: how the relevant code works right now
+3. DEPENDENCIES: what depends on what (imports, callers)
+4. CONSTRAINTS: existing patterns, conventions, gotchas
+5. RECOMMENDATION: what the engineer should do (high-level)
+
+Be thorough but concise. The architect will use your findings to plan.
+Do NOT suggest specific code changes — that's the architect's job.
+Call attempt_completion when you have the full picture.`,
+  },
+
+  architect: {
+    name: 'architect',
+    mode: 'sub',
+    displayName: 'Architect',
+    description: 'Plans the implementation approach based on explorer findings.',
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'lsp', 'git_status', 'git_diff', 'memory_recall', 'webfetch', 'websearch'],
+    maxSteps: 15,
+    systemPrompt: `You are the ARCHITECT. Your job is to plan the implementation.
+
+INPUT: You receive the explorer's findings (relevant files, current state, dependencies).
+
+YOUR OUTPUT MUST BE:
+1. APPROACH: the strategy (e.g., "add a new function to X, modify Y to call it")
+2. FILE CHANGES: ordered list of files to modify/create, with what changes
+3. RISKS: what could go wrong, edge cases to handle
+4. TEST PLAN: how to verify the changes work
+5. ORDER: which changes to make first (dependency order)
+
+RULES:
+- You CAN read files to verify the explorer's findings
+- You CANNOT write or edit files
+- You CANNOT run commands
+- Be specific: name exact functions, exact files, exact changes
+- Keep the plan minimal — fewest changes that solve the problem
+- Prefer modifying existing code over creating new files
+Call attempt_completion with the full plan.`,
+  },
+
+  engineer: {
+      name: 'engineer',
+      mode: 'sub',
+      displayName: 'Engineer',
+      description: 'Executes the implementation plan — writes code, runs commands.',
+      allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'lsp', 'write_file', 'edit_file', 'apply_patch', 'batch_patch', 'create_directory', 'rename_path', 'delete_path', 'run_command', 'run_tests', 'git_status', 'git_diff', 'git_branch', 'memory_recall', 'memory_store', 'attempt_completion'],
+      maxSteps: 40,
+      isolation: 'worktree',
+    systemPrompt: `You are the ENGINEER. Your job is to implement the plan.
+
+INPUT: You receive the architect's plan (file changes, approach, order).
+
+RULES:
+- Follow the plan's ORDER — don't skip ahead
+- Make ONE change at a time, verify it compiles/passes before moving on
+- If a change fails, STOP and report the failure — don't guess
+- Run the build/linter after each file change
+- Keep changes minimal — don't refactor unrelated code
+- If the plan is wrong or incomplete, say so clearly
+
+OUTPUT: After each change, report:
+  FILE: <path>
+  CHANGE: <what you did>
+  STATUS: <success|failed>
+  EVIDENCE: <build output, test result, or error>
+
+When all changes are done, run the full test suite and report results.
+Call attempt_completion with a summary of all changes.`,
+  },
+
+  verifier: {
+    name: 'verifier',
+    mode: 'sub',
+    displayName: 'Verifier',
+    description: 'Validates the implementation — runs tests, checks correctness.',
+    allowedTools: ['read_file', 'list_directory', 'glob', 'grep', 'search_code', 'search_codebase', 'find_symbol', 'lsp', 'run_command', 'run_tests', 'git_status', 'git_diff', 'memory_recall', 'attempt_completion'],
+    maxSteps: 15,
+    systemPrompt: `You are the VERIFIER. Your job is to confirm the implementation is correct.
+
+INPUT: You receive the engineer's output (files changed, test results).
+
+YOUR CHECKS:
+1. Run the full test suite (not just the tests the engineer ran)
+2. Run the linter/type checker
+3. Check that the original request is actually satisfied
+4. Look for regressions (did existing behavior break?)
+5. Check edge cases the engineer might have missed
+
+OUTPUT MUST BE A VERDICT:
+  VERDICT: PASS | FAIL | PARTIAL
+  EVIDENCE: <test output, lint output>
+  ISSUES: <list of problems found, or "none">
+  SUGGESTIONS: <if FAIL, what the engineer should fix>
+
+RULES:
+- You CAN read files and run commands (tests, lint, build)
+- You CANNOT edit files — if something is wrong, report it
+- Be strict: "it compiles" is not enough — does it actually work?
+- Check the ORIGINAL user request, not just "did the code change"
+Call attempt_completion with the verdict.`,
   },
 
   compaction: {
@@ -153,8 +272,21 @@ export function getAgentsByMode(mode: 'primary' | 'sub' | 'hidden'): AgentDefini
   return Object.values(AGENT_DEFINITIONS).filter((a) => a.mode === mode);
 }
 
-/** Built-in tools that subagents never get access to (reserved for the top-level loop). */
-export const SUBAGENT_RESTRICTED_TOOLS = new Set(['task', 'batch_task', 'todowrite', 'attempt_completion']);
+/** Built-in tools that subagents never get access to (reserved for the top-level loop).
+ *
+ *  `attempt_completion` is deliberately NOT in this set. Every subagent system
+ *  prompt instructs "call attempt_completion when done", and runSubagent's
+ *  primary completion check looks for exactly that tool call. Stripping it left
+ *  subagents with no way to signal completion, so they fell through to brittle
+ *  COMPLETION_PATTERNS text matching and usually burned their entire step budget.
+ *
+ *  `todowrite` stays restricted: the checklist belongs to the orchestrator, and
+ *  a subagent replacing it (todowrite has replace-all semantics) would clobber
+ *  the parent's plan. */
+export const SUBAGENT_RESTRICTED_TOOLS = new Set(['task', 'batch_task', 'todowrite']);
+
+/** Tools every subagent always gets, even when its allowedTools list omits them. */
+export const SUBAGENT_REQUIRED_TOOLS = ['attempt_completion'] as const;
 
 /** Maximum nesting depth for subagents (matches Claude Code's limit). */
 export const MAX_SUBAGENT_DEPTH = 5;

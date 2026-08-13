@@ -25,14 +25,18 @@ export interface DiskPlanEntry {
 export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProps) {
   const [diskPlans, setDiskPlans] = useState<DiskPlanEntry[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadDiskPlans = useCallback(async () => {
     if (!workspaceRoot) {
       setDiskPlans([]);
+      setError(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const files = await listWorkspaceFiles(OPENLLM_PLANS_DIR, workspaceRoot);
       const mdFiles = files
@@ -61,8 +65,9 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
       // Newest-looking last write first: reverse name sort is a reasonable default.
       entries.sort((a, b) => a.title.localeCompare(b.title));
       setDiskPlans(entries);
-    } catch {
+    } catch (err) {
       setDiskPlans([]);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -105,6 +110,37 @@ export function PlanPanel({ workspaceRoot, planRefreshKey, plan }: PlanPanelProp
       : selectedDisk?.content || liveContent;
 
   const hasAny = Boolean(displayContent) || diskPlans.length > 0;
+
+  if (error && !liveContent) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full px-6 text-center">
+        <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
+          <PlanIcon className="w-5 h-5 text-[#E07070]" />
+        </div>
+        <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load plans</p>
+        <p className="text-[11px] text-[#6c6a64] max-w-[240px] break-words">{error}</p>
+        <button
+          type="button"
+          onClick={() => void loadDiskPlans()}
+          className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[11px] font-medium text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (loading && !hasAny) {
+    return (
+      <div className="flex items-center justify-center h-full gap-2 text-[12px] text-[#6c6a64]">
+        <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+        </svg>
+        Loading plans…
+      </div>
+    );
+  }
 
   if (!hasAny && !loading) {
     return (

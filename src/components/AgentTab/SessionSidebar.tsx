@@ -366,7 +366,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                         className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                         title={`${project.name} — click to ${isCollapsed ? 'expand' : 'collapse'} chats`}
                       >
-                        <FolderIcon className="w-4 h-4 text-[#8a8a8a] group-hover:text-[#a09d96] flex-shrink-0" />
+                        <FolderIcon className="w-4 h-4 text-[#6c6a64] group-hover:text-[#a09d96] flex-shrink-0" />
                         <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
                           {project.name}
                         </span>
@@ -412,6 +412,19 @@ export const SessionSidebar = memo(function SessionSidebar({
                       onStopRunningSession={onStopRunningSession}
                     />
                   )}
+                  {/* Without this the row rendered nothing underneath, which read
+                      as "the sidebar is broken" rather than "this project has no
+                      chats" / "nothing matched the search". */}
+                  {!isCollapsed && projSessions.length === 0 && (
+                    <ProjectEmptyRow
+                      searching={!!searchQuery.trim()}
+                      onNewSession={
+                        onNewSessionInProject
+                          ? () => onNewSessionInProject(normalizedProjectRoot)
+                          : undefined
+                      }
+                    />
+                  )}
                 </div>
               );
             })}
@@ -427,7 +440,7 @@ export const SessionSidebar = memo(function SessionSidebar({
                     className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                     title={`${currentProjectName} — click to ${collapsedProjects.has(normalizedWorkspaceRoot) ? 'expand' : 'collapse'} chats`}
                   >
-                    <FolderIcon className="w-4 h-4 text-[#8a8a8a] group-hover:text-[#a09d96] flex-shrink-0" />
+                    <FolderIcon className="w-4 h-4 text-[#6c6a64] group-hover:text-[#a09d96] flex-shrink-0" />
                     <span className="text-[12px] font-medium text-[#e8e4dc] truncate">
                       {currentProjectName}
                     </span>
@@ -472,6 +485,16 @@ export const SessionSidebar = memo(function SessionSidebar({
                     searching={!!searchQuery.trim()}
                     runningSessionId={runningSessionId}
                     onStopRunningSession={onStopRunningSession}
+                  />
+                )}
+                {!collapsedProjects.has(normalizedWorkspaceRoot) && filterSessions(sessions).length === 0 && (
+                  <ProjectEmptyRow
+                    searching={!!searchQuery.trim()}
+                    onNewSession={
+                      onNewSessionInProject
+                        ? () => onNewSessionInProject(normalizedWorkspaceRoot)
+                        : onNewSession
+                    }
                   />
                 )}
               </div>
@@ -623,7 +646,7 @@ function SessionList({
             className={`group/session w-full flex items-center justify-between gap-2 pl-8 pr-2 py-[5px] rounded-lg text-left transition-colors duration-100 ${
               isActive
                 ? 'bg-[rgba(250,249,245,0.06)] text-[#e8e4dc]'
-                : 'text-[#8a8a8a] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#c0bdb6]'
+                : 'text-[#6c6a64] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#c0bdb6]'
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}
           >
@@ -707,6 +730,41 @@ function SessionList({
           className="w-full text-left pl-8 pr-2 py-[5px] text-[11px] text-[#4a4844] hover:text-[#6c6a64] transition-colors"
         >
           Show less
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Placeholder shown under a project row that has no chats to list, so an
+ * expanded-but-empty project reads as "no chats yet" instead of looking like a
+ * rendering failure. Also covers the "search matched nothing" case.
+ */
+function ProjectEmptyRow({
+  searching,
+  onNewSession,
+}: {
+  searching: boolean;
+  onNewSession?: () => void;
+}) {
+  if (searching) {
+    return (
+      <p className="pl-8 pr-2 py-[5px] text-[11px] text-[#4a4844]" role="note">
+        No matching chats
+      </p>
+    );
+  }
+  return (
+    <div className="pl-8 pr-2 py-[5px] flex items-center gap-2">
+      <span className="text-[11px] text-[#4a4844]">No chats yet</span>
+      {onNewSession && (
+        <button
+          type="button"
+          onClick={onNewSession}
+          className="text-[11px] text-[#C15F3C] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+        >
+          Start one
         </button>
       )}
     </div>

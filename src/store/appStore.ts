@@ -7,6 +7,7 @@ import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig'
 import type { Project } from '../lib/coding/tauri';
 import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding/types';
 import { AgentPhase } from '../lib/coding/agentState';
+import { invoke } from '../lib/tauriInvoke';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -594,6 +595,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         : null;
     if (normalized) {
       localStorage.setItem('openllm-last-workspace-root', normalized);
+      // SEC: pin the backend's allowed workspace root so Rust-side scope guards
+      // (require_workspace_within_allowed) compare against the folder the user
+      // actually opened. Without this the backend adopts whichever root the
+      // first guarded command happens to pass. Fire-and-forget: the guards fall
+      // back to trust-on-first-use if this has not landed yet.
+      void invoke('set_workspace_root', { workspaceRoot: normalized }).catch(() => {
+        /* older backend or unreadable path — guards still self-pin */
+      });
+      // SEC: pin the OS sandbox to the same root (workspace profile). Idempotent
+      // on the Rust side — once active, later calls return the pinned profile.
+      // Network stays enabled so the agent can reach LLM APIs.
+      void invoke('sandbox_apply', {
+        workspaceRoot: normalized,
+        profile: 'workspace',
+        allowedRead: [],
+        allowedWrite: [],
+        networkEnabled: true,
+      }).catch(() => {
+        /* sandbox unavailable (older backend) — file ops stay workspace-guarded */
+      });
     } else {
       localStorage.removeItem('openllm-last-workspace-root');
     }

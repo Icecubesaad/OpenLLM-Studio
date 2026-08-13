@@ -550,7 +550,9 @@ mod tests {
         assert_eq!(params.num_gpu, 0); // force CPU
         assert!(!params.use_flash_attention);
         assert!(!params.use_speculative_decoding);
-        assert!(!params.use_prompt_caching);
+        // Prompt caching is disk-based and safe on CPU — it eliminates system
+        // prompt re-processing across sessions, so it stays ON for CPU-only.
+        assert!(params.use_prompt_caching);
         assert!(params.num_ctx >= 4096);
         assert_eq!(params.num_batch, 256);
     }

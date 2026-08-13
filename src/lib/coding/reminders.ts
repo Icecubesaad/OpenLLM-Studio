@@ -11,6 +11,8 @@
  * push as system/user messages into the chat transcript.
  */
 
+import { isTodoDone, isTodoInProgress, stripTodoMarker } from './todoMarkers';
+
 export const DEFAULT_REMINDER_TAG = 'system-reminder';
 
 /** Steps between todowrite calls before a soft nudge fires. */
@@ -77,7 +79,9 @@ export function formatWithReminders(
 export interface ClassifiedTodos {
   pending: string[];
   completed: string[];
-  /** pending + any non-[x] items */
+  /** Items marked in progress (`[•]`/`[-]`/`[.]`/`[~]`). */
+  inProgress: string[];
+  /** in-progress first, then pending — everything not yet done. */
   open: string[];
 }
 
@@ -85,18 +89,26 @@ export interface ClassifiedTodos {
 export function classifyTodoItems(todos: string[]): ClassifiedTodos {
   const pending: string[] = [];
   const completed: string[] = [];
+  const inProgress: string[] = [];
   for (const raw of todos) {
     const t = raw.trim();
     if (!t) continue;
-    const text = t.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '').trim();
+    // Strip ANY marker, not just [x] / [ ]. Leaving "[•]" attached made the
+    // in-progress item render as "- [•] Foo" inside reminders and made it
+    // indistinguishable from a pending item.
+    const text = stripTodoMarker(t);
     if (!text) continue;
-    if (/^\[x\]/i.test(t)) {
+    if (isTodoDone(t)) {
       completed.push(text);
+    } else if (isTodoInProgress(t)) {
+      inProgress.push(text);
     } else {
       pending.push(text);
     }
   }
-  return { pending, completed, open: [...pending] };
+  // The active item comes first so reminders lead with what the agent was
+  // actually doing.
+  return { pending, completed, inProgress, open: [...inProgress, ...pending] };
 }
 
 export interface TodoNudgeInput {

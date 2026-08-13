@@ -9,6 +9,7 @@ import { TerminalPanel } from './TerminalPanel';
 import { SearchPanel } from './SearchPanel';
 import { ConfigPanel } from './ConfigPanel';
 import { AgentTab } from '../AgentTab/AgentTab';
+import { AgentErrorBoundary } from './AgentErrorBoundary';
 import { McpPage } from './McpPage';
 import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
@@ -579,7 +580,9 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         className="flex-1 flex flex-col min-h-0 overflow-hidden"
         style={{ display: activeMainTab === 'agent' ? 'flex' : 'none' }}
       >
-        <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
+        <AgentErrorBoundary>
+          <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
+        </AgentErrorBoundary>
       </div>
       <div
         className="flex-1 flex min-h-0 overflow-hidden relative"

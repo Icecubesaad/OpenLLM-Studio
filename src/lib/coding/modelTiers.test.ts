@@ -57,6 +57,12 @@ describe('getToolAllowlist', () => {
     expect(tools).toContain('write_file');
     expect(tools).toContain('run_command');
     expect(tools).toContain('run_tests');
+    // Standard (7–14B local) agents must run the same parallel discovery
+    // preflight required by the system prompt.
+    expect(tools).toContain('task');
+    expect(tools).toContain('batch_task');
+    expect(tools).toContain('check_subagent');
+    expect(tools).toContain('list_subagents');
     expect(tools).not.toContain('batch_patch');
   });
 
@@ -80,6 +86,9 @@ describe('getToolAllowlist', () => {
     expect(tools).toContain('batch_patch');
     expect(tools).toContain('start_process');
     expect(tools).toContain('task');
+    expect(tools).toContain('batch_task');
+    expect(tools).toContain('check_subagent');
+    expect(tools).toContain('list_subagents');
     expect(tools).toContain('websearch');
     expect(tools).toContain('memory_store');
     expect(tools).toContain('memory_recall');
@@ -101,6 +110,9 @@ describe('getToolAllowlist', () => {
     expect(tools).toContain('websearch');
     expect(tools).toContain('webfetch');
     expect(tools).toContain('batch_patch');
+    expect(tools).toContain('batch_task');
+    expect(tools).toContain('check_subagent');
+    expect(tools).toContain('list_subagents');
     expect(tools).toContain('memory_store');
     expect(tools).toContain('memory_recall');
   });

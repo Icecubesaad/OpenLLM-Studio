@@ -105,6 +105,40 @@ function generateId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/* ────────────────────────────────────────────────────────────
+   Change notification
+   ────────────────────────────────────────────────────────────
+   The `memory_store` / `memory_forget` agent tools write the knowledge graph
+   in `.openllm/memory.json`. The Memory inspector panel needs to reflect those
+   writes as they happen, otherwise the agent's memory is invisible to the user.
+   This is a tiny pub/sub (same pattern as the subagent activity registry) that
+   is safe in Node (tests) and in the webview.
+*/
+
+const MEMORY_EVENT = 'openllm-memory-change';
+let memoryTarget: EventTarget | null = null;
+
+function getMemoryTarget(): EventTarget {
+  if (!memoryTarget) {
+    const ET = typeof window !== 'undefined' ? window.EventTarget : globalThis.EventTarget;
+    memoryTarget = new ET();
+  }
+  return memoryTarget;
+}
+
+/** Notify subscribers that the knowledge graph changed. */
+export function emitMemoryChange(): void {
+  getMemoryTarget().dispatchEvent(new Event(MEMORY_EVENT));
+}
+
+/** Subscribe to knowledge-graph changes. Returns an unsubscribe fn. */
+export function subscribeMemoryChange(cb: () => void): () => void {
+  const target = getMemoryTarget();
+  const handler = () => cb();
+  target.addEventListener(MEMORY_EVENT, handler);
+  return () => target.removeEventListener(MEMORY_EVENT, handler);
+}
+
 export class MemoryStore {
   private workspaceRoot: string;
   private cache: MemoryDump | null = null;
@@ -181,6 +215,7 @@ export class MemoryStore {
     }
 
     await this.saveDump();
+    emitMemoryChange();
     return fact;
   }
 
@@ -237,6 +272,31 @@ export class MemoryStore {
     }
 
     await this.saveDump();
+    if (removed > 0) emitMemoryChange();
+    return removed;
+  }
+
+  /** Remove a single fact by its id. Used by the Memory inspector panel so the
+   *  user can prune individual agent-written facts without a tag/entity filter. */
+  async forgetById(id: string): Promise<boolean> {
+    const dump = await this.loadDump();
+    let removed = false;
+    for (const [key, facts] of Object.entries(dump.graph.entities)) {
+      const remaining = facts.filter((fact) => {
+        if (fact.id !== id) return true;
+        removed = true;
+        return false;
+      });
+      if (remaining.length === 0) {
+        delete dump.graph.entities[key];
+      } else {
+        dump.graph.entities[key] = remaining;
+      }
+    }
+    if (removed) {
+      await this.saveDump();
+      emitMemoryChange();
+    }
     return removed;
   }
 

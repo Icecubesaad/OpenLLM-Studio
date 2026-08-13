@@ -13,7 +13,7 @@ import {
   type ChatCompletionResult,
 } from './tauri';
 import { parseToolCallsFromResponse } from './toolCallParser';
-import { getToolsForModel, type AgentMode } from './tools';
+import { getToolsForModel, adaptToolsForModel, type AgentMode } from './tools';
 import { AgentPhase } from './agentState';
 import { packAgentContextDelta, type WmSnapshot } from './contextPacker';
 import { runPreToolUseHooks, runPostToolBatchHooks, runStopHooks } from './hooks';
@@ -24,7 +24,10 @@ import {
   estimateConversationTokens,
   compactToolResultForHistory,
 } from './compaction';
+import { intraCompact, interCompact, type CompactionMessage } from './compactionStrategies';
+import { getAgentBrain } from './agentBrain';
 import { computeStuckScore } from './stuckDetection';
+import { SessionRecorder } from './resilience';
 import type { PendingEdit, AgentMessage, ToolCallResult, ToolCall, ToolResultItem } from './types';
 import {
   MAX_AGENT_STEPS,
@@ -35,8 +38,7 @@ import {
   MAX_EMPTY_RESPONSE_RETRIES,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
-  STUCK_RECOVERY_PROMPT,
-  DEFAULT_EFFECTIVE_CTX,
+    DEFAULT_EFFECTIVE_CTX,
   MODEL_TURN_TIMEOUT_MS,
   applyOutputLimit,
 } from './agentConstants';
@@ -53,6 +55,13 @@ import {
   type ReminderPolicy,
   type ReminderRunState,
 } from './reminders';
+import {
+  TODO_NEWLINE_ITEM_RE,
+  TODO_COMMA_SPLIT_RE,
+  isTodoDone,
+  isTodoInProgress,
+  stripTodoMarker,
+} from './todoMarkers';
 
 /**
  * Classify a raw generation failure into a user-actionable error string.
@@ -86,6 +95,8 @@ export interface RunnerChatMessage {
 export interface PlanStepState {
   description: string;
   done: boolean;
+  /** Marked `[•]` (in progress) by todowrite. At most one per list. */
+  inProgress?: boolean;
 }
 
 export interface PlanState {
@@ -107,11 +118,13 @@ export {
 /** Split a raw todowrite `items` string into checklist lines. */
 export function parseTodoItemsList(rawItems: string): string[] {
   if (!rawItems.trim()) return [];
-  const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawItems);
+  // Marker class must include in-progress markers ([•]/[-]/[.]/[~]); matching
+  // only [ ] and [x] collapsed in-progress-heavy lists into one item.
+  const hasNewlineSeparation = TODO_NEWLINE_ITEM_RE.test(rawItems);
   if (hasNewlineSeparation) {
     return rawItems.split('\n').map((s) => s.trim()).filter(Boolean);
   }
-  return rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+  return rawItems.split(TODO_COMMA_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
 }
 
 /** Convert todowrite item strings ("[x] Foo" / "[ ] Bar") into a PlanState. */
@@ -120,19 +133,20 @@ export function planStateFromTodoItems(
   opts?: { goal?: string; documentContent?: string; status?: PlanState['status'] },
 ): PlanState {
   const steps: PlanStepState[] = items
-    .map((raw) => {
+    .map((raw): PlanStepState | null => {
       const item = raw.trim();
       if (!item) return null;
-      const done = /^\[x\]/i.test(item);
-      const description = item
-        .replace(/^\[x\]\s*/i, '')
-        .replace(/^\[\s\]\s*/i, '')
+      const done = isTodoDone(item);
+      const inProgress = isTodoInProgress(item);
+      const description = stripTodoMarker(item)
         // Strip legacy global/chat prefixes if present.
         .replace(/^\[Project\]\s*/i, '')
         .replace(/^\[Chat\]\s*/i, '')
         .trim();
       if (!description) return null;
-      return { description, done };
+      return inProgress
+        ? { description, done, inProgress: true }
+        : { description, done };
     })
     .filter((s): s is PlanStepState => s !== null);
 
@@ -488,7 +502,29 @@ export class AgentRunner {
     const isPlanMode = agentMode === 'plan';
 
     const executor = this.options.executor ?? new ToolExecutor(workspaceRoot, modelName);
-    executor.setPlanMode(isPlanMode);
+        executor.setPlanMode(isPlanMode);
+
+        // ── AgentBrain: the living nervous system (Grok parity) ──
+                // Initializes config, plugins, hooks, memory, code graph, worktree pool.
+                const brain = getAgentBrain(workspaceRoot, modelName, this.options.sessionId);
+                await brain.onSessionStart();
+                const crashHandler = brain.crashHandler;
+
+                // GAP #11: Session recorder — captures the full session for replay/learning
+                        const sessionRecorder = new SessionRecorder(
+                          this.options.sessionId || `session-${Date.now().toString(36)}`,
+                          workspaceRoot,
+                          modelName || 'unknown',
+                        );
+                        // Record the initial user prompt from the first user message
+                        const initialPrompt = initialMessages.find((m) => m.role === 'user')?.content || '';
+                        sessionRecorder.record({
+                                                  step: 0,
+                                                  type: 'user_message',
+                                                  content: typeof initialPrompt === 'string' ? initialPrompt.slice(0, 500) : '',
+                                                });
+                                                // GAP #15: Begin performance tracking for this session.
+                                                brain.performance.beginTask(isPlanMode ? 'plan' : 'code');
     // initialTodos are accepted for API compatibility; the headless runner
     // currently does not push them into the executor because ToolExecutor
     // manages todos via the todowrite tool. Consumers may pre-seed system
@@ -533,6 +569,9 @@ export class AgentRunner {
     let completionSignaled = false;
     let completionSummary = '';
     let stuckLastRecoveryStep = -100;
+    // GAP #7: Recovery mode — when stuck, restrict to read-only tools for N steps
+    // so the agent MUST follow the diagnosis plan before writing again.
+    let recoveryModeUntilStep = -1;
     // P1: system reminders (todo nudge + todo gate) for this user prompt.
     const reminderPolicy: ReminderPolicy = DEFAULT_REMINDER_POLICY;
     const reminderState: ReminderRunState = createReminderRunState(
@@ -552,6 +591,10 @@ export class AgentRunner {
     let verificationResults: string[] = [];
     let lastToolResults: string[] = [];
     const runningProcesses: string[] = [];
+    // Guards the fire-and-forget post-edit verification gate so edit-heavy
+    // runs never stack concurrent typecheck processes (see the async-verify
+    // block below).
+    let pendingAsyncVerifyInFlight = false;
     // 4.6: Previous working memory snapshot for delta computation.
     let prevWmSnapshot: WmSnapshot | null = null;
 
@@ -589,7 +632,7 @@ export class AgentRunner {
     const syncPlanFromTodos = (): void => {
       const todos = executor.getTodos();
       if (todos.length === 0) return;
-      const allTodosDone = todos.length > 0 && todos.every((t) => /^\[x\]/i.test(t.trim()));
+      const allTodosDone = todos.length > 0 && todos.every((t) => isTodoDone(t));
       // Plan mode finishing a checklist is NOT "implementation complete" — keep active.
       // Build mode may mark completed when every implementation todo is [x].
       const nextStatus: PlanState['status'] =
@@ -731,7 +774,24 @@ export class AgentRunner {
 
     emitPhase(currentPhase);
 
-    const grammarAlwaysOn = false;
+        // ── GAP #8: Structured output (adaptive grammar constraint) ──
+        // Small local models (≤7B) frequently emit malformed tool-call JSON.
+        // Force grammar-constrained decoding for them so tool calls are always
+        // valid JSON. Cloud models and large locals handle it natively — forcing
+        // grammar on them adds latency and can reduce output quality.
+        const grammarAlwaysOn = (() => {
+          const id = (modelName || '').toLowerCase();
+          // Cloud models: never force (they emit valid tool JSON natively)
+          if (id.includes('claude') || id.includes('gpt') || id.includes('o1') || id.includes('o3') || id.includes('gemini')) {
+            return false;
+          }
+          // Local models: force grammar for ≤7B, optional for larger
+          const paramMatch = id.match(/(\d+(?:\.\d+)?)\s*b/);
+          if (paramMatch && parseFloat(paramMatch[1]) <= 7) {
+            return true;
+          }
+          return false;
+        })();
     // Show streaming UI immediately so MCP tool listing never looks like a hang.
     emitStreaming(true, '');
     emitStatus('Preparing…');
@@ -756,7 +816,7 @@ export class AgentRunner {
       'attempt_completion', 'skill', 'webfetch', 'websearch',
       // Subagent orchestration stays available during explore so the parent
       // can delegate research without waiting for the edit phase.
-      'task', 'invoke_subagent', 'batch_task', 'check_subagent', 'list_subagents',
+      'task', 'batch_task', 'check_subagent', 'list_subagents', 'wait_tasks',
     ]);
     const EDIT_TOOLS = new Set([
       ...EXPLORE_TOOLS, 'write_file', 'edit_file', 'apply_patch',
@@ -771,10 +831,13 @@ export class AgentRunner {
     const ALWAYS_TOOLS = new Set(['attempt_completion', 'todowrite']);
 
     try {
-      let allTools: unknown[] = [];
-      try {
-        allTools = await getToolsForModel(modelName, agentMode);
-      } catch (err) {
+          let allTools: unknown[] = [];
+          try {
+            allTools = await getToolsForModel(modelName, agentMode, executor.getCustomAgents());
+            // GAP #20: Adapt tool schemas to the model's capability.
+            // Small local models (≤7B) get stripped schemas; cloud models keep full JSON.
+            allTools = adaptToolsForModel(allTools as never, modelName) as unknown[];
+          } catch (err) {
         if (this.stopRequested) {
           // Fall through to outer finally (clears isRunning).
           return { completed: false, steps: 0, pendingEdits: [] };
@@ -786,11 +849,18 @@ export class AgentRunner {
       }
 
       const getToolsForPhase = (phase: AgentPhase, stepNum: number) => {
-        // Plan mode: already filtered by getToolsForModel — don't double-filter.
-        if (agentMode === 'plan') return allTools;
-        type ToolDef = { function?: { name?: string } };
-        // First 3 steps: explore-only (read + search + plan + subagents).
-        if (stepNum <= 3 && phase === AgentPhase.explore) {
+              // Plan mode: already filtered by getToolsForModel — don't double-filter.
+              if (agentMode === 'plan') return allTools;
+              type ToolDef = { function?: { name?: string } };
+              // GAP #7: Recovery mode — force read-only tools for N steps after stuck detection.
+              if (stepNum <= recoveryModeUntilStep) {
+                return allTools.filter((t) => {
+                  const name = (t as ToolDef).function?.name ?? '';
+                  return EXPLORE_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
+                });
+              }
+              // First 3 steps: explore-only (read + search + plan + subagents).
+              if (stepNum <= 3 && phase === AgentPhase.explore) {
           return allTools.filter((t) => {
             const name = (t as ToolDef).function?.name ?? '';
             return EXPLORE_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
@@ -816,23 +886,75 @@ export class AgentRunner {
       // has relevant context without needing to manually call memory_recall.
       // This is injected once at the start of the run, not per-step.
       try {
-        const memoryBlock = await executor.getMemoryForContext();
-        if (memoryBlock) {
-          chatMessages.push({
-            role: 'system',
-            content: memoryBlock,
-          });
-          agentLog(`Memory injected: ${memoryBlock.length} chars`).catch(() => {});
-        } else {
-          agentLog('Memory: no stored facts found').catch(() => {});
-        }
-      } catch {
-        // Memory load failure is non-critical — continue without it.
-      }
+              const memoryBlock = await executor.getMemoryForContext();
+              if (memoryBlock) {
+                chatMessages.push({
+                  role: 'system',
+                  content: memoryBlock,
+                });
+                agentLog(`Memory injected: ${memoryBlock.length} chars`).catch(() => {});
+              } else {
+                agentLog('Memory: no stored facts found').catch(() => {});
+              }
+            } catch {
+              // Memory load failure is non-critical — continue without it.
+            }
 
-      while (!this.stopRequested) {
-        step++;
-        callbacks.onStep?.(step);
+            // ── GAP #3: Orchestrator auto-decompose ──
+            // Detect complex multi-part tasks and nudge the model toward delegating
+            // to the specialist team instead of doing everything itself. This makes
+            // delegation the default for complex work, not an opt-in afterthought.
+            if (!isPlanMode) {
+              const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
+              const query = (lastUser?.content || '').toLowerCase();
+
+              // Exploration / research queries → ALWAYS nudge toward batch_task delegation.
+              // These are the most common case where the agent wastes steps doing
+              // manual list_directory instead of spawning parallel explorer subagents.
+              const isExplorationQuery = /\b(explore|understand|map|survey|audit|review|analyze|inspect|discover|walk me through|show me|what does|how does|what is)\b.*\b(codebase|project|repo|code|structure|architecture|app|application|system|module|codebase structure)\b/.test(query)
+                || /\b(codebase|project|repo|code|structure|architecture)\b.*\b(explore|understand|map|survey|audit|review|analyze|inspect)\b/.test(query)
+                || /^(explore|understand|map|survey|audit|review|analyze|inspect)\b/.test(query.trim());
+
+              const complexitySignals = [
+                // Exploration / research intent (always counts as complex)
+                isExplorationQuery,
+                // Multiple distinct actions ( lowered from 2 to 1 )
+                (query.match(/\b(and|then|also|plus|additionally)\b/g) || []).length >= 1,
+                // Multiple files/modules mentioned
+                (query.match(/[\w/]+\.\w{1,5}/g) || []).length >= 2,
+                // Full-feature language
+                /\b(implement|build|create|add|refactor|migrate)\b.*\b(feature|system|module|component|api|endpoint|page|service)\b/.test(query),
+                // Multi-step language
+                /\b(first|then|after that|finally|step \d)\b/.test(query),
+                // Testing + implementation together
+                /\b(test|tests|spec)\b.*\b(and|with|plus)\b.*\b(implement|build|write|code)\b/.test(query) ||
+                  /\b(implement|build|write|code)\b.*\b(and|with|plus)\b.*\b(test|tests|spec)\b/.test(query),
+                // Any mention of multiple areas
+                /\b(frontend|backend|ui|api|database|config|build|deploy|ci|test|security)\b.*\b(and|also|plus)\b.*\b(frontend|backend|ui|api|database|config|build|deploy|ci|test|security)\b/.test(query),
+              ];
+              const complexityScore = complexitySignals.filter(Boolean).length;
+              if (complexityScore >= 1) {
+                // ANY task with complexity >= 1 should use batch_task with parallel subagents
+                chatMessages.push({
+                  role: 'system',
+                  content:
+                    `[SYSTEM: PRIORITY: Use batch_task for parallel delegation. You are the ORCHESTRATOR — do NOT do exploration or research yourself.\n` +
+                    `Step 1: Call todowrite with a 3-5 item checklist.\n` +
+                    `Step 2: Call batch_task with 2-3 parallel subagents. Example:\n` +
+                    `batch_task(tasks=[\n` +
+                    `  {agent:"explorer", description:"Map architecture, entry points, dependencies"},\n` +
+                    `  {agent:"explorer", description:"Analyze tests, build/CI, config, security risks"}\n` +
+                    `])\n` +
+                    `Step 3: After batch_task returns, synthesize findings into a plan.\n` +
+                    `Do NOT use single task for exploration. Do NOT list_directory yourself. batch_task is the DEFAULT.`,
+                });
+              }
+            }
+
+            while (!this.stopRequested) {
+                    step++;
+                    brain.performance.recordStep();
+                    callbacks.onStep?.(step);
         if (step === 1) emitPhase(currentPhase);
 
         let hadEditThisStep = false;
@@ -930,19 +1052,51 @@ export class AgentRunner {
           }
         };
 
-        // Hard overflow (>100%): prefer LLM full-replace, fall back to stagedCompact.
-        if (currentCtxTokens > ctxBudget && !isPlanMode) {
-          const before = currentCtxTokens;
-          let didFull = false;
-          if (step - lastFullReplaceStep >= 3) {
-            didFull = await runFullReplace();
-          }
-          if (!didFull) {
-            chatMessages = shrinkToolTails(
-              stagedCompact(chatMessages, ctxBudget, compactionState) as RunnerChatMessage[],
-            );
-            lastFullReplaceStep = step;
-          }
+        // Hard overflow (>100%): prefer LLM full-replace, fall back to
+                  // inter-compaction (Grok-style chunked deep compaction), then stagedCompact.
+                  if (currentCtxTokens > ctxBudget && !isPlanMode) {
+                    const before = currentCtxTokens;
+                    let didFull = false;
+                    if (step - lastFullReplaceStep >= 3) {
+                      didFull = await runFullReplace();
+                    }
+                    // Grok-style inter-compaction: chunked between-turn deep compaction.
+                    if (!didFull && currentCtxTokens > ctxBudget * 1.2) {
+                      try {
+                        const asCompactionMsgs = chatMessages.map((m) => ({
+                          role: m.role,
+                          content: m.content,
+                          toolCallId: m.tool_call_id,
+                          isToolCall: !!(m.tool_calls && m.tool_calls.length > 0),
+                        })) as CompactionMessage[];
+                        const interResult = await interCompact(asCompactionMsgs, {
+                          intraThresholdTokens: ctxBudget,
+                          intraTailKeep: 10,
+                          interChunkTokens: Math.floor(ctxBudget * 0.2),
+                          minSummaryChars: 100,
+                          compactionModel: modelName,
+                        });
+                        if (interResult.strategy !== 'none') {
+                          chatMessages = interResult.messages.map((m) => ({
+                            role: m.role,
+                            content: m.content,
+                            tool_call_id: m.toolCallId,
+                          })) as RunnerChatMessage[];
+                          didFull = true;
+                          agentLog(
+                            `Step ${step} | Inter-compaction ${interResult.originalTokens}→${interResult.compactedTokens} tokens (${interResult.summaryCount} chunks)`,
+                          ).catch(() => {});
+                        }
+                      } catch {
+                        // Inter-compaction is best-effort.
+                      }
+                    }
+                    if (!didFull) {
+                      chatMessages = shrinkToolTails(
+                        stagedCompact(chatMessages, ctxBudget, compactionState) as RunnerChatMessage[],
+                      );
+                      lastFullReplaceStep = step;
+                    }
           const afterTokens = estimateConversationTokens(chatMessages);
           if (!didFull) {
             sendMessage({
@@ -956,23 +1110,53 @@ export class AgentRunner {
           !isPlanMode &&
           shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens)
         ) {
-          // Soft trigger (~75%): cheap staged snip first, then LLM full-replace
-          // if still under pressure (Grok-style long-session memory).
-          chatMessages = stagedCompact(
-            chatMessages,
-            ctxBudget,
-            compactionState,
-          ) as RunnerChatMessage[];
-          if (
-            shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens) &&
-            step - lastFullReplaceStep >= 4
-          ) {
-            const ok = await runFullReplace();
-            if (!ok) {
-              chatMessages = shrinkToolTails(chatMessages);
-              lastFullReplaceStep = step;
-            }
-          }
+          // Soft trigger (~75%): cheap staged snip first, then intra/inter
+                    // compaction (Grok parity), then LLM full-replace if still pressured.
+                    chatMessages = stagedCompact(
+                      chatMessages,
+                      ctxBudget,
+                      compactionState,
+                    ) as RunnerChatMessage[];
+                    // Grok-style intra-compaction: summarize head, keep tail intact.
+                    if (shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens)) {
+                      try {
+                        const asCompactionMsgs = chatMessages.map((m) => ({
+                          role: m.role,
+                          content: m.content,
+                          toolCallId: m.tool_call_id,
+                          isToolCall: !!(m.tool_calls && m.tool_calls.length > 0),
+                        })) as CompactionMessage[];
+                        const intraResult = await intraCompact(asCompactionMsgs, {
+                          intraThresholdTokens: Math.floor(ctxBudget * 0.75),
+                          intraTailKeep: 10,
+                          interChunkTokens: Math.floor(ctxBudget * 0.25),
+                          minSummaryChars: 100,
+                          compactionModel: modelName,
+                        });
+                        if (intraResult.strategy !== 'none') {
+                          chatMessages = intraResult.messages.map((m) => ({
+                            role: m.role,
+                            content: m.content,
+                            tool_call_id: m.toolCallId,
+                          })) as RunnerChatMessage[];
+                          agentLog(
+                            `Step ${step} | Intra-compaction ${intraResult.originalTokens}→${intraResult.compactedTokens} tokens`,
+                          ).catch(() => {});
+                        }
+                      } catch {
+                        // Intra-compaction is best-effort.
+                      }
+                    }
+                    if (
+                      shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens) &&
+                      step - lastFullReplaceStep >= 4
+                    ) {
+                      const ok = await runFullReplace();
+                      if (!ok) {
+                        chatMessages = shrinkToolTails(chatMessages);
+                        lastFullReplaceStep = step;
+                      }
+                    }
         }
 
         const STALL_AFTER_EDIT_THRESHOLD = 15;
@@ -1029,12 +1213,18 @@ export class AgentRunner {
         );
         prevWmSnapshot = newWmSnapshot;
         // ── Frozen prefix: update working memory in place (GAP 2) ──
-        // Instead of strip+repush (which creates a new array every step and
-        // triggers GC), find the existing [WORKING MEMORY] message and update
-        // its content in place. If none exists yet (step 1), push one.
-        // This keeps the message array structure stable so --cache-reuse can
-        // match the full prefix (system + history) across steps.
-        const wmContent = `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${contextPack.text}`;
+                // Instead of strip+repush (which creates a new array every step and
+                // triggers GC), find the existing [WORKING MEMORY] message and update
+                // its content in place. If none exists yet (step 1), push one.
+                // This keeps the message array structure stable so --cache-reuse can
+                // match the full prefix (system + history) across steps.
+                // ── AgentBrain: enrich context with memory, hunk summary, code graph ──
+                        // Brain context goes FIRST in working memory (primacy effect — models
+                        // attend more to the beginning of a block than the middle/end).
+                        const lastUserMsg = [...chatMessages].reverse().find((m) => m.role === 'user');
+                        const brainInjection = await brain.beforeModelCall(step, lastUserMsg?.content ?? '');
+                        const brainBlock = brainInjection.text ? `[BRAIN CONTEXT]\n${brainInjection.text}\n\n` : '';
+                        const wmContent = `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${brainBlock}${contextPack.text}`;
         const existingWmIdx = chatMessages.length - 1 >= 0 &&
           chatMessages[chatMessages.length - 1].role === 'system' &&
           chatMessages[chatMessages.length - 1].content.startsWith('[WORKING MEMORY]')
@@ -1073,17 +1263,17 @@ export class AgentRunner {
                 })
               : undefined;
             try {
-              result = await codingAgentChat(
-                modelName,
-                chatMessages,
-                getToolsForPhase(currentPhase, step),
-                apiKey,
-                provParam,
-                grammarAlwaysOn,
-                signal,
-                this.options.sessionId,
-                MODEL_TURN_TIMEOUT_MS,
-              );
+                          result = await brain.wrapLlmCall(() => codingAgentChat(
+                            modelName,
+                            chatMessages,
+                            getToolsForPhase(currentPhase, step),
+                            apiKey,
+                            provParam,
+                            grammarAlwaysOn,
+                            signal,
+                            this.options.sessionId,
+                            MODEL_TURN_TIMEOUT_MS,
+                          ));
             } finally {
               unlisten?.();
             }
@@ -1591,7 +1781,8 @@ export class AgentRunner {
           toolResult = applyOutputLimit(toolResult, getOutputCapForModel(modelName));
 
           if (toolResult.trimStart().startsWith('Error')) {
-            if (call.function.name === 'edit_file' && filePath) {
+                      brain.performance.recordError();
+                      if (call.function.name === 'edit_file' && filePath) {
               filesRead.add(filePath);
               recentReads.set(filePath, step);
               failedEditsPerFile.set(filePath, (failedEditsPerFile.get(filePath) || 0) + 1);
@@ -1601,21 +1792,46 @@ export class AgentRunner {
               failedEditsPerFile.set(filePath, (failedEditsPerFile.get(filePath) || 0) + 1);
             }
           } else {
-            if (
-              (call.function.name === 'edit_file' || call.function.name === 'write_file') &&
-              filePath
-            ) {
-              recentEdits.set(filePath, step);
-              successfulEdits++;
-              failedEditsPerFile.set(filePath, 0);
-              callbacks.onFileModified?.(filePath);
-              editedFilesThisRun.add(filePath);
-            }
-            if (call.function.name === 'apply_patch' || call.function.name === 'batch_patch') {
-              const patchPath = String(args.path || args.file || '');
-              if (patchPath) editedFilesThisRun.add(patchPath);
-            }
-          }
+                      if (
+                        (call.function.name === 'edit_file' || call.function.name === 'write_file') &&
+                        filePath
+                      ) {
+                        recentEdits.set(filePath, step);
+                                                successfulEdits++;
+                                                brain.performance.recordEdit();
+                                                failedEditsPerFile.set(filePath, 0);
+                        callbacks.onFileModified?.(filePath);
+                        editedFilesThisRun.add(filePath);
+
+                        // ── GAP #19: Diff-based edit verification ──
+                        // After a successful edit, verify the change actually applied by
+                        // checking that the search string is gone (edit_file) or the file
+                        // exists (write_file). Catches silent no-ops.
+                        if (call.function.name === 'edit_file' && args.search) {
+                          try {
+                            const verifyResult = await executor.executeToolWithLimits('read_file', {
+                              path: filePath,
+                              offset: 0,
+                              limit: 500,
+                            });
+                            if (!verifyResult.result.includes(String(args.search))) {
+                              // Search string is gone — edit applied correctly
+                            } else if (verifyResult.result.includes(String(args.replace))) {
+                              // Replace string present — edit applied correctly
+                            } else {
+                              // Neither found — something unexpected happened
+                              toolResult += '\n[WARNING: Edit verification inconclusive — the search string is still present or the replacement was not found. Verify manually.]';
+                            }
+                          } catch {
+                            // Verification failure is non-fatal
+                          }
+                        }
+                      }
+                      if (call.function.name === 'apply_patch' || call.function.name === 'batch_patch') {
+                        const patchPath = String(args.path || args.file || '');
+                        if (patchPath) editedFilesThisRun.add(patchPath);
+                      }
+                    }
 
           if (needsApproval && cmd) {
             let approved: boolean | 'skip';
@@ -1648,18 +1864,50 @@ export class AgentRunner {
                 resultContent = approvedOut.result;
                 approvedPendingEdit = approvedOut.pendingEdit;
               } else {
-                const maxTime =
-                  typeof args.max_time_secs === 'number' && Number.isFinite(args.max_time_secs)
-                    ? Math.max(1, Math.floor(args.max_time_secs as number))
-                    : undefined;
-                output = await executor.runApprovedCommand(cmd, maxTime, {
-                  onOutput: (chunk, isStderr) =>
-                    callbacks.onCommandOutput?.(chunk, isStderr, call.id),
-                  onStatus: (elapsedSecs) =>
-                    callbacks.onCommandStatus?.(elapsedSecs, call.id),
-                });
-                resultContent = `Command: ${cmd}\n${output}`;
-              }
+                              const maxTime =
+                                typeof args.max_time_secs === 'number' && Number.isFinite(args.max_time_secs)
+                                  ? Math.max(1, Math.floor(args.max_time_secs as number))
+                                  : undefined;
+                              // ── GAP #17: Streaming tool output with early error detection ──
+                              // Accumulate streamed output and detect error patterns early so the
+                              // agent doesn't wait for a 60s build to finish before seeing failures.
+                              let streamedOutput = '';
+                              let earlyErrorDetected = false;
+                              const ERROR_PATTERNS = [
+                                /error\[E\d+\]/,           // Rust compiler errors
+                                /error TS\d+:/,            // TypeScript errors
+                                /SyntaxError:/,            // JS syntax errors
+                                /FAILED|FAIL\b/,           // Test failures
+                                /error: could not compile/, // Cargo build failure
+                                /Build failed/,            // Generic build failure
+                                /ModuleNotFoundError/,     // Python import errors
+                                /cannot find/,             // Rust "cannot find" errors
+                              ];
+                              output = await executor.runApprovedCommand(cmd, maxTime, {
+                                onOutput: (chunk, isStderr) => {
+                                  callbacks.onCommandOutput?.(chunk, isStderr, call.id);
+                                  // Early error detection: check first 2000 chars for error patterns
+                                  if (!earlyErrorDetected && streamedOutput.length < 2000) {
+                                    streamedOutput += chunk;
+                                    if (isStderr || ERROR_PATTERNS.some((p) => p.test(streamedOutput))) {
+                                      earlyErrorDetected = true;
+                                      // Inject early signal so the agent knows this is failing
+                                      callbacks.onCommandOutput?.(
+                                        '\n[EARLY ERROR DETECTED — command is failing, consider aborting]',
+                                        true,
+                                        call.id,
+                                      );
+                                    }
+                                  }
+                                },
+                                onStatus: (elapsedSecs) =>
+                                  callbacks.onCommandStatus?.(elapsedSecs, call.id),
+                              });
+                              resultContent = `Command: ${cmd}\n${output}`;
+                              if (earlyErrorDetected) {
+                                resultContent += '\n[NOTE: Errors were detected early in the output. Fix the errors before re-running.]';
+                              }
+                            }
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 callbacks.onFileExplorerRefresh?.();
                 const encodedPath = cmd.replace(/^__(DELETE|RENAME)__/, '');
@@ -1677,10 +1925,11 @@ export class AgentRunner {
               newEdits.push(approvedPendingEdit);
               pendingEditByToolCallId.set(call.id, approvedPendingEdit);
               callbacks.onStreamingWriteDone?.();
-              successfulEdits++;
-              hadEditThisStep = true;
-              stepsWithoutEdit = 0;
-              const approvedTool = cmd.startsWith('__TOOL__') ? cmd.slice('__TOOL__'.length) : call.function.name;
+                            successfulEdits++;
+                            brain.performance.recordEdit();
+                            hadEditThisStep = true;
+                            stepsWithoutEdit = 0;
+                            const approvedTool = cmd.startsWith('__TOOL__') ? cmd.slice('__TOOL__'.length) : call.function.name;
               const approvedFilePath = String(args.path || '');
               if (approvedFilePath && ['write_file', 'edit_file', 'apply_patch'].includes(approvedTool)) {
                 recentEdits.set(approvedFilePath, step);
@@ -1708,10 +1957,11 @@ export class AgentRunner {
             newEdits.push(pendingEdit);
             pendingEditByToolCallId.set(call.id, pendingEdit);
             callbacks.onStreamingWriteDone?.();
-            successfulEdits++;
-            hadEditThisStep = true;
-            stepsWithoutEdit = 0;
-          }
+                        successfulEdits++;
+                        brain.performance.recordEdit();
+                        hadEditThisStep = true;
+                        stepsWithoutEdit = 0;
+                      }
 
           const needsRefresh = ['create_directory', 'write_file', 'edit_file'].includes(
             call.function.name,
@@ -1757,7 +2007,7 @@ export class AgentRunner {
           'todowrite', 'attempt_completion', 'memory_store', 'memory_recall',
           'memory_forget', 'git_commit', 'git_branch', 'create_checkpoint',
           'undo_checkpoint', 'task', 'batch_task', 'check_subagent',
-          'list_subagents', 'skill', 'search_mcp_tools',
+          'list_subagents', 'wait_tasks', 'skill', 'search_mcp_tools',
         ]);
 
         const pathGroups = new Map<string, ToolCallResult[]>();
@@ -1854,32 +2104,55 @@ export class AgentRunner {
         // This mirrors Claude Code's PostToolBatch hook pattern.
         // Only fires when the workspace has a recognizable project manifest
         // (same guard as the completion gate) so we don't run tsc in test dirs.
-        const hasManifestForAsyncVerify = await this.workspaceHasProjectManifest(workspaceRoot);
-        if (hadEditThisStep && editedFilesThisRun.size > 0 && !isPlanMode && hasManifestForAsyncVerify) {
-          try {
-            const asyncGate = await runVerificationGate({
+        //
+        // PRODUCTION FIX: the gate must NOT block the loop. The old code
+        // `await`ed runVerificationGate inline, and the gate runs tsc/cargo
+        // with up to a 120s timeout per command — stalling the agent after
+        // EVERY edit step on real projects. Fire it without awaiting; the
+        // .then handler injects the result while the next model call is in
+        // flight (zero added latency). Slow gates degrade gracefully; the
+        // attempt_completion hard gate still catches failures at the end.
+        if (hadEditThisStep && editedFilesThisRun.size > 0 && !isPlanMode) {
+          const hasManifestForAsyncVerify = await this.workspaceHasProjectManifest(workspaceRoot);
+          if (hasManifestForAsyncVerify && !pendingAsyncVerifyInFlight) {
+            // Fire the gate in the background and inject the result when it
+            // settles. We intentionally do NOT await: the gate runs tsc/cargo
+            // with up to a 20s bound, and blocking here would stall the loop
+            // after every edit step (the old code did exactly that with a
+            // 120s timeout). At most one gate runs at a time: edit-heavy
+            // steps with slow typechecks would otherwise stack concurrent
+            // tsc/cargo processes. The attempt_completion hard gate is the
+            // backstop for whatever this best-effort check misses.
+            pendingAsyncVerifyInFlight = true;
+            runVerificationGate({
               workspaceRoot,
               paths: Array.from(editedFilesThisRun),
-            });
-            if (!asyncGate.passed) {
-              const failLines = asyncGate.results
-                .filter((r) => !r.passed)
-                .map((r) => `  ${r.command}: ${(r.stderr || r.stdout).slice(0, 400)}`)
-                .join('\n');
-              chatMessages.push({
-                role: 'system',
-                content: `[ASYNC VERIFY] Verification found errors after your edits:\n${failLines}\nFix these before proceeding.`,
+              timeoutSecs: 20,
+            })
+              .then((asyncGate) => {
+                pendingAsyncVerifyInFlight = false;
+                if (this.stopRequested) return;
+                if (!asyncGate.passed) {
+                  const failLines = asyncGate.results
+                    .filter((r) => !r.passed)
+                    .map((r) => `  ${r.command}: ${(r.stderr || r.stdout || '').slice(0, 400)}`)
+                    .join('\n');
+                  chatMessages.push({
+                    role: 'system',
+                    content: `[ASYNC VERIFY] Verification found errors after your edits:\n${failLines}\nFix these before proceeding.`,
+                  });
+                  verificationResults = asyncGate.results.map(
+                    (r) => `${r.command}: ${r.passed ? 'PASSED' : 'FAILED'}`,
+                  );
+                } else {
+                  verificationResults = asyncGate.results.map(
+                    (r) => `${r.command}: PASSED`,
+                  );
+                }
+              })
+              .catch(() => {
+                // Verification infrastructure error — never block the agent.
               });
-              verificationResults = asyncGate.results.map(
-                (r) => `${r.command}: ${r.passed ? 'PASSED' : 'FAILED'}`,
-              );
-            } else {
-              verificationResults = asyncGate.results.map(
-                (r) => `${r.command}: PASSED`,
-              );
-            }
-          } catch {
-            // Verification infrastructure error — don't block the agent.
           }
         }
 
@@ -1897,10 +2170,18 @@ export class AgentRunner {
         }
 
         // ── P-3: PostToolBatch hooks ──
-        // Fires after ALL parallel tool calls resolve, before the next model
-        // call. This is where verification, telemetry, and policy hooks run.
-        if (toolResultMessages.length > 0) {
-          try {
+                // Fires after ALL parallel tool calls resolve, before the next model
+                // call. This is where verification, telemetry, and policy hooks run.
+                if (toolResultMessages.length > 0) {
+                  // ── AgentBrain: learn from tool results (memory, graph, hunk tracking) ──
+                  brain.afterToolBatch(step, toolResultMessages.map((r) => ({
+                    toolName: toolCalls.find((c) => c.id === r.tool_call_id)?.function.name || 'unknown',
+                    args: this.safeParseArgs(toolCalls.find((c) => c.id === r.tool_call_id)?.function.arguments || '{}'),
+                    result: r.content,
+                    isError: r.content.toLowerCase().startsWith('error'),
+                  }))).catch(() => {});
+
+                  try {
             const batchDecision = await runPostToolBatchHooks({
               toolResults: toolResultMessages.map((r) => ({
                 toolName: toolCalls.find((c) => c.id === r.tool_call_id)?.function.name || 'unknown',
@@ -2031,9 +2312,23 @@ export class AgentRunner {
           }
 
           if (stuck.isStuck && step - stuckLastRecoveryStep >= STUCK_RECOVERY_COOLDOWN_STEPS) {
-            stuckLastRecoveryStep = step;
-            chatMessages.push({ role: 'system', content: STUCK_RECOVERY_PROMPT });
-          }
+                      stuckLastRecoveryStep = step;
+                      // ── AgentBrain: structured stuck recovery instead of dumb prompt ──
+                      const recentErrors = lastToolResults.filter((r) => /error/i.test(r)).slice(-5);
+                      const recovery = brain.getStuckRecovery(
+                        stepsWithoutEdit,
+                        recentErrors,
+                        Array.from(editedFilesThisRun),
+                      );
+                      chatMessages.push({ role: 'system', content: `SYSTEM: ${recovery}` });
+                      // GAP #7: Enforce recovery — restrict to read-only tools for 3 steps
+                      // so the agent MUST diagnose before writing again.
+                      recoveryModeUntilStep = step + 3;
+                      chatMessages.push({
+                        role: 'system',
+                        content: `[SYSTEM: RECOVERY MODE ACTIVE — write tools are disabled for the next 3 steps. You MUST use read-only tools (read_file, grep, search_code, list_directory) to diagnose the problem before attempting any edits. After 3 steps, write tools will be re-enabled.]`,
+                      });
+                    }
 
           const last6Results = toolResultMessages.slice(-6);
           if (
@@ -2359,10 +2654,15 @@ export class AgentRunner {
         executor.endStep();
       }
     } catch (err) {
-      emitStatus(null);
-      emitStreaming(false, '');
-      // Stop/abort is not an error bubble — the UI already cleared.
-      const isAbort =
+          // Capture structured crash report for diagnostics.
+          crashHandler.capture(
+            err instanceof Error ? err : new Error(String(err)),
+            { step, modelName, workspaceRoot, sessionId: this.options.sessionId },
+          );
+          emitStatus(null);
+          emitStreaming(false, '');
+          // Stop/abort is not an error bubble — the UI already cleared.
+          const isAbort =
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && (/aborted|aborterror/i.test(err.name) || /aborted|aborterror/i.test(err.message)));
       if (!this.stopRequested && !isAbort) {
@@ -2385,16 +2685,20 @@ export class AgentRunner {
       }
       await rollbackCurrentStep();
     } finally {
-      emitStatus(null);
-      emitStreaming(false, '');
-      callbacks.onStep?.(0);
-      callbacks.onToolDelta?.([]);
-      this.isRunning = false;
-      this.stopRequested = false;
-      if (onAbort && abortSignal) {
-        abortSignal.removeEventListener('abort', onAbort);
-      }
-      callbacks.onStop?.();
+          emitStatus(null);
+          emitStreaming(false, '');
+          callbacks.onStep?.(0);
+          callbacks.onToolDelta?.([]);
+          this.isRunning = false;
+          this.stopRequested = false;
+          if (onAbort && abortSignal) {
+            abortSignal.removeEventListener('abort', onAbort);
+          }
+          // ── AgentBrain: session end — persist memory, snapshot, GC worktrees ──
+                    brain.onSessionEnd(step, chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content }))).catch(() => {});
+                    // GAP #11: End session recording and persist for replay/learning
+                    sessionRecorder.end(completionSignaled ? 'completed' : this.stopRequested ? 'interrupted' : 'failed').catch(() => {});
+                    callbacks.onStop?.();
       // P-3: Stop hooks — fire-and-forget telemetry/policy hooks.
       runStopHooks({
         reason: completionSignaled ? 'completion' : this.stopRequested ? 'user_stop' : 'max_steps',

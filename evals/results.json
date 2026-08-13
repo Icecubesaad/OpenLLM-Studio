@@ -1,14 +1,14 @@
 {
-  "timestamp": "2026-07-24T21:20:30.146Z",
+  "timestamp": "2026-08-10T20:52:27.119Z",
   "passed": 4,
   "failed": 0,
   "total": 4,
-  "durationMs": 161,
+  "durationMs": 262,
   "results": [
     {
       "taskId": "regression-sandbox-blocks-dangerous",
       "passed": true,
-      "durationMs": 1,
+      "durationMs": 0,
       "expectations": [
         {
           "type": "output_contains",
@@ -19,7 +19,7 @@
     {
       "taskId": "regression-memory-recalls-across-calls",
       "passed": true,
-      "durationMs": 48,
+      "durationMs": 103,
       "expectations": [
         {
           "type": "output_contains",
@@ -41,7 +41,7 @@
     {
       "taskId": "regression-file-edit-works",
       "passed": true,
-      "durationMs": 89,
+      "durationMs": 145,
       "expectations": [
         {
           "type": "file_contains",

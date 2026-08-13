@@ -452,6 +452,11 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
 export function parseToolCallsFromResponse(content: string): ParsedToolCall[] {
   if (!content || content.trim().length === 0) return [];
 
+  // Strip thinking/reasoning blocks (Qwen3, DeepSeek-R1, etc.) before parsing.
+  // These models emit ... before tool calls. The thinking content
+  // is not a tool call and can confuse extractors if left in place.
+  content = content.replace(/[\s\S]*?<\/think>/gi, '').trim();
+
   // Run extractors in order; return first non-empty result
   const extractors = [
     extractHermesFunctionCalls,

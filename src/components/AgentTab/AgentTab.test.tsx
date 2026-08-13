@@ -70,6 +70,10 @@ vi.mock('../../lib/coding/tauri', () => ({
   deleteProject: vi.fn().mockResolvedValue(undefined),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
+  // Required at module init by toolExecutor → codebaseIndex; without them the
+  // whole suite fails to load even though AgentTab itself never calls them.
+  globSearch: vi.fn().mockResolvedValue([]),
+  readWorkspaceFile: vi.fn().mockResolvedValue(''),
 }));
 
 vi.mock('./SessionSidebar', () => ({
@@ -241,6 +245,50 @@ describe('AgentTab inspector width persistence', () => {
     });
   });
 
+  it('bumps gitRefreshKey when the agent runs git through run_command', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'git add -A && git commit -m "feat: x"',
+        output: 'Committing changes',
+      });
+    });
+
+    await waitFor(() => {
+      // Git sidebar card must refresh after shell-level git commands, not just
+      // the dedicated git_* tools.
+      expect(agentInspectorProps.gitRefreshKey).toBeGreaterThan(0);
+    });
+    expect(agentInspectorProps.commandHistory).toHaveLength(1);
+  });
+
+  it('does not bump gitRefreshKey for non-git commands', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm run build',
+        output: 'Built',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
+    });
+    expect(agentInspectorProps.gitRefreshKey).toBe(0);
+  });
+
   it('does not auto-switch inspector view for command events when not on environment', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
@@ -367,11 +415,7 @@ describe('AgentTab inspector width persistence', () => {
     });
   });
 
-  it('propagates session mutations via onSessionsChange and persists title renames', async () => {
-    const renameAgentSession = vi.mocked(
-      (await import('../../lib/coding/tauri')).renameAgentSession
-    );
-
+  it('propagates session mutations via onSessionsChange (sync only; renames persist via sidebar handler)', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
     await waitFor(() => {
@@ -391,11 +435,16 @@ describe('AgentTab inspector width persistence', () => {
       (agentChatPanelProps.onSessionsChange as (sessions: unknown[]) => void)([session]);
     });
 
+    // handleSessionsChange only syncs React state + the cross-project cache;
+    // DB persistence for title renames lives in handleRenameSession (wired to
+    // the SessionSidebar), so the sessions-sync path must NOT call the backend.
+    const renameAgentSession = vi.mocked(
+      (await import('../../lib/coding/tauri')).renameAgentSession
+    );
+    expect(renameAgentSession).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(renameAgentSession).toHaveBeenCalledWith('session-1', 'Renamed Chat');
+      expect(agentChatPanelProps.sessions).toHaveLength(1);
     });
-
-    expect(agentChatPanelProps.sessions).toHaveLength(1);
     expect((agentChatPanelProps.sessions as { title: string }[])[0].title).toBe('Renamed Chat');
   });
 

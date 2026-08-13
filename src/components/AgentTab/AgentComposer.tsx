@@ -16,6 +16,7 @@ import { useAppStore } from '../../store/appStore';
 import { globSearch, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
 import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import { ContextDial, formatTokens } from './ContextDial';
+import type { RewindPoint } from '../../lib/coding/rewindStore';
 import { loadAgentSkills, type Skill } from '../../lib/coding/skills';
 import { FAST_SKILL_PATTERNS } from '../../lib/coding/agentPrepCache';
 import { mcpListServers, type McpServerStatus } from '../../lib/coding/tauri';
@@ -48,6 +49,12 @@ interface AgentComposerProps {
   hasMessages?: boolean;
   /** Conversation history, used to estimate live context usage for the dial. */
   messages?: AgentMessage[];
+  /** Rewind points for the active session (Codex-style checkpoints), newest first. */
+  rewindPoints?: RewindPoint[];
+  /** Rewind the session to a checkpoint (restores files + conversation). */
+  onRewindTo?: (pointId: string) => void;
+  /** Create a manual checkpoint now. */
+  onCreateCheckpoint?: () => void;
   /**
    * When set (e.g. after /compact), dial uses this model-facing token count
    * instead of summing the full visible transcript.
@@ -94,10 +101,14 @@ export function AgentComposer({
   hasMessages,
   messages,
   modelContextUsed = null,
+  rewindPoints,
+  onRewindTo,
+  onCreateCheckpoint,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
+  const [rewindMenuOpen, setRewindMenuOpen] = useState(false);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
   const [branches, setBranches] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState(false);
@@ -852,7 +863,7 @@ export function AgentComposer({
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                              server.running ? 'bg-emerald-400' : 'bg-[#4a4844]'
+                              server.running ? 'bg-[#7AC090]' : 'bg-[#4a4844]'
                             }`}
                             title={server.running ? 'Running' : 'Stopped'}
                           />
@@ -972,6 +983,98 @@ export function AgentComposer({
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
                     </svg>
                   </button>
+                )}
+                {(onRewindTo || onCreateCheckpoint) && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setRewindMenuOpen((o) => !o)}
+                      className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      aria-expanded={rewindMenuOpen}
+                      aria-haspopup="menu"
+                      title="Rewind the session to an earlier checkpoint (restores files + conversation)"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 8v8m3-9H5a1 1 0 00-1 1v7a1 1 0 001 1h4a1 1 0 001-1V9a1 1 0 00-1-1z" />
+                      </svg>
+                      <span>Rewind</span>
+                      {rewindPoints && rewindPoints.length > 0 && (
+                        <span className="min-w-[16px] px-1 py-px rounded-full bg-[#C15F3C]/20 text-[#E8A090] text-[10px] font-mono text-center">
+                          {rewindPoints.length}
+                        </span>
+                      )}
+                    </button>
+                    {rewindMenuOpen && (
+                      <div className="absolute left-0 bottom-full mb-1.5 w-72 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 max-h-72 overflow-y-auto animate-rise-in">
+                        {onCreateCheckpoint && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRewindMenuOpen(false);
+                              onCreateCheckpoint();
+                            }}
+                            className="w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-center gap-2 text-[12px] text-[#e8e4dc]"
+                          >
+                            <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                            </svg>
+                            Checkpoint now
+                          </button>
+                        )}
+                        {onCreateCheckpoint && rewindPoints && rewindPoints.length > 0 && (
+                          <div className="mx-3 my-1 h-px bg-[rgba(250,249,245,0.06)]" />
+                        )}
+                        <div className="px-3 py-1.5 text-[10px] text-[#6c6a64] uppercase tracking-wider">
+                          Rewind to checkpoint
+                        </div>
+                        {!rewindPoints || rewindPoints.length === 0 ? (
+                          <div className="px-3 py-2 text-[11px] text-[#6c6a64]">
+                            No checkpoints yet — one is created automatically at the start of every turn.
+                          </div>
+                        ) : (
+                          rewindPoints.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => {
+                                setRewindMenuOpen(false);
+                                onRewindTo?.(p.id);
+                              }}
+                              className="w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-start gap-2"
+                              title={`Rewind to before "${p.label}"`}
+                            >
+                              <svg className="w-3 h-3 mt-0.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" />
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v5h5" />
+                              </svg>
+                              <span className="min-w-0">
+                                <span className="block text-[12px] text-[#e8e4dc] truncate">{p.label}</span>
+                                <span className="block text-[10px] text-[#6c6a64] font-mono mt-0.5">
+                                  {new Date(p.timestamp).toLocaleString()}
+                                </span>
+                              </span>
+                            </button>
+                          ))
+                        )}
+                        {onCreateCheckpoint && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRewindMenuOpen(false);
+                              onCreateCheckpoint();
+                            }}
+                            className="w-full text-left px-3 py-2 mt-1 border-t border-[rgba(250,249,245,0.06)] hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-center gap-2 text-[11px] text-[#a09d96]"
+                          >
+                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m-7-7h14" />
+                            </svg>
+                            <span>Create checkpoint now</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
                 <div className="relative" ref={modeDropdownRef}>
                   <button

@@ -8,7 +8,10 @@ import { PlanPanel } from './PlanPanel';
 import { TasksPanel } from './TasksPanel';
 import { DatabasePanel } from './DatabasePanel';
 import { SubagentsPanel } from './SubagentsPanel';
-import { readWorkspaceFile, runGitCommand } from '../../lib/coding/tauri';
+import { McpPanel, McpIcon } from './McpPanel';
+import { RewindPanel } from './RewindPanel';
+import { readWorkspaceFile, runGitCommand, mcpListServers, getSandboxStatus } from '../../lib/coding/tauri';
+import type { RewindPoint } from '../../lib/coding/rewindStore';
 import type { InspectorView, PendingEdit, CommandHistoryItem } from '../../lib/coding/types';
 import type { PlanState } from '../../lib/coding/agentRunner';
 
@@ -53,6 +56,18 @@ interface AgentInspectorProps {
   onNewSkill?: () => void;
   /** Pass the active model down for LLM tools (e.g. natural language rule generation) */
   selectedModel?: string;
+  /** Opens the full MCP page (marketplace + server config) from the MCP panel. */
+  onOpenMcpPage?: () => void;
+  /** Bumped to force the MCP panel to re-query server status. */
+  mcpRefreshKey?: number;
+  /** Rewind points for the active session (Codex-style checkpoints), newest first. */
+  rewindPoints?: RewindPoint[];
+  /** Restore the session to a checkpoint (files + conversation). */
+  onRewindTo?: (pointId: string) => void;
+  /** Snapshot the workspace now (manual checkpoint). */
+  onCreateCheckpoint?: () => void;
+  /** True while a rewind is in flight (disables confirm buttons). */
+  rewindBusy?: boolean;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -69,6 +84,10 @@ function viewTitle(view: InspectorView): string {
       return 'Tasks';
     case 'subagents':
       return 'Subagents';
+    case 'mcp':
+      return 'MCP servers';
+    case 'rewind':
+      return 'Rewind';
     case 'sources':
       return 'Sources';
     case 'skills':
@@ -94,7 +113,7 @@ const EMPTY_PENDING_EDITS: PendingEdit[] = [];
 const EMPTY_TURN: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onRejectEdit, onRefreshEdits, onUndoAll, planRefreshKey, plan, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onRejectEdit, onRefreshEdits, onUndoAll, planRefreshKey, plan, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel, onOpenMcpPage, mcpRefreshKey, rewindPoints, onRewindTo, onCreateCheckpoint, rewindBusy }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const turnChanges = turnChangesProp ?? EMPTY_TURN;
   const reviewItems = useMemo(() => {
@@ -119,6 +138,18 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         onDisabledSkillsChange?.(Array.from(updater(disabledSkillIds)))
     : setInternalDisabledSkillIds;
   const view = controlledView ?? internalView;
+  // Command history is shared by the mounted agent tab, but each entry is now
+  // tagged with its producing session. Never let output from another chat show
+  // up in this chat's sidebar. Legacy untagged entries are intentionally hidden
+  // once a concrete session exists rather than risking a cross-chat leak.
+  const sessionCommandHistory = useMemo(() => {
+    // Standalone inspector/tests do not provide a session. Preserve their
+    // supplied history; the production AgentTab always supplies the concrete
+    // active id and therefore gets strict per-session filtering below.
+    if (!activeSessionId) return commandHistory ?? [];
+    return (commandHistory ?? []).filter((item) => item.sessionId === activeSessionId);
+  }, [activeSessionId, commandHistory]);
+
 
   // Navigation history stack so the Back button returns to the previous view
   // (e.g. Review → Diff → Back returns to Review, not Environment).
@@ -161,6 +192,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
   };
 
   const handleBack = () => {
+    // Mark the navigation as internal BEFORE changing the view. Without this the
+    // controlledView effect treats Back as an external navigation and pushes the
+    // view we just left back onto the stack, so Back ping-ponged between two
+    // views instead of unwinding.
+    internalNavRef.current = true;
     if (viewHistory.length > 0) {
       const prev = viewHistory[viewHistory.length - 1];
       setViewHistory((hist) => hist.slice(0, -1));
@@ -341,6 +377,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 onClick={handleBack}
                 className="p-1 rounded-md text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
                 title="Back"
+                aria-label="Back to previous inspector view"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
@@ -358,8 +395,9 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
               type="button"
               onClick={onAddContextFile}
               disabled={!onAddContextFile}
-              className="p-1 rounded-md text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              className="p-1 rounded-md text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               title="Add context file"
+              aria-label="Add context file"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -370,8 +408,9 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             <button
               type="button"
               onClick={onClose}
-              className="p-1 rounded-md text-[#4a4844] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+              className="p-1 rounded-md text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
               title="Close inspector"
+              aria-label="Close inspector"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
                 <path d="M6 18L18 6M6 6l12 12" />
@@ -392,10 +431,12 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             planRefreshKey={planRefreshKey}
             plan={plan}
             currentView={view}
-            commandHistory={commandHistory}
+            commandHistory={sessionCommandHistory}
             commandBadgeCount={commandBadgeCount}
             onClearCommandBadge={onClearCommandBadge}
             onViewChange={handleViewChange}
+            mcpRefreshKey={mcpRefreshKey}
+            rewindPoints={rewindPoints}
           />
         )}
 
@@ -426,6 +467,23 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'subagents' && (
           <div className="h-full overflow-hidden">
             <SubagentsPanel sessionId={activeSessionId} />
+          </div>
+        )}
+
+        {view.type === 'mcp' && (
+          <div className="h-full overflow-hidden">
+            <McpPanel onOpenMcpPage={onOpenMcpPage} refreshKey={mcpRefreshKey} />
+          </div>
+        )}
+
+        {view.type === 'rewind' && (
+          <div className="h-full overflow-hidden">
+            <RewindPanel
+              rewindPoints={rewindPoints ?? []}
+              onRewindTo={(id) => onRewindTo?.(id)}
+              onCreateCheckpoint={onCreateCheckpoint}
+              busy={rewindBusy}
+            />
           </div>
         )}
 
@@ -462,7 +520,10 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'database' && import.meta.env.DEV && (
           <DatabasePanel
             workspaceRoot={workspaceRoot}
-            activeSessionId={activeSessionId}
+            // A `temp-` draft session has no DB row yet.
+            activeSessionId={
+              activeSessionId && !activeSessionId.startsWith('temp-') ? activeSessionId : null
+            }
           />
         )}
         {view.type === 'database' && !import.meta.env.DEV && (
@@ -492,7 +553,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'file' && (
           <div className="w-full h-full overflow-auto bg-[#111110]">
             {fileLoading && (
-              <div className="flex items-center justify-center h-full text-[12px] text-[#4a4844]">
+              <div className="flex items-center justify-center h-full text-[12px] text-[#6c6a64]">
                 Loading…
               </div>
             )}
@@ -502,7 +563,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
               </div>
             )}
             {!fileLoading && !fileError && fileContent !== null && (
-              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#B1ADA1]">
+              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#a09d96]">
                 <code>{fileContent}</code>
               </pre>
             )}
@@ -512,7 +573,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'diff' && (
           <div className="w-full h-full overflow-auto p-4 bg-[#111110]">
             {resolvedDiffLoading ? (
-              <div className="flex items-center justify-center h-full text-[12px] text-[#4a4844]">
+              <div className="flex items-center justify-center h-full text-[12px] text-[#6c6a64]">
                 Loading diff…
               </div>
             ) : resolvedDiffError ? (
@@ -540,7 +601,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 )}
               </div>
             ) : (
-              <div className="text-[12px] text-[#4a4844]">
+              <div className="text-[12px] text-[#6c6a64]">
                 No diff available for {view.path}.
               </div>
             )}
@@ -550,7 +611,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'command' && (
           <CommandHistoryPanel
             view={view}
-            commandHistory={commandHistory ?? []}
+            commandHistory={sessionCommandHistory}
             onViewChange={handleViewChange}
           />
         )}
@@ -576,6 +637,8 @@ function EnvironmentPanel({
   commandBadgeCount,
   onClearCommandBadge,
   onViewChange,
+  mcpRefreshKey,
+  rewindPoints,
 }: {
   pendingEdits: PendingEdit[];
   turnChangeCount?: number;
@@ -589,11 +652,58 @@ function EnvironmentPanel({
   commandBadgeCount?: number;
   onClearCommandBadge?: () => void;
   onViewChange: (view: InspectorView) => void;
+  mcpRefreshKey?: number;
+  rewindPoints?: RewindPoint[];
 }) {
   const [githubUrl, setGithubUrl] = useState<string | null>(null);
+  // Sandbox status: shows whether the OS-level containment layer is pinned to
+  // this workspace. Non-fatal — file ops stay workspace-guarded either way.
+  const [sandboxActive, setSandboxActive] = useState(false);
+  const [sandboxProfile, setSandboxProfile] = useState('none');
+  // Lightweight MCP summary for the row badge. Failures are non-fatal: the row
+  // still navigates to the MCP panel, which surfaces the real error.
+  const [mcpRunningCount, setMcpRunningCount] = useState(0);
+  const [mcpToolCount, setMcpToolCount] = useState(0);
   const totalAdded = pendingEdits.reduce((sum, e) => sum + e.addedLines, 0);
   const totalRemoved = pendingEdits.reduce((sum, e) => sum + e.removedLines, 0);
   const changesBadge = Math.max(pendingEdits.length, turnChangeCount);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSandboxStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setSandboxActive(status.active);
+        setSandboxProfile(status.profile);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSandboxActive(false);
+        setSandboxProfile('none');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    let cancelled = false;
+    mcpListServers()
+      .then((servers) => {
+        if (cancelled) return;
+        const running = servers.filter((s) => s.running);
+        setMcpRunningCount(running.length);
+        setMcpToolCount(running.reduce((sum, s) => sum + (s.tool_count || 0), 0));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMcpRunningCount(0);
+        setMcpToolCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mcpRefreshKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -660,10 +770,20 @@ function EnvironmentPanel({
           label="Commit or push"
           onClick={() => onViewChange({ type: 'git' })}
         />
+        <InspectorRow
+          icon={
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4zM6 8v8m3-9H5a1 1 0 00-1 1v7a1 1 0 001 1h4a1 1 0 001-1V9a1 1 0 00-1-1z" />
+            </svg>
+          }
+          label="Rewind"
+          badge={rewindPoints && rewindPoints.length > 0 ? rewindPoints.length : undefined}
+          onClick={() => onViewChange({ type: 'rewind' })}
+        />
         {githubUrl && (
           <InspectorRow
             icon={<GlobeIcon />}
-            label="Open on GitHub"
+            label={gitRemoteLabel(githubUrl)}
             onClick={() => window.open(githubUrl, '_blank', 'noopener,noreferrer')}
           />
         )}
@@ -716,6 +836,54 @@ function EnvironmentPanel({
           icon={<SkillsIcon className="w-4 h-4" />}
           label="Available skills"
           onClick={() => onViewChange({ type: 'skills' })}
+        />
+      </div>
+
+      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
+
+      {/* Sandbox section — backend containment layer status. */}
+      <div className="p-2">
+        <SectionHeader label="Sandbox" />
+        <InspectorRow
+          icon={
+            <span
+              className={`w-3.5 h-3.5 rounded-full flex-shrink-0 ${
+                sandboxActive ? 'bg-[#5a9a6e]' : 'bg-[#4a4844]'
+              }`}
+              title={sandboxActive ? 'Sandbox active' : 'Sandbox inactive'}
+            />
+          }
+          label={sandboxActive ? 'Containment active' : 'Containment off'}
+          stat={
+            sandboxActive ? (
+              <span className="text-[11px] font-mono tabular-nums text-[#6c6a64]">
+                {sandboxProfile}
+              </span>
+            ) : (
+              <span className="text-[11px] text-[#6c6a64]">workspace-guarded</span>
+            )
+          }
+        />
+      </div>
+
+      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
+
+      {/* MCP section — the agent calls these as mcp_<server>__<tool>, so the
+          sidebar needs to show which servers are actually up. */}
+      <div className="p-2">
+        <SectionHeader label="MCP" />
+        <InspectorRow
+          icon={<McpIcon className="w-4 h-4" />}
+          label="Connected servers"
+          badge={mcpRunningCount > 0 ? mcpRunningCount : undefined}
+          stat={
+            mcpToolCount > 0 ? (
+              <span className="text-[11px] font-mono tabular-nums text-[#6c6a64]">
+                {mcpToolCount} tools
+              </span>
+            ) : null
+          }
+          onClick={() => onViewChange({ type: 'mcp' })}
         />
       </div>
 
@@ -791,10 +959,10 @@ function SourcesPanel({
     return (
       <div className="flex flex-col items-center justify-center h-full px-6 text-center">
         <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-          <SourcesIcon className="w-5 h-5 text-[#4a4844]" />
+          <SourcesIcon className="w-5 h-5 text-[#6c6a64]" />
         </div>
         <p className="text-[13px] text-[#6c6a64] mb-1.5">No context files yet.</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[200px] mb-3">
+        <p className="text-[11px] text-[#6c6a64] max-w-[200px] mb-3">
           Pin files into the agent's prompt so it reasons about them up front.
         </p>
         {onAddContextFile && (
@@ -829,8 +997,9 @@ function SourcesPanel({
               <button
                 type="button"
                 onClick={() => onRemoveContextFile?.(path)}
-                className="flex-shrink-0 p-1 rounded-md text-[#4a4844] hover:text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
+                className="flex-shrink-0 p-1 rounded-md text-[#6c6a64] hover:text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] transition-colors"
                 title={`Remove ${path}`}
+                aria-label={`Remove context file ${fileName}`}
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
                   <path d="M6 18L18 6M6 6l12 12" />
@@ -863,11 +1032,15 @@ function ReviewPanel({
   const totalAdded = pendingEdits.reduce((sum, e) => sum + (e.addedLines || 0), 0);
   const totalRemoved = pendingEdits.reduce((sum, e) => sum + (e.removedLines || 0), 0);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const run = async (fn?: () => void | Promise<void>) => {
     if (!fn || busy) return;
     setBusy(true);
+    setActionError(null);
     try {
       await fn();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -894,22 +1067,36 @@ function ReviewPanel({
         </button>
         <button
           type="button"
-          onClick={() => onRefreshEdits?.()}
-          className="p-1.5 rounded text-[#4a4844] hover:text-[#a09d96] transition-colors shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          disabled={busy}
+          onClick={() => void run(onRefreshEdits)}
+          className="p-1.5 rounded text-[#6c6a64] hover:text-[#a09d96] transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           title="Refresh"
           aria-label="Refresh"
         >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
+          {busy ? (
+            <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+            </svg>
+          ) : (
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          )}
         </button>
       </div>
 
-      <div className="p-2 space-y-1 min-w-0">
+      {actionError && (
+        <div role="alert" className="mx-3 mt-2 rounded-lg border border-[rgba(224,112,112,0.2)] bg-[rgba(224,112,112,0.05)] px-2.5 py-2 text-[11px] text-[#E07070] break-words">
+          {actionError}
+        </div>
+      )}
+
+      <div className="p-2 space-y-1 min-w-0" aria-live="polite">
         {pendingEdits.length === 0 && (
-          <div className="text-center py-8 text-[12px] text-[#4a4844] px-3">
+          <div className="text-center py-8 text-[12px] text-[#6c6a64] px-3">
             No file changes this turn.
-            <p className="mt-1 text-[11px] text-[#3c3a35]">Edits auto-apply. Use Undo on a chat card to revert a turn.</p>
+            <p className="mt-1 text-[11px] text-[#6c6a64]">Edits auto-apply. Use Undo on a chat card to revert a turn.</p>
           </div>
         )}
         {pendingEdits.map((edit) => {
@@ -995,8 +1182,8 @@ function CommandHistoryPanel({
                 <div className={`text-[11px] font-mono truncate ${isSelected ? 'text-[#e8e4dc]' : 'text-[#a09d96]'}`}>
                   {item.command}
                 </div>
-                <div className="text-[9px] text-[#4a4844] mt-0.5">
-                  {new Date(item.timestamp).toLocaleTimeString()} · #{index + 1}
+                <div className="text-[10px] text-[#6c6a64] mt-0.5 truncate">
+                  {item.agentName ? `subagent · ${item.agentName} · ` : ''}{new Date(item.timestamp).toLocaleTimeString()} · #{index + 1}
                 </div>
               </button>
             );
@@ -1007,13 +1194,15 @@ function CommandHistoryPanel({
         {selectedItem ? (
           <>
             <div className="flex-shrink-0 p-3 border-b border-[rgba(250,249,245,0.05)]">
-              <span className="text-[10px] text-[#4a4844] uppercase tracking-[0.08em] font-semibold">Command</span>
+              <span className="text-[10px] text-[#6c6a64] uppercase tracking-[0.08em] font-semibold">
+                {selectedItem.agentName ? `Subagent · ${selectedItem.agentName} · command` : 'Command'}
+              </span>
               <pre className="mt-1 text-[12px] font-mono whitespace-pre-wrap break-all text-[#e8e4dc]">
                 {selectedItem.command}
               </pre>
             </div>
             <div className="flex-1 min-h-0 overflow-auto">
-              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#B1ADA1]">
+              <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#a09d96]">
                 {selectedItem.output}
               </pre>
             </div>
@@ -1034,7 +1223,7 @@ function CommandHistoryPanel({
 
 function SectionHeader({ label }: { label: string }) {
   return (
-    <div className="px-1 py-1 text-[10px] font-semibold text-[#4a4844] uppercase tracking-[0.08em]">
+    <div className="px-1 py-1 text-[10px] font-semibold text-[#6c6a64] uppercase tracking-[0.08em]">
       {label}
     </div>
   );
@@ -1083,7 +1272,7 @@ function InspectorRow({
     >
       <div className="flex items-center gap-2 min-w-0">
         <span className="w-4 h-4 flex items-center justify-center text-[#6c6a64]">{icon}</span>
-        <span className={`text-[12px] truncate ${muted ? 'text-[#4a4844]' : 'text-[#a09d96]'}`}>{label}</span>
+        <span className={`text-[12px] truncate ${muted ? 'text-[#6c6a64]' : 'text-[#a09d96]'}`}>{label}</span>
       </div>
       <div className="flex items-center gap-1.5 flex-shrink-0">
         {stat}
@@ -1095,7 +1284,7 @@ function InspectorRow({
         )}
         {dot && <Dot />}
         {chevron && (
-          <svg className="w-3 h-3 text-[#4a4844]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+          <svg className="w-3 h-3 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
           </svg>
         )}
@@ -1104,16 +1293,54 @@ function InspectorRow({
   );
 }
 
-function normalizeGitRemoteUrl(remote: string): string | null {
-  if (!remote) return null;
-  const sshMatch = remote.match(/^git@github\.com:([^/]+)\/(.+?)(?:\.git)?$/);
-  if (sshMatch) {
-    return `https://github.com/${sshMatch[1]}/${sshMatch[2]}`;
+/**
+ * Turn a git remote into a browsable https URL.
+ *
+ * Previously this only matched github.com (ssh or https) and returned null for
+ * everything else, which silently hid the remote row for GitLab, Bitbucket,
+ * Azure DevOps, and self-hosted forges. Any http(s)-reachable host now resolves.
+ */
+export function normalizeGitRemoteUrl(remote: string): string | null {
+  const trimmed = (remote || '').trim();
+  if (!trimmed) return null;
+
+  // scp-style: git@host:owner/repo(.git)
+  const scpMatch = trimmed.match(/^[\w.-]+@([^:/]+):(.+?)(?:\.git)?\/?$/);
+  if (scpMatch) {
+    const [, host, path] = scpMatch;
+    return `https://${host}/${path}`;
   }
-  if (remote.startsWith('https://github.com/')) {
-    return remote.replace(/\.git$/, '');
+
+  // ssh:// / git:// / http(s):// — normalise scheme and strip credentials.
+  const urlMatch = trimmed.match(/^(?:ssh|git|https?):\/\/(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/);
+  if (urlMatch) {
+    const [, hostWithPort, path] = urlMatch;
+    // Drop an ssh port (host:22) — it is not valid in an https URL.
+    const host = hostWithPort.replace(/:\d+$/, '');
+    if (!host) return null;
+    return `https://${host}/${path}`;
   }
+
   return null;
+}
+
+/** Human label for the remote row, e.g. "Open on GitHub". */
+export function gitRemoteLabel(url: string | null): string {
+  if (!url) return 'Open remote';
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return 'Open remote';
+  }
+  if (host.endsWith('github.com')) return 'Open on GitHub';
+  if (host.endsWith('gitlab.com')) return 'Open on GitLab';
+  if (host.endsWith('bitbucket.org')) return 'Open on Bitbucket';
+  if (host.endsWith('dev.azure.com') || host.endsWith('visualstudio.com')) {
+    return 'Open on Azure DevOps';
+  }
+  // Self-hosted forge — show the host so the row is still meaningful.
+  return `Open on ${host.replace(/^www\./, '')}`;
 }
 
 /* ── Icons ─────────────────────────────────────────────── */

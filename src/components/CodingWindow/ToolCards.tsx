@@ -273,8 +273,11 @@ export function UnifiedToolCard({
   onSelect: _onSelect,
   defaultCollapsed = true,
 }: UnifiedToolCardProps) {
-  // Delegate subagent tools to the dedicated boxed card (Claude Code style)
-  if (toolName === 'task' || toolName === 'invoke_subagent' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents') {
+  // Delegate subagent tools to the dedicated boxed card (Claude Code style).
+  // wait_tasks stays on the generic card: SubagentToolCard only parses
+  // agent/description/tasks args and would show an eternal shimmer for
+  // task_ids; the generic card has a dedicated wait_tasks label below.
+  if (toolName === 'task' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents') {
     return (
       <SubagentToolCard
         toolName={toolName}
@@ -301,10 +304,15 @@ export function UnifiedToolCard({
     delete_path: { active: 'Deleting', past: 'Deleted' },
     rename_path: { active: 'Renaming', past: 'Renamed' },
     task: { active: 'Running subagent', past: 'Subagent finished' },
-    invoke_subagent: { active: 'Running subagent', past: 'Subagent finished' },
     batch_task: { active: 'Running parallel subagents', past: 'Parallel subagents finished' },
     check_subagent: { active: 'Checking subagent', past: 'Checked subagent' },
     list_subagents: { active: 'Listing subagents', past: 'Listed subagents' },
+    wait_tasks: { active: 'Waiting for subagents', past: 'Collected subagent results' },
+    websearch: { active: 'Searching the web', past: 'Searched the web' },
+    webfetch: { active: 'Fetching page', past: 'Fetched page' },
+    memory_store: { active: 'Storing memory', past: 'Stored memory' },
+    memory_recall: { active: 'Recalling memory', past: 'Recalled memory' },
+    memory_forget: { active: 'Forgetting memory', past: 'Forgot memory' },
   };
   const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
 
@@ -373,6 +381,10 @@ export function UnifiedToolCard({
   const query =
     (typeof args.query === 'string' ? args.query : '') ||
     extractFromRaw('query') ||
+    '';
+  const webUrl =
+    (typeof args.url === 'string' ? args.url : '') ||
+    extractFromRaw('url') ||
     '';
 
   const cleanedPath =
@@ -462,7 +474,7 @@ export function UnifiedToolCard({
   // Build the primary one-line label. Never show past-tense "Created" while
   // the tool is still running; never show incomplete paths like "c:".
   const buildLabel = (): string => {
-    if (toolName === 'task' || toolName === 'invoke_subagent') {
+    if (toolName === 'task') {
       // Support both subagents-branch fields (prompt/goal) and parity `agent`+`description`.
       const taskGoal = (typeof args.description === 'string' ? args.description : '') ||
                        (typeof args.prompt === 'string' ? args.prompt : '') ||
@@ -493,6 +505,39 @@ export function UnifiedToolCard({
     }
     if (toolName === 'list_subagents') {
       return isInProgress ? 'Listing subagents…' : 'Listed subagents';
+    }
+    if (toolName === 'wait_tasks') {
+      const rawIds = (typeof args.task_ids === 'string' ? args.task_ids : '') || '';
+      let count = 0;
+      try { const p = JSON.parse(rawIds); if (Array.isArray(p)) count = p.length; } catch { count = rawIds.split(',').filter(Boolean).length; }
+      const label = count > 0 ? `${count} subagent${count !== 1 ? 's' : ''}` : 'subagents';
+      return isInProgress ? `Waiting for ${label}…` : `Collected ${label} results`;
+    }
+    if (toolName === 'websearch') {
+      const q = (typeof args.query === 'string' ? args.query : '') || extractFromRaw('query') || '';
+      if (!q) return isInProgress ? 'Searching the web…' : 'Searched the web';
+      return `${isInProgress ? 'Searching' : 'Searched'} "${truncate(q, 40)}"`;
+    }
+    if (toolName === 'webfetch') {
+      const u = (typeof args.url === 'string' ? args.url : '') || extractFromRaw('url') || '';
+      if (!u) return isInProgress ? 'Fetching page…' : 'Fetched page';
+      // Show just the hostname + path start for readability
+      let short = u;
+      try { short = new URL(u).hostname + new URL(u).pathname.slice(0, 30); } catch { /* keep raw */ }
+      return `${isInProgress ? 'Fetching' : 'Fetched'} ${truncate(short, 45)}`;
+    }
+    if (toolName === 'memory_store') {
+      const entity = (typeof args.entity === 'string' ? args.entity : '') || extractFromRaw('entity') || '';
+      if (!entity) return isInProgress ? 'Storing memory…' : 'Stored memory';
+      return `${isInProgress ? 'Remembering' : 'Remembered'} ${truncate(entity, 35)}`;
+    }
+    if (toolName === 'memory_recall') {
+      const q = (typeof args.query === 'string' ? args.query : '') || extractFromRaw('query') || '';
+      if (!q) return isInProgress ? 'Recalling…' : 'Recalled memory';
+      return `${isInProgress ? 'Recalling' : 'Recalled'} "${truncate(q, 35)}"`;
+    }
+    if (toolName === 'memory_forget') {
+      return isInProgress ? 'Forgetting…' : 'Forgot memory';
     }
     if (toolName === 'search_code' || toolName === 'grep') {
       if (!query) return isInProgress ? 'Searching…' : 'Searched codebase';
@@ -583,7 +628,7 @@ export function UnifiedToolCard({
         )}
         onClick={() => setExpanded(!expanded)}
       >
-        {toolName === 'task' || toolName === 'invoke_subagent' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents' ? (
+        {toolName === 'task' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents' ? (
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -596,6 +641,20 @@ export function UnifiedToolCard({
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+        ) : toolName === 'websearch' ? (
+          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="2" y1="12" x2="22" y2="12" />
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+          </svg>
+        ) : toolName === 'webfetch' ? (
+          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
+          </svg>
+        ) : toolName === 'memory_store' || toolName === 'memory_recall' || toolName === 'memory_forget' ? (
+          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
           </svg>
         ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -662,11 +721,29 @@ export function UnifiedToolCard({
         )}
       </div>
 
-      {expanded && (pathReady || commandReady || query || lineBadge) && (
+      {expanded && (pathReady || commandReady || query || webUrl || lineBadge || toolName.startsWith('memory_')) && (
         <div className="flex items-center gap-1.5 text-[13px] mt-1 flex-wrap">
           <span className="text-[#8a8a8a]">{displayAction}</span>
 
-          {handleOpen ? (
+          {toolName === 'webfetch' && webUrl ? (
+            <span className="text-[#6CB6FF] font-mono text-[12px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={webUrl}>
+              {truncate(webUrl, 70)}
+            </span>
+          ) : toolName === 'websearch' && query ? (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              "{truncate(query, 50)}"
+            </span>
+          ) : toolName === 'memory_store' ? (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              {(typeof args.entity === 'string' ? args.entity : '') || extractFromRaw('entity') || 'fact'}
+              {' → '}
+              {truncate((typeof args.observation === 'string' ? args.observation : '') || extractFromRaw('observation') || '', 50)}
+            </span>
+          ) : toolName === 'memory_recall' ? (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              "{truncate((typeof args.query === 'string' ? args.query : '') || extractFromRaw('query') || '', 50)}"
+            </span>
+          ) : handleOpen ? (
             <button
               onClick={handleOpen}
               className="text-[#6CB6FF] hover:underline focus:outline-none min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"

@@ -823,7 +823,19 @@ pub async fn terminal_run_command(
     cwd: String,
     max_time_secs: Option<u64>,
     app_handle: tauri::AppHandle,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<CommandOutput, String> {
+    // SEC: `cwd` arrives straight from the frontend. Without this guard a raw
+    // IPC call (or a bug in the TS-side shell-cwd tracking) could run an
+    // arbitrary command from anywhere on the user's disk. `terminal_start_process`
+    // already validated its cwd; this command did not.
+    let allowed_root = workspace_state.get_or_adopt(&cwd)?;
+    crate::policy::require_workspace_within_allowed(
+        &allowed_root,
+        &cwd,
+    )?;
+    // SEC: sandbox scope check on the cwd (no-op unless a sandbox is active).
+    let _ = crate::sandbox::validate_path(std::path::Path::new(&cwd), false)?;
     terminal_run_command_inner(command, cwd, max_time_secs, Some(app_handle)).await
 }
 
@@ -1293,7 +1305,7 @@ pub(crate) async fn terminal_start_process_inner(
     }
 
     // Scope guard: workspace_root must be inside the app's configured workspace.
-    let allowed_root = workspace_state.get()?;
+    let allowed_root = workspace_state.get_or_adopt(&workspace_root)?;
     let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
 
     // Scope guard: cwd must be inside the command's workspace_root.
@@ -1502,7 +1514,7 @@ pub(crate) async fn terminal_kill_process_inner(
 ) -> Result<(), String> {
     // Scope guard: the caller-supplied workspace must be within the allowed root,
     // and the process must have been started in the same workspace.
-    let allowed_root = workspace_state.get()?;
+    let allowed_root = workspace_state.get_or_adopt(&workspace_root)?;
     let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
 
     let mut processes = manager.processes.lock().map_err(|e| e.to_string())?;
@@ -1568,7 +1580,7 @@ pub(crate) async fn terminal_kill_owned_processes_inner(
     workspace_state: &crate::policy::WorkspaceState,
 ) -> Result<usize, String> {
     // Scope guard: the caller-supplied workspace must be within the allowed root.
-    let allowed_root = workspace_state.get()?;
+    let allowed_root = workspace_state.get_or_adopt(&workspace_root)?;
     let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
 
     let mut map = manager.processes.lock().map_err(|e| e.to_string())?;
