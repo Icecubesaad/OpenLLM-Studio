@@ -152,8 +152,7 @@ export type InspectorView =
   | { type: 'database' }
   | { type: 'tasks' }
   | { type: 'subagents' }
-  | { type: 'mcp' }
-  | { type: 'rewind' };
+  | { type: 'mcp' };
 
 export function getLanguageFromPath(path: string | null | undefined): string {
   if (!path) return 'plaintext';

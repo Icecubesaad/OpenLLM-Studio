@@ -261,7 +261,10 @@ export const SessionSidebar = memo(function SessionSidebar({
   };
 
   return (
-    <div className="w-[260px] flex-shrink-0 flex flex-col h-full bg-[#111110] border-r border-[rgba(250,249,245,0.05)]">
+    <div
+      data-testid="session-sidebar"
+      className="w-[260px] flex-shrink-0 flex flex-col h-full bg-[#111110] border-r border-[rgba(250,249,245,0.05)]"
+    >
       {/* Top actions — Codex-style clean rows */}
       <div className="flex flex-col pt-3 pb-2 px-2.5 gap-0.5">
         <SidebarRow

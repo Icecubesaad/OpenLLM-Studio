@@ -190,6 +190,7 @@ interface AppState {
   activateLicense: (key: string) => Promise<{ tier: 'free' | 'pro' | 'team' | 'enterprise' }>;
   checkLicense: () => Promise<void>;
   dismissUpgradeBanner: () => void;
+  setUpgradeBanner: (feature: string | null) => void;
   setTeamConnection: (connection: { host: string; token: string } | null) => void;
 
   // Shared agent state setters
@@ -494,6 +495,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
+
+  // P1-3: surface the upgrade modal when a Rust gate error fires (e.g.
+  // "requires a higher tier" / "used all N agent sessions this month").
+  // Mounted in App.tsx via <UpgradeModal />.
+  setUpgradeBanner: (feature: string | null) =>
+    set({ showUpgradeBanner: true, upgradeBannerFeature: feature }),
 
   setTeamConnection: (teamConnection) => set({ teamConnection }),
 

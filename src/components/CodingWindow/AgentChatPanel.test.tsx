@@ -6,6 +6,7 @@ import { AgentChatPanel } from './AgentChatPanel';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { AgentRunnerOptions, ApprovalRequestPayload } from '../../lib/coding/agentRunner';
 import type { AgentMessage, PendingEdit, ChatSession } from '../../lib/coding/types';
+import { resolveProjectRules } from '../../lib/coding/rules';
 
 const categorizedModels: CategorizedModels = {
   local: ['qwen2.5-coder'],
@@ -28,6 +29,7 @@ const mockStore = vi.hoisted(() => {
     optimizationSettings: null,
     recordAgentTurnChanges: vi.fn(),
     clearAgentTurnChanges: vi.fn(),
+    setUpgradeBanner: vi.fn(),
   };
   return state;
 });
@@ -57,7 +59,10 @@ const mockCodingTauri = vi.hoisted(() => ({
   searchCode: vi.fn().mockResolvedValue([]),
   lspWorkspaceSymbols: vi.fn().mockResolvedValue([]),
   runGitCommand: vi.fn().mockResolvedValue(''),
+  truncateAgentSessionMessages: vi.fn().mockResolvedValue(undefined),
   agentLog: vi.fn().mockResolvedValue(undefined),
+  logFlow: vi.fn(),
+  mcpStartServer: vi.fn().mockResolvedValue(undefined),
   codingAgentChat: vi.fn().mockResolvedValue({
     content: 'Done',
     tool_calls: [],
@@ -93,11 +98,17 @@ vi.mock('../../lib/coding/rules', () => ({
   }),
 }));
 
-vi.mock('../../lib/coding/skills', () => ({
-  discoverSkills: vi.fn().mockResolvedValue([]),
-  loadAgentSkills: vi.fn().mockResolvedValue([]),
-  formatSkillDefinitions: vi.fn().mockReturnValue(''),
-}));
+vi.mock('../../lib/coding/skills', async () => {
+  const actual = await vi.importActual<typeof import('../../lib/coding/skills')>('../../lib/coding/skills');
+  return {
+    ...actual,
+    // Keep the real detection/formatting logic (implicit invocation tests
+    // assert on it); stub only the IO-touching discovery entry points.
+    discoverSkills: vi.fn().mockResolvedValue([]),
+    loadAgentSkills: vi.fn().mockResolvedValue([]),
+    formatSkillDefinitions: vi.fn().mockReturnValue(''),
+  };
+});
 
 vi.mock('../../lib/coding/toolCallParser', () => ({
   parseToolCallsFromResponse: vi.fn().mockReturnValue([]),
@@ -145,13 +156,8 @@ vi.mock('../../lib/coding/mentions', () => ({
   suggestionLabel: vi.fn().mockReturnValue(''),
 }));
 
-vi.mock('../../lib/coding/verifyFixLoop', () => ({
-  runVerifyFixLoop: vi.fn().mockResolvedValue({ success: true, finalSummary: '' }),
-}));
-
 vi.mock('../../lib/coding/planner', () => ({
   generatePlan: vi.fn().mockResolvedValue(null),
-  executePlan: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('../../lib/coding/agentConstants', () => ({
@@ -183,6 +189,7 @@ const mockToolExecutor = vi.hoisted(() => {
     setAbortSignal: vi.fn(),
     setLspEnabled: vi.fn(),
     setRunId: vi.fn(),
+    killOwnedProcesses: vi.fn().mockResolvedValue(0),
     beginStep: vi.fn(),
     endStep: vi.fn(),
     rollbackStep: vi.fn().mockResolvedValue(0),
@@ -212,6 +219,41 @@ vi.mock('../../lib/coding/toolExecutor', () => {
 // then executes the command after the callback resolves.
 const capturedCallbacks: { onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<boolean> } = {};
 
+// The simulated runner records the initialMessages it receives so tests can
+// assert on the exact prompt the real loop would have sent to the model.
+const capturedRuns: Array<unknown[]> = [];
+
+// Seeded rewind store for the per-message rewind test: a point for the first
+// user message of session-1, a captured listener list so the test can drive
+// the panel's refresh, and a controllable rewindToPoint.
+const mockRewind = vi.hoisted(() => {
+  const rewindPoint = {
+    id: 'rw-1',
+    sessionId: 'session-1',
+    messageIndex: 0,
+    label: 'run the tests',
+    timestamp: new Date().toISOString(),
+    checkpoint: { type: 'git' as const, stashRef: 'abc123', message: 'run the tests', timestamp: new Date().toISOString() },
+  };
+  return {
+    listeners: [] as Array<() => void>,
+    rewindPoint,
+    rewindToPoint: vi.fn(),
+  };
+});
+
+vi.mock('../../lib/coding/rewindStore', () => ({
+  listRewindPoints: (sid: string) => (sid === 'session-1' ? [mockRewind.rewindPoint] : []),
+  subscribeRewindStore: (l: () => void) => {
+    mockRewind.listeners.push(l);
+    return () => {};
+  },
+  rewindToPoint: mockRewind.rewindToPoint,
+  createRewindPoint: vi.fn().mockResolvedValue(null),
+  countRewindPoints: vi.fn(() => 0),
+  clearRewindPoints: vi.fn(),
+}));
+
 vi.mock('../../lib/coding/agentRunner', async () => {
   const actual = await vi.importActual<typeof import('../../lib/coding/agentRunner')>('../../lib/coding/agentRunner');
   return {
@@ -223,7 +265,8 @@ vi.mock('../../lib/coding/agentRunner', async () => {
         this.options = options;
       }
 
-      async run(): Promise<{ completed: boolean; steps: number; pendingEdits: PendingEdit[]; summary?: string }> {
+      async run(initialMessages: unknown[]): Promise<{ completed: boolean; steps: number; pendingEdits: PendingEdit[]; summary?: string }> {
+        capturedRuns.push(initialMessages);
         const { callbacks, executor } = this.options;
 
         callbacks?.onPhase?.('explore');
@@ -350,6 +393,46 @@ describe('AgentChatPanel controlled sessions', () => {
     expect(lastCall).toHaveLength(1);
     expect(lastCall[0].title).toBe('New Chat');
   });
+
+  it('surfaces a license gate error as the upgrade banner, not a session error', async () => {
+    const user = userEvent.setup();
+    const onDbError = vi.fn();
+
+    // P1-3: when the backend enforces gating (OPENLLM_ENFORCE_GATING=1) a
+    // Free-tier user hitting the session cap gets this Rust error; the panel
+    // must open the upgrade modal and NOT treat it as a chat failure.
+    mockCodingTauri.createAgentSession.mockRejectedValue(
+      new Error("You've used all 3 agent sessions this month. Upgrade to Pro for unlimited sessions."),
+    );
+
+    // Uncontrolled mode (same seam as the implicit-skill test): the panel
+    // lazy-materializes a temp session on first send → createAgentSession
+    // rejects with the gate error → setUpgradeBanner must fire.
+    renderPanel({
+      selectedModel: 'qwen2.5-coder',
+      onDbError,
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'hello');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    await waitFor(() => {
+      expect(mockStore.setUpgradeBanner).toHaveBeenCalledWith('agent_sessions');
+    });
+    // The gate must not surface as a generic DB/chat error toast.
+    expect(onDbError).not.toHaveBeenCalled();
+    // Restore the default so later tests are unaffected.
+    mockCodingTauri.createAgentSession.mockReset();
+    mockCodingTauri.createAgentSession.mockResolvedValue({
+      id: 'session-1',
+      title: 'New Chat',
+      model_name: 'qwen2.5-coder',
+      workspace_root: '/workspace',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+  });
 });
 
 describe('AgentChatPanel build-mode command approval flow', () => {
@@ -406,6 +489,104 @@ describe('AgentChatPanel build-mode command approval flow', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('approval-dialog')).not.toBeInTheDocument();
     });
+  });
+});
+
+describe('AgentChatPanel per-message rewind', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+    mockRewind.listeners.length = 0;
+    mockRewind.rewindToPoint.mockReset();
+    mockRewind.rewindToPoint.mockResolvedValue({ success: true, point: mockRewind.rewindPoint });
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockRewind.listeners.length = 0;
+  });
+
+  it('shows a rewind button on the user message and rewinds on click', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+      approvalMode: 'ask',
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run the tests');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    const approvalDialog = await screen.findByTestId('approval-dialog');
+    await user.click(screen.getByRole('button', { name: /^Allow once$/i }));
+    await screen.findByText(/Done after command/i);
+
+    // Session-1 is now active with the user message at index 0. Drive the
+    // panel's rewind-store refresh so it picks up the seeded point.
+    act(() => {
+      mockRewind.listeners.forEach((l) => l());
+    });
+
+    const rewindBtn = screen.getByRole('button', { name: /rewind to before this message/i });
+    await user.click(rewindBtn);
+
+    expect(mockRewind.rewindToPoint).toHaveBeenCalledWith('/workspace', 'session-1', 'rw-1');
+    // Conversation truncated back to before the user message — the user
+    // bubble must be gone (the session tab title may still contain the text).
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-message-user')).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe('AgentChatPanel prep failure recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+  });
+
+  it('does not stay stuck on "Preparing context…" when prep fails', async () => {
+    const user = userEvent.setup();
+    // Rules is the ONE prep leg that used to have no .catch() — a rejection
+    // there poisoned the whole prep Promise.all, left isStreaming true and
+    // "Preparing context…" pinned forever, and blocked every later send.
+    vi.mocked(resolveProjectRules).mockRejectedValueOnce(new Error('rules read failed'));
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+      approvalMode: 'ask',
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run the tests');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    // The request must get PAST prep (a rules failure is non-fatal — the run
+    // proceeds without rules) and reach the approval gate. If prep hangs, the
+    // approval dialog never appears and this findBy times out.
+    const approvalDialog = await screen.findByTestId('approval-dialog', {}, { timeout: 5000 });
+    expect(approvalDialog.textContent).toContain('npm test');
+    await user.click(screen.getByRole('button', { name: /^Allow once$/i }));
+
+    // The run completes — the streaming indicator goes away instead of
+    // pinning "Preparing context…" forever, and the mock runner's final
+    // assistant message lands in the chat.
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-streaming')).not.toBeInTheDocument();
+    }, { timeout: 15000 });
+    expect(await screen.findByText(/Done after command/i, {}, { timeout: 5000 })).toBeInTheDocument();
   });
 });
 
@@ -511,5 +692,62 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
     await waitFor(() => {
       expect(screen.getByText('old 0')).toBeInTheDocument();
     });
+  });
+});
+
+describe('AgentChatPanel implicit skill invocation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+  });
+
+  it('injects the full skill content into the user message when the skill is named', async () => {
+    const user = userEvent.setup();
+    const skillsModule = await import('../../lib/coding/skills');
+    vi.mocked(skillsModule.loadAgentSkills).mockResolvedValue([
+      {
+        id: 'code-review',
+        name: 'Code Review',
+        description: 'Review a diff',
+        content: 'Review every diff line.',
+        allowImplicitInvocation: true,
+        dependencies: [{ type: 'mcp', value: 'filesystem', transport: 'stdio' }],
+      },
+    ]);
+    // The module-level prep cache can hold a stale (empty) skill list for
+    // /workspace from earlier tests — flush it so this test sees the skill.
+    const { clearAgentPrepCache } = await import('../../lib/coding/agentPrepCache');
+    clearAgentPrepCache('/workspace');
+
+    renderPanel({ selectedModel: 'qwen2.5-coder' });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'please do a code review');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    // The AgentRunner is mocked in this suite, so the real run loop never
+    // reaches the model. The mock captures the initialMessages it received —
+    // assert the implicit-invocation block is in the user message there.
+    await waitFor(() => {
+      expect(capturedRuns.length).toBeGreaterThan(0);
+    });
+    const runMessages = capturedRuns.at(-1) as Array<{ role: string; content: string }>;
+    const userMsg = runMessages.find((m) => m.role === 'user');
+    expect(userMsg?.content).toContain('<implicitly_invoked_skills>');
+    expect(userMsg?.content).toContain('Review every diff line.');
+
+    // The skill declares an MCP dependency — the server must be auto-started
+    // so its tools are available for the turn.
+    await waitFor(() => {
+      expect(mockCodingTauri.mcpStartServer).toHaveBeenCalledWith('filesystem');
+    });
+
+    // Let the simulated run finish so teardown is clean.
+    const allowButton = await screen.findByRole('button', { name: /^Allow once$/i });
+    await user.click(allowButton);
+    await screen.findByText(/Done after command/i);
+
+    vi.mocked(skillsModule.loadAgentSkills).mockResolvedValue([]);
   });
 });

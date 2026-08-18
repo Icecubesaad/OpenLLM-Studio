@@ -26,6 +26,14 @@ export interface CircuitBreakerConfig {
   halfOpenSuccesses: number;
   /** Maximum concurrent calls when half-open. */
   halfOpenMaxCalls: number;
+  /**
+   * Optional classifier: return false to record a failure but NOT count it
+   * toward tripping the breaker. Transient errors (429 / 5xx / timeout) are
+   * handled by the caller's own backoff and mean "slow down and retry", not
+   * "the endpoint is down" — counting them trips the breaker and fights the
+   * backoff, hard-failing runs the backoff would have saved.
+   */
+  shouldCountFailure?: (error: Error) => boolean;
 }
 
 export const DEFAULT_CIRCUIT_CONFIG: CircuitBreakerConfig = {
@@ -149,6 +157,12 @@ export class CircuitBreaker {
     this.metrics.lastFailureAt = new Date().toISOString();
     this.observer?.onFailure(this.name, error);
 
+    // Transient errors (429/5xx/timeout) are retried by the caller's backoff;
+    // don't let them trip the breaker, which would reject calls the backoff
+    // could have saved.
+    const countable = this.config.shouldCountFailure?.(error) ?? true;
+    if (!countable) return;
+
     const now = Date.now();
     this.failures.push({ timestamp: now, error: error.message });
 
@@ -210,6 +224,20 @@ export class CircuitBreakerOpenError extends Error {
     super(message);
     this.name = 'CircuitBreakerOpenError';
   }
+}
+
+/**
+ * True when an error is a transient model-endpoint condition that should be
+ * retried with backoff rather than treated as a hard failure: rate limits
+ * (429), server errors (5xx), and network timeouts/resets.
+ */
+export function isTransientModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    /rate.?limit|429|too many requests|quota/i.test(msg) ||
+    /\b(?:500|502|503|504|505)\b|internal server error|bad gateway|service unavailable|gateway timeout/i.test(msg) ||
+    /timed?\s*out|timeout|socket hang up|ECONNRESET|fetch failed|network/i.test(msg)
+  );
 }
 
 // ── Circuit Breaker Registry ──

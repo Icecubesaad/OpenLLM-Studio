@@ -9,9 +9,7 @@ import { TasksPanel } from './TasksPanel';
 import { DatabasePanel } from './DatabasePanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { McpPanel, McpIcon } from './McpPanel';
-import { RewindPanel } from './RewindPanel';
-import { readWorkspaceFile, runGitCommand, mcpListServers, getSandboxStatus } from '../../lib/coding/tauri';
-import type { RewindPoint } from '../../lib/coding/rewindStore';
+import { readWorkspaceFile, runGitCommand, mcpListServers, openExternalUrl } from '../../lib/coding/tauri';
 import type { InspectorView, PendingEdit, CommandHistoryItem } from '../../lib/coding/types';
 import type { PlanState } from '../../lib/coding/agentRunner';
 
@@ -60,14 +58,6 @@ interface AgentInspectorProps {
   onOpenMcpPage?: () => void;
   /** Bumped to force the MCP panel to re-query server status. */
   mcpRefreshKey?: number;
-  /** Rewind points for the active session (Codex-style checkpoints), newest first. */
-  rewindPoints?: RewindPoint[];
-  /** Restore the session to a checkpoint (files + conversation). */
-  onRewindTo?: (pointId: string) => void;
-  /** Snapshot the workspace now (manual checkpoint). */
-  onCreateCheckpoint?: () => void;
-  /** True while a rewind is in flight (disables confirm buttons). */
-  rewindBusy?: boolean;
 }
 
 function viewTitle(view: InspectorView): string {
@@ -86,8 +76,6 @@ function viewTitle(view: InspectorView): string {
       return 'Subagents';
     case 'mcp':
       return 'MCP servers';
-    case 'rewind':
-      return 'Rewind';
     case 'sources':
       return 'Sources';
     case 'skills':
@@ -113,7 +101,7 @@ const EMPTY_PENDING_EDITS: PendingEdit[] = [];
 const EMPTY_TURN: PendingEdit[] = [];
 
 export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorProps>(
-  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onRejectEdit, onRefreshEdits, onUndoAll, planRefreshKey, plan, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel, onOpenMcpPage, mcpRefreshKey, rewindPoints, onRewindTo, onCreateCheckpoint, rewindBusy }, ref) {
+  function AgentInspector({ view: controlledView, defaultView, workspaceRoot, pendingEdits: pendingEditsProp, turnChanges: turnChangesProp, branchName, contextFiles, onRemoveContextFile, onAddContextFile, onViewChange, onClose, onRejectEdit, onRefreshEdits, onUndoAll, planRefreshKey, plan, commandHistory, commandBadgeCount = 0, onClearCommandBadge, onOpenGitDiff, gitRefreshKey, disabledSkillIds: disabledSkillIdsProp, onDisabledSkillsChange, activeSessionId, skillRefreshKey, onBrowseGlobalSkills, onNewSkill, selectedModel, onOpenMcpPage, mcpRefreshKey }, ref) {
   const pendingEdits = pendingEditsProp ?? EMPTY_PENDING_EDITS;
   const turnChanges = turnChangesProp ?? EMPTY_TURN;
   const reviewItems = useMemo(() => {
@@ -436,7 +424,6 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
             onClearCommandBadge={onClearCommandBadge}
             onViewChange={handleViewChange}
             mcpRefreshKey={mcpRefreshKey}
-            rewindPoints={rewindPoints}
           />
         )}
 
@@ -473,17 +460,6 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
         {view.type === 'mcp' && (
           <div className="h-full overflow-hidden">
             <McpPanel onOpenMcpPage={onOpenMcpPage} refreshKey={mcpRefreshKey} />
-          </div>
-        )}
-
-        {view.type === 'rewind' && (
-          <div className="h-full overflow-hidden">
-            <RewindPanel
-              rewindPoints={rewindPoints ?? []}
-              onRewindTo={(id) => onRewindTo?.(id)}
-              onCreateCheckpoint={onCreateCheckpoint}
-              busy={rewindBusy}
-            />
           </div>
         )}
 
@@ -638,7 +614,6 @@ function EnvironmentPanel({
   onClearCommandBadge,
   onViewChange,
   mcpRefreshKey,
-  rewindPoints,
 }: {
   pendingEdits: PendingEdit[];
   turnChangeCount?: number;
@@ -653,13 +628,8 @@ function EnvironmentPanel({
   onClearCommandBadge?: () => void;
   onViewChange: (view: InspectorView) => void;
   mcpRefreshKey?: number;
-  rewindPoints?: RewindPoint[];
 }) {
   const [githubUrl, setGithubUrl] = useState<string | null>(null);
-  // Sandbox status: shows whether the OS-level containment layer is pinned to
-  // this workspace. Non-fatal — file ops stay workspace-guarded either way.
-  const [sandboxActive, setSandboxActive] = useState(false);
-  const [sandboxProfile, setSandboxProfile] = useState('none');
   // Lightweight MCP summary for the row badge. Failures are non-fatal: the row
   // still navigates to the MCP panel, which surfaces the real error.
   const [mcpRunningCount, setMcpRunningCount] = useState(0);
@@ -667,24 +637,6 @@ function EnvironmentPanel({
   const totalAdded = pendingEdits.reduce((sum, e) => sum + e.addedLines, 0);
   const totalRemoved = pendingEdits.reduce((sum, e) => sum + e.removedLines, 0);
   const changesBadge = Math.max(pendingEdits.length, turnChangeCount);
-
-  useEffect(() => {
-    let cancelled = false;
-    getSandboxStatus()
-      .then((status) => {
-        if (cancelled) return;
-        setSandboxActive(status.active);
-        setSandboxProfile(status.profile);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSandboxActive(false);
-        setSandboxProfile('none');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceRoot]);
 
   useEffect(() => {
     let cancelled = false;
@@ -770,21 +722,11 @@ function EnvironmentPanel({
           label="Commit or push"
           onClick={() => onViewChange({ type: 'git' })}
         />
-        <InspectorRow
-          icon={
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4zM6 8v8m3-9H5a1 1 0 00-1 1v7a1 1 0 001 1h4a1 1 0 001-1V9a1 1 0 00-1-1z" />
-            </svg>
-          }
-          label="Rewind"
-          badge={rewindPoints && rewindPoints.length > 0 ? rewindPoints.length : undefined}
-          onClick={() => onViewChange({ type: 'rewind' })}
-        />
         {githubUrl && (
           <InspectorRow
             icon={<GlobeIcon />}
             label={gitRemoteLabel(githubUrl)}
-            onClick={() => window.open(githubUrl, '_blank', 'noopener,noreferrer')}
+            onClick={() => openExternalUrl(githubUrl)}
           />
         )}
       </div>
@@ -836,33 +778,6 @@ function EnvironmentPanel({
           icon={<SkillsIcon className="w-4 h-4" />}
           label="Available skills"
           onClick={() => onViewChange({ type: 'skills' })}
-        />
-      </div>
-
-      <div className="mx-2 h-px bg-[rgba(250,249,245,0.04)] my-1" />
-
-      {/* Sandbox section — backend containment layer status. */}
-      <div className="p-2">
-        <SectionHeader label="Sandbox" />
-        <InspectorRow
-          icon={
-            <span
-              className={`w-3.5 h-3.5 rounded-full flex-shrink-0 ${
-                sandboxActive ? 'bg-[#5a9a6e]' : 'bg-[#4a4844]'
-              }`}
-              title={sandboxActive ? 'Sandbox active' : 'Sandbox inactive'}
-            />
-          }
-          label={sandboxActive ? 'Containment active' : 'Containment off'}
-          stat={
-            sandboxActive ? (
-              <span className="text-[11px] font-mono tabular-nums text-[#6c6a64]">
-                {sandboxProfile}
-              </span>
-            ) : (
-              <span className="text-[11px] text-[#6c6a64]">workspace-guarded</span>
-            )
-          }
         />
       </div>
 

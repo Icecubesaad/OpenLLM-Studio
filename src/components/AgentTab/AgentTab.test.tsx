@@ -74,6 +74,7 @@ vi.mock('../../lib/coding/tauri', () => ({
   // whole suite fails to load even though AgentTab itself never calls them.
   globSearch: vi.fn().mockResolvedValue([]),
   readWorkspaceFile: vi.fn().mockResolvedValue(''),
+  logFlow: vi.fn(),
 }));
 
 vi.mock('./SessionSidebar', () => ({
@@ -86,8 +87,13 @@ vi.mock('./AgentWorkspace', () => ({
   ),
 }));
 
+let agentComposerProps: Record<string, unknown> = {};
+
 vi.mock('./AgentComposer', () => ({
-  AgentComposer: () => <div data-testid="agent-composer" />,
+  AgentComposer: (props: Record<string, unknown>) => {
+    agentComposerProps = props;
+    return <div data-testid="agent-composer" />;
+  },
 }));
 
 let agentChatPanelProps: Record<string, unknown> = {};
@@ -245,6 +251,32 @@ describe('AgentTab inspector width persistence', () => {
     });
   });
 
+  it('tags command history with the emitting session, not the currently-active one', async () => {
+    // A run bound to session-a keeps emitting while the user views session-b
+    // (backgrounded run). The history item must be attributed to session-a so
+    // it lands in session-a's Command Output sidebar — never session-b's.
+    mockStore.activeAgentSessionId = 'session-b';
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm test',
+        output: 'Tests passed',
+        sessionId: 'session-a',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
+    });
+    expect(agentInspectorProps.commandHistory[0].sessionId).toBe('session-a');
+  });
+
   it('bumps gitRefreshKey when the agent runs git through run_command', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
@@ -287,6 +319,26 @@ describe('AgentTab inspector width persistence', () => {
       expect(agentInspectorProps.commandHistory).toHaveLength(1);
     });
     expect(agentInspectorProps.gitRefreshKey).toBe(0);
+  });
+
+  it('refreshes the git view after a branch switch from the composer', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentComposerProps.onBranchChange).toBeDefined();
+    });
+
+    const before = agentInspectorProps.gitRefreshKey as number;
+    act(() => {
+      (agentComposerProps.onBranchChange as (name: string) => void)('feature-x');
+    });
+
+    // The composer pill shows the new branch AND the git sidebar refreshes so
+    // it does not display stale status after the checkout.
+    await waitFor(() => {
+      expect(agentComposerProps.branchName).toBe('feature-x');
+      expect(agentInspectorProps.gitRefreshKey).toBeGreaterThan(before);
+    });
   });
 
   it('does not auto-switch inspector view for command events when not on environment', async () => {

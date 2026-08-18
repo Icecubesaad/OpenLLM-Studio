@@ -3,9 +3,11 @@ import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
 import { getAgent, SUBAGENT_RESTRICTED_TOOLS, SUBAGENT_REQUIRED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
 import type { AgentDefinition } from './agents';
-import { applyOutputLimit, COMPLETION_PATTERNS } from './agentConstants';
+import { applyOutputLimit, COMPLETION_PATTERNS, MAX_RATE_LIMIT_RETRIES } from './agentConstants';
+import { isTransientModelError } from './resilience';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
+import type { PermissionsMap } from './permissions';
 // Compaction: import for local use in runSubagent + re-export for stable API.
 import {
   COMPACTION_TRIGGER_RATIO,
@@ -153,6 +155,15 @@ function incrementSessionCount(sessionId: string): boolean {
   if (current >= getMaxSubagentsPerSession()) return false;
   sessionSubagentCounts.set(sessionId, current + 1);
   return true;
+}
+
+/** Decrement the subagent count when a subagent finishes, so a long session
+ *  is not permanently bricked at the cap (the count is a rolling/concurrent
+ *  budget, not a lifetime one). */
+function decrementSessionCount(sessionId: string): void {
+  const current = sessionSubagentCounts.get(sessionId) ?? 0;
+  if (current <= 0) return;
+  sessionSubagentCounts.set(sessionId, current - 1);
 }
 
 /** Check if the session has reached its subagent cap. */
@@ -446,6 +457,114 @@ function buildRichContextSeed(parentContext: ParentContext, contextSeed?: string
   return parts.length > 0 ? parts.join('\n\n') : undefined;
 }
 
+// ── ECON-1: subagent read/search dedup ──────────────────────────────────────
+// Small models re-read files they already saw — sometimes as an absolute path,
+// sometimes relative — and re-run identical greps. Every repeat burns a step,
+// context tokens, and a rate-limited API call. These helpers normalize paths
+// and detect repeats so runOne can short-circuit them before execution.
+
+/** Normalize a path for dedup comparison: forward slashes, lowercase, leading
+ *  slash before a drive letter stripped, relative paths resolved against the
+ *  workspace root. `/c:/ws/Dockerfile` and `Dockerfile` must compare equal. */
+export function normalizeSubagentPath(raw: string, workspaceRoot: string): string {
+  if (!raw) return '';
+  let p = raw.trim().replace(/\\/g, '/').toLowerCase();
+  p = p.replace(/^\/(?=[a-z]:)/, '').replace(/\/+$/, '');
+  if (!p) return '';
+  const isAbsolute = /^[a-z]:/.test(p) || p.startsWith('/');
+  if (!isAbsolute) {
+    const root = workspaceRoot.trim().replace(/\\/g, '/').toLowerCase()
+      .replace(/^\/(?=[a-z]:)/, '').replace(/\/+$/, '');
+    p = root ? `${root}/${p}` : p;
+  }
+  return p;
+}
+
+export interface SubagentDedupState {
+  /** Normalized paths successfully read this run. */
+  readFiles: Set<string>;
+  /** Exact search keys (tool + normalized primary arg) already run. */
+  searchSeen: Set<string>;
+}
+
+export function newSubagentDedupState(): SubagentDedupState {
+  return { readFiles: new Set(), searchSeen: new Set() };
+}
+
+const FILE_SEARCH_TOOLS = new Set(['grep', 'glob', 'list_directory', 'search_code', 'search_codebase']);
+// webfetch/websearch/memory_recall are keyed on URL/query and are NOT
+// invalidated by file edits, so they dedup unconditionally.
+const DEDUP_SEARCH_TOOLS = new Set([
+  ...FILE_SEARCH_TOOLS,
+  'webfetch',
+  'websearch',
+  'memory_recall',
+]);
+
+function searchKeyFor(toolName: string, args: Record<string, unknown>, workspaceRoot: string): string {
+  const pathLike = normalizeSubagentPath(String(args.path || args.dir || ''), workspaceRoot);
+  const pattern = String(args.pattern || args.query || args.search || args.url || '').toLowerCase();
+  return `${toolName}:${pathLike}|${pattern}`;
+}
+
+/**
+ * Return a short-circuit message when this tool call is a redundant repeat,
+ * or null to execute it. Read dedup respects edits (a re-read after an edit
+ * is legitimate); identical-search dedup applies only while nothing has been
+ * edited during this subagent run (explorers never edit → always on).
+ */
+export function subagentDedupCheck(
+  toolName: string,
+  args: Record<string, unknown>,
+  state: SubagentDedupState,
+  workspaceRoot: string,
+  editedFiles: Set<string>,
+): string | null {
+  if (toolName === 'read_file') {
+    const raw = String(args.path || args.file || '');
+    const norm = normalizeSubagentPath(raw, workspaceRoot);
+    if (norm && state.readFiles.has(norm) && !editedFiles.has(norm)) {
+      return (
+        `[read_file: ${raw}] SKIPPED — already read earlier in this task; the full content is above ` +
+        `in this conversation. Do NOT read it again. Use offset/limit only if you need a different section.`
+      );
+    }
+    return null;
+  }
+  if (DEDUP_SEARCH_TOOLS.has(toolName)) {
+    // File searches are invalidated by edits (a re-search after an edit is
+    // legitimate); web/memory lookups are not, so they always dedup.
+    const respectsEdits = FILE_SEARCH_TOOLS.has(toolName);
+    if (!respectsEdits || editedFiles.size === 0) {
+      const key = searchKeyFor(toolName, args, workspaceRoot);
+      if (key && state.searchSeen.has(key)) {
+        return (
+          `[${toolName}] SKIPPED — you already ran this exact search (results above). ` +
+          `Change the pattern/path or move on. Do not repeat searches.`
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/** Record a successful tool call in the dedup state. */
+export function recordSubagentToolForDedup(
+  toolName: string,
+  args: Record<string, unknown>,
+  state: SubagentDedupState,
+  workspaceRoot: string,
+): void {
+  if (toolName === 'read_file') {
+    const norm = normalizeSubagentPath(String(args.path || args.file || ''), workspaceRoot);
+    if (norm) state.readFiles.add(norm);
+  } else if (DEDUP_SEARCH_TOOLS.has(toolName)) {
+    state.searchSeen.add(searchKeyFor(toolName, args, workspaceRoot));
+  }
+}
+
+
+
 // ─── Subagent runtime ───
 
 export interface SubagentParams {
@@ -478,6 +597,17 @@ export interface SubagentParams {
   /** Nesting depth of this subagent. 0 = direct child of the main agent.
    *  At MAX_SUBAGENT_DEPTH, task/batch_task tools are removed. */
   depth?: number;
+  /**
+   * SEC: inherit the parent's permission map so subagents cannot bypass a
+   * restricted trust mode (e.g. B2B `untrusted`). Without this a subagent
+   * starts allow-all and auto-approves every tool, ignoring the user's mode.
+   */
+  permissions?: PermissionsMap;
+  /** Inherit the parent's plan-mode restriction (write_file scoped to plans). */
+  planMode?: boolean;
+  /** Inherit the parent's auto-approve decision. When false, a headless
+   *  subagent DENIES tools that would need approval instead of auto-approving. */
+  autoApprove?: boolean;
   /** Structured parent context: recent searches, plan state, pending edits. */
   parentContext?: ParentContext;
   /** ID of the parent subagent (for nested background subagents). */
@@ -692,6 +822,13 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // so that the subagent's tool output processing works for any allowed tool)
   const executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
   executor.setModelName(effectiveModel);
+  // SEC: inherit the parent's permission map, plan-mode restriction, and
+  // auto-approve decision. Without this a subagent starts allow-all and
+  // auto-approves every tool — bypassing a restricted trust mode.
+  if (params.permissions) executor.setPermissions(params.permissions);
+  if (params.planMode) executor.setPlanMode(true);
+  executor.setAutoApprove(!!params.autoApprove);
+  executor.setDepth(params.depth ?? 0);
 
   // ─── Live activity registry ───
   const activityId = generateSubagentId();
@@ -747,9 +884,20 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   let lastResult = '';
   const filesRead = new Set<string>();
   const editedFilesThisSubagent = new Set<string>();
+  // ECON-1: normalized edit set for the dedup checker (raw set stays untouched
+  // for the verification gate, which needs real paths).
+  const editedFilesNorm = new Set<string>();
+  const dedupState = newSubagentDedupState();
   const subagentToolCallIds = new Set<string>();
   const loopHistory: Array<{ toolName: string; primaryArg: string; searchHash: string; wasError: boolean }> = [];
   let consecutiveErrors = 0;
+  // ECON-3: dedicated 429 retry counter (exponential backoff).
+  let rateLimitRetries = 0;
+  // ECON-4: strike counter per repeated-operation key — 2nd strike ends the run.
+  const loopStrikes = new Map<string, number>();
+  // ECON-4: steps that already got the budget reminder (avoids duplicates on
+  // rate-limit retries and trims per-step system-message bloat).
+  const remindedSteps = new Set<number>();
 
   for (let step = 0; step < maxSteps; step++) {
     executor.beginStep(step + 1);
@@ -760,12 +908,17 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     activityEntry.step = step + 1;
     upsertSubagentActivity({ ...activityEntry });
 
-    // Inject remaining-step budget reminder so the subagent can pace itself
-    const remainingSteps = maxSteps - step;
-    apiMessages.push({
-      role: 'system',
-      content: `[SYSTEM: You have ${remainingSteps} of ${maxSteps} steps remaining. Pace yourself and call attempt_completion before you run out.]`,
-    });
+    // Inject remaining-step budget reminder so the subagent can pace itself.
+    // ECON-4: only at the start, every 5th step, and the final two steps —
+    // a per-step system message bloated context on every long run.
+    if ((step === 0 || (step + 1) % 5 === 0 || step >= maxSteps - 2) && !remindedSteps.has(step)) {
+      remindedSteps.add(step);
+      const remainingSteps = maxSteps - step;
+      apiMessages.push({
+        role: 'system',
+        content: `[SYSTEM: You have ${remainingSteps} of ${maxSteps} steps remaining. Pace yourself and call attempt_completion before you run out.]`,
+      });
+    }
 
     // ─── Loop detection before API call ───
     // Inject corrective prompt if oscillation or repeat is detected
@@ -792,6 +945,22 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           const count = (allCounts.get(key) || 0) + 1;
           allCounts.set(key, count);
           if (count >= 3) { oscillationKey = key; break; }
+        }
+      }
+
+      // ECON-4: a nudge is not enough for small models. The FIRST strike gets
+      // the corrective prompt below; the SECOND strike on the same repeated
+      // operation ends the run with whatever findings it has gathered.
+      const strikeKey = duplicateKey || oscillationKey;
+      if (strikeKey) {
+        const strikes = (loopStrikes.get(strikeKey) || 0) + 1;
+        loopStrikes.set(strikeKey, strikes);
+        if (strikes >= 2) {
+          lastResult =
+            `Stopped early: repeated the same operation (${strikeKey}) despite a warning. ` +
+            `Returning the findings gathered so far — no further exploration was productive.`;
+          completed = false;
+          break;
         }
       }
 
@@ -845,8 +1014,22 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId);
       }, mutexSessionId);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      // ECON-3: free-tier providers rate-limit aggressively. Retry the same
+      // step after an exponential wait instead of dying on the first 429 —
+      // the old behavior broke the whole subagent on ANY model error. 5xx and
+      // timeouts are transient too, so they share the same backoff.
+      const isTransient = isTransientModelError(err);
+      if (isTransient && !signal?.aborted && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+        rateLimitRetries++;
+        const waitSec = Math.min(30, 2 ** rateLimitRetries);
+        await new Promise((r) => setTimeout(r, waitSec * 1000 + Math.floor(Math.random() * 750)));
+        if (signal?.aborted) break;
+        step--; // the wait must not consume the step budget
+        continue;
+      }
       await executor.rollbackStep();
-      lastResult = `Error: ${err instanceof Error ? err.message : String(err)}`;
+      lastResult = `Error: ${errMsg}`;
       completed = false;
       break;
     }
@@ -958,12 +1141,28 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           };
         }
 
+        // ECON-1: short-circuit redundant reads/searches BEFORE execution.
+        // Small models re-read files (absolute AND relative forms) and re-run
+        // identical greps; each repeat burns a step, context tokens, and a
+        // rate-limited API call. The skip message tells the model the content
+        // is already above, so it converges instead of churning.
+        const dedupMsg = subagentDedupCheck(toolName, args, dedupState, effectiveWorkspaceRoot, editedFilesNorm);
+        if (dedupMsg) {
+          return { resultContent: dedupMsg, isError: false };
+        }
+
         const execResult = await executor.executeToolWithLimits(toolName, args);
         let resultContent = execResult.result;
 
-        // Handle approval-required tools — auto-approve for subagents
+        // SEC: approval-required tools. A headless subagent cannot pause for a
+        // human to approve, so it must NOT auto-approve unless the parent is in
+        // auto-approve mode (auto mode / high trust maps everything to allow,
+        // so needsApproval only fires here when the parent actually requires
+        // confirmation). Auto-approving here was a security bypass: a subagent
+        // under a restricted (untrusted/low/medium) parent could run terminal
+        // or destructive tools that the user had gated behind confirmation.
         if (execResult.needsApproval) {
-          if (execResult.command) {
+          if (params.autoApprove && execResult.command) {
             resultContent = await executor.runApprovedCommand(execResult.command);
           } else {
             resultContent = 'Error: Tool requires approval but subagents cannot pause for approval.';
@@ -977,7 +1176,10 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           resultContent += ` [edit id: ${execResult.pendingEdit.id}]`;
           // Track edited file paths for the verification gate (SG-2)
           const editPath = String(args.path || args.file || '');
-          if (editPath) editedFilesThisSubagent.add(editPath);
+          if (editPath) {
+            editedFilesThisSubagent.add(editPath);
+            editedFilesNorm.add(normalizeSubagentPath(editPath, effectiveWorkspaceRoot));
+          }
         }
 
         const isError = resultContent.toLowerCase().startsWith('error');
@@ -1065,6 +1267,10 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           filesRead.add(primaryArg);
           activityEntry.filesRead = Array.from(filesRead);
         }
+        // ECON-1: record successful reads/searches so repeats get short-circuited.
+        if (!isError) {
+          recordSubagentToolForDedup(toolName, args, dedupState, effectiveWorkspaceRoot);
+        }
       }
       upsertSubagentActivity({ ...activityEntry, toolCalls: [...activityEntry.toolCalls] });
 
@@ -1100,7 +1306,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       if (editedFilesThisSubagent.size > 0 && step < maxSteps - 2) {
         try {
           const gate = await runVerificationGate({
-            workspaceRoot,
+            workspaceRoot: effectiveWorkspaceRoot,
             paths: Array.from(editedFilesThisSubagent),
           });
           if (!gate.passed) {
@@ -1163,14 +1369,22 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     activityEntry.resultPreview = lastResult.slice(0, 300);
     upsertSubagentActivity({ ...activityEntry });
 
-    // ── GAP #13: Release worktree back to the pool ──
+    // ── GAP #13: Merge worktree edits back, then release to the pool ──
+    // The engineer edits in an isolated worktree. Without the merge-back the
+    // edits are lost when the worktree is released — merge them into the main
+    // workspace first so the parent sees the engineer's changes.
     if (worktreeId) {
       try {
         const { getAgentBrain } = await import('./agentBrain');
         const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
+        const merge = await brain.mergeWorktreeBack(worktreeId);
+        if (merge.merged && merge.filesChanged.length > 0) {
+          activityEntry.resultPreview = `${activityEntry.resultPreview || ''}\n[merged ${merge.filesChanged.length} file(s) back into workspace]`.slice(0, 500);
+        }
         brain.releaseWorktree(worktreeId);
       } catch {
-        // Worktree release failure is non-fatal
+        // Worktree merge/release failure is non-fatal — the subagent's own
+        // result still returns; the merge is best-effort.
       }
     }
 

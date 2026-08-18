@@ -861,10 +861,12 @@ pub async fn send_chat_message(
             .collect()
         };
 
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // if is_openrouter || is_openai || is_claude {
-    //     license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
-    // }
+    // Subscription gating: enforced in Rust only when gating_enabled() is on
+    // (env OPENLLM_ENFORCE_GATING=1). While off this is a pass-through and the
+    // app stays fully free. See SUBSCRIPTION_GATING.md.
+    if is_openrouter || is_openai || is_claude {
+        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    }
 
     let mut token_count = 0u64;
     let conv_id = conversation_id.clone();

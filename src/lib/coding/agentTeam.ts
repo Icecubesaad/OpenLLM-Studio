@@ -130,6 +130,16 @@ YOUR OUTPUT MUST BE:
 4. CONSTRAINTS: existing patterns, conventions, gotchas
 5. RECOMMENDATION: what the engineer should do (high-level)
 
+EFFICIENCY (MANDATORY):
+- Map the architecture in the FEWEST tool calls possible. Stop as soon as you
+  have the key files and how they fit together — do not exhaustively grep.
+- NEVER re-read a file you already read this task; the content is in context.
+- Do not repeat a grep/glob you already ran. If a search found nothing useful,
+  change the pattern or move on — do not re-run it.
+- Read only what the task needs. Skip unrelated directories and files.
+- When you have enough to answer the 5 sections above, call attempt_completion
+  immediately. Do not keep exploring.
+
 Be thorough but concise. The architect will use your findings to plan.
 Do NOT suggest specific code changes — that's the architect's job.`,
     allowedTools: READ_TOOLS,

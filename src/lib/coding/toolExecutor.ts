@@ -43,7 +43,6 @@ import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
-import { runVerificationOrchestrator } from './verificationOrchestrator';
 import { clearSearchCodebase } from './codebaseIndex';
 import { getHybridIndex, clearHybridIndex } from './hybridIndex';
 import { runTests } from './testRunner';
@@ -214,6 +213,14 @@ export class ToolExecutor {
   /** When true, only write_file under .openllm/plans/*.md is allowed. */
   private planModeActive: boolean = false;
 
+  /** When true, subagents spawned by this executor may auto-approve tools that
+   *  would otherwise need confirmation (inherited from the parent's mode). */
+  private autoApprove: boolean = false;
+
+  /** Nesting depth of this executor. 0 = main agent. Propagated to subagents so
+   *  MAX_SUBAGENT_DEPTH actually bounds nesting (previously always 0 → unbounded). */
+  private depth: number = 0;
+
   /** When true (default), run the linter after every write/edit/patch and
    *  append diagnostics to the tool result so the model can self-correct. */
   private lspEnabled: boolean = true;
@@ -363,6 +370,18 @@ export class ToolExecutor {
 
   setPlanMode(active: boolean): void {
     this.planModeActive = active;
+  }
+
+  /** Set whether subagents spawned by this executor may auto-approve tools
+   *  that would otherwise require confirmation. Inherited from the parent's
+   *  auto-approve mode so subagents don't silently bypass approval gates. */
+  setAutoApprove(active: boolean): void {
+    this.autoApprove = active;
+  }
+
+  /** Set this executor's nesting depth (0 = main agent). Children get depth+1. */
+  setDepth(depth: number): void {
+    this.depth = depth;
   }
 
   /** Enable/disable post-edit linter (LSP-style) diagnostics. When disabled,
@@ -583,18 +602,6 @@ export class ToolExecutor {
    * hot path — that made UI cards sit on "Creating…" for several seconds after
    * the file was already on disk. Kept for explicit batch / opt-in use.
    */
-  async runVerificationReport(paths: string[]): Promise<string> {
-    try {
-      const report = await runVerificationOrchestrator({
-        workspaceRoot: this.workspaceRoot,
-        editedFiles: paths,
-      });
-      return report ? '\n\n' + report : '';
-    } catch (err) {
-      return `\n\n[verification gate error: ${err}]`;
-    }
-  }
-
   /** Returns the effective permission for a tool. */
   private getToolPermission(toolName: string): ToolPermissionValue {
     return checkToolPermission(toolName, this.permissions);
@@ -1244,8 +1251,11 @@ export class ToolExecutor {
                   sessionId: derivedSession,
                   parentSessionId: this.sessionId,
                   contextSeed: effectiveContextSeed || undefined,
-                  depth: 0,
+                  depth: this.depth + 1,
                   resumeFrom: args.resume_from as string | undefined,
+                  permissions: this.permissions,
+                  planMode: this.planModeActive,
+                  autoApprove: this.autoApprove,
                 });
                 return {
                   result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background — keep working. Collect its result with wait_tasks(task_ids=["${handle.subagentId}"], timeout_ms=120000), or poll check_subagent(subagentId="${handle.subagentId}").\nTask: ${description.slice(0, 200)}`,
@@ -1263,8 +1273,11 @@ export class ToolExecutor {
                 signal: this.abortSignal ?? undefined,
                 sessionId: this.sessionId,
                 contextSeed: effectiveContextSeed || undefined,
-                depth: 0,
+                depth: this.depth + 1,
                 resumeFrom: args.resume_from as string | undefined,
+                permissions: this.permissions,
+                planMode: this.planModeActive,
+                autoApprove: this.autoApprove,
               });
               const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
 
@@ -1350,8 +1363,11 @@ export class ToolExecutor {
               contextSeed: cfg.instructions
                 ? `${cfg.instructions}\n\n${contextSeed || ''}`
                 : contextSeed,
-              depth: 0,
+              depth: this.depth + 1,
               resumeFrom: t.resume_from,
+              permissions: this.permissions,
+              planMode: this.planModeActive,
+              autoApprove: this.autoApprove,
             });
           });
           const ids = handles.map((h) => h.subagentId);
@@ -1384,9 +1400,12 @@ export class ToolExecutor {
                 ? `${cfg.instructions}\n\n${contextSeed || ''}`
                 : contextSeed,
               resumeFrom: t.resume_from,
+              permissions: this.permissions,
+              planMode: this.planModeActive,
+              autoApprove: this.autoApprove,
             };
           }),
-          0, // parent depth
+          this.depth, // parent depth
         );
 
         // Aggregate results

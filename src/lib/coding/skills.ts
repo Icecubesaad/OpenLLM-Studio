@@ -1,8 +1,23 @@
+export interface SkillDependency {
+  type?: string;
+  value?: string;
+  description?: string;
+  transport?: string;
+  command?: string;
+  url?: string;
+}
+
 export interface Skill {
   id: string;
   name: string;
   description: string;
   content: string;
+  /** Codex parity: `metadata.short-description` (or flat `short-description`). */
+  shortDescription?: string;
+  /** Codex parity: `policy.allow-implicit-invocation`; defaults to true. */
+  allowImplicitInvocation?: boolean;
+  /** Codex parity: `dependencies.tools` — tools/servers this skill requires. */
+  dependencies?: SkillDependency[];
 }
 
 export interface SkillDiscoveryOptions {
@@ -184,6 +199,135 @@ function parseFrontmatter(text: string): { frontmatter: Record<string, string>; 
   return { frontmatter, body: match[2] };
 }
 
+/**
+ * Parse the Codex-parity fields out of a SKILL.md frontmatter block.
+ *
+ * Supports the canonical Codex shapes as well as flat lenient variants:
+ * - `metadata.short-description` (nested) or `short-description` / `short_description`
+ * - `policy.allow-implicit-invocation` (nested) or `allow-implicit-invocation`
+ * - `dependencies.tools` as an indented list of `- type: mcp` maps
+ *
+ * Implemented with a small indentation-aware YAML-subset parser so no new
+ * runtime dependency is needed (the codebase hand-rolls frontmatter parsing).
+ */
+function parseFrontmatterExtras(text: string): {
+  shortDescription?: string;
+  allowImplicitInvocation?: boolean;
+  dependencies?: SkillDependency[];
+} {
+  const match = text.match(/^---\s*?\n([\s\S]*?)\n---/);
+  if (!match) {
+    return {};
+  }
+
+  const result: {
+    shortDescription?: string;
+    allowImplicitInvocation?: boolean;
+    dependencies?: SkillDependency[];
+  } = {};
+
+  const sectionStack: string[] = [];
+  let inTools = false;
+  let currentTool: SkillDependency | null = null;
+  const tools: SkillDependency[] = [];
+  const nested: Record<string, string> = {}; // keys under metadata:/policy:
+
+  const unquote = (value: string): string => {
+    let v = value.trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    }
+    return v;
+  };
+
+  for (const rawLine of match[1].split('\n')) {
+    const line = rawLine.replace(/\t/g, '  ');
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.length - line.replace(/^\s+/, '').length;
+
+    // Section headers at indent 0: `metadata:`, `policy:`, `dependencies:`.
+    const sectionMatch = trimmed.match(/^([a-zA-Z][\w-]*):\s*$/);
+    if (sectionMatch && indent === 0) {
+      sectionStack.length = 0;
+      sectionStack.push(sectionMatch[1]);
+      inTools = false;
+      currentTool = null;
+      continue;
+    }
+
+    // dependencies.tools list item at indent 4: `- type: mcp`
+    const listItemMatch = trimmed.match(/^-\s*([a-zA-Z][\w-]*):\s*(.*)$/);
+    if (
+      listItemMatch &&
+      sectionStack[0] === 'dependencies' &&
+      trimmed.startsWith('-') &&
+      indent >= 4
+    ) {
+      inTools = true;
+      currentTool = {};
+      tools.push(currentTool);
+      const [, key, value] = listItemMatch;
+      (currentTool as Record<string, string>)[key] = unquote(value);
+      continue;
+    }
+
+    // Key/value inside a list item (indent 6) or nested section (indent 2).
+    const kvMatch = trimmed.match(/^([a-zA-Z][\w-]*):\s*(.*)$/);
+    if (kvMatch) {
+      const [, key, value] = kvMatch;
+      if (inTools && currentTool) {
+        (currentTool as Record<string, string>)[key] = unquote(value);
+        continue;
+      }
+      if (sectionStack[0] === 'metadata' || sectionStack[0] === 'policy') {
+        if (indent >= 2) {
+          nested[`${sectionStack[0]}.${key}`] = unquote(value);
+        }
+        continue;
+      }
+      if (sectionStack[0] === 'dependencies' && key === 'tools' && indent >= 2) {
+        // `tools:` — following list items populate `tools`.
+        inTools = true;
+        currentTool = null;
+        continue;
+      }
+    }
+
+    // Flat lenient variants at indent 0.
+    if (indent === 0 && kvMatch) {
+      const [, key, value] = kvMatch;
+      if (key === 'short-description' || key === 'short_description') {
+        result.shortDescription = unquote(value);
+      } else if (key === 'allow-implicit-invocation' || key === 'allow_implicit_invocation') {
+        result.allowImplicitInvocation = value.trim().toLowerCase() !== 'false';
+      }
+    }
+  }
+
+  // Nested metadata/policy values (indent-2 block form).
+  if (nested['metadata.short-description'] !== undefined) {
+    result.shortDescription = nested['metadata.short-description'];
+  } else if (nested['metadata.short_description'] !== undefined) {
+    result.shortDescription = nested['metadata.short_description'];
+  }
+  if (nested['policy.allow-implicit-invocation'] !== undefined) {
+    result.allowImplicitInvocation =
+      nested['policy.allow-implicit-invocation'].trim().toLowerCase() !== 'false';
+  } else if (nested['policy.allow_implicit_invocation'] !== undefined) {
+    result.allowImplicitInvocation =
+      nested['policy.allow_implicit_invocation'].trim().toLowerCase() !== 'false';
+  }
+
+  if (tools.length > 0) {
+    result.dependencies = tools.filter(
+      (t) => t.type || t.value || t.description || t.transport || t.command || t.url,
+    );
+  }
+
+  return result;
+}
+
 function extractHeading(body: string): string | null {
   const match = body.match(/^#\s+(.+)$/m);
   return match ? match[1].trim() : null;
@@ -355,12 +499,83 @@ export async function loadSkill(skillPath: string, workspaceRoot?: string): Prom
   const name = frontmatter.name ?? extractHeading(body) ?? id;
   const description = frontmatter.description ?? extractFirstParagraph(body) ?? '';
 
+  const extras = parseFrontmatterExtras(raw);
   return {
     id,
     name,
     description,
     content: body.trim(),
+    ...extras,
+    // Codex default: skills may be implicitly invoked unless opted out.
+    allowImplicitInvocation: extras.allowImplicitInvocation ?? true,
   };
+}
+
+/**
+ * Detect skills the user mentioned by name/id in plain text (Codex-style
+ * implicit invocation). Honors `allow-implicit-invocation: false` and skips
+ * skills already explicitly selected via the `/skills "<id>"` path.
+ */
+export function detectImplicitSkillMentions(text: string, skills: Skill[]): Skill[] {
+  const lower = text.toLowerCase();
+  if (lower.includes('[using skill:')) {
+    // The explicit /skills "<id>" path already injects the skill.
+    return [];
+  }
+
+  const escapeRegex = (value: string): string =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hasWord = (term: string): boolean => {
+    if (!term) return false;
+    return new RegExp(`(^|[^a-z0-9])${escapeRegex(term)}($|[^a-z0-9])`).test(lower);
+  };
+
+  return skills.filter((s) => {
+    if (s.allowImplicitInvocation === false) return false;
+    const name = (s.name || '').toLowerCase();
+    const id = (s.id || '').toLowerCase();
+    // Don't re-inject when the message already carries an explicit reference.
+    if (lower.includes(`/skills "${id}"`)) return false;
+    return (name.length > 0 && hasWord(name)) || (id.length > 0 && hasWord(id));
+  });
+}
+
+/**
+ * Collect the MCP server names a set of skills depends on, so the app can
+ * auto-start them before the turn (Codex parity: `dependencies.tools` with
+ * `type: mcp` / `transport: mcp` and `value` = server name).
+ */
+export function skillMcpServerDependencies(skills: Skill[]): string[] {
+  const servers = new Set<string>();
+  for (const skill of skills) {
+    for (const dep of skill.dependencies ?? []) {
+      const type = (dep.type ?? '').toLowerCase();
+      const transport = (dep.transport ?? '').toLowerCase();
+      if ((type === 'mcp' || transport === 'mcp') && dep.value && dep.value.trim()) {
+        servers.add(dep.value.trim());
+      }
+    }
+  }
+  return Array.from(servers);
+}
+
+/**
+ * Render implicitly-invoked skills as a prompt block the model must follow.
+ * The full SKILL.md body is included so the model does not need to call the
+ * `skill` tool to see it.
+ */
+export function formatImplicitSkillBlock(skills: Skill[]): string {
+  if (skills.length === 0) return '';
+  const sections = skills.map(
+    (s) => `<skill name="${s.name}">\n${s.content}\n</skill>`,
+  );
+  return [
+    '<implicitly_invoked_skills>',
+    'The user referenced the following skill(s) by name. Follow their instructions for this task.',
+    '',
+    ...sections,
+    '</implicitly_invoked_skills>',
+  ].join('\n');
 }
 
 export function formatSkillDefinitions(skills: Skill[]): string {
@@ -451,10 +666,13 @@ export async function loadSkillFromRaw(id: string, raw: string): Promise<Skill> 
   const { frontmatter, body } = parseFrontmatter(raw);
   const name = frontmatter.name ?? extractHeading(body) ?? id;
   const description = frontmatter.description ?? extractFirstParagraph(body) ?? '';
+  const extras = parseFrontmatterExtras(raw);
   return {
     id,
     name,
     description,
     content: body.trim(),
+    ...extras,
+    allowImplicitInvocation: extras.allowImplicitInvocation ?? true,
   };
 }

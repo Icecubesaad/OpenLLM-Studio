@@ -86,11 +86,39 @@ jobs:
             exit 1
           fi
 
+      - name: Import Windows code-signing certificate
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WINDOWS_CERTIFICATE:-}" ] || [ -z "${WINDOWS_CERTIFICATE_PASSWORD:-}" ] || [ -z "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
+            echo "Windows code-signing secrets not configured — building unsigned."
+            exit 0
+          fi
+          mkdir -p certificate
+          printf '%s' "$WINDOWS_CERTIFICATE" > certificate/tempCert.txt
+          certutil -decode certificate/tempCert.txt certificate/certificate.pfx >/dev/null
+          rm -f certificate/tempCert.txt
+          powershell -NoProfile -Command "Import-PfxCertificate -FilePath certificate/certificate.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString -String '$WINDOWS_CERTIFICATE_PASSWORD' -Force -AsPlainText)" >/dev/null
+          printf '{"bundle":{"windows":{"certificateThumbprint":"%s"}}}' "$WINDOWS_CERTIFICATE_THUMBPRINT" > src-tauri/tauri.windows.conf.json
+
       - name: Build Tauri app (signed if secrets present)
         run: npm run build:tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS: real Developer ID identity when the secret is present, else
+          # ad-hoc. APPLE_SIGNING_IDENTITY overrides tauri.conf.json.
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       # The Tauri v2 updater build REQUIRES the signing key (it produces the
       # .sig + update manifest only when present). Fail fast with a clear

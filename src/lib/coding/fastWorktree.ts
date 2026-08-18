@@ -190,9 +190,18 @@ export class FastWorktreeManager {
     return this.pool.find((w) => w.path === report.worktreePath)!;
   }
 
-  /** Release a worktree back to the pool. */
+  /**
+   * Resolve a worktree by its id OR its path. Callers (subagents) hand us the
+   * worktree path (what acquireWorktree returns), so matching on id alone
+   * silently no-ops and leaks the worktree as permanently 'active'.
+   */
+  private resolveWorktree(idOrPath: string): WorktreeRecord | undefined {
+    return this.pool.find((w) => w.id === idOrPath || w.path === idOrPath);
+  }
+
+  /** Release a worktree back to the pool (matches by id or path). */
   releaseWorktree(worktreeId: string): void {
-    const wt = this.pool.find((w) => w.id === worktreeId);
+    const wt = this.resolveWorktree(worktreeId);
     if (wt) {
       wt.status = 'idle';
       wt.sessionId = null;
@@ -202,7 +211,7 @@ export class FastWorktreeManager {
 
   /** Remove a worktree entirely. */
   async removeWorktree(worktreeId: string): Promise<boolean> {
-    const wt = this.pool.find((w) => w.id === worktreeId);
+    const wt = this.resolveWorktree(worktreeId);
     if (!wt) return false;
 
     await terminalRunCommand(`git worktree remove --force "${wt.path}" 2>&1`, this.repoRoot);
@@ -249,7 +258,7 @@ export class FastWorktreeManager {
 
   /** Sync a worktree with the latest changes from the main branch. */
   async syncWorktree(worktreeId: string): Promise<boolean> {
-    const wt = this.pool.find((w) => w.id === worktreeId);
+    const wt = this.resolveWorktree(worktreeId);
     if (!wt) return false;
 
     const result = await terminalRunCommand(
@@ -262,7 +271,7 @@ export class FastWorktreeManager {
 
   /** Get the diff between a worktree and the main branch. */
   async getWorktreeDiff(worktreeId: string): Promise<string> {
-    const wt = this.pool.find((w) => w.id === worktreeId);
+    const wt = this.resolveWorktree(worktreeId);
     if (!wt) return '';
 
     const result = await terminalRunCommand(
@@ -271,6 +280,59 @@ export class FastWorktreeManager {
     );
 
     return result.stdout || '';
+  }
+
+  /**
+   * Merge a worktree's changes back into the main workspace.
+   *
+   * The engineer edits in an isolated worktree; without this step those edits
+   * are silently lost when the worktree is released. We replicate every file
+   * the engineer changed (modified / added / deleted) back into the main
+   * workspace by copying the worktree's working-tree state over it.
+   *
+   * Returns the list of files merged back so callers can surface/verify them.
+   */
+  async mergeWorktreeBack(worktreeId: string): Promise<{
+    merged: boolean;
+    filesChanged: string[];
+    reason: string;
+  }> {
+    const wt = this.resolveWorktree(worktreeId);
+    if (!wt) return { merged: false, filesChanged: [], reason: 'worktree-not-found' };
+
+    // --porcelain shows both tracked changes and untracked (non-ignored) files.
+    const status = await terminalRunCommand(
+      `git -C "${wt.path}" status --porcelain 2>&1`,
+      this.repoRoot,
+    );
+    const lines = (status.stdout || '').trim().split('\n').filter(Boolean);
+    if (lines.length === 0) {
+      return { merged: true, filesChanged: [], reason: 'no-changes' };
+    }
+
+    const filesChanged: string[] = [];
+    for (const line of lines) {
+      // Format: "XY path" (XY = 2-char status, or "??" for untracked).
+      const code = line.slice(0, 2);
+      const rel = line.slice(3).trim();
+      if (!rel) continue;
+      const src = `${wt.path}/${rel}`;
+      const dst = `${this.repoRoot}/${rel}`;
+      if (code.includes('D')) {
+        // Deleted in the worktree → delete from the main workspace.
+        await terminalRunCommand(`rm -f "${dst}" 2>&1`, this.repoRoot);
+      } else {
+        // Added / modified / untracked → copy the worktree version over.
+        const dir = dst.slice(0, dst.lastIndexOf('/'));
+        await terminalRunCommand(
+          `mkdir -p "${dir}" && cp "${src}" "${dst}" 2>&1`,
+          this.repoRoot,
+        );
+      }
+      filesChanged.push(rel);
+    }
+
+    return { merged: true, filesChanged, reason: 'ok' };
   }
 
   /** List all worktrees. */

@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { AgentMessage } from '../../lib/coding/types';
 import { runGitCommand } from '../../lib/coding/tauri';
+import { parseGitBranch } from '../../lib/coding/gitTools';
+import { logFlow } from '../../lib/coding/tauri';
 import {
   detectMentionTrigger,
   expandMentions,
@@ -16,7 +18,6 @@ import { useAppStore } from '../../store/appStore';
 import { globSearch, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
 import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import { ContextDial, formatTokens } from './ContextDial';
-import type { RewindPoint } from '../../lib/coding/rewindStore';
 import { loadAgentSkills, type Skill } from '../../lib/coding/skills';
 import { FAST_SKILL_PATTERNS } from '../../lib/coding/agentPrepCache';
 import { mcpListServers, type McpServerStatus } from '../../lib/coding/tauri';
@@ -49,12 +50,6 @@ interface AgentComposerProps {
   hasMessages?: boolean;
   /** Conversation history, used to estimate live context usage for the dial. */
   messages?: AgentMessage[];
-  /** Rewind points for the active session (Codex-style checkpoints), newest first. */
-  rewindPoints?: RewindPoint[];
-  /** Rewind the session to a checkpoint (restores files + conversation). */
-  onRewindTo?: (pointId: string) => void;
-  /** Create a manual checkpoint now. */
-  onCreateCheckpoint?: () => void;
   /**
    * When set (e.g. after /compact), dial uses this model-facing token count
    * instead of summing the full visible transcript.
@@ -101,17 +96,14 @@ export function AgentComposer({
   hasMessages,
   messages,
   modelContextUsed = null,
-  rewindPoints,
-  onRewindTo,
-  onCreateCheckpoint,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
-  const [rewindMenuOpen, setRewindMenuOpen] = useState(false);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
   const [branches, setBranches] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState(false);
+  const [branchError, setBranchError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
   const modeDropdownRef = useRef<HTMLDivElement>(null);
@@ -145,6 +137,27 @@ export function AgentComposer({
       .catch(() => {});
     return () => { cancelled = true; };
   }, [workspaceRoot, skillQuery !== null]);
+
+  // Slash menu = fixed meta commands + every discovered skill, so users can
+  // pick a skill directly from the / menu (Codex-style skill listing).
+  const slashMenuEntries = useMemo(() => {
+    const skillEntries = availableSkills.map((s) => ({
+      id: `/skills ${s.name}`,
+      label: s.description || s.id,
+      skillId: s.id,
+    }));
+    return [...SLASH_COMMANDS, ...skillEntries];
+  }, [availableSkills]);
+
+  // Route a slash-menu selection: skill entries insert /skills "<id>", meta
+  // commands go through the existing command handler.
+  const applySlashEntry = (entry: { id: string; label: string; skillId?: string }) => {
+    if (entry.skillId) {
+      applySkill(entry.skillId);
+    } else {
+      applySlashCommand(entry.id);
+    }
+  };
 
   // Load installed/running MCP servers when the /mcp picker is open.
   useEffect(() => {
@@ -270,12 +283,23 @@ export function AgentComposer({
   const loadBranches = useCallback(async () => {
     if (!workspaceRoot) return;
     setBranchLoading(true);
+    setBranchError(null);
     try {
-      const output = await runGitCommand(workspaceRoot, ['branch', '--format=%(refname:short)']);
-      const list = output.split('\n').map((l) => l.trim()).filter(Boolean);
+      // `git branch --format` needs git >= 2.36; older git rejects it. Fall
+      // back to `branch -vv` (parsed like GitStatusCard) so the dropdown still
+      // lists branches instead of silently showing "No branches found".
+      let list: string[] = [];
+      try {
+        const output = await runGitCommand(workspaceRoot, ['branch', '--format=%(refname:short)']);
+        list = output.split('\n').map((l) => l.trim()).filter(Boolean);
+      } catch {
+        const fallback = await runGitCommand(workspaceRoot, ['branch', '-vv']);
+        list = parseGitBranch(fallback).branches.map((b) => b.name);
+      }
       setBranches(list);
-    } catch {
+    } catch (err) {
       setBranches([]);
+      setBranchError(err instanceof Error ? err.message : String(err));
     } finally {
       setBranchLoading(false);
     }
@@ -283,14 +307,16 @@ export function AgentComposer({
 
   const switchBranch = useCallback(async (name: string) => {
     if (!workspaceRoot) return;
+    setBranchError(null);
     try {
       await runGitCommand(workspaceRoot, ['checkout', name]);
       onBranchChange?.(name);
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('[AgentComposer] Failed to switch branch:', err);
-    } finally {
       setBranchDropdownOpen(false);
+    } catch (err) {
+      // A checkout that fails (dirty worktree, in-progress merge, …) must not
+      // look like a no-op. Keep the dropdown open and surface the git error.
+      const message = err instanceof Error ? err.message : String(err);
+      setBranchError(message);
     }
   }, [workspaceRoot, onBranchChange]);
 
@@ -430,9 +456,18 @@ export function AgentComposer({
       }
     }
 
-    const expanded = workspaceRoot
-      ? await expandMentions(messageToSend, workspaceRoot)
-      : messageToSend;
+    // A mention-expansion failure must never drop the user's message: fall
+    // back to the raw text and log, instead of silently killing the send.
+    let expanded = messageToSend;
+    if (workspaceRoot) {
+      try {
+        expanded = await expandMentions(messageToSend, workspaceRoot);
+      } catch (err) {
+        logFlow('composer', 'mention expansion failed — sending raw text', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     onSend(expanded, attachment ?? undefined);
     // Also poke compact path for callers that only wire onCompact.
     if (messageToSend === '/compact') {
@@ -450,7 +485,7 @@ export function AgentComposer({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Slash command picker keyboard nav
     if (slashQuery !== null) {
-      const slashCommands = SLASH_COMMANDS.filter((cmd) =>
+      const slashCommands = slashMenuEntries.filter((cmd) =>
         cmd.id.includes(slashQuery.toLowerCase()) || cmd.label.toLowerCase().includes(slashQuery.toLowerCase()),
       );
       if (slashCommands.length > 0) {
@@ -466,7 +501,7 @@ export function AgentComposer({
         }
         if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
           e.preventDefault();
-          applySlashCommand(slashCommands[slashIndex]?.id ?? slashCommands[0].id);
+          applySlashEntry(slashCommands[slashIndex] ?? slashCommands[0]);
           return;
         }
       }
@@ -632,8 +667,13 @@ export function AgentComposer({
     const caret = ta?.selectionStart ?? text.length;
     const before = text.slice(0, caret);
     const after = text.slice(caret);
-    
-    const replaced = before.replace(/\/skills\s+[a-z0-9\s-]*$/i, `/skills "${skillId}" `);
+
+    // Replace either an existing `/skills <query>` or a bare trailing slash
+    // token (`/`, `/partial`) with the fully-qualified `/skills "<id>" `. The
+    // second replace only fires when the first left a bare token behind.
+    const replaced = before
+      .replace(/\/skills\s+[a-z0-9\s-]*$/i, `/skills "${skillId}" `)
+      .replace(/(^|\s)\/[a-z-]*$/i, `$1/skills "${skillId}" `);
     const next = replaced + after;
     
     setText(next);
@@ -747,25 +787,25 @@ export function AgentComposer({
             />
             {/* Slash command picker — minimal, matches app chrome */}
             {slashQuery !== null && (() => {
-              const filtered = SLASH_COMMANDS.filter(
-                (cmd) =>
-                  cmd.id.includes(slashQuery.toLowerCase()) ||
-                  cmd.label.toLowerCase().includes(slashQuery.toLowerCase()),
+              const filtered = slashMenuEntries.filter(
+                (entry) =>
+                  entry.id.includes(slashQuery.toLowerCase()) ||
+                  entry.label.toLowerCase().includes(slashQuery.toLowerCase()),
               );
               if (filtered.length === 0) return null;
               return (
-                <div className="absolute left-2 bottom-full mb-1.5 w-[220px] bg-[#1a1a18] border border-[rgba(250,249,245,0.08)] rounded-lg shadow-[0_8px_24px_-8px_rgba(0,0,0,0.55)] overflow-hidden z-20 py-0.5">
-                  {filtered.map((cmd, idx) => (
+                <div className="absolute left-2 bottom-full mb-1.5 w-[260px] bg-[#1a1a18] border border-[rgba(250,249,245,0.08)] rounded-lg shadow-[0_8px_24px_-8px_rgba(0,0,0,0.55)] overflow-hidden z-20 py-0.5 max-h-[260px] overflow-y-auto">
+                  {filtered.map((entry, idx) => (
                     <button
-                      key={cmd.id}
+                      key={entry.id}
                       type="button"
                       onClick={(e) => {
                         e.preventDefault();
-                        applySlashCommand(cmd.id);
+                        applySlashEntry(entry);
                       }}
                       onMouseDown={(e) => {
                         e.preventDefault();
-                        applySlashCommand(cmd.id);
+                        applySlashEntry(entry);
                       }}
                       className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
                         idx === slashIndex
@@ -773,8 +813,8 @@ export function AgentComposer({
                           : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
                       }`}
                     >
-                      <span className="font-mono text-[12px]">{cmd.id}</span>
-                      <span className="text-[10px] text-[#4a4844] truncate">{cmd.label}</span>
+                      <span className="font-mono text-[12px]">{entry.id}</span>
+                      <span className="text-[10px] text-[#4a4844] truncate">{entry.label}</span>
                     </button>
                   ))}
                 </div>
@@ -983,98 +1023,6 @@ export function AgentComposer({
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
                     </svg>
                   </button>
-                )}
-                {(onRewindTo || onCreateCheckpoint) && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setRewindMenuOpen((o) => !o)}
-                      className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
-                      aria-expanded={rewindMenuOpen}
-                      aria-haspopup="menu"
-                      title="Rewind the session to an earlier checkpoint (restores files + conversation)"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 8v8m3-9H5a1 1 0 00-1 1v7a1 1 0 001 1h4a1 1 0 001-1V9a1 1 0 00-1-1z" />
-                      </svg>
-                      <span>Rewind</span>
-                      {rewindPoints && rewindPoints.length > 0 && (
-                        <span className="min-w-[16px] px-1 py-px rounded-full bg-[#C15F3C]/20 text-[#E8A090] text-[10px] font-mono text-center">
-                          {rewindPoints.length}
-                        </span>
-                      )}
-                    </button>
-                    {rewindMenuOpen && (
-                      <div className="absolute left-0 bottom-full mb-1.5 w-72 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 max-h-72 overflow-y-auto animate-rise-in">
-                        {onCreateCheckpoint && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRewindMenuOpen(false);
-                              onCreateCheckpoint();
-                            }}
-                            className="w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-center gap-2 text-[12px] text-[#e8e4dc]"
-                          >
-                            <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                            </svg>
-                            Checkpoint now
-                          </button>
-                        )}
-                        {onCreateCheckpoint && rewindPoints && rewindPoints.length > 0 && (
-                          <div className="mx-3 my-1 h-px bg-[rgba(250,249,245,0.06)]" />
-                        )}
-                        <div className="px-3 py-1.5 text-[10px] text-[#6c6a64] uppercase tracking-wider">
-                          Rewind to checkpoint
-                        </div>
-                        {!rewindPoints || rewindPoints.length === 0 ? (
-                          <div className="px-3 py-2 text-[11px] text-[#6c6a64]">
-                            No checkpoints yet — one is created automatically at the start of every turn.
-                          </div>
-                        ) : (
-                          rewindPoints.map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => {
-                                setRewindMenuOpen(false);
-                                onRewindTo?.(p.id);
-                              }}
-                              className="w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-start gap-2"
-                              title={`Rewind to before "${p.label}"`}
-                            >
-                              <svg className="w-3 h-3 mt-0.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" />
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v5h5" />
-                              </svg>
-                              <span className="min-w-0">
-                                <span className="block text-[12px] text-[#e8e4dc] truncate">{p.label}</span>
-                                <span className="block text-[10px] text-[#6c6a64] font-mono mt-0.5">
-                                  {new Date(p.timestamp).toLocaleString()}
-                                </span>
-                              </span>
-                            </button>
-                          ))
-                        )}
-                        {onCreateCheckpoint && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRewindMenuOpen(false);
-                              onCreateCheckpoint();
-                            }}
-                            className="w-full text-left px-3 py-2 mt-1 border-t border-[rgba(250,249,245,0.06)] hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-center gap-2 text-[11px] text-[#a09d96]"
-                          >
-                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m-7-7h14" />
-                            </svg>
-                            <span>Create checkpoint now</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
                 )}
                 <div className="relative" ref={modeDropdownRef}>
                   <button
@@ -1300,9 +1248,13 @@ export function AgentComposer({
                 } : onBranchClick}
               />
               {branchDropdownOpen && (
-                <div className="absolute left-0 bottom-full mb-1.5 w-44 max-h-56 overflow-y-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                <div className="absolute left-0 bottom-full mb-1.5 w-56 max-h-64 overflow-y-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
                   {branchLoading ? (
                     <div className="px-3 py-2 text-[11px] text-[#4a4844]">Loading branches…</div>
+                  ) : branchError ? (
+                    <div className="px-3 py-2 text-[11px] text-[#E07070] break-words">
+                      {branchError}
+                    </div>
                   ) : branches.length === 0 ? (
                     <div className="px-3 py-2 text-[11px] text-[#4a4844]">No branches found</div>
                   ) : (

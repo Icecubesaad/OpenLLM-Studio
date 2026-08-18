@@ -18,3 +18,7 @@ TASK_*.md
 
 # Updater signing keys — NEVER commit the private key
 /.tauri/
+
+# CI-injected Windows code-signing thumbprint (generated from a GitHub secret
+# in build.yml / release.yml). Never commit a real cert thumbprint.
+tauri.windows.conf.json

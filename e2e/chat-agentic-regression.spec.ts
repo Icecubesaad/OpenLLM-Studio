@@ -1,24 +1,26 @@
 import { browser, $, $$, expect } from '@wdio/globals';
+import { navigateTo, exists } from './helpers';
 
 describe('Chat and agentic coding regressions', () => {
   it('shows chat history, message list, and a modern composer', async () => {
-    await browser.pause(1500);
-
-    const chatNav = await $('button*=Chat').catch(() => $('[aria-label="Chat"]').catch(() => null));
-    if (chatNav && await chatNav.isExisting()) {
-      await chatNav.click();
-      await browser.pause(750);
-    }
+    await navigateTo('chat');
 
     const history = await $('[data-testid="conversation-list"]');
     await history.waitForExist({ timeout: 10000 });
     await expect(history).toBeDisplayed();
 
-    const messageList = await $('[data-testid="message-list"]');
-    await expect(messageList).toBeDisplayed();
-
     const input = await $('[data-testid="chat-input"]');
     await expect(input).toBeDisplayed();
+
+    // Send a message so the message list renders (empty chat shows the
+    // composer/welcome state, not the list).
+    await input.setValue('Hello from e2e');
+    await browser.keys('Enter');
+    await browser.pause(1500);
+
+    const messageList = await $('[data-testid="message-list"]');
+    await messageList.waitForExist({ timeout: 10000 });
+    await expect(messageList).toBeDisplayed();
   });
 
   it('exposes stable copy controls for generated code blocks', async () => {
@@ -34,11 +36,7 @@ describe('Chat and agentic coding regressions', () => {
   });
 
   it('keeps coding agent session controls ready for tool-based work', async () => {
-    const codingNav = await $('button*=Code').catch(() => $('button*=Coding').catch(() => null));
-    if (codingNav && await codingNav.isExisting()) {
-      await codingNav.click();
-      await browser.pause(750);
-    }
+    await navigateTo('coding');
 
     const agentInputs = await $$('[data-testid="agent-input"]');
     if (agentInputs.length === 0) {

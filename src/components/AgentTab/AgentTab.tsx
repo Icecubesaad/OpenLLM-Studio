@@ -5,10 +5,10 @@ import { AgentComposer } from './AgentComposer';
 import { AgentChatPanel, type AgentChatPanelHandle, type AgentToolEvent } from '../CodingWindow/AgentChatPanel';
 import { AgentInspector } from './AgentInspector';
 import type { InspectorView } from '../../lib/coding/types';
-import { clearRewindPoints, type RewindPoint } from '../../lib/coding/rewindStore';
+import { clearRewindPoints } from '../../lib/coding/rewindStore';
 import { TerminalPanel } from '../CodingWindow/TerminalPanel';
 import { useAppStore } from '../../store/appStore';
-import { openFolderDialog, openFileDialog, runGitCommand, writeWorkspaceFile } from '../../lib/coding/tauri';
+import { openFolderDialog, openFileDialog, runGitCommand, writeWorkspaceFile, logFlow } from '../../lib/coding/tauri';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { PendingEdit, ChatSession, CommandHistoryItem } from '../../lib/coding/types';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
@@ -41,6 +41,13 @@ import {
 interface AgentTabProps {
   workspaceRoot: string | null;
   categorizedModels: CategorizedModels;
+}
+
+/** Stable id for command-history entries (crypto.randomUUID may be missing on older WebView2). */
+function newCommandId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 function normalizeRoot(root: string | null | undefined): string | null {
@@ -106,21 +113,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   /** PM-09: which session (if any) has a backgrounded agent run. */
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'environment' });
-  /** Codex-style rewind points for the active session, mirrored from AgentChatPanel. */
-  const [rewindPoints, setRewindPoints] = useState<RewindPoint[]>([]);
-  const [rewindBusy, setRewindBusy] = useState(false);
-  /** Rewind the active session to a checkpoint (files + conversation restored). */
-  const handleRewindTo = useCallback((pointId: string) => {
-    if (rewindBusy || !agentPanelRef.current) return;
-    setRewindBusy(true);
-    void agentPanelRef.current.rewindTo(pointId).finally(() => setRewindBusy(false));
-  }, [rewindBusy]);
-  /** Manual snapshot of the workspace (Codex `checkpoint`). */
-  const handleCreateCheckpoint = useCallback(() => {
-    if (!agentPanelRef.current) return;
-    setRewindBusy(true);
-    void agentPanelRef.current.createCheckpointNow().finally(() => setRewindBusy(false));
-  }, []);
   // Dynamically-tracked context files for the Sources panel (UX plan §4A).
   // Populated from read_file / search_code tool events emitted by the chat panel.
   const contextFiles = useAppStore((s) => s.agentContextFiles);
@@ -217,6 +209,15 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [inspectorWidth]);
 
   const [branchName, setBranchName] = useState<string | null>(null);
+
+  /** Called after a successful `git checkout` from the composer branch
+   *  dropdown. Updates the pill AND refreshes the Git view so the right
+   *  sidebar immediately reflects the new branch instead of stale status. */
+  const handleBranchChange = useCallback((name: string) => {
+    setBranchName(name);
+    logFlow('git', 'branch switched', { branch: name });
+    setGitRefreshKey((k) => k + 1);
+  }, []);
 
   // Ref to capture latest selectedModel without triggering session reload.
   const selectedModelRef = useRef(selectedModel);
@@ -601,11 +602,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   const handleToolEvent = useCallback((event: AgentToolEvent) => {
     if (event.type === 'command') {
       const newItem: CommandHistoryItem = {
-        id: crypto.randomUUID(),
+        id: newCommandId(),
         command: event.command,
         output: event.output,
         timestamp: Date.now(),
-        sessionId: activeSessionId || undefined,
+        // Prefer the session the command actually ran in (stamped by the runner)
+        // so a backgrounded run in another chat is never misattributed here.
+        sessionId: event.sessionId || activeSessionId || undefined,
       };
       setCommandHistory((prev) => [...prev.slice(-499), newItem]);
       setCommandBadgeCount((c) => c + 1);
@@ -1080,7 +1083,17 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions, persistContextFor]);
 
   const handleSend = useCallback((message: string, attachment?: { name: string; text: string }) => {
-    agentPanelRef.current?.sendMessage?.(message, attachment);
+    // A missing panel ref used to drop sends silently (composer enabled but
+    // the panel not yet mounted). Log + toast instead of vanishing the message.
+    if (!agentPanelRef.current || typeof agentPanelRef.current.sendMessage !== 'function') {
+      logFlow('send', 'AgentTab handleSend: panel ref not ready — message dropped', {
+        hasRef: !!agentPanelRef.current,
+        message: message.slice(0, 120),
+      });
+      addToast('The chat panel is still loading — try again in a moment.', 'error');
+      return;
+    }
+    agentPanelRef.current.sendMessage(message, attachment);
     if (workspaceRoot && activeSessionId) {
       emptySessionIdsRef.current.get(workspaceRoot)?.delete(activeSessionId);
     }
@@ -1213,7 +1226,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   useEffect(() => {
     return subscribeSubagentCommandActivity((event) => {
       const item: CommandHistoryItem = {
-        id: crypto.randomUUID(),
+        id: newCommandId(),
         command: event.command,
         output: event.output,
         timestamp: event.timestamp,
@@ -1417,7 +1430,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       disabledSkillIds={disabledSkillIds}
       onOpenInspectorView={openInspector}
       onModelContextUsageChange={setModelContextUsed}
-      onRewindPointsChange={setRewindPoints}
     />
   );
 
@@ -1603,42 +1615,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         <span className="text-[#C15F3C]">STUDIO</span>
                       </h1>
 
-                      {/* Project + subtitle */}
+                      {/* Project + subtitle — the only text under the logo. */}
                       {workspaceRoot && (
-                        <p className="text-center text-[12px] text-[#C15F3C] font-mono mb-3 tracking-wide">
+                        <p className="text-center text-[12px] text-[#C15F3C] font-mono mb-8 tracking-wide">
                           {projectName}
                         </p>
                       )}
-                      <p className="text-center text-[14px] text-[#6c6a64] mb-8 max-w-[460px] mx-auto leading-relaxed">
-                        Working in <span className="text-[#e8e4dc] font-medium">{projectName}</span>.{' '}
-                        Type a task, question, or reference files with <span className="font-mono text-[#a09d96]">@file</span>.{' '}
-                        Switch modes with <span className="font-mono text-[#a09d96]">/plan</span>{' '}
-                        <span className="font-mono text-[#a09d96]">/build</span>{' '}
-                        <span className="font-mono text-[#a09d96]">/auto</span>.{' '}
-                        Use skills with <span className="font-mono text-[#a09d96]">/skills "skill-name" your prompt</span>.
-                      </p>
-
-                      {/* UX-07: starter prompt chips for empty state */}
-                      <div className="flex flex-wrap items-center justify-center gap-2 mb-8 max-w-[560px] mx-auto">
-                        {[
-                          'Explain this codebase',
-                          'Find bugs in the project',
-                          'Write tests for the main modules',
-                          'Add a feature',
-                          'Refactor messy code',
-                          'Summarize recent git changes',
-                        ].map((chip) => (
-                          <button
-                            key={chip}
-                            type="button"
-                            disabled={!hasModels || !agentReady || isRunning}
-                            onClick={() => handleSend(chip)}
-                            className="px-3 py-1.5 rounded-full text-[12px] text-[#a09d96] bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.08)] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.08)] hover:border-[rgba(193,95,60,0.35)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
-                          >
-                            {chip}
-                          </button>
-                        ))}
-                      </div>
 
                       {/* Composer */}
                       <AgentComposer
@@ -1663,14 +1645,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         workspaceRoot={workspaceRoot ?? ''}
                         onCompact={() => { void agentPanelRef.current?.compactContext?.(); }}
                         onOpenMcp={handleOpenPlugins}
-                        onBranchChange={setBranchName}
+                        onBranchChange={handleBranchChange}
                         hasMessages={hasActiveConversation}
                         variant="inline"
                         messages={activeSessionMessages}
                         modelContextUsed={modelContextUsed}
-                        rewindPoints={rewindPoints}
-                        onRewindTo={handleRewindTo}
-                        onCreateCheckpoint={handleCreateCheckpoint}
                       />
                     </div>
                   </div>
@@ -1700,13 +1679,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   workspaceRoot={workspaceRoot ?? ''}
                   onCompact={() => { void agentPanelRef.current?.compactContext?.(); }}
                   onOpenMcp={handleOpenPlugins}
-                  onBranchChange={setBranchName}
+                  onBranchChange={handleBranchChange}
                   hasMessages={hasActiveConversation}
                   messages={activeSessionMessages}
                   modelContextUsed={modelContextUsed}
-                  rewindPoints={rewindPoints}
-                  onRewindTo={handleRewindTo}
-                  onCreateCheckpoint={handleCreateCheckpoint}
                 />
               )}
             </div>
@@ -1761,10 +1737,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 disabledSkillIds={disabledSkillIds}
                 onDisabledSkillsChange={persistDisabledSkillIds}
                 skillRefreshKey={skillRefreshKey}
-                rewindPoints={rewindPoints}
-                onRewindTo={handleRewindTo}
-                onCreateCheckpoint={handleCreateCheckpoint}
-                rewindBusy={rewindBusy}
                 // Raw id (may be a `temp-` draft id) on purpose: passing null
                 // made listSubagentActivities() fall back to "every session",
                 // so a fresh chat showed subagent cards from other chats.

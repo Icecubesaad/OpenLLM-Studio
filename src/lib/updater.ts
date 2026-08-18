@@ -60,3 +60,35 @@ export async function getCrashLog(maxLines = 200): Promise<string> {
     return 'No crash log available.';
   }
 }
+
+export interface CrashReportResult {
+  reportId: string;
+  written: boolean;
+  path: string | null;
+  uploaded: boolean;
+  error: string | null;
+}
+
+/**
+ * Send a crash report to the P0-3 sink (report_crash Rust command).
+ *
+ * The Rust side persists a sanitized copy locally and, when a sink URL is
+ * configured (OPENLLM_CRASH_REPORT_URL or enterprise_config), uploads it.
+ * This wrapper must NEVER throw — the ErrorBoundary / global listeners that
+ * call it are already in a failure state; a rejected promise would just be
+ * noise. Failures are returned as { ok: false } for the UI to show.
+ */
+export async function sendCrashReport(context: string): Promise<
+  ({ ok: true } & CrashReportResult) | { ok: false; message: string }
+> {
+  try {
+    const result = await invoke<CrashReportResult>('report_crash', {
+      // Cap the context so a pathological error string cannot bloat the
+      // report or the upload payload.
+      context: context.slice(0, 2000),
+    });
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+}

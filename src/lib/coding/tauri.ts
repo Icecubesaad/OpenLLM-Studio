@@ -1,4 +1,5 @@
-import { invoke } from '../tauriInvoke';
+import { invoke, isTauri } from '../tauriInvoke';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {
@@ -271,6 +272,21 @@ export async function codingAgentChat(
   });
 }
 
+/**
+ * P4: cancel the in-flight model generation server-side (llama-server /
+ * cloud stream). The JS abort only stops the frontend promise; without this
+ * the Rust invoke keeps generating and burns tokens. Best-effort — no-op in
+ * non-Tauri (test/Node) contexts.
+ */
+export async function stopAgentGeneration(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('stop_chat_generation');
+  } catch {
+    // Best-effort — the stream may already have finished.
+  }
+}
+
 export async function searchCode(
   query: string,
   workspaceRoot: string,
@@ -428,8 +444,61 @@ export async function runGitCommand(workspaceRoot: string, args: string[]): Prom
   return invoke<string>('run_git_command', { workspaceRoot, args });
 }
 
+/**
+ * Open an external http(s) URL in the system browser.
+ *
+ * In the Tauri WebView, `window.open(url, '_blank')` is NOT reliably routed to
+ * the OS browser (WebView2 blocks / silently no-ops it). Use the opener plugin
+ * explicitly; fall back to `window.open` in browser dev mode.
+ */
+export function openExternalUrl(url: string): void {
+  if (isTauri()) {
+    void openUrl(url).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 export async function createBranch(workspaceRoot: string, branchName: string): Promise<void> {
   await runGitCommand(workspaceRoot, ['checkout', '-b', branchName]);
+}
+
+/** Areas of the agent pipeline that get tagged flow logging. */
+export type FlowArea =
+  | 'send'      // composer → panel send path
+  | 'composer'  // composer-side send/mention handling
+  | 'prep'      // context assembly before the model loop
+  | 'run'       // AgentRunner lifecycle
+  | 'model'     // model call / response
+  | 'tool'      // tool execution
+  | 'rewind'    // checkpoint / rewind
+  | 'git'       // branch / remote ops
+  | 'session'   // session lifecycle
+  | 'skill';    // skill discovery / invocation / marketplace
+
+function safeStringify(value: unknown): string {
+  try {
+    const s = JSON.stringify(value);
+    return s === undefined ? String(value) : s;
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Tagged, always-on flow log for debugging the agent pipeline. Every step of
+ * the send → prep → model → tool → response chain logs here so a failing run
+ * can be traced from a single grep of `[flow:`. Writes to the console AND the
+ * agent-log ring (exportable from Settings → About).
+ */
+export function logFlow(area: FlowArea, message: string, data?: unknown): void {
+  const suffix = data === undefined ? '' : ` ${safeStringify(data)}`;
+  const line = `[flow:${area}] ${message}${suffix}`;
+  // eslint-disable-next-line no-console
+  console.log(line);
+  void agentLog(line).catch(() => {});
 }
 
 export async function agentLog(message: string): Promise<void> {

@@ -10,6 +10,23 @@ export const MAX_AGENT_STEPS = 80;
 export const MAX_PLAN_STEPS = 20;
 
 /**
+ * L1: total step budget across auto-continuations for long-horizon runs.
+ * The runner stops at MAX_AGENT_STEPS per segment but keeps going up to this
+ * total without a user nudge. Aligned with the Rust-side hard cap
+ * (MAX_AGENT_STEPS_RUST = 300 in coding_commands.rs), which cannot be bypassed
+ * via DevTools, so a runaway loop still terminates server-side.
+ */
+export const AUTO_CONTINUE_STEPS = 300;
+
+/**
+ * ECON-3: dedicated retries for 429/rate-limit errors with exponential
+ * backoff (2s→4s→8s→16s→30s cap ≈ 60s total). Free-tier providers
+ * (e.g. OpenRouter :free models) rate-limit aggressively; the default
+ * 3×500ms linear retry burned out in 1.5s and killed the whole run.
+ */
+export const MAX_RATE_LIMIT_RETRIES = 5;
+
+/**
  * Max wall-clock time for a single model turn (codingAgentChat).
  * Free/slow cloud models can hang for hours without a timeout — abort and
  * surface a recoverable error so the user is never stuck on "Step 1" forever.

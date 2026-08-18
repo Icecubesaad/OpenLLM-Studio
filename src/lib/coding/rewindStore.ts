@@ -17,6 +17,7 @@
  */
 
 import { createCheckpoint, undoCheckpoint, type Checkpoint } from './checkpoint';
+import { logFlow } from './tauri';
 
 export interface RewindPoint {
   id: string;
@@ -98,7 +99,23 @@ export async function createRewindPoint(
 ): Promise<RewindPoint | null> {
   const shortLabel = label.trim().slice(0, MAX_LABEL_LENGTH) || 'Checkpoint';
   const result = await createCheckpoint(workspaceRoot, shortLabel);
-  if (!result.success || !result.checkpoint) return null;
+  if (!result.success || !result.checkpoint) {
+    // A failed snapshot means NO rewind button will appear for this turn. Log
+    // the reason so a missing rewind affordance is diagnosable (usually: not
+    // a git workspace, or the terminal channel is unavailable).
+    logFlow('rewind', 'checkpoint FAILED — rewind will not be available for this turn', {
+      sessionId,
+      messageIndex,
+      error: result.error ?? 'no checkpoint returned',
+    });
+    return null;
+  }
+  logFlow('rewind', 'checkpoint created', {
+    sessionId,
+    messageIndex,
+    type: result.checkpoint.type,
+    stashRef: result.checkpoint.stashRef.slice(0, 12),
+  });
 
   const point: RewindPoint = {
     id: `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -135,10 +152,13 @@ export async function rewindToPoint(
     return { success: false, error: 'Checkpoint not found — it may belong to a different session.' };
   }
 
+  logFlow('rewind', 'restore requested', { sessionId, pointId, stashRef: point.checkpoint.stashRef.slice(0, 12) });
   const restore = await undoCheckpoint(workspaceRoot, point.checkpoint.stashRef);
   if (!restore.success) {
+    logFlow('rewind', 'restore FAILED', { sessionId, error: restore.error });
     return { success: false, error: restore.error ?? 'Failed to restore checkpoint.' };
   }
+  logFlow('rewind', 'restore ok', { sessionId, messageIndex: point.messageIndex });
 
   // Keep the restored point and anything older; drop newer points (their
   // snapshots are no longer reachable after the rewind).

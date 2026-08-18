@@ -40,19 +40,27 @@ export interface ClassifierContext {
 
 // ── Allowlists (Grok parity) ──
 
+// Names must match the real tool registry (tools.ts) — foreign names here
+// silently disable the auto-mode fast-path for safe read-only tools.
 const ALLOWLISTED_TOOL_NAMES = new Set([
   'read_file',
-  'list_dir',
-  'grep_search',
-  'glob_search',
+  'list_directory',
+  'search_code',
   'search_codebase',
-  'code_graph',
+  'find_symbol',
+  'get_callers',
+  'get_callees',
+  'get_implementations',
+  'blast_radius',
+  'glob',
+  'grep',
+  'lsp',
   'git_status',
   'git_diff',
   'git_branch',
-  'memory_read',
-  'search_memory',
-  'todo_write',
+  'memory_recall',
+  'search_mcp_tools',
+  'todowrite', // session-local todo bookkeeping — safe to auto-approve
 ]);
 
 const ALLOWLISTED_READ_COMMANDS = [
@@ -157,7 +165,7 @@ export class HeuristicPermissionClassifier implements PermissionClassifier {
     }
 
     // 6. Write tools within workspace allow (path checked by caller)
-    if (['write_file', 'search_replace', 'apply_patch'].includes(ctx.toolName)) {
+    if (['write_file', 'edit_file', 'apply_patch', 'batch_patch'].includes(ctx.toolName)) {
       return {
         verdict: 'allow',
         source: 'heuristic',

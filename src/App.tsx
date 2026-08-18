@@ -4,6 +4,7 @@ import { useAppStore } from './store/appStore';
 import { LandingPage } from './pages/LandingPage';
 import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
+import { UpgradeModal } from './components/UpgradeModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
@@ -137,6 +138,8 @@ function App() {
   return (
     <div className="h-full overflow-hidden bg-[#141413]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
+      {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
+      <UpgradeModal />
       {currentPage === 'landing' ? (
         <ErrorBoundary label="Landing" compact>
           <LandingPage onNavigate={setCurrentPage} />

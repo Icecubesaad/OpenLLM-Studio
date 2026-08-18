@@ -26,7 +26,7 @@ import { ConfigManager, getConfigManager } from './configSystem';
 import { PluginRegistry, discoverPlugins } from './plugins';
 import { FastWorktreeManager, getWorktreeManager } from './fastWorktree';
 import { PromptContext } from './promptContext';
-import { CircuitBreakerRegistry, CrashHandler, getCircuitBreakerRegistry, getCrashHandler, executeWithFallback } from './resilience';
+import { CircuitBreakerRegistry, CrashHandler, getCircuitBreakerRegistry, getCrashHandler, executeWithFallback, isTransientModelError } from './resilience';
 import { normalizeToolOutput } from './toolProtocol';
 import { McpLivenessChecker } from './mcpOAuth';
 import { FileStateTracker, CheckpointStore, SessionRecovery, FolderTrust } from './workspaceSession';
@@ -78,6 +78,8 @@ export class AgentBrain {
   private graphBuilt = false;
   private lastMemoryRecallStep = -10;
   private lastGraphConsultStep = -10;
+  /** Loaded recoverable session snapshot (for todo/step restoration on resume). */
+  private recoverableSnapshot: import('./workspaceSession').SessionSnapshot | null = null;
 
   constructor(workspaceRoot: string, modelName: string, sessionId: string = 'default') {
     this.workspaceRoot = workspaceRoot;
@@ -159,7 +161,9 @@ export class AgentBrain {
     // 8. Check for recoverable session
     const recoverable = await this.sessionRecovery.hasRecoverableSession();
     if (recoverable) {
-      // Session recovery data is available — the runner can query it
+      // Load the snapshot so the runner can restore todos/step count after a
+      // crash. Previously this was a no-op — the recovery data was never read.
+      this.recoverableSnapshot = await this.sessionRecovery.loadSnapshot();
     }
 
     this.initialized = true;
@@ -402,6 +406,50 @@ export class AgentBrain {
   // DECISION POINT 4: Session End
   // ═══════════════════════════════════════════════════════════════
 
+  /**
+   * Persist a mid-run session snapshot so a crash/close doesn't lose the
+   * todo list and step count. Called periodically by the runner loop (and on
+   * completion). The runner restores `todos` on a fresh run after a crash.
+   */
+  async saveSessionSnapshot(
+    stepCount: number,
+    recentMessages: Array<{ role: string; content: string }>,
+    phase: string,
+    todos: string[],
+  ): Promise<void> {
+    try {
+      await this.sessionRecovery.saveSnapshot({
+        sessionId: this.sessionId,
+        workspaceRoot: this.workspaceRoot,
+        timestamp: new Date().toISOString(),
+        stepCount,
+        fileState: this.fileState.toJSON(),
+        checkpoints: this.checkpoints.list(),
+        recentMessages: recentMessages.slice(-10),
+        phase,
+        todos,
+        lastStep: stepCount,
+      });
+    } catch {
+      // Snapshot failure is non-fatal.
+    }
+  }
+
+  /** Recoverable snapshot loaded at session start, if any. */
+  getRecoverableSnapshot(): import('./workspaceSession').SessionSnapshot | null {
+    return this.recoverableSnapshot;
+  }
+
+  /** Clear the recovery snapshot (called on graceful completion). */
+  async clearRecoverableSnapshot(): Promise<void> {
+    this.recoverableSnapshot = null;
+    try {
+      await this.sessionRecovery.clearSnapshot();
+    } catch {
+      // Best-effort.
+    }
+  }
+
   async onSessionEnd(stepCount: number, recentMessages: Array<{ role: string; content: string }>): Promise<void> {
     // 1. Run memory dream (consolidation)
     try {
@@ -480,6 +528,10 @@ export class AgentBrain {
         failureThreshold: 3,
         windowMs: 60_000,
         openDurationMs: 15_000,
+        // Transient 429/5xx/timeout errors are retried by the runner's backoff
+        // loop — don't let them trip the breaker (which would reject the very
+        // calls the backoff is trying to save).
+        shouldCountFailure: (err) => !isTransientModelError(err),
       },
     );
   }
@@ -515,6 +567,18 @@ export class AgentBrain {
    */
   releaseWorktree(worktreeId: string): void {
     this.worktrees.releaseWorktree(worktreeId);
+  }
+
+  /**
+   * Merge a worktree's edits back into the main workspace, then release it.
+   * Called when an isolated engineer subagent finishes so its work survives.
+   */
+  async mergeWorktreeBack(worktreeId: string): Promise<{
+    merged: boolean;
+    filesChanged: string[];
+    reason: string;
+  }> {
+    return this.worktrees.mergeWorktreeBack(worktreeId);
   }
 
   /**

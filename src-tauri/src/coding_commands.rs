@@ -669,8 +669,31 @@ pub async fn coding_agent_chat(
     _force_grammar: Option<bool>,
     stream_id: Option<String>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    // Subscription gating: enforced in Rust only when gating_enabled() is
+    // flipped on (env OPENLLM_ENFORCE_GATING=1). While off this is a
+    // pass-through and the app stays fully free. See SUBSCRIPTION_GATING.md.
+    license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+
+    // Server-enforced step ceiling (P1-3): the TS MAX_AGENT_STEPS is a UI
+    // preference a DevTools user could raise; this hard cap lives in Rust and
+    // cannot be bypassed. Count completed agent turns (assistant messages that
+    // carried tool calls) in the transcript and refuse to continue past the
+    // ceiling. 300 is far above any legitimate build and well below a runaway
+    // loop.
+    const MAX_AGENT_STEPS_RUST: usize = 300;
+    let steps_taken = messages
+        .iter()
+        .filter(|m| {
+            m.role == "assistant"
+                && m.tool_calls.as_ref().map(|c| !c.is_empty()).unwrap_or(false)
+        })
+        .count();
+    if steps_taken > MAX_AGENT_STEPS_RUST {
+        return Err(format!(
+            "Agent step ceiling reached ({} steps). Start a new session to continue.",
+            MAX_AGENT_STEPS_RUST
+        ));
+    }
 
     let provider = provider.as_deref().unwrap_or("");
     let is_openrouter = provider == "openrouter" || (provider.is_empty() && model_name.contains('/'));
@@ -740,10 +763,10 @@ pub async fn coding_agent_chat(
         }
     };
 
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // if is_openrouter || is_openai || is_claude {
-    //     license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
-    // }
+    // Subscription gating: enforced in Rust only when gating_enabled() is on.
+    if is_openrouter || is_openai || is_claude {
+        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    }
 
     let mut token_count = 0;
     let app_handle_tc = app_handle.clone();
@@ -1358,9 +1381,9 @@ pub async fn create_agent_session(
     model_name: String,
     workspace_root: String,
 ) -> Result<AgentSession, String> {
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
-    // license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
+    // Subscription gating: enforced in Rust only when gating_enabled() is on.
+    license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
     create_agent_session_db(db_path.as_path(), title, model_name, workspace_root)
 }
 

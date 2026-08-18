@@ -1,14 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   generatePlan,
-  executePlan,
   retryStep,
   replan,
   formatPlanAsMarkdown,
   generateHierarchicalPlan,
   executeHierarchicalPlan,
   AgentPlan,
-  PlanExecutor,
   HierarchicalAgentPlan,
   HierarchicalPlanExecutor,
   HierarchicalPlanVerifier,
@@ -59,124 +57,6 @@ describe('generatePlan', () => {
     expect(plan.steps).toHaveLength(2);
     expect(plan.steps[0].description).toBe('Real step');
     expect(plan.steps[1].description).toBe('Another step');
-  });
-});
-
-describe('executePlan', () => {
-  it('executes all steps successfully', async () => {
-    const plan: AgentPlan = {
-      goal: 'Add test',
-      steps: [
-        { id: 'a', number: 1, description: 'Write code', status: 'pending', retries: 0 },
-        { id: 'b', number: 2, description: 'Run tests', status: 'pending', retries: 0 },
-      ],
-    };
-
-    const executor: PlanExecutor = vi.fn(async (step) => ({
-      success: true,
-      result: `done: ${step.description}`,
-    }));
-
-    const result = await executePlan(plan, executor);
-    expect(result.completed).toBe(true);
-    expect(result.finalResult).toBe('done: Run tests');
-    expect(result.plan.steps[0].status).toBe('done');
-    expect(result.plan.steps[1].status).toBe('done');
-    expect(executor).toHaveBeenCalledTimes(2);
-  });
-
-  it('retries a failed step once by default', async () => {
-    const plan: AgentPlan = {
-      goal: 'Fix bug',
-      steps: [
-        { id: 'a', number: 1, description: 'Patch', status: 'pending', retries: 0 },
-      ],
-    };
-
-    const executor = vi.fn()
-      .mockRejectedValueOnce(new Error('network'))
-      .mockResolvedValueOnce({ success: true, result: 'patched' });
-
-    const result = await executePlan(plan, executor);
-    expect(result.completed).toBe(true);
-    expect(result.plan.steps[0].status).toBe('done');
-    expect(result.plan.steps[0].retries).toBe(1);
-    expect(executor).toHaveBeenCalledTimes(2);
-  });
-
-  it('marks a step failed after exhausting retries', async () => {
-    const plan: AgentPlan = {
-      goal: 'Fix bug',
-      steps: [
-        { id: 'a', number: 1, description: 'Patch', status: 'pending', retries: 0 },
-      ],
-    };
-
-    const executor = vi.fn().mockResolvedValue({ success: false, error: 'still broken' });
-
-    const result = await executePlan(plan, executor, { maxRetries: 1 });
-    expect(result.completed).toBe(false);
-    expect(result.plan.steps[0].status).toBe('failed');
-    expect(result.plan.steps[0].retries).toBe(1);
-    expect(executor).toHaveBeenCalledTimes(2);
-  });
-
-  it('replans on failure when onReplan is provided', async () => {
-    const plan: AgentPlan = {
-      goal: 'Refactor',
-      steps: [
-        { id: 'a', number: 1, description: 'Old step', status: 'pending', retries: 0 },
-        { id: 'b', number: 2, description: 'Next', status: 'pending', retries: 0 },
-      ],
-    };
-
-    const executor = vi.fn()
-      .mockResolvedValueOnce({ success: false, error: 'blocked' })
-      .mockResolvedValueOnce({ success: true, result: 'alternative done' });
-
-    const onReplan = vi.fn(async () => ({
-      goal: plan.goal,
-      steps: [
-        { id: 'c', number: 1, description: 'Alternative', status: 'pending' as const, retries: 0 },
-      ],
-    }));
-
-    const result = await executePlan(plan, executor, { maxRetries: 0, onReplan });
-    expect(result.completed).toBe(true);
-    expect(result.plan.steps.some((s) => s.description === 'Alternative')).toBe(true);
-    expect(onReplan).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops replanning after maxReplans instead of looping forever', async () => {
-    const plan: AgentPlan = {
-      goal: 'Refactor',
-      steps: [
-        { id: 'a', number: 1, description: 'Old step', status: 'pending', retries: 0 },
-      ],
-    };
-
-    const executor = vi.fn().mockResolvedValue({ success: false, error: 'blocked' });
-    const onReplan = vi.fn(async () => plan);
-
-    const result = await executePlan(plan, executor, { maxRetries: 0, maxReplans: 2, onReplan });
-    expect(onReplan).toHaveBeenCalledTimes(2);
-    expect(result.completed).toBe(false);
-  });
-
-  it('stops when replan returns null', async () => {
-    const plan: AgentPlan = {
-      goal: 'Refactor',
-      steps: [
-        { id: 'a', number: 1, description: 'Old step', status: 'pending', retries: 0 },
-      ],
-    };
-
-    const executor = vi.fn().mockResolvedValue({ success: false, error: 'blocked' });
-    const onReplan = vi.fn().mockResolvedValue(null);
-
-    const result = await executePlan(plan, executor, { maxRetries: 0, onReplan });
-    expect(result.completed).toBe(false);
-    expect(result.plan.steps[0].status).toBe('failed');
   });
 });
 

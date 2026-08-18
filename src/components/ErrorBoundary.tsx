@@ -1,4 +1,5 @@
 import React from 'react';
+import { sendCrashReport } from '../lib/updater';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -11,6 +12,7 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
+  reportStatus: 'idle' | 'sending' | 'sent' | 'failed';
 }
 
 /**
@@ -21,11 +23,11 @@ interface ErrorBoundaryState {
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, reportStatus: 'idle' };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error };
+    return { hasError: true, error, reportStatus: 'idle' };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
@@ -38,6 +40,18 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   handleHardReload = () => {
     window.location.reload();
+  };
+
+  // P0-3: send a crash report to the sink. Never blocks the UI — the sink is
+  // best-effort and sendCrashReport never rejects.
+  handleSendReport = async () => {
+    if (this.state.reportStatus === 'sending') return;
+    this.setState({ reportStatus: 'sending' });
+    const context = this.props.label
+      ? `Error in ${this.props.label}: ${this.state.error?.message ?? 'Unknown error'}`
+      : this.state.error?.message ?? 'Unknown error';
+    const result = await sendCrashReport(context);
+    this.setState({ reportStatus: result.ok ? 'sent' : 'failed' });
   };
 
   render() {
@@ -73,6 +87,20 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 className="click-scale px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white text-[13px] font-medium rounded-lg transition-all"
               >
                 Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => void this.handleSendReport()}
+                disabled={this.state.reportStatus === 'sending'}
+                className="click-scale px-4 py-2 bg-[rgba(250,249,245,0.06)] hover:bg-[rgba(250,249,245,0.1)] text-[#e8e4dc] text-[13px] font-medium rounded-lg transition-all border border-[rgba(250,249,245,0.08)] disabled:opacity-50"
+              >
+                {this.state.reportStatus === 'sending'
+                  ? 'Sending…'
+                  : this.state.reportStatus === 'sent'
+                    ? 'Report sent ✓'
+                    : this.state.reportStatus === 'failed'
+                      ? 'Report failed — retry'
+                      : 'Send report'}
               </button>
               {!this.props.compact && (
                 <button

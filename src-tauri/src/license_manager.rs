@@ -305,9 +305,43 @@ impl LicenseManager {
         self.license.read().unwrap().as_ref().map(|c| c.info.clone())
     }
 
+    /// Whether subscription gating is enforced. The app ships fully free
+    /// (see SUBSCRIPTION_GATING.md), so enforcement is off by default and the
+    /// product team flips it on with `OPENLLM_ENFORCE_GATING=1` (or the
+    /// `gating_enabled` enterprise_config key). When OFF, every gate is a
+    /// pass-through and no usage is counted — zero behavior change for the
+    /// free product. When ON, the same call sites enforce in Rust and a
+    /// DevTools user cannot bypass them.
+    pub fn gating_enabled(&self) -> bool {
+        if let Ok(v) = std::env::var("OPENLLM_ENFORCE_GATING") {
+            let v = v.to_lowercase();
+            if v == "1" || v == "true" || v == "yes" {
+                return true;
+            }
+        }
+        // Fallback: enterprise_config key (team-deployed instances can enable
+        // gating without a process env var).
+        let conn = match Connection::open(&self.db_path) {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        conn.query_row(
+            "SELECT value FROM enterprise_config WHERE key = 'gating_enabled' ORDER BY applied_at DESC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
+        .unwrap_or(false)
+    }
+
     /// Check if the given feature is available at the current tier.
     /// This is the primary gating function — commands call this early.
+    /// Pass-through (no error) while `gating_enabled()` is false.
     pub fn require_feature(&self, feature: Feature) -> Result<(), String> {
+        if !self.gating_enabled() {
+            return Ok(());
+        }
         let tier = self.current_tier();
         let features = tier.features();
         if features.contains(&feature) {
@@ -329,7 +363,11 @@ impl LicenseManager {
 
     /// For free tier: check and increment usage counter for a feature.
     /// Returns error if the monthly quota is exceeded.
+    /// No-op (no counting, no cap) while `gating_enabled()` is false.
     pub fn check_usage(&self, feature: Feature) -> Result<(), String> {
+        if !self.gating_enabled() {
+            return Ok(());
+        }
         let tier = self.current_tier();
 
         match feature {

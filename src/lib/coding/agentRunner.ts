@@ -10,6 +10,7 @@ import { ToolExecutor } from './toolExecutor';
 import {
   codingAgentChat,
   agentLog,
+  logFlow,
   type ChatCompletionResult,
 } from './tauri';
 import { parseToolCallsFromResponse } from './toolCallParser';
@@ -17,7 +18,7 @@ import { getToolsForModel, adaptToolsForModel, type AgentMode } from './tools';
 import { AgentPhase } from './agentState';
 import { packAgentContextDelta, type WmSnapshot } from './contextPacker';
 import { runPreToolUseHooks, runPostToolBatchHooks, runStopHooks } from './hooks';
-import { inferModelTier, getOutputCapForModel } from './modelTiers';
+import { inferModelTier, getOutputCapForModel, getToolAllowlist } from './modelTiers';
 import { shouldCompact, stagedCompact, type CompactionState } from './subagents';
 import {
   fullReplaceCompact,
@@ -27,7 +28,7 @@ import {
 import { intraCompact, interCompact, type CompactionMessage } from './compactionStrategies';
 import { getAgentBrain } from './agentBrain';
 import { computeStuckScore } from './stuckDetection';
-import { SessionRecorder } from './resilience';
+import { SessionRecorder, CircuitBreakerOpenError, isTransientModelError } from './resilience';
 import type { PendingEdit, AgentMessage, ToolCallResult, ToolCall, ToolResultItem } from './types';
 import {
   MAX_AGENT_STEPS,
@@ -36,6 +37,7 @@ import {
   ACTION_HINT_PROMPT,
   MAX_TEXT_RETRIES,
   MAX_EMPTY_RESPONSE_RETRIES,
+  MAX_RATE_LIMIT_RETRIES,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
     DEFAULT_EFFECTIVE_CTX,
@@ -195,12 +197,12 @@ export function todosFromAgentMessages(
  *  directly from the execution path so they are durable even when the run
  *  finishes before UI effects can observe transient state. */
 export type AgentToolEvent =
-  | { type: 'command'; command: string; output: string }
-  | { type: 'edit'; path: string; editId?: string }
-  | { type: 'contextFile'; path: string }
-  | { type: 'file'; operation: 'create' | 'delete' | 'rename' | 'create_directory'; path: string }
-  | { type: 'plan'; path: string }
-  | { type: 'git'; operation: string; result: string };
+  | { type: 'command'; command: string; output: string; sessionId?: string }
+  | { type: 'edit'; path: string; editId?: string; sessionId?: string }
+  | { type: 'contextFile'; path: string; sessionId?: string }
+  | { type: 'file'; operation: 'create' | 'delete' | 'rename' | 'create_directory'; path: string; sessionId?: string }
+  | { type: 'plan'; path: string; sessionId?: string }
+  | { type: 'git'; operation: string; result: string; sessionId?: string };
 
 /** Parse a markdown checklist into a PlanState. Supports `- [ ]`, `* [ ]`, and `1. [ ]` items. */
 export function parsePlanMarkdown(content: string): PlanState | null {
@@ -391,6 +393,13 @@ export interface AgentRunnerOptions {
   initialTodos?: string[];
   /** Maximum number of steps. Overrides default for the mode. */
   maxStepsOverride?: number;
+  /**
+   * L1: total step budget across auto-continuations for long-horizon runs.
+   * When the per-run ceiling (maxStepsOverride / the mode default) is reached
+   * and `step <= autoContinueSteps`, the loop keeps running instead of
+   * stopping for a user nudge. Bounded so a runaway loop still terminates.
+   */
+  autoContinueSteps?: number;
   /** Optional external ToolExecutor to use instead of creating one. */
   executor?: ToolExecutor;
   callbacks?: AgentRunnerCallbacks;
@@ -478,6 +487,15 @@ export class AgentRunner {
       throw new Error('AgentRunner is already running');
     }
 
+    logFlow('run', 'AgentRunner.run() start', {
+      model: this.options.modelName,
+      workspace: this.options.workspaceRoot,
+      agentMode: this.options.agentMode,
+      messages: initialMessages.length,
+      sessionId: this.options.sessionId,
+      budget: this.contextBudget,
+    });
+
     this.stopRequested = false;
     this.isRunning = true;
 
@@ -503,12 +521,28 @@ export class AgentRunner {
 
     const executor = this.options.executor ?? new ToolExecutor(workspaceRoot, modelName);
         executor.setPlanMode(isPlanMode);
+        // SEC: propagate auto-approve to subagents so they don't bypass approval
+        // gates the parent is subject to.
+        executor.setAutoApprove(!!this.options.autoApproveCommands);
 
         // ── AgentBrain: the living nervous system (Grok parity) ──
                 // Initializes config, plugins, hooks, memory, code graph, worktree pool.
                 const brain = getAgentBrain(workspaceRoot, modelName, this.options.sessionId);
                 await brain.onSessionStart();
                 const crashHandler = brain.crashHandler;
+
+                // D: mid-run resume — after a crash/close, restore the todo list
+                // from the recoverable snapshot so a long run's plan isn't lost.
+                // Only applies when the executor is fresh (no todos yet) and the
+                // snapshot belongs to this session. The conversation itself is
+                // already rebuilt from SQLite; this restores the durable plan state.
+                const recoverable = brain.getRecoverableSnapshot();
+                if (recoverable && recoverable.sessionId === this.options.sessionId) {
+                  const snapTodos = recoverable.todos ?? [];
+                  if (executor.getTodos().length === 0 && snapTodos.length > 0) {
+                    executor.setTodos(snapTodos);
+                  }
+                }
 
                 // GAP #11: Session recorder — captures the full session for replay/learning
                         const sessionRecorder = new SessionRecorder(
@@ -555,6 +589,9 @@ export class AgentRunner {
     const recentToolCalls: LoopCheckEntry[] = [];
     const filesRead = new Set<string>();
     const recentReads = new Map<string, number>();
+    // Dedup for web/memory lookups keyed on URL/query (F1): the parent agent
+    // can spam webfetch/websearch/memory_recall just like subagents can.
+    const recentSearches = new Set<string>();
     // Carry session-level reads from prior user turns so the agent does not
     // re-read the same files every message (context is chat-scoped).
     executor.seedRunReadState(filesRead, recentReads, 0);
@@ -568,6 +605,9 @@ export class AgentRunner {
     let saturationOverrideUsed = false;
     let completionSignaled = false;
     let completionSummary = '';
+    // B2: set when verification keeps failing past the rejection cap. The run
+    // must NOT declare completion with a red typecheck — stop as a failure.
+    let verificationHardStop = false;
     let stuckLastRecoveryStep = -100;
     // GAP #7: Recovery mode — when stuck, restrict to read-only tools for N steps
     // so the agent MUST follow the diagnosis plan before writing again.
@@ -626,7 +666,11 @@ export class AgentRunner {
     };
 
     const emitToolEvent = (event: AgentToolEvent): void => {
-      callbacks.onToolEvent?.(event);
+      // Stamp the emitting session onto every tool event so the UI can attribute
+      // the action to the chat it actually ran in — never the chat currently on
+      // screen. Without this, a backgrounded run's commands land in whatever
+      // session the user happens to be viewing (cross-chat sidebar leak).
+      callbacks.onToolEvent?.({ ...event, sessionId: this.options.sessionId });
     };
 
     const syncPlanFromTodos = (): void => {
@@ -933,8 +977,18 @@ export class AgentRunner {
                 /\b(frontend|backend|ui|api|database|config|build|deploy|ci|test|security)\b.*\b(and|also|plus)\b.*\b(frontend|backend|ui|api|database|config|build|deploy|ci|test|security)\b/.test(query),
               ];
               const complexityScore = complexitySignals.filter(Boolean).length;
-              if (complexityScore >= 1) {
-                // ANY task with complexity >= 1 should use batch_task with parallel subagents
+              // The nudge demands batch_task delegation, so it must only fire
+              // when the model's tier actually exposes the tool — otherwise it
+              // is a false authority: "use batch_task" (tool hidden) plus "do
+              // NOT explore yourself" (its only remaining option). Limited-tier
+              // models get neither task nor batch_task (getToolAllowlist).
+              const canDelegate = getToolAllowlist(inferModelTier(modelName)).includes('batch_task');
+              // Only assert orchestrator authority for genuinely complex work:
+              // explicit exploration/research intent, or 2+ independent signals.
+              // A single "and" ("fix the bug and run tests") is not delegation
+              // scale — the nudge forbids self-exploration and forces subagents.
+              if (canDelegate && (isExplorationQuery || complexityScore >= 2)) {
+                // Complex tasks should use batch_task with parallel subagents
                 chatMessages.push({
                   role: 'system',
                   content:
@@ -978,15 +1032,26 @@ export class AgentRunner {
         }
 
         if (step > maxSteps) {
-          const capMessage: AgentMessage = {
-            id: `msg-${Date.now()}-cap`,
-            role: 'assistant',
-            content: `Reached maximum step limit (${maxSteps}). Stopping to prevent infinite loops. You can continue by sending another message.`,
-            createdAt: new Date().toISOString(),
-          };
-          sendMessage(capMessage);
-          await rollbackCurrentStep();
-          break;
+          // L1: long-horizon auto-continue. If the caller granted a total
+          // budget beyond the per-run ceiling, keep going instead of stopping
+          // for a user nudge — bounded so a runaway loop still terminates.
+          const autoBudget = this.options.autoContinueSteps;
+          if (autoBudget && step <= autoBudget) {
+            chatMessages.push({
+              role: 'system',
+              content: `[SYSTEM: Step ceiling reached (${maxSteps} steps) — auto-continuing. At step ${step}/${autoBudget}. Keep working toward the goal; do not stop until it is complete.]`,
+            });
+          } else {
+            const capMessage: AgentMessage = {
+              id: `msg-${Date.now()}-cap`,
+              role: 'assistant',
+              content: `Reached maximum step limit (${maxSteps}). Stopping to prevent infinite loops. You can continue by sending another message.`,
+              createdAt: new Date().toISOString(),
+            };
+            sendMessage(capMessage);
+            await rollbackCurrentStep();
+            break;
+          }
         }
 
         // Prefer provider-reported prompt tokens when available; otherwise estimate.
@@ -1032,6 +1097,10 @@ export class AgentRunner {
             });
             if (!fr.summary && fr.tokensAfter >= fr.tokensBefore) return false;
             chatMessages = shrinkToolTails(fr.messages as RunnerChatMessage[]);
+            // Compaction rewrites the conversation and can drop the
+            // [WORKING MEMORY] block; the snapshot taken before it is stale.
+            // Reset so the next pack is a full pack, never a delta.
+            prevWmSnapshot = null;
             lastFullReplaceStep = step;
             lastObservedPromptTokens = 0;
             agentLog(
@@ -1095,6 +1164,7 @@ export class AgentRunner {
                       chatMessages = shrinkToolTails(
                         stagedCompact(chatMessages, ctxBudget, compactionState) as RunnerChatMessage[],
                       );
+                      prevWmSnapshot = null;
                       lastFullReplaceStep = step;
                     }
           const afterTokens = estimateConversationTokens(chatMessages);
@@ -1117,6 +1187,7 @@ export class AgentRunner {
                       ctxBudget,
                       compactionState,
                     ) as RunnerChatMessage[];
+                    prevWmSnapshot = null;
                     // Grok-style intra-compaction: summarize head, keep tail intact.
                     if (shouldCompact(chatMessages, ctxBudget, lastObservedPromptTokens)) {
                       try {
@@ -1139,6 +1210,7 @@ export class AgentRunner {
                             content: m.content,
                             tool_call_id: m.toolCallId,
                           })) as RunnerChatMessage[];
+                          prevWmSnapshot = null;
                           agentLog(
                             `Step ${step} | Intra-compaction ${intraResult.originalTokens}→${intraResult.compactedTokens} tokens`,
                           ).catch(() => {});
@@ -1154,6 +1226,7 @@ export class AgentRunner {
                       const ok = await runFullReplace();
                       if (!ok) {
                         chatMessages = shrinkToolTails(chatMessages);
+                        prevWmSnapshot = null;
                         lastFullReplaceStep = step;
                       }
                     }
@@ -1225,11 +1298,24 @@ export class AgentRunner {
                         const brainInjection = await brain.beforeModelCall(step, lastUserMsg?.content ?? '');
                         const brainBlock = brainInjection.text ? `[BRAIN CONTEXT]\n${brainInjection.text}\n\n` : '';
                         const wmContent = `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${brainBlock}${contextPack.text}`;
-        const existingWmIdx = chatMessages.length - 1 >= 0 &&
-          chatMessages[chatMessages.length - 1].role === 'system' &&
-          chatMessages[chatMessages.length - 1].content.startsWith('[WORKING MEMORY]')
-          ? chatMessages.length - 1
-          : -1;
+        // Find the existing [WORKING MEMORY] block anywhere in the conversation
+        // and update it in place. Pushing a fresh block per step would leave one
+        // [WORKING MEMORY] copy per step — stale snapshots that bloat the prompt
+        // and collide with the current one. The scan is safe: no other injected
+        // block uses the '[WORKING MEMORY]' prefix. Tool results / nudges follow
+        // the block, so it is not necessarily the last message.
+        let existingWmIdx = -1;
+        for (let i = chatMessages.length - 1; i >= 0; i--) {
+          const wmCandidate = chatMessages[i];
+          if (
+            wmCandidate.role === 'system' &&
+            typeof wmCandidate.content === 'string' &&
+            wmCandidate.content.startsWith('[WORKING MEMORY]')
+          ) {
+            existingWmIdx = i;
+            break;
+          }
+        }
         if (existingWmIdx >= 0) {
           // Update in place — no array reallocation, prefix stays stable.
           chatMessages[existingWmIdx] = { role: 'system', content: wmContent };
@@ -1241,7 +1327,12 @@ export class AgentRunner {
 
         let result: ChatCompletionResult | undefined;
         let lastErr: unknown;
-        for (let attempt = 0; attempt < 3; attempt++) {
+        // ECON-3: dedicated retry counters (exponential backoff). 429/5xx and
+        // circuit-breaker-open are transient — retry them, don't hard-fail.
+        let rateLimitRetries = 0;
+        let circuitRetries = 0;
+        const MAX_CIRCUIT_RETRIES = 3;
+        for (let attempt = 0; attempt < 3 || rateLimitRetries < MAX_RATE_LIMIT_RETRIES; attempt++) {
           try {
             const apiKey = this.selectApiKey(modelName);
             if (this.stopRequested) break;
@@ -1262,6 +1353,13 @@ export class AgentRunner {
                   emitStreaming(true, streamed);
                 })
               : undefined;
+            logFlow('model', 'model call start', {
+              step,
+              model: modelName,
+              attempt: attempt + 1,
+              messages: chatMessages.length,
+              phase: currentPhase,
+            });
             try {
                           result = await brain.wrapLlmCall(() => codingAgentChat(
                             modelName,
@@ -1277,6 +1375,14 @@ export class AgentRunner {
             } finally {
               unlisten?.();
             }
+            logFlow('model', 'model call ok', {
+              step,
+              model: modelName,
+              attempt: attempt + 1,
+              contentLen: result?.content?.length ?? 0,
+              toolCalls: result?.tool_calls?.length ?? 0,
+              finish: result?.finish_reason ?? '',
+            });
             emitStatus(null);
             // Prefer the authoritative final content; fall back to streamed text.
             if (result && !result.content && streamed) result = { ...result, content: streamed };
@@ -1312,8 +1418,32 @@ export class AgentRunner {
             lastErr = err;
             const isTimeout =
               err instanceof Error && /timed out after \d+s/i.test(err.message);
+            // Circuit breaker tripped (persistent endpoint failure). Wait for it
+            // to recover instead of letting it hard-fail the run.
+            if (err instanceof CircuitBreakerOpenError) {
+              if (circuitRetries >= MAX_CIRCUIT_RETRIES) break;
+              circuitRetries++;
+              emitStatus(`Model endpoint recovering — retrying in a moment (${circuitRetries}/${MAX_CIRCUIT_RETRIES})`);
+              await new Promise((r) => setTimeout(r, 10_000));
+              continue;
+            }
             // Timeouts: do not burn two more full waits — fail the step fast.
-            if (isTimeout || attempt >= 2 || this.stopRequested) {
+            if (isTimeout || this.stopRequested) {
+              break;
+            }
+            // ECON-3: free-tier providers rate-limit aggressively. Give 429/5xx
+            // exponential backoff (2s→4s→8s→16s→30s) instead of the 1.5s linear
+            // budget that burned out and killed the whole run. The loop condition
+            // lets this run up to MAX_RATE_LIMIT_RETRIES (the old fixed 3-attempt
+            // loop never reached the cap).
+            if (isTransientModelError(err) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+              rateLimitRetries++;
+              const waitSec = Math.min(30, 2 ** rateLimitRetries);
+              emitStatus(`Rate limited — retrying in ${waitSec}s (${rateLimitRetries}/${MAX_RATE_LIMIT_RETRIES})`);
+              await new Promise((r) => setTimeout(r, waitSec * 1000 + Math.floor(Math.random() * 750)));
+              continue;
+            }
+            if (attempt >= 2) {
               break;
             }
             if (shouldCompact(chatMessages, this.contextBudget, lastObservedPromptTokens)) {
@@ -1322,6 +1452,7 @@ export class AgentRunner {
                 this.contextBudget,
                 compactionState,
               ) as RunnerChatMessage[];
+              prevWmSnapshot = null;
               chatMessages = chatMessages.map((m) =>
                 m.role === 'tool' && m.content.length > 0
                   ? { ...m, content: compactToolResultForHistory(m.content) }
@@ -1341,6 +1472,11 @@ export class AgentRunner {
             break;
           }
           emitStatus(null);
+          logFlow('model', 'model call failed after retries', {
+            step,
+            model: modelName,
+            error: lastErr instanceof Error ? lastErr.message : String(lastErr),
+          });
           throw lastErr;
         }
 
@@ -1660,39 +1796,52 @@ export class AgentRunner {
             // ── Verification hard gate (GAP 9) ──
             // If files were edited this run, verify them BEFORE allowing completion.
             // The model CANNOT declare "done" while tsc/cargo/pytest fails.
-            // Max 3 rejection cycles to prevent infinite loops; after that, allow
-            // completion and let the user see the remaining errors.
+            // Max 3 rejection cycles to prevent infinite loops. B2: once the cap
+            // is hit we STOP the run as a failure instead of forcing completion
+            // through — a run must never claim done with a red typecheck.
             // Only fires when the workspace has a recognizable project manifest
             // (package.json, Cargo.toml, go.mod, pyproject.toml) so we don't
             // block completion in empty/test workspaces.
             const hasProjectManifest = await this.workspaceHasProjectManifest(workspaceRoot);
-            if (
-              editedFilesThisRun.size > 0 &&
-              !isPlanMode &&
-              hasProjectManifest &&
-              verificationRejections < MAX_VERIFICATION_REJECTIONS
-            ) {
+            if (editedFilesThisRun.size > 0 && !isPlanMode && hasProjectManifest) {
               try {
                 const gate = await runVerificationGate({
                   workspaceRoot,
                   paths: Array.from(editedFilesThisRun),
                 });
                 if (!gate.passed) {
-                  verificationRejections++;
-                  const rejectContent =
-                    `Verification FAILED (attempt ${verificationRejections}/${MAX_VERIFICATION_REJECTIONS}). ` +
-                    `You cannot complete until verification passes.\n${gate.summary}\n` +
+                  if (verificationRejections < MAX_VERIFICATION_REJECTIONS) {
+                    verificationRejections++;
+                    const rejectContent =
+                      `Verification FAILED (attempt ${verificationRejections}/${MAX_VERIFICATION_REJECTIONS}). ` +
+                      `You cannot complete until verification passes.\n${gate.summary}\n` +
+                      gate.results
+                        .filter((r) => !r.passed)
+                        .map((r) => `  ${r.command}: exit ${r.exitCode}\n  ${(r.stderr || r.stdout).slice(0, 500)}`)
+                        .join('\n');
+                    markToolDone(call, rejectContent);
+                    // Inject a system nudge so the model prioritizes fixing.
+                    chatMessages.push({
+                      role: 'system',
+                      content: `[SYSTEM: attempt_completion REJECTED — verification failed. Fix the errors above before calling attempt_completion again. ${MAX_VERIFICATION_REJECTIONS - verificationRejections} attempt(s) remaining before the run is stopped.]`,
+                    });
+                    return { toolCallId: call.id, content: rejectContent };
+                  }
+                  // Cap reached — stop, do NOT complete.
+                  verificationHardStop = true;
+                  const blockContent =
+                    `Verification FAILED after ${MAX_VERIFICATION_REJECTIONS} attempts. ` +
+                    `The task is NOT complete — the code does not verify. Stopping the run.\n${gate.summary}\n` +
                     gate.results
                       .filter((r) => !r.passed)
                       .map((r) => `  ${r.command}: exit ${r.exitCode}\n  ${(r.stderr || r.stdout).slice(0, 500)}`)
                       .join('\n');
-                  markToolDone(call, rejectContent);
-                  // Inject a system nudge so the model prioritizes fixing.
+                  markToolDone(call, blockContent);
                   chatMessages.push({
                     role: 'system',
-                    content: `[SYSTEM: attempt_completion REJECTED — verification failed. Fix the errors above before calling attempt_completion again. ${MAX_VERIFICATION_REJECTIONS - verificationRejections} attempt(s) remaining before forced completion.]`,
+                    content: `[SYSTEM: Verification failed after ${MAX_VERIFICATION_REJECTIONS} attempts. Do NOT call attempt_completion again — the task is not complete. Stopping.]`,
                   });
-                  return { toolCallId: call.id, content: rejectContent };
+                  return { toolCallId: call.id, content: blockContent };
                 }
               } catch {
                 // Verification infrastructure error — don't block completion.
@@ -1749,6 +1898,23 @@ export class AgentRunner {
             recentReads.set(cooldownKey, step);
             recentReads.set(filePath, step);
             executor.trackFileRead(filePath);
+          }
+          // F1: dedup web/memory lookups so the parent agent doesn't spam the
+          // same webfetch/websearch/memory_recall (a rate-limit source).
+          if (
+            call.function.name === 'webfetch' ||
+            call.function.name === 'websearch' ||
+            call.function.name === 'memory_recall'
+          ) {
+            const key = String(args.url || args.query || args.search || '').trim().toLowerCase();
+            if (key) {
+              if (recentSearches.has(key)) {
+                const content = `Skipped: You already ran this exact ${call.function.name} ("${key}") earlier in this chat. Use the results already in context — do not repeat it.`;
+                markToolDone(call, content);
+                return { toolCallId: call.id, content };
+              }
+              recentSearches.add(key);
+            }
           }
           if (call.function.name === 'write_file' && filePath) {
             filesRead.add(filePath);
@@ -2160,10 +2326,18 @@ export class AgentRunner {
         // When a step touches >2 files, create a checkpoint so we can roll
         // back the entire step if verification fails later. This prevents
         // partial multi-file edits from leaving the workspace in a broken state.
+        // B4: register it in the rewind store (createRewindPoint) so the
+        // snapshot is restorable — the old code discarded the stashRef, making
+        // the checkpoint write-only.
         if (hadEditThisStep && editedFilesThisRun.size > 2 && !isPlanMode) {
           try {
-            const { createCheckpoint } = await import('./checkpoint');
-            await createCheckpoint(workspaceRoot, `auto-step-${step}-${editedFilesThisRun.size}-files`);
+            const { createRewindPoint } = await import('./rewindStore');
+            await createRewindPoint(
+              workspaceRoot,
+              this.options.sessionId || 'default',
+              chatMessages.length,
+              `Auto-checkpoint (step ${step}, ${editedFilesThisRun.size} files)`,
+            );
           } catch {
             // Checkpoint failure is non-fatal — the agent continues.
           }
@@ -2428,6 +2602,16 @@ export class AgentRunner {
         };
 
         sendMessage(assistantMessage);
+
+        // D: persist a mid-run snapshot periodically so a crash/close doesn't
+        // lose the todo list and step count. Cheap (a small JSON file write);
+        // the runner restores todos on a fresh run after a crash.
+        if (step % 10 === 0) {
+          brain
+            .saveSessionSnapshot(step, chatMessages, currentPhase, executor.getTodos())
+            .catch(() => {});
+        }
+
         // Surface this step's edits for turn log / Review (files already on disk).
         // Prefer uniqueNewEdits; fall back to executor history when available.
         try {
@@ -2501,7 +2685,15 @@ export class AgentRunner {
           consecutiveNonUsefulTurns = 0;
         }
 
+        if (verificationHardStop) {
+          executor.endStep();
+          break;
+        }
+
         if (completionSignaled) {
+          // D: a graceful completion leaves no recoverable snapshot — only
+          // interrupted/crashed runs should offer resume.
+          brain.clearRecoverableSnapshot().catch(() => {});
           executor.endStep();
           break;
         }
@@ -2809,8 +3001,14 @@ export class AgentRunner {
       }
     }
 
+    logFlow('run', 'AgentRunner.run() finished', {
+      completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
+      steps: step,
+      stopped: this.stopRequested,
+      edits: allEditsThisRun.length,
+    });
     return {
-      completed: completionSignaled || allEditsThisRun.length > 0,
+      completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
       summary: completionSummary || undefined,
       steps: step,
       // Edits are auto-applied (status accepted). Return this run's edits for

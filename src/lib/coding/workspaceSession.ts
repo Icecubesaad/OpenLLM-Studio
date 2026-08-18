@@ -201,6 +201,10 @@ export interface SessionSnapshot {
   recentMessages: Array<{ role: string; content: string }>;
   /** Agent phase at time of snapshot. */
   phase: string;
+  /** The live todo list, so a crash doesn't lose a long run's plan. */
+  todos?: string[];
+  /** Last completed tool step (for resume context). */
+  lastStep?: number;
 }
 
 export class SessionRecovery {

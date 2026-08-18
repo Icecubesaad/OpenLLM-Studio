@@ -27,6 +27,11 @@ import { MAX_SUBAGENT_DEPTH, MAX_SUBAGENTS_PER_SESSION } from './agents';
 const codingAgentChat = vi.fn();
 const executeToolWithLimits = vi.fn();
 const setModelName = vi.fn();
+const setPermissions = vi.fn();
+const setPlanMode = vi.fn();
+const setAutoApprove = vi.fn();
+const setDepth = vi.fn();
+const runApprovedCommand = vi.fn().mockResolvedValue('approved');
 const beginStep = vi.fn();
 const endStep = vi.fn();
 const rollbackStep = vi.fn().mockResolvedValue(0);
@@ -42,8 +47,12 @@ vi.mock('./toolExecutor', () => ({
       setSessionId: vi.fn(),
       setAbortSignal: vi.fn(),
       setApiKey: vi.fn(),
+      setPermissions,
+      setPlanMode,
+      setAutoApprove,
+      setDepth,
       executeToolWithLimits: (...args: unknown[]) => executeToolWithLimits(...args),
-      runApprovedCommand: vi.fn().mockResolvedValue('approved'),
+      runApprovedCommand,
       trackFileRead: vi.fn(),
       beginStep,
       endStep,
@@ -156,6 +165,113 @@ describe('runSubagent model routing', () => {
     expect(calledModel).toBe('explicit-override-model');
 
     delete AGENT_DEFINITIONS['custom-model-agent'];
+  });
+});
+
+describe('runSubagent permission inheritance (SEC)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
+  });
+
+  it('applies the inherited permission map and plan mode to the subagent executor', async () => {
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+    const perms = { run_command: 'deny' } as never;
+
+    await runSubagent({
+      agentName: 'explore',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      permissions: perms,
+      planMode: true,
+    });
+
+    expect(setPermissions).toHaveBeenCalledWith(perms);
+    expect(setPlanMode).toHaveBeenCalledWith(true);
+  });
+
+  it('propagates the nesting depth to the subagent executor (MAX_SUBAGENT_DEPTH)', async () => {
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+
+    await runSubagent({
+      agentName: 'explore',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      depth: 2,
+    });
+
+    expect(setDepth).toHaveBeenCalledWith(2);
+  });
+
+  it('DENIES approval-required tools when the parent is not in auto-approve mode', async () => {
+    // First model turn: the subagent requests a run_command (needs approval).
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_rm',
+          type: 'function',
+          function: {
+            name: 'run_command',
+            arguments: JSON.stringify({ command: 'rm -rf ./build' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+    // A tool that would need confirmation (e.g. run_command under medium trust).
+    executeToolWithLimits.mockResolvedValue({
+      result: 'needs approval',
+      needsApproval: true,
+      command: 'rm -rf ./build',
+    });
+
+    const result = await runSubagent({
+      agentName: 'explore',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      autoApprove: false,
+    });
+
+    // Must NOT auto-approve the command — a headless subagent can't pause.
+    expect(runApprovedCommand).not.toHaveBeenCalled();
+  });
+
+  it('still auto-approves when the parent is in auto-approve mode', async () => {
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_test',
+          type: 'function',
+          function: {
+            name: 'run_command',
+            arguments: JSON.stringify({ command: 'npm test' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+    executeToolWithLimits.mockResolvedValue({
+      result: 'needs approval',
+      needsApproval: true,
+      command: 'npm test',
+    });
+
+    const result = await runSubagent({
+      agentName: 'explore',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      autoApprove: true,
+    });
+
+    expect(runApprovedCommand).toHaveBeenCalledWith('npm test');
   });
 });
 

@@ -101,6 +101,18 @@ impl OptimizationCalculator {
             settings.num_batch.max(1)
         };
 
+        // SG-1: parallel slots for concurrent subagent inference, derived from
+        // VRAM the same way compute_spawn_params does. Previously hardcoded to
+        // 1 here, which silently disabled subagent concurrency for any user with
+        // saved optimization settings. Fall back to 1 when hardware is unknown.
+        let parallel_slots = hardware
+            .map(|h| match h.vram_gb {
+                v if v >= 16.0 => 3,
+                v if v >= 8.0 => 2,
+                _ => 1,
+            })
+            .unwrap_or(1);
+
         RuntimeSpawnParams {
             num_ctx: settings.num_ctx.max(2048),
             num_gpu,
@@ -114,7 +126,7 @@ impl OptimizationCalculator {
             use_speculative_decoding: settings.speculative_decoding,
             use_prompt_caching: settings.prompt_caching,
             use_no_mmap: is_dedicated_gpu,
-            parallel_slots: 1,
+            parallel_slots,
             cache_type_k: settings.cache_type_k.clone(),
             cache_type_v: settings.cache_type_v.clone(),
             use_fit: settings.use_fit,
@@ -555,6 +567,53 @@ mod tests {
         assert!(params.use_prompt_caching);
         assert!(params.num_ctx >= 4096);
         assert_eq!(params.num_batch, 256);
+    }
+
+    #[test]
+    fn test_spawn_params_from_settings_derives_parallel_slots_from_vram() {
+        // High-VRAM dedicated GPU → subagents should get concurrency even when
+        // the user has saved optimization settings (regression: was hardcoded 1).
+        let hw = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 4090".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 24.0,
+            ram_gb: 64.0,
+            cpu_cores: 16,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
+            disk_space_gb: None,
+            is_shared_memory: Some(false),
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let settings = OptimizationCalculator::calculate(&hw);
+        let params = OptimizationCalculator::spawn_params_from_settings(Some(&settings), Some(&hw));
+        assert_eq!(params.parallel_slots, 3); // >=16GB
+
+        // Low-VRAM / CPU-only → single slot (no concurrency headroom).
+        let cpu_hw = HardwareInfo {
+            gpu_name: "None".to_string(),
+            gpu_backend: GpuBackend::CpuOnly,
+            vram_gb: 0.0,
+            ram_gb: 32.0,
+            cpu_cores: 8,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
+            disk_space_gb: None,
+            is_shared_memory: None,
+            selected_gpu_name: None,
+            available_gpus: None,
+        };
+        let params2 = OptimizationCalculator::spawn_params_from_settings(Some(&settings), Some(&cpu_hw));
+        assert_eq!(params2.parallel_slots, 1);
     }
 }
 

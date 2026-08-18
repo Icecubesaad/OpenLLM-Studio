@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { terminalRunCommand } from './terminal';
 
 export interface Checkpoint {
@@ -72,37 +73,53 @@ async function runGitCommand(
   workspaceRoot: string,
   args: string[],
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const command = ['git', ...args.map(shellEscape)].join(' ');
-
+  // Preferred channel: the Rust `run_git_command` invoke (spawns git directly,
+  // CREATE_NO_WINDOW, 60s timeout). The branch dropdown and Git view use this
+  // channel and it works even when the interactive terminal channel is
+  // unavailable (sandboxed Windows environments) — the previous terminal-based
+  // implementation silently failed there, breaking every rewind checkpoint.
   try {
-    const output = await terminalRunCommand(command, workspaceRoot);
-    return {
-      stdout: output.stdout ?? '',
-      stderr: output.stderr ?? '',
-      exitCode: output.exit_code ?? 0,
-    };
+    const stdout = await invoke<string>('run_git_command', { workspaceRoot, args });
+    // A non-string result (undefined in test mocks / no Tauri runtime) means
+    // the invoke did not really run — fall through to a real channel instead
+    // of pretending success with empty stdout (which would break hasGitRepo).
+    if (typeof stdout !== 'string') {
+      throw new Error('run_git_command returned no stdout');
+    }
+    return { stdout, stderr: '', exitCode: 0 };
   } catch {
-    // Fall back to Node child_process for tests / non-Tauri environments.
+    // Fall back to the terminal channel (older deployments / tests).
+    const command = ['git', ...args.map(shellEscape)].join(' ');
     try {
-      const { execFile } = await nodeChildProcess();
-      return await new Promise<{ stdout: string; stderr: string; exitCode: number }>(
-        (resolve, reject) => {
-          execFile('git', args, { cwd: workspaceRoot }, (err, out, errOut) => {
-            if (err) {
-              reject(err);
-            } else {
-              resolve({
-                stdout: out.toString(),
-                stderr: errOut.toString(),
-                exitCode: 0,
-              });
-            }
-          });
-        },
-      );
-    } catch (fallbackErr) {
-      const message = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-      return { stdout: '', stderr: message, exitCode: 1 };
+      const output = await terminalRunCommand(command, workspaceRoot);
+      return {
+        stdout: output.stdout ?? '',
+        stderr: output.stderr ?? '',
+        exitCode: output.exit_code ?? 0,
+      };
+    } catch {
+      // Fall back to Node child_process for tests / non-Tauri environments.
+      try {
+        const { execFile } = await nodeChildProcess();
+        return await new Promise<{ stdout: string; stderr: string; exitCode: number }>(
+          (resolve, reject) => {
+            execFile('git', args, { cwd: workspaceRoot }, (err, out, errOut) => {
+              if (err) {
+                reject(err);
+              } else {
+                resolve({
+                  stdout: out.toString(),
+                  stderr: errOut.toString(),
+                  exitCode: 0,
+                });
+              }
+            });
+          },
+        );
+      } catch (fallbackErr) {
+        const message = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        return { stdout: '', stderr: message, exitCode: 1 };
+      }
     }
   }
 }

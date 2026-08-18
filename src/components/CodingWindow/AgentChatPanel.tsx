@@ -18,6 +18,8 @@ import {
   saveAgentMessage,
   renameAgentSession,
   deleteAgentSession,
+  mcpStartServer,
+  stopAgentGeneration,
 } from '../../lib/coding/tauri';
 import { loadPermissions, READONLY_DENIED_TOOLS, type TrustLevel } from '../../lib/coding/permissions';
 import {
@@ -27,12 +29,19 @@ import {
   isContextCompactNotice,
   type ApiChatMessage,
 } from '../../lib/coding/chatHistory';
-import { PLAN_PROMPT } from '../../lib/coding/agentConstants';
+import { PLAN_PROMPT, AUTO_CONTINUE_STEPS } from '../../lib/coding/agentConstants';
 import { getContextBudget } from '../../lib/coding/contextBudget';
 import { compactMessages } from '../../lib/coding/subagents';
 import { getSystemPromptForModel } from '../../lib/coding/prompts';
 import { resolveProjectRules } from '../../lib/coding/rules';
-import { loadAgentSkills, formatSkillDefinitions, type Skill } from '../../lib/coding/skills';
+import {
+  loadAgentSkills,
+  formatSkillDefinitions,
+  detectImplicitSkillMentions,
+  formatImplicitSkillBlock,
+  skillMcpServerDependencies,
+  type Skill,
+} from '../../lib/coding/skills';
 import { useAppStore } from '../../store/appStore';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
@@ -48,16 +57,17 @@ import {
   clearCodebaseIndexCache,
 } from '../../lib/coding/codebaseIndex';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
-import { generatePlan, executePlan, type AgentPlan } from '../../lib/coding/planner';
+import { generatePlan, type AgentPlan } from '../../lib/coding/planner';
 import {
   AgentRunner,
   planStateFromTodoItems,
   todosFromAgentMessages,
+  classifyGenerationError,
   type PlanState,
   type ApprovalRequestPayload,
   type AgentToolEvent,
 } from '../../lib/coding/agentRunner';
-import { loadMemory, updateMemory, formatMemoryBlock, type AgentMemory } from '../../lib/coding/memory';
+import { loadCombinedMemoryBlock, updateMemory } from '../../lib/coding/memory';
 import {
   getCachedOrLoad,
   clearAgentPrepCache,
@@ -65,6 +75,7 @@ import {
   MAX_PINNED_FILE_CHARS,
   MAX_PINNED_FILES,
 } from '../../lib/coding/agentPrepCache';
+import { logFlow } from '../../lib/coding/tauri';
 import {
   detectMentionTrigger,
   insertMention,
@@ -73,7 +84,6 @@ import {
   suggestionLabel,
   type MentionSuggestion,
 } from '../../lib/coding/mentions';
-import { runVerifyFixLoop } from '../../lib/coding/verifyFixLoop';
 import { runSubagent } from '../../lib/coding/subagents';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
@@ -160,8 +170,6 @@ export interface AgentChatPanelHandle {
   rejectHunk: (editId: string, hunkIndex: number) => Promise<void>;
   sendMessage: (message: string, attachment?: ChatAttachment) => void;
   stop: () => void;
-  /** Run the verify-fix loop after a batch of edits. */
-  runVerifyFixLoop: () => Promise<{ success: boolean; finalSummary: string }>;
   /** Return the current list of pending edits from the active tool executor. */
   getAllEdits: () => PendingEdit[];
   /** Rewind the active session to a checkpoint: restores files + truncates the conversation. */
@@ -738,6 +746,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // LSP/linter diagnostics toggle for the coding agent (persisted)
   const lspEnabled = useAppStore((s) => s.lspEnabled);
   const setLspEnabled = useAppStore((s) => s.setLspEnabled);
+  // P1-3: surfaces the upgrade modal when a Rust gate error fires.
+  const setUpgradeBanner = useAppStore((s) => s.setUpgradeBanner);
   // Custom agents loaded from `.openllm/agents/*.md`
   const customAgents = useAppStore((s) => s.customAgents);
   const loadCustomAgents = useAppStore((s) => s.loadCustomAgents);
@@ -1056,6 +1066,25 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [skillQuery, setSkillQuery] = useState<string | null>(null);
   const [skillIndex, setSkillIndex] = useState(0);
   const [availableSkills, setAvailableSkills] = useState<Skill[]>([]);
+
+  // A4b: Slash menu = fixed meta commands + every discovered skill, so users
+  // can pick a skill directly from the / menu (Codex-style skill listing).
+  const SLASH_MENU_BASE: Array<{ id: string; label: string; skillId?: string }> = [
+    { id: '/skills', label: 'Use a specific skill' },
+    { id: '/compact', label: 'Compact context window' },
+    { id: '/lsp on', label: 'Enable LSP' },
+    { id: '/lsp off', label: 'Disable LSP' },
+    { id: '/lsp status', label: 'Check LSP status' },
+    { id: '/help', label: 'Show help' },
+  ];
+  const slashMenuEntries = useMemo(() => {
+    const skillEntries = availableSkills.map((s) => ({
+      id: `/skills ${s.name}`,
+      label: s.description || s.id,
+      skillId: s.id,
+    }));
+    return [...SLASH_MENU_BASE, ...skillEntries];
+  }, [availableSkills]);
   const inputRefA3 = useRef<HTMLTextAreaElement>(null);
   // Attachment (paperclip) state — ported from ChatInput.tsx to the agentic tab.
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
@@ -1179,12 +1208,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }).catch(() => {});
     }
   }, [agentMode, approvalMode, workspaceRoot]);
-
-  // Keep executePlan import alive; replace raw plan injection with step-by-step
-  // execution once the executor callback can run agent turns.
-  useEffect(() => {
-    void executePlan;
-  }, []);
 
   // Prefer structured livePlanState from the runner; fall back to latestPlan markdown.
   // Guarded by lastEmittedPlanRef so we only fire on an actual change — depending
@@ -1787,7 +1810,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   );
   const createCheckpointNowRef = useRef<() => Promise<boolean>>(async () => false);
   const [rewindPoints, setRewindPoints] = useState<RewindPoint[]>([]);
-  const [rewindMenuOpen, setRewindMenuOpen] = useState(false);
   const [rewindNotice, setRewindNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
   // Keep the dropdown + inspector in sync with the store for the active session.
@@ -1848,7 +1870,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       clearTurnChanges();
       // Persist the truncation so a reload does not resurrect rewound turns.
       truncateAgentSessionMessages(sessionId, keepCount).catch(() => {});
-      setRewindMenuOpen(false);
       setRewindNotice({ tone: 'ok', text: `Rewound to "${result.point.label}" — files and conversation restored.` });
       onFileExplorerRefreshProp?.();
       onEditsUpdate?.([]);
@@ -1877,6 +1898,31 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     return false;
   }, [resolveSessionId, workspaceRoot, sessions]);
   createCheckpointNowRef.current = createCheckpointNow;
+
+  /** Rewind the active session to the turn that started at `messageIndex`.
+   *  Powers the per-message rewind button on each user bubble (Codex-style).
+   *  The button is always present; when no snapshot exists for the turn it
+   *  explains why instead of silently doing nothing. */
+  const handleRewindToMessage = useCallback(
+    (messageIndex: number) => {
+      const point = rewindPoints.find((p) => p.messageIndex === messageIndex);
+      if (!point) {
+        logFlow('rewind', 'rewind requested but NO snapshot for message', { messageIndex });
+        setRewindNotice({
+          tone: 'error',
+          text: 'Rewind unavailable for this message — snapshots are created per turn when the workspace is a git repo (see console [flow:rewind] for details).',
+        });
+        return;
+      }
+      logFlow('rewind', 'rewind requested', { messageIndex, pointId: point.id });
+      const ok = window.confirm(
+        `Rewind to before this message? Your files and the conversation will be restored to that point.\n\n"${point.label}"`,
+      );
+      if (!ok) return;
+      void rewindTo(point.id);
+    },
+    [rewindPoints, rewindTo],
+  );
   /** Bumped on every stop so late tokens/tools from a killed run are ignored. */
   const runGenerationRef = useRef(0);
   const agentRunnerRef = useRef<InstanceType<typeof AgentRunner> | null>(null);
@@ -2172,14 +2218,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           onRejectEdit(editId);
         }
       }
-    },
-    runVerifyFixLoop: async () => {
-      if (!workspaceRoot) return { success: false, finalSummary: 'No workspace open.' };
-      const result = await runVerifyFixLoop(
-        { workspaceRoot, maxIterations: 3 },
-        async () => false,
-      );
-      return { success: result.success, finalSummary: result.finalSummary };
     },
     sendMessage: (message: string, attachment?: ChatAttachment) => {
       if (!message.trim() && !attachment) return;
@@ -2792,6 +2830,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const generation = ++runGenerationRef.current;
     runningSessionIdRef.current = sessionId;
     setRunningSessionId(sessionId);
+    logFlow('run', 'runAgentLoop start', { sessionId, generation, model: selectedModel, agentMode });
     // Accumulate assistant prose across multi-step runs so earlier step text
     // is not wiped when the next step starts streaming.
     const runProseChunks: string[] = [];
@@ -2812,6 +2851,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         openrouter: openRouterApiKey || undefined,
       },
       abortSignal: abortControllerRef.current.signal,
+      // L1: allow long-horizon runs to auto-continue past the per-segment
+      // ceiling (bounded by the Rust-side 300-step hard cap).
+      autoContinueSteps: AUTO_CONTINUE_STEPS,
       // Honor composer approval mode: auto skips all interactive prompts.
       autoApproveCommands: sessionAutoApproveCommands || approvalMode === 'auto' || agentMode === 'auto',
       contextBudget,
@@ -3252,7 +3294,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const before = input.slice(0, caret);
     const after = input.slice(caret);
     
-    const replaced = before.replace(/\/skills\s+[a-z0-9\s-]*$/i, `/skills "${skillId}" `);
+    const replaced = before
+      .replace(/\/skills\s+[a-z0-9\s-]*$/i, `/skills "${skillId}" `)
+      .replace(/(^|\s)\/[a-z-]*$/i, `$1/skills "${skillId}" `);
     const next = replaced + after;
     
     setInput(next);
@@ -3470,12 +3514,24 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
     }
 
-    if (!activeSession || !activeSessionId || (!messageToSend.trim() && !effectiveAttachment) || !!pendingApproval || !selectedModel) return;
+    if (!activeSession || !activeSessionId || (!messageToSend.trim() && !effectiveAttachment) || !!pendingApproval || !selectedModel) {
+      // NEVER drop a send silently — a stale approval dialog or empty model
+      // used to swallow the message with zero feedback. Log which guard fired.
+      logFlow('send', 'BLOCKED — send guard failed', {
+        hasSession: !!activeSession,
+        hasSessionId: !!activeSessionId,
+        hasText: !!messageToSend.trim() || !!effectiveAttachment,
+        pendingApproval: !!pendingApproval,
+        selectedModel: selectedModel || null,
+      });
+      return;
+    }
 
     // Queue only when a run is genuinely active. Stale flags after a crash/stop
     // used to permanently block send — clear them instead of queueing forever.
     const runIsLive = Boolean(runLockRef.current) && (isStreaming || isStreamingRef.current) && !stopRequestedRef.current;
     if (runIsLive) {
+      logFlow('send', 'queued while run active', { sessionId: activeSessionId });
       setQueuedMessages((prev) => [...prev, messageToSend.trim()]);
       setInput('');
       const ta = inputRefA3.current;
@@ -3528,7 +3584,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       updateMemory(workspaceRoot, { content: `User correction: ${messageToSend}`, tags: ['user-correction'] }).catch(() => {});
     }
     // A3: resolve @-mentions to attached file blocks before sending.
+    logFlow('send', 'resolving mentions', { sessionId: targetSessionId ?? activeSessionId, len: messageToSend.length });
     let currentInput = await resolveMentions(messageToSend);
+    logFlow('send', 'mentions resolved', { expandedLen: currentInput.length });
     if (pendingPlanContent) {
       currentInput = currentInput + `\n\n<approved_plan>\n${pendingPlanContent}\n</approved_plan>`;
       setPendingPlanContent(null);
@@ -3568,10 +3626,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Lazy create DB session for draft composers (temp-* ids). Real row is only
     // written on first send — same path for controlled (AgentTab) and editor.
     if (targetSessionId.startsWith('temp-')) {
+      logFlow('session', 'materializing temp session', { tempId: targetSessionId, title: autoTitle });
       try {
         const dbSession = await createAgentSession(autoTitle, selectedModel, workspaceRoot);
         const newId = dbSession.id;
         const oldTempId = targetSessionId;
+        logFlow('session', 'temp session materialized', { tempId: oldTempId, realId: newId });
 
         // Track mapping so any in-flight references to the temp ID still resolve
         sessionIdMapRef.current[oldTempId] = newId;
@@ -3618,8 +3678,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         // save here so attachment_name is not dropped if the parent path lags.
         dbSaveMessage(newId, userMessage);
       } catch (err) {
-        console.error('Failed to create db session', err);
         const message = err instanceof Error ? err.message : String(err);
+        // P1-3: a license gate error (only possible when the backend enforces)
+        // must surface the upgrade modal, not a scary "failed to create chat
+        // session" toast.
+        const { isLicenseGateError, detectGateFeature } = await import('../../lib/licenseGate');
+        if (isLicenseGateError(message)) {
+          setUpgradeBanner(detectGateFeature(message));
+          // Restore the typed text so the user can retry after upgrading.
+          setInput(draftToRestore);
+          isStreamingRef.current = false;
+          setIsStreaming(false);
+          setPrepStatus(null);
+          return;
+        }
+        console.error('Failed to create db session', err);
         onDbError?.(`Failed to create chat session: ${message}`);
         // Restore the typed text so the user can retry without retyping.
         setInput(draftToRestore);
@@ -3680,6 +3753,156 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const pinnedFiles = (contextFiles && contextFiles.length > 0 ? contextFiles : [])
       .slice(0, MAX_PINNED_FILES);
 
+    const prepStartedAt = Date.now();
+    logFlow('prep', 'assembling context', { sessionId: targetSessionId, pinnedFiles: pinnedFiles.length });
+
+    // Prep must never be able to stick on "Preparing context…" forever. Two
+    // guards: (1) EVERY leg degrades to a safe default on failure (the rules
+    // leg was previously unguarded — one rejection there rejected the whole
+    // Promise.all, left isStreaming true and prepStatus pinned, and blocked
+    // every later send); (2) the pack runs under a hard timeout so a genuinely
+    // hung invoke (never resolves) still recovers with a visible error.
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const t = window.setTimeout(
+          () => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)),
+          ms,
+        );
+        promise.then(
+          (value) => { window.clearTimeout(t); resolve(value); },
+          (error) => { window.clearTimeout(t); reject(error); },
+        );
+      });
+
+    // Per-leg timeout: ONE slow/hung leg (OneDrive git, recursive file
+    // listing, pinned-file read) must degrade to its safe default instead of
+    // stalling the whole pack. Every leg is logged start→finish so a slow run
+    // can be traced to the exact leg from the [flow:prep] console lines.
+    const PREP_LEG_TIMEOUT_MS = 8_000;
+    const runLeg = <T,>(label: string, promise: Promise<T>, fallback: T): Promise<T> => {
+      const startedAt = Date.now();
+      logFlow('prep', `leg ${label} start`, { sessionId: targetSessionId });
+      return withTimeout(promise, PREP_LEG_TIMEOUT_MS, `prep:${label}`)
+        .then((value) => {
+          logFlow('prep', `leg ${label} ok`, { tookMs: Date.now() - startedAt });
+          return value;
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          logFlow('prep', `leg ${label} DEGRADED`, { tookMs: Date.now() - startedAt, error: msg });
+          return fallback;
+        });
+    };
+
+    const prepPromise = Promise.all([
+      runLeg(
+        'projectContext',
+        getCachedOrLoad('projectContext', workspaceRoot, () => detectProjectContext(workspaceRoot)),
+        undefined as ProjectContext | undefined,
+      ),
+      runLeg(
+        'memory',
+        // Combined memory block: merges the user-edited markdown (.openllm/
+        // memory.md) with the agent's knowledge graph (.openllm/memory.json) so
+        // the injected block reflects what the agent's memory_store tools write.
+        getCachedOrLoad('memory', workspaceRoot, () => loadCombinedMemoryBlock(workspaceRoot)),
+        '',
+      ),
+      runLeg(
+        'rules',
+        getCachedOrLoad('rules', workspaceRoot, () => resolveProjectRules(workspaceRoot)),
+        {
+          workspaceRules: '',
+          globalRules: '',
+          truncated: false,
+          tokenBudget: 4000,
+          safetyPolicy: { boundaries: [], untrustedSources: [], requireApprovalFor: [] },
+        } as Awaited<ReturnType<typeof resolveProjectRules>>,
+      ),
+      runLeg(
+        'skills',
+        getCachedOrLoad('skills', workspaceRoot, () =>
+          loadAgentSkills({
+            workspaceRoot,
+            disabledIds: disabledSkillIds,
+            patterns: FAST_SKILL_PATTERNS,
+          }),
+        ),
+        [] as Awaited<ReturnType<typeof loadAgentSkills>>,
+      ),
+      runLeg(
+        'env',
+        getCachedOrLoad('env', workspaceRoot, () => captureEnvironment(workspaceRoot)),
+        null,
+      ),
+      runLeg('mcp', buildMcpToolsSystemMessage(), ''),
+      runLeg(
+        'pinnedFiles',
+        Promise.all(
+          pinnedFiles.map(async (filePath) => {
+            // Support absolute paths (file picker) and workspace-relative pins.
+            const relPath = (() => {
+              const norm = filePath.replace(/\\/g, '/');
+              const root = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+              if (norm.toLowerCase().startsWith(root.toLowerCase() + '/')) {
+                return norm.slice(root.length + 1);
+              }
+              return filePath;
+            })();
+            try {
+              let content = await readWorkspaceFile(relPath, workspaceRoot);
+              if (content.length > MAX_PINNED_FILE_CHARS) {
+                content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
+              }
+              return `<context_file path="${relPath}">\n${content}\n</context_file>`;
+            } catch {
+              // Retry absolute path as-is if relative strip failed.
+              try {
+                let content = await readWorkspaceFile(filePath, workspaceRoot);
+                if (content.length > MAX_PINNED_FILE_CHARS) {
+                  content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
+                }
+                return `<context_file path="${filePath}">\n${content}\n</context_file>`;
+              } catch {
+                return `<context_file path="${filePath}" error="unreadable" />`;
+              }
+            }
+          }),
+        ),
+        [] as string[],
+      ),
+    ]);
+    // Backstop only — each leg self-bounds at PREP_LEG_TIMEOUT_MS, so a truly
+    // hung backend cannot hold the pack beyond that. This is a safety net for
+    // defects in the leg plumbing itself.
+    const PREP_TIMEOUT_MS = 30_000;
+    let prepPack: Awaited<typeof prepPromise>;
+    try {
+      prepPack = await withTimeout(prepPromise, PREP_TIMEOUT_MS, 'Context preparation');
+    } catch (err) {
+      // Surface + fully reset instead of hanging on "Preparing context…".
+      const prepErr = err instanceof Error ? err.message : String(err);
+      logFlow('prep', 'PREP FAILED — aborting send', { sessionId: targetSessionId, error: prepErr, tookMs: Date.now() - prepStartedAt });
+      runLockRef.current = null;
+      stopRequestedRef.current = false;
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setExecutingTools([]);
+      runningSessionIdRef.current = null;
+      setRunningSessionId(null);
+      onRunningChange?.(false);
+      onRunningSessionChange?.(null);
+      const prepErrorMsg: AgentMessage = {
+        id: `msg-${Date.now()}-prep-error`,
+        role: 'assistant',
+        content: `Failed to prepare context: ${prepErr}`,
+        createdAt: new Date().toISOString(),
+      };
+      updateSessionMessages(targetSessionId, (prev) => [...prev, prepErrorMsg]);
+      dbSaveMessage(targetSessionId, prepErrorMsg);
+      return;
+    }
     const [
       projectContext,
       projectMemory,
@@ -3688,54 +3911,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       env,
       mcpSystemMessage,
       pinnedParts,
-    ] = await Promise.all([
-      getCachedOrLoad('projectContext', workspaceRoot, () => detectProjectContext(workspaceRoot))
-        .catch(() => undefined as ProjectContext | undefined),
-      getCachedOrLoad('memory', workspaceRoot, () => loadMemory(workspaceRoot))
-        .catch(() => ({ entries: [] } as AgentMemory)),
-      getCachedOrLoad('rules', workspaceRoot, () => resolveProjectRules(workspaceRoot)),
-      getCachedOrLoad('skills', workspaceRoot, () =>
-        loadAgentSkills({
-          workspaceRoot,
-          disabledIds: disabledSkillIds,
-          patterns: FAST_SKILL_PATTERNS,
-        }),
-      ).catch(() => [] as Awaited<ReturnType<typeof loadAgentSkills>>),
-      getCachedOrLoad('env', workspaceRoot, () => captureEnvironment(workspaceRoot))
-        .catch(() => null),
-      buildMcpToolsSystemMessage(),
-      Promise.all(
-        pinnedFiles.map(async (filePath) => {
-          // Support absolute paths (file picker) and workspace-relative pins.
-          const relPath = (() => {
-            const norm = filePath.replace(/\\/g, '/');
-            const root = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '');
-            if (norm.toLowerCase().startsWith(root.toLowerCase() + '/')) {
-              return norm.slice(root.length + 1);
-            }
-            return filePath;
-          })();
-          try {
-            let content = await readWorkspaceFile(relPath, workspaceRoot);
-            if (content.length > MAX_PINNED_FILE_CHARS) {
-              content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
-            }
-            return `<context_file path="${relPath}">\n${content}\n</context_file>`;
-          } catch {
-            // Retry absolute path as-is if relative strip failed.
-            try {
-              let content = await readWorkspaceFile(filePath, workspaceRoot);
-              if (content.length > MAX_PINNED_FILE_CHARS) {
-                content = content.slice(0, MAX_PINNED_FILE_CHARS) + '\n... (truncated)';
-              }
-              return `<context_file path="${filePath}">\n${content}\n</context_file>`;
-            } catch {
-              return `<context_file path="${filePath}" error="unreadable" />`;
-            }
-          }
-        }),
-      ),
-    ]);
+    ] = prepPack;
+    logFlow('prep', 'context ready', { sessionId: targetSessionId, tookMs: Date.now() - prepStartedAt });
 
     // User hit Stop during prep — do not start the agent loop.
     if (stopRequestedRef.current) {
@@ -3749,7 +3926,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
 
     const projectContextStr = projectContext ? buildProjectContextPrompt(projectContext) : '';
-    const projectMemoryStr = formatMemoryBlock(projectMemory);
+    const projectMemoryStr = projectMemory;
 
     const rulesSections: string[] = [];
     if (projectRules.workspaceRules.trim()) {
@@ -3824,6 +4001,39 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       autoContextSuffix = '\n\n' + parts.join('\n');
     }
 
+    // Implicit invocation (Codex parity): when the user names a skill in plain
+    // text, inject its full content so the model follows it without needing to
+    // call the `skill` tool. Detection honors allow-implicit-invocation and the
+    // explicit /skills "<id>" path (which already injects).
+    const mentionedSkills = detectImplicitSkillMentions(messageToSend, enabledSkills);
+    const implicitBlock = formatImplicitSkillBlock(mentionedSkills);
+    if (implicitBlock) {
+      autoContextSuffix = (autoContextSuffix ? autoContextSuffix + '\n\n' : '\n\n') + implicitBlock;
+    }
+
+    // Skill → MCP dependencies (Codex parity): a skill may declare the MCP
+    // servers it needs (`dependencies.tools` with type/transport mcp). Resolve
+    // every skill this turn invokes (explicit /skills "…" plus implicit
+    // mentions) and auto-start those servers. mcpStartServer is idempotent
+    // (returns Ok when already running), so unconditional starts are cheap.
+    const invokedSkills = [...mentionedSkills];
+    const explicitSkillMatch = /^\[Using Skill: ([^\]]+)\]/i.exec(messageToSend);
+    if (explicitSkillMatch) {
+      const skillName = explicitSkillMatch[1].trim();
+      const matched =
+        enabledSkills.find((s) => s.name === skillName) ??
+        enabledSkills.find((s) => s.id === skillName);
+      if (matched) invokedSkills.push(matched);
+    }
+    for (const serverName of skillMcpServerDependencies(invokedSkills)) {
+      mcpStartServer(serverName).catch((err) => {
+        logFlow('skill', 'failed to auto-start MCP dependency', {
+          server: serverName,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+
     // ─── Small model fix: merge system messages and omit verbose tool text ───
     // Small models (3B/7B) parrot natural-language tool descriptions from
     // buildToolsSystemMessage() instead of calling tools. Rely on the native
@@ -3878,8 +4088,27 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setAgentPhase(AgentPhase.explore);
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
     runLockRef.current = loopPromise;
+    logFlow('send', 'agent run started', { sessionId: targetSessionId, model: selectedModel, agentMode });
     try {
       await loopPromise;
+      logFlow('send', 'agent run completed', { sessionId: targetSessionId });
+    } catch (err) {
+      // runAgentLoop can reject before the runner's own error handling (e.g.
+      // executor setup). That must never be silent — surface + log it.
+      const runErr = err instanceof Error ? err.message : String(err);
+      logFlow('run', 'runAgentLoop REJECTED', { error: runErr });
+      try {
+        const runErrMsg: AgentMessage = {
+          id: `msg-${Date.now()}-run-error`,
+          role: 'assistant',
+          content: `Error: ${classifyGenerationError(runErr)}`,
+          createdAt: new Date().toISOString(),
+        };
+        updateSessionMessages(targetSessionId, (prev) => [...prev, runErrMsg]);
+        dbSaveMessage(targetSessionId, runErrMsg);
+      } catch {
+        // best effort — never throw out of the catch
+      }
     } finally {
       // ALWAYS clear run locks / streaming flags when the loop ends — normal
       // finish, stop, error, or render crash. Leaving isStreaming true here
@@ -3982,6 +4211,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // it yet or mid-flight work can re-bind a fresh non-aborted signal.
     const abortedController = abortControllerRef.current;
     abortedController?.abort();
+    // P4: cancel the generation server-side too (llama-server / cloud stream)
+    // so Stop doesn't just drop the frontend promise while Rust keeps burning
+    // tokens. Best-effort — the stream may already have finished.
+    try {
+      void stopAgentGeneration();
+    } catch { /* ignore */ }
     const stopSessionId =
       runningSessionIdRef.current || resolveSessionId(activeSessionId);
     if (stopSessionId) {
@@ -4346,82 +4581,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         </div>
       )}
 
-      {/* Rewind toolbar — Codex-style session checkpoints (editor mode) */}
-      {!minimal && (
+      {/* Rewind lives on the per-message button — no toolbar in the composer. */}
+      {rewindNotice && !minimal && (
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-[rgba(250,249,245,0.06)] bg-[#141413]">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setRewindMenuOpen((o) => !o)}
-              className="click-scale flex items-center gap-1.5 px-2 py-1 text-[11px] text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.05)] rounded-lg transition-all border border-[rgba(250,249,245,0.06)]"
-              title="Rewind the session to an earlier checkpoint (restores files + conversation)"
-              aria-label="Rewind session"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 8v8m3-9H5a1 1 0 00-1 1v7a1 1 0 001 1h4a1 1 0 001-1V9a1 1 0 00-1-1z" />
-              </svg>
-              <span>Rewind</span>
-              {rewindPoints.length > 0 && (
-                <span className="min-w-[16px] px-1 py-px rounded-full bg-[#C15F3C]/20 text-[#E8A090] text-[10px] font-mono text-center">
-                  {rewindPoints.length}
-                </span>
-              )}
-            </button>
-            {rewindMenuOpen && (
-              <div className="absolute top-full left-0 mt-1 z-50 w-72 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-lg shadow-2xl py-1 max-h-72 overflow-y-auto">
-                <div className="px-3 py-1.5 text-[10px] text-[#6c6a64] uppercase tracking-wider">
-                  Rewind to checkpoint
-                </div>
-                {rewindPoints.length === 0 ? (
-                  <div className="px-3 py-2 text-[11px] text-[#6c6a64]">
-                    No checkpoints yet — one is created automatically at the start of every turn.
-                  </div>
-                ) : (
-                  rewindPoints.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => void rewindTo(p.id)}
-                      className="click-scale w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors flex items-start gap-2"
-                      title={`Rewind to before "${p.label}" — restores files and removes this turn and everything after`}
-                    >
-                      <svg className="w-3 h-3 mt-0.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v5h5" />
-                      </svg>
-                      <span className="min-w-0">
-                        <span className="block text-[12px] text-[#e8e4dc] truncate">{p.label}</span>
-                        <span className="block text-[10px] text-[#6c6a64] font-mono mt-0.5">
-                          {new Date(p.timestamp).toLocaleString()}
-                        </span>
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => void createCheckpointNow()}
-            className="click-scale flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)] rounded-lg transition-all border border-[rgba(250,249,245,0.06)]"
-            title="Create a manual checkpoint now"
+          <span
+            className={`text-[11px] ${
+              rewindNotice.tone === 'ok' ? 'text-[#7AC090]' : 'text-[#E07070]'
+            }`}
           >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m-7-7h14" />
-            </svg>
-            <span>Checkpoint</span>
-          </button>
-          {rewindNotice && (
-            <span
-              className={`text-[11px] ${
-                rewindNotice.tone === 'ok' ? 'text-[#7AC090]' : 'text-[#E07070]'
-              }`}
-            >
-              {rewindNotice.text}
-            </span>
-          )}
+            {rewindNotice.text}
+          </span>
         </div>
       )}
 
@@ -4508,7 +4677,30 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           return (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className={isSettled ? '' : 'animate-rise-in'}>
             {msg.role === 'user' ? (
-              <div className="flex justify-end mb-0.5">
+              <div className="flex justify-end mb-0.5 group items-center gap-1.5">
+                {(() => {
+                  const point = rewindPoints.find((p) => p.messageIndex === index);
+                  return (
+                    <button
+                      type="button"
+                      aria-label="Rewind to before this message"
+                      title={
+                        point
+                          ? `Rewind to before this message — files and conversation restored to "${point.label}"`
+                          : 'Rewind unavailable — no snapshot exists for this message (needs a git workspace)'
+                      }
+                      // Always visible — the user asked for the rewind button
+                      // attached to EVERY message, not hidden behind hover.
+                      className="p-1 rounded-md text-[#8a867e] hover:text-[#E8A090] hover:bg-[rgba(193,95,60,0.10)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      onClick={() => handleRewindToMessage(index)}
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v5h5" />
+                      </svg>
+                    </button>
+                  );
+                })()}
                 <div className="flex flex-col items-end max-w-[85%]">
                   {attachmentLabel && (
                     <div className="mb-1.5">
@@ -4892,27 +5084,38 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         />
         {/* A4: Slash command picker dropdown */}
         {slashQuery !== null && (
-          <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col">
-            {[
-              { id: '/skills', label: 'Use a specific skill' },
-              { id: '/compact', label: 'Compact context window' },
-              { id: '/lsp on', label: 'Enable LSP' },
-              { id: '/lsp off', label: 'Disable LSP' },
-              { id: '/lsp status', label: 'Check LSP status' },
-              { id: '/help', label: 'Show help' }
-            ].filter(cmd => cmd.id.includes(slashQuery.toLowerCase())).map((cmd, idx) => (
+          <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[340px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[240px]">
+            {slashMenuEntries.filter(
+              (entry) =>
+                entry.id.includes(slashQuery.toLowerCase()) ||
+                entry.label.toLowerCase().includes(slashQuery.toLowerCase()),
+            ).map((entry, idx) => (
               <button
-                key={cmd.id}
+                key={entry.id}
                 type="button"
-                onClick={(e) => { e.preventDefault(); insertSlashCommandAtCaret(cmd.id); }}
-                onMouseDown={(e) => { e.preventDefault(); insertSlashCommandAtCaret(cmd.id); }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (entry.skillId) {
+                    insertSkillAtCaret(entry.skillId);
+                  } else {
+                    insertSlashCommandAtCaret(entry.id);
+                  }
+                }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  if (entry.skillId) {
+                    insertSkillAtCaret(entry.skillId);
+                  } else {
+                    insertSlashCommandAtCaret(entry.id);
+                  }
+                }}
                 className={`flex items-center gap-3 px-3 py-2 text-left text-[13px] ${
                   idx === slashIndex ? 'bg-[rgba(193,95,60,0.15)] text-[#e8e4dc]' : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.05)]'
                 }`}
               >
                 <div className="flex flex-col overflow-hidden">
-                  <span className="font-mono text-[12px] text-[#e8e4dc] leading-tight">{cmd.id}</span>
-                  <span className="text-[11px] text-[#6c6a64] truncate mt-0.5">{cmd.label}</span>
+                  <span className="font-mono text-[12px] text-[#e8e4dc] leading-tight truncate">{entry.id}</span>
+                  <span className="text-[11px] text-[#6c6a64] truncate mt-0.5">{entry.label}</span>
                 </div>
               </button>
             ))}
@@ -5048,9 +5251,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   onKeyDown={(e) => {
                     // Slash command picker keyboard nav
                     if (slashQuery !== null) {
-                      const slashCommands = [
-                        { id: '/skills' }, { id: '/compact' }, { id: '/lsp on' }, { id: '/lsp off' }, { id: '/lsp status' }, { id: '/help' }
-                      ].filter(cmd => cmd.id.includes(slashQuery.toLowerCase()));
+                      const slashCommands = slashMenuEntries.filter(
+                        (entry) =>
+                          entry.id.includes(slashQuery.toLowerCase()) ||
+                          entry.label.toLowerCase().includes(slashQuery.toLowerCase()),
+                      );
                       
                       if (slashCommands.length > 0) {
                         if (e.key === 'ArrowDown') {
@@ -5065,7 +5270,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                         }
                         if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
                           e.preventDefault();
-                          insertSlashCommandAtCaret(slashCommands[slashIndex].id);
+                          const entry = slashCommands[slashIndex] ?? slashCommands[0];
+                          if (entry?.skillId) {
+                            insertSkillAtCaret(entry.skillId);
+                          } else {
+                            insertSlashCommandAtCaret(entry.id);
+                          }
                           return;
                         }
                       }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { createBranch, runGitCommand } from '../../lib/coding/tauri';
+import { createBranch, runGitCommand, openExternalUrl } from '../../lib/coding/tauri';
 import { parseGitStatus, parseGitBranch, type GitStatus, type GitBranch } from '../../lib/coding/gitTools';
 import { LoadingSpinner } from '../LoadingSpinner';
 import { useAppStore } from '../../store/appStore';
@@ -239,7 +239,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
 
   const openRemote = useCallback(async () => {
     if (remoteUrl) {
-      window.open(remoteUrl, '_blank', 'noopener,noreferrer');
+      openExternalUrl(remoteUrl);
       return;
     }
     setRemoteLoading(true);
@@ -247,7 +247,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
       const raw = await runGitCommand(workspaceRoot, ['remote', 'get-url', 'origin']);
       const url = normalizeGitRemoteUrl(raw.trim()) ?? raw.trim();
       setRemoteUrl(url);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      openExternalUrl(url);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       addToast(`No remote configured: ${errorMessage}`, 'error');
