@@ -1,9 +1,14 @@
 /**
- * Sandbox — command risk classification and workspace containment for shell commands.
+ * Command risk policy — classification and workspace path checks for shell commands.
  *
- * Default policy: shell commands are workspace-only and dangerous/network commands
- * require explicit escalation. This is a policy/classification layer; true OS-level
- * isolation (seccomp, Docker, sandbox-exec) can be added behind the same interface.
+ * IMPORTANT (RT-01): This is **not** an OS sandbox. Dangerous/network commands are
+ * classified and may be blocked or require approval, but approved `run_command`
+ * still executes on the real host OS. Do not market this as "sandboxed agent"
+ * execution. True OS-level isolation (seccomp, Docker, sandbox-exec, AppContainer)
+ * can be added later behind the same `SandboxPolicy` interface.
+ *
+ * Default policy: shell commands are workspace-scoped and dangerous/network
+ * commands require explicit escalation.
  */
 
 /** Normalize a path: unify separators, remove trailing slashes, and resolve `.`/`..`. */

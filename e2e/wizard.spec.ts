@@ -1,111 +1,53 @@
 import { browser, $, expect } from '@wdio/globals';
+import { navigateTo } from './helpers';
 
 describe('Model Wizard Tests', () => {
-  beforeEach(async () => {
-    await browser.pause(2000);
-    
-    // Navigate to model library
-    const libraryBtn = await $('button*=Model').catch(() => null);
-    if (libraryBtn) {
-      await libraryBtn.click();
-      await browser.pause(1000);
-    }
+  before(async () => {
+    await navigateTo('library');
   });
 
   it('should open model wizard', async () => {
+    const wizardButton = await $('button*=Model Wizard');
+    await wizardButton.waitForExist({ timeout: 10000 });
+    await wizardButton.click();
     await browser.pause(1000);
-    
-    const wizardButton = await $('button*=Model Wizard').catch(() => 
-      $('[data-testid="model-wizard"]').catch(() => null)
-    );
-    
-    if (wizardButton) {
-      await wizardButton.click();
-      await browser.pause(1000);
-      
-      // Check if wizard modal opened
-      const wizardModal = await $('[data-testid="wizard-modal"]').catch(() => 
-        $('*=Wizard').catch(() => null)
-      );
-      
-      if (wizardModal) {
-        const isDisplayed = await wizardModal.isDisplayed();
-        console.log('Wizard modal opened:', isDisplayed);
-        expect(isDisplayed).toBe(true);
-      }
-    } else {
-      console.log('Model Wizard button not found');
-    }
+
+    const wizardTitle = await $('h2*=Model Setup Wizard');
+    await wizardTitle.waitForExist({ timeout: 10000 });
+    await expect(wizardTitle).toBeDisplayed();
+    console.log('Wizard modal opened');
   });
 
-  it('should allow entering use case', async () => {
-    await browser.pause(1000);
-    
-    // Open wizard first
-    const wizardButton = await $('button*=Model Wizard').catch(() => null);
-    if (wizardButton) {
-      await wizardButton.click();
-      await browser.pause(1000);
-    }
-    
-    // Look for use case input
-    const useCaseInput = await $('textarea').catch(() => 
-      $('input[type="text"]').catch(() => null)
-    );
-    
-    if (useCaseInput) {
-      await useCaseInput.setValue('I need a model for code generation');
-      await browser.pause(500);
-      console.log('Entered use case');
-    } else {
-      console.log('Use case input not found');
-    }
+  it('should show the hardware scan stage first', async () => {
+    const hardware = await $('h3*=Hardware scan');
+    await hardware.waitForExist({ timeout: 10000 });
+    await expect(hardware).toBeDisplayed();
+    console.log('Hardware scan stage shown');
   });
 
-  it('should get AI recommendations', async () => {
-    await browser.pause(1000);
-    
-    // Open wizard
-    const wizardButton = await $('button*=Model Wizard').catch(() => null);
-    if (wizardButton) {
-      await wizardButton.click();
-      await browser.pause(1000);
-    }
-    
-    // Look for recommendations section
-    const recommendations = await $('[data-testid="recommendations"]').catch(() => 
-      $('*=Recommended').catch(() => null)
-    );
-    
-    if (recommendations) {
-      console.log('Recommendations section found');
-      expect(await recommendations.isExisting()).toBe(true);
-    } else {
-      console.log('Recommendations not found - may need API key configured');
-    }
+  it('should advance to the use case entry stage', async () => {
+    const nextButton = await $('button*=Next');
+    await nextButton.waitForExist({ timeout: 10000 });
+    await nextButton.click();
+    await browser.pause(500);
+
+    const useCase = await $('h3*=Select use case');
+    await useCase.waitForExist({ timeout: 10000 });
+    await expect(useCase).toBeDisplayed();
+    console.log('Use case stage shown');
   });
 
   it('should close wizard', async () => {
-    await browser.pause(1000);
-    
-    // Open wizard
-    const wizardButton = await $('button*=Model Wizard').catch(() => null);
-    if (wizardButton) {
-      await wizardButton.click();
-      await browser.pause(1000);
-    }
-    
-    // Look for close button
-    const closeButton = await $('button[title*="Close"]').catch(() => 
-      $('button*=×').catch(() => null)
-    );
-    
-    if (closeButton) {
-      await closeButton.click();
-      await browser.pause(500);
-      console.log('Wizard closed');
-    } else {
-      console.log('Close button not found');
-    }
+    const closeButton = await $('[aria-label="Close wizard"]');
+    await closeButton.waitForExist({ timeout: 10000 });
+    await closeButton.click();
+    await browser.pause(500);
+
+    // Modal is gone; the library header remains.
+    const heading = await $('h1*=Model Library');
+    await heading.waitForExist({ timeout: 10000 });
+    const wizardGone = await $('h2*=Model Setup Wizard').isExisting();
+    console.log('Wizard closed (modal gone):', !wizardGone);
+    expect(wizardGone).toBe(false);
   });
 });

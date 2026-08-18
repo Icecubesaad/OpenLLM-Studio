@@ -7,6 +7,7 @@ import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig'
 import type { Project } from '../lib/coding/tauri';
 import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding/types';
 import { AgentPhase } from '../lib/coding/agentState';
+import { invoke } from '../lib/tauriInvoke';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -189,6 +190,7 @@ interface AppState {
   activateLicense: (key: string) => Promise<{ tier: 'free' | 'pro' | 'team' | 'enterprise' }>;
   checkLicense: () => Promise<void>;
   dismissUpgradeBanner: () => void;
+  setUpgradeBanner: (feature: string | null) => void;
   setTeamConnection: (connection: { host: string; token: string } | null) => void;
 
   // Shared agent state setters
@@ -249,7 +251,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   editorPreferences: loadEditorPreferences(),
 
-  workspaceRoot: localStorage.getItem('openllm-last-workspace-root'),
+  // Hydrate last workspace, but treat empty/whitespace as null so a cleared
+  // key never becomes a truthy path that re-opens a deleted project.
+  workspaceRoot: (() => {
+    try {
+      const raw = localStorage.getItem('openllm-last-workspace-root');
+      if (!raw || !raw.trim()) return null;
+      return raw.trim();
+    } catch {
+      return null;
+    }
+  })(),
 
   projects: [],
 
@@ -469,19 +481,26 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 
+  // App is fully free for now — license activation is intentionally a no-op
+  // stub. Do not wire to Rust LicenseManager until paid tiers launch.
   activateLicense: async (_key) => {
     set({ licenseLoading: true });
-    // Stub: real license activation goes here.
     const tier = 'pro' as const;
     set({ licenseLoading: false, licenseTier: tier });
     return { tier };
   },
 
   checkLicense: async () => {
-    // Stub: real license validation goes here.
+    // No-op while the product is free for everyone.
   },
 
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
+
+  // P1-3: surface the upgrade modal when a Rust gate error fires (e.g.
+  // "requires a higher tier" / "used all N agent sessions this month").
+  // Mounted in App.tsx via <UpgradeModal />.
+  setUpgradeBanner: (feature: string | null) =>
+    set({ showUpgradeBanner: true, upgradeBannerFeature: feature }),
 
   setTeamConnection: (teamConnection) => set({ teamConnection }),
 
@@ -572,11 +591,37 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Persist the last active workspace so the "Code" entry point can recall it
     // (UX plan §1 Path A) and re-seed the project selector pill without making
     // the user re-open a folder each launch.
-    const normalized = path
-      ? path.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([A-Za-z]):/, (m) => m.toLowerCase())
-      : path;
+    // Empty string and whitespace are treated as "no project" (null) so callers
+    // that pass '' after deleting the last project still land on a clean empty state.
+    const normalized =
+      path && typeof path === 'string' && path.trim()
+        ? path
+            .replace(/\\/g, '/')
+            .replace(/\/+$/, '')
+            .replace(/^([A-Za-z]):/, (m) => m.toLowerCase())
+        : null;
     if (normalized) {
       localStorage.setItem('openllm-last-workspace-root', normalized);
+      // SEC: pin the backend's allowed workspace root so Rust-side scope guards
+      // (require_workspace_within_allowed) compare against the folder the user
+      // actually opened. Without this the backend adopts whichever root the
+      // first guarded command happens to pass. Fire-and-forget: the guards fall
+      // back to trust-on-first-use if this has not landed yet.
+      void invoke('set_workspace_root', { workspaceRoot: normalized }).catch(() => {
+        /* older backend or unreadable path — guards still self-pin */
+      });
+      // SEC: pin the OS sandbox to the same root (workspace profile). Idempotent
+      // on the Rust side — once active, later calls return the pinned profile.
+      // Network stays enabled so the agent can reach LLM APIs.
+      void invoke('sandbox_apply', {
+        workspaceRoot: normalized,
+        profile: 'workspace',
+        allowedRead: [],
+        allowedWrite: [],
+        networkEnabled: true,
+      }).catch(() => {
+        /* sandbox unavailable (older backend) — file ops stay workspace-guarded */
+      });
     } else {
       localStorage.removeItem('openllm-last-workspace-root');
     }

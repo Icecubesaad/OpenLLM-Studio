@@ -122,10 +122,36 @@ function extractExecuteToolCases(toolExecutorTs: string): string[] {
   return names;
 }
 
+/** Strip // line comments so brace scanning never trips on braces in prose. */
+function stripLineComments(source: string): string {
+  return source.replace(/\/\/[^\n]*/g, '');
+}
+
+/**
+ * Extract the brace-delimited body of an object-literal constant, skipping
+ * `//` line comments first. A naive `[^}]+` capture (or a plain brace scan)
+ * truncates at the first '{'/'}' that appears inside a comment — e.g. the
+ * "permissions starts as {}" prose — silently dropping every later entry.
+ */
+function extractObjectBody(source: string, headerRegex: RegExp): string {
+  const clean = stripLineComments(source);
+  const match = clean.match(headerRegex);
+  if (!match) throw new Error('Could not find object literal');
+  let braceDepth = 1;
+  let i = match.index! + match[0].length;
+  while (braceDepth > 0 && i < clean.length) {
+    if (clean[i] === '{') braceDepth++;
+    else if (clean[i] === '}') braceDepth--;
+    i++;
+  }
+  return clean.slice(match.index! + match[0].length, i - 1);
+}
+
 function extractDefaultPermissionKeys(permissionsTs: string): string[] {
-  const match = permissionsTs.match(/export\s+const\s+DEFAULT_PERMISSIONS\s*:\s*Record<[^>]+>\s*=\s*\{([^}]+)\}/s);
-  if (!match) throw new Error('Could not find DEFAULT_PERMISSIONS');
-  const block = match[1];
+  const block = extractObjectBody(
+    permissionsTs,
+    /export\s+const\s+DEFAULT_PERMISSIONS\s*:\s*Record<[^>]+>\s*=\s*\{/,
+  );
   const regex = /([\w_]+)\s*:\s*['"](allow|ask|deny)['"]/g;
   const result: string[] = [];
   let m: RegExpExecArray | null;
@@ -136,10 +162,11 @@ function extractDefaultPermissionKeys(permissionsTs: string): string[] {
 }
 
 function extractToolRiskClasses(toolExecutorTs: string): Record<string, string> {
+  const block = extractObjectBody(
+    toolExecutorTs,
+    /const\s+TOOL_RISK_CLASSES\s*:\s*Record<[^>]+>\s*=\s*\{/,
+  );
   const map: Record<string, string> = {};
-  const match = toolExecutorTs.match(/const\s+TOOL_RISK_CLASSES\s*:\s*Record<[^>]+>\s*=\s*\{([^}]+)\}/s);
-  if (!match) throw new Error('Could not find TOOL_RISK_CLASSES');
-  const block = match[1];
   const regex = /([\w_]+)\s*:\s*['"]([\w-]+)['"]/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(block)) !== null) {

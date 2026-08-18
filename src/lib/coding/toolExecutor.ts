@@ -1,29 +1,94 @@
 import * as codingTauri from './tauri';
 import { terminalRunCommand, terminalStartProcess, terminalReadProcessOutput, terminalKillProcess, terminalListProcesses, terminalKillOwnedProcesses, listenToCommandOutput, listenToCommandStatus, listenToCommandExit } from './terminal';
 import type { CommandOutput, CommandOutputEvent, CommandStatusEvent, CommandExitEvent } from './terminal';
+import {
+  applyShellCwd,
+  applyShellEnv,
+  detectShellPlatform,
+  extractLeadingExports,
+  formatCwdFooter,
+  isEnvKeyAllowed,
+  parseCwdMarker,
+  tryParsePureCd,
+  tryParsePureExport,
+  wrapCommandWithSessionState,
+  type ShellPlatform,
+} from './shellSession';
+import {
+  extractMonitorEvents,
+  formatMonitorEventReminder,
+  formatMonitorExitReminder,
+  formatMonitorStartMessage,
+  formatMonitorTimeoutReminder,
+  isMonitorTimedOut,
+  makeMonitorId,
+  validateMonitorInput,
+  type MonitorRecord,
+} from './monitors';
 import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
+import {
+  TODO_NEWLINE_ITEM_RE,
+  TODO_COMMA_SPLIT_RE,
+  isTodoDone,
+  stripTodoMarker,
+} from './todoMarkers';
 import { getOutputCapForModel } from './modelTiers';
 import type { PermissionsMap, ToolPermissionValue, TrustLevel } from './permissions';
 import { checkPermission as checkToolPermission, getPermissionsForTrustLevel } from './permissions';
-import { runSubagent } from './subagents';
+import { runSubagent, runSubagentBackground, runBatchSubagents, getBackgroundSubagent, listBackgroundSubagents, waitForBackgroundSubagents, isSessionAtCapacity, type BackgroundSubagentHandle } from './subagents';
 import { getAgent, listAgents } from './agents';
 import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
-import { runVerificationOrchestrator } from './verificationOrchestrator';
 import { clearSearchCodebase } from './codebaseIndex';
 import { getHybridIndex, clearHybridIndex } from './hybridIndex';
 import { runTests } from './testRunner';
+import { searchMcpTools } from './tools';
 import { createCheckpoint, undoCheckpoint } from './checkpoint';
 import { CodeGraph } from './codeGraph';
 import { Sandbox, DEFAULT_SANDBOX_POLICY } from './sandbox';
 import { redactSecrets } from './safety';
 import { autoReviewEscalation } from './autoReview';
 import { MemoryStore, getMemoryStore } from './memoryStore';
+import { autoModeFastPath, type ClassifierContext } from './permissionClassifier';
+import { HunkTracker, getHunkTracker } from './hunkTracker';
+import { getAgentBrain } from './agentBrain';
+import { AGENT_ROLES, type AgentRole } from './agentTeam';
+import {
+  isPlanMarkdownPath,
+  isOpenllmPlansPath,
+  resolvePlanWritePath,
+  OPENLLM_PLANS_DIR,
+} from './planPaths';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/**
+ * A broad project request has several independent unknowns. Letting the model
+ * satisfy it with one generic explorer loses the parallelism and produces no
+ * real preflight plan. This guard catches the exact vague one-agent shape and
+ * sends it back to the model with an actionable batch_task correction.
+ */
+function requiresParallelDiscovery(agentName: string, description: string): boolean {
+  const text = description.trim().toLowerCase();
+  // Any broad exploration/research task should use batch_task with 2+ subagents
+  if (['explore', 'explorer'].includes(agentName.trim().toLowerCase())) {
+    return /\b(?:full|entire|whole|complete|all)\s+(?:project|codebase|repository)\b/.test(text)
+      || /\b(?:project|codebase|repository)\s+structure\b/.test(text)
+      || /\b(?:make|ship|prepare)\b.*\bproduction[-\s]?ready\b/.test(text)
+      || /\b(?:understand|audit)\b.*\b(?:the\s+)?(?:project|codebase|repository)\b/.test(text)
+      || /\b(?:explore|map|survey|inspect|discover|review|analyze)\b/.test(text);
+  }
+  // ANY single task that mentions multiple independent concerns should use batch_task
+  const hasMultipleConcerns = (text.match(/\b(and|also|plus|additionally|then)\b/g) || []).length >= 1
+    && /\b(?:test|build|config|security|deploy|ci|ui|api|backend|frontend|database|schema)\b/.test(text);
+  if (hasMultipleConcerns) return true;
+  // Any task that says "explore" or "research" for a broad scope
+  if (/\b(?:explore|research|investigate|audit|review)\b.*\b(?:project|codebase|app|application|system|module)\b/.test(text)) return true;
+  return false;
+}
 
 /** Risk classification for built-in coding tools. */
 export type ToolRiskClass =
@@ -51,6 +116,7 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   read_process_output: 'read-only',
   list_processes: 'read-only',
   skill: 'read-only',
+  search_mcp_tools: 'read-only',
   attempt_completion: 'read-only',
   todowrite: 'read-only',
   memory_recall: 'read-only',
@@ -77,24 +143,24 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   run_tests: 'terminal',
   start_process: 'terminal',
   kill_process: 'terminal',
+  monitor: 'terminal',
 
   // network
-  webfetch: 'network',
-  websearch: 'network',
-  task: 'network',
-  git_commit: 'network',
-};
+    webfetch: 'network',
+    websearch: 'network',
+    task: 'network',
+    batch_task: 'network',
+    git_commit: 'network',
+
+    // read-only (subagent status checks — pure in-memory reads, no network/writes)
+    check_subagent: 'read-only',
+    list_subagents: 'read-only',
+    wait_tasks: 'read-only',
+  };
 
 /** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
 export function getToolRiskClass(toolName: string): ToolRiskClass {
   return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
-}
-
-/** Whether a path points to a plan/TODO markdown file. */
-function isPlanMarkdownFile(path: string): boolean {
-  const basename = path.split(/[\\/]/).pop() || '';
-  const lower = basename.toLowerCase();
-  return lower.endsWith('.md') && (lower.includes('plan') || lower.includes('todo'));
 }
 
 /** Mutating MCP tool name patterns. Case-insensitive substring match. */
@@ -144,8 +210,16 @@ export class ToolExecutor {
   /** Abort signal for cancelling in-flight API calls. */
   private abortSignal: AbortSignal | null = null;
 
-  /** When true, only write_file to plan.md is allowed. */
+  /** When true, only write_file under .openllm/plans/*.md is allowed. */
   private planModeActive: boolean = false;
+
+  /** When true, subagents spawned by this executor may auto-approve tools that
+   *  would otherwise need confirmation (inherited from the parent's mode). */
+  private autoApprove: boolean = false;
+
+  /** Nesting depth of this executor. 0 = main agent. Propagated to subagents so
+   *  MAX_SUBAGENT_DEPTH actually bounds nesting (previously always 0 → unbounded). */
+  private depth: number = 0;
 
   /** When true (default), run the linter after every write/edit/patch and
    *  append diagnostics to the tool result so the model can self-correct. */
@@ -156,6 +230,11 @@ export class ToolExecutor {
 
   /** Agent run id that owns processes started by this executor. */
   private currentRunId: string | null = null;
+
+  /** Tracks files written in recent steps to detect and warn about
+   *  compounding overwrites with unrelated content. Keyed by lowercased
+   *  path, value is { content, step } from the last write. */
+  private recentlyWrittenFiles: Map<string, { content: string; step: number }> = new Map();
 
   /** Set of file paths the parent agent has read. Used to build context seed
    *  for subagents so they don't re-read files the parent already examined.
@@ -183,10 +262,53 @@ export class ToolExecutor {
   private sandbox: Sandbox;
 
   /** Long-term memory store for this workspace. */
-  private memoryStore: MemoryStore | null = null;
+    private memoryStore: MemoryStore | null = null;
+
+    /** Hunk tracker for agent vs external change attribution (Grok parity). */
+      private hunkTracker: HunkTracker;
 
   /** Step number of the current agent turn; used when recording file events. */
   private currentStepNumber: number = 0;
+
+  /**
+   * Persistent shell working directory for run_command (session-scoped).
+   * Starts at workspace root; updated via pure `cd` or post-command cwd marker.
+   */
+  private shellCwd: string;
+  private shellPlatform: ShellPlatform;
+  /**
+   * Sticky env vars restored before each run_command (pure export / $env:).
+   * Blocked system keys never enter this map (see shellSession.BLOCKED_ENV_KEYS).
+   */
+  private shellEnv: Record<string, string> = {};
+  /** Background monitors started via the `monitor` tool. */
+  private monitors = new Map<string, MonitorRecord>();
+  private monitorSeq = 0;
+
+  /** Current shell cwd used for run_command (absolute path). */
+  getShellCwd(): string {
+    return this.shellCwd;
+  }
+
+  /** Sticky env snapshot (copy). */
+  getShellEnv(): Record<string, string> {
+    return { ...this.shellEnv };
+  }
+
+  /** Reset shell cwd back to workspace root (e.g. new agent run). */
+  resetShellCwd(): void {
+    this.shellCwd = this.workspaceRoot;
+  }
+
+  /** Clear sticky env (session reset). */
+  resetShellEnv(): void {
+    this.shellEnv = {};
+  }
+
+  /** Registered monitors (copy of records). */
+  getMonitors(): MonitorRecord[] {
+    return Array.from(this.monitors.values()).map((m) => ({ ...m }));
+  }
 
   trackFileRead(path: string): void {
     if (!this.recentFileReads) this.recentFileReads = new Set();
@@ -250,6 +372,18 @@ export class ToolExecutor {
     this.planModeActive = active;
   }
 
+  /** Set whether subagents spawned by this executor may auto-approve tools
+   *  that would otherwise require confirmation. Inherited from the parent's
+   *  auto-approve mode so subagents don't silently bypass approval gates. */
+  setAutoApprove(active: boolean): void {
+    this.autoApprove = active;
+  }
+
+  /** Set this executor's nesting depth (0 = main agent). Children get depth+1. */
+  setDepth(depth: number): void {
+    this.depth = depth;
+  }
+
   /** Enable/disable post-edit linter (LSP-style) diagnostics. When disabled,
    *  getLintDiagnostics returns '' so tool results stay clean and quiet. */
   setLspEnabled(enabled: boolean): void {
@@ -269,9 +403,12 @@ export class ToolExecutor {
   constructor(workspaceRoot: string, modelName: string = '') {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
+    this.shellCwd = workspaceRoot;
+    this.shellPlatform = detectShellPlatform();
     this.sandbox = new Sandbox(workspaceRoot, DEFAULT_SANDBOX_POLICY);
-    this.memoryStore = getMemoryStore(workspaceRoot);
-  }
+        this.memoryStore = getMemoryStore(workspaceRoot);
+        this.hunkTracker = getHunkTracker(workspaceRoot);
+      }
 
   /** Set the current agent step number so file events can be tagged. */
   setStepNumber(step: number): void {
@@ -289,6 +426,132 @@ export class ToolExecutor {
       this.memoryStore = getMemoryStore(this.workspaceRoot);
     }
     return this.memoryStore;
+  }
+
+  /** Return all stored memory facts for auto-injection into agent context.
+   *  Called by AgentRunner at the start of each run so the agent sees
+   *  relevant memories without needing to manually call memory_recall. */
+  async getMemoryForContext(): Promise<string> {
+    try {
+      const facts = await this.memoryStoreTool().recallAll(50);
+      return this.memoryStoreTool().formatRecallBlock(facts);
+    } catch {
+      return '';
+    }
+  }
+
+  /** Auto-learn from tool failures. When a command or tool call fails with
+   *  a recoverable error, store a lesson in memory so the agent doesn't
+   *  repeat the same mistake in future sessions. This is the automatic
+   *  learning loop — the agent doesn't need to manually call memory_store
+   *  for common mistakes. */
+  async autoLearnFromFailures(
+    toolResults: Array<{ toolName: string; args?: Record<string, unknown>; content: string }>,
+  ): Promise<void> {
+    for (const tr of toolResults) {
+      const content = tr.content || '';
+      // Only learn from errors, not successes.
+      if (!content.toLowerCase().startsWith('error') && !content.includes('not recognized')) continue;
+
+      const command = String(tr.args?.command || '');
+      let stored = false;
+
+      // PowerShell && errors → store a lesson about using ; instead
+      if (command.includes('&&') && (content.includes("'&&'") || content.includes('token'))) {
+        await this.memoryStoreTool().addObservation(
+          'shell', 'requires',
+          'use semicolons (;) instead of && to chain commands — PowerShell does not support &&',
+          ['shell', 'powershell', 'windows'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Command classified as Server → store a lesson about start_process
+      if (content.includes('classified as') && content.includes('terminal_start_process')) {
+        const cmdStart = command.split(' ').slice(0, 3).join(' ');
+        await this.memoryStoreTool().addObservation(
+          'shell', 'requires',
+          `"${cmdStart}…" is classified as a long-running command — use start_process instead of run_command for it`,
+          ['shell', 'commands'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Bare filename write_file rejection → store a lesson about paths
+      if (tr.toolName === 'write_file' && content.includes('no directory path')) {
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          'always include the full relative path in write_file, not just a bare filename — bare filenames are blocked',
+          ['files', 'paths'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Overwrite guard → store a lesson about not overwriting
+      if (tr.toolName === 'write_file' && content.includes('completely different content')) {
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          'do not overwrite files with completely unrelated content — check the file path before writing',
+          ['files', 'paths'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // Path is outside workspace root → store a lesson about path resolution
+      if (content.includes('outside workspace root')) {
+        const path = String(tr.args?.path || tr.args?.file || '');
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          `paths must be workspace-relative — "${path}" was rejected as outside workspace root. Use relative paths from the project root, never absolute paths`,
+          ['files', 'paths'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // edit_file search string not found → store a lesson about reading first
+      if (tr.toolName === 'edit_file' && content.includes('Search string not found')) {
+        const path = String(tr.args?.path || '');
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          `edit_file search strings must match exactly — read the file first and copy the exact text. Failed on "${path}"`,
+          ['files', 'editing'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // apply_patch hunk failure → store a lesson
+      if (tr.toolName === 'apply_patch' && content.includes('Could not find matching code')) {
+        await this.memoryStoreTool().addObservation(
+          'file_ops', 'requires',
+          'apply_patch hunks must match the file exactly — read the file first and copy exact text for the search section',
+          ['files', 'editing'],
+        );
+        stored = true;
+        continue;
+      }
+
+      // General run_command failure with && → also catch stderr variants
+      if (tr.toolName === 'run_command' && command.includes('&&') &&
+          (content.includes('not recognized') || content.includes('syntax'))) {
+        await this.memoryStoreTool().addObservation(
+          'shell', 'requires',
+          'use semicolons (;) instead of && to chain commands — PowerShell does not support &&',
+          ['shell', 'powershell', 'windows'],
+        );
+        stored = true;
+        continue;
+      }
+
+      if (stored) {
+        console.log(`[AGENT] Auto-learned from ${tr.toolName} failure`);
+      }
+    }
   }
 
   /** Lazily build or return the code graph for the current workspace. */
@@ -323,6 +586,12 @@ export class ToolExecutor {
     this.customAgents = agents;
   }
 
+  /** Custom agents loaded from `.openllm/agents/*.md`. Used to build the live
+   *  delegation roster for the `task` tool description (Grok parity). */
+  getCustomAgents(): AgentDefinition[] {
+    return this.customAgents;
+  }
+
   /** Store skills discovered from SKILL.md files for lookup by the `skill` tool. */
   setAvailableSkills(skills: Skill[]): void {
     this.availableSkills = new Map(skills.map((skill) => [skill.id, skill]));
@@ -333,18 +602,6 @@ export class ToolExecutor {
    * hot path — that made UI cards sit on "Creating…" for several seconds after
    * the file was already on disk. Kept for explicit batch / opt-in use.
    */
-  async runVerificationReport(paths: string[]): Promise<string> {
-    try {
-      const report = await runVerificationOrchestrator({
-        workspaceRoot: this.workspaceRoot,
-        editedFiles: paths,
-      });
-      return report ? '\n\n' + report : '';
-    } catch (err) {
-      return `\n\n[verification gate error: ${err}]`;
-    }
-  }
-
   /** Returns the effective permission for a tool. */
   private getToolPermission(toolName: string): ToolPermissionValue {
     return checkToolPermission(toolName, this.permissions);
@@ -421,6 +678,111 @@ export class ToolExecutor {
     return absPath;
   }
 
+  /**
+   * L3: Pre-write syntax check — fast balanced-delimiter validation.
+   * Catches the most common edit errors (unbalanced braces, brackets, parens,
+   * unclosed strings) in <1ms. Only runs on TS/JS/JSON/TSX/JSX files.
+   * Returns null if the content passes, or an error string describing the issue.
+   */
+  private preWriteSyntaxCheck(filePath: string, content: string): string | null {
+    const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
+    const CHECKABLE = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']);
+    if (!CHECKABLE.has(ext)) return null;
+    // Skip very short content (stubs, single-line files).
+    if (content.length < 50) return null;
+
+    // JSON: try a real parse (fast, definitive).
+    if (ext === '.json') {
+      try {
+        JSON.parse(content);
+        return null;
+      } catch (e) {
+        return `JSON parse error: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+
+    // TS/JS: balanced delimiter check (ignores strings, comments, template literals).
+    const stack: { char: string; line: number }[] = [];
+    const OPEN: Record<string, string> = { '{': '}', '[': ']', '(': ')' };
+    const CLOSE: Record<string, string> = { '}': '{', ']': '[', ')': '(' };
+    let inString: string | null = null; // ', ", or `
+    let inLineComment = false;
+    let inBlockComment = false;
+    let escaped = false;
+    let line = 1;
+
+    for (let i = 0; i < content.length; i++) {
+      const ch = content[i];
+      if (ch === '\n') { line++; inLineComment = false; continue; }
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+
+      if (inLineComment) continue;
+      if (inBlockComment) {
+        if (ch === '*' && content[i + 1] === '/') { inBlockComment = false; i++; }
+        continue;
+      }
+      if (inString) {
+        if (ch === inString) inString = null;
+        continue;
+      }
+
+      // Not in string or comment.
+      if (ch === '/' && content[i + 1] === '/') { inLineComment = true; continue; }
+      if (ch === '/' && content[i + 1] === '*') { inBlockComment = true; i++; continue; }
+      // Regex literal detection: / after =, (, [, ,, return, typeof, etc.
+      // Skip the regex body to avoid counting delimiters inside it.
+      if (ch === '/' && content[i + 1] !== '/' && content[i + 1] !== '*') {
+        // Look back for a regex-preceding token (simplified heuristic).
+        let j = i - 1;
+        while (j >= 0 && (content[j] === ' ' || content[j] === '\t')) j--;
+        const prevCh = j >= 0 ? content[j] : '';
+        const isRegexContext = prevCh === '' || '=([,;:!&|?+->~^%'.includes(prevCh) ||
+          content.slice(Math.max(0, j - 5), j + 1).match(/(?:return|typeof|case|in|of|new|delete|void|throw)$/);
+        if (isRegexContext) {
+          // Skip regex body until unescaped closing /
+          i++;
+          let inCharClass = false;
+          while (i < content.length) {
+            const rc = content[i];
+            if (rc === '\\') { i += 2; continue; }
+            if (rc === '[') inCharClass = true;
+            if (rc === ']') inCharClass = false;
+            if (rc === '/' && !inCharClass) break;
+            if (rc === '\n') break; // unterminated regex — let the real parser handle it
+            i++;
+          }
+          // Skip flags (g, i, m, s, u, y)
+          while (i + 1 < content.length && /[gimsuy]/.test(content[i + 1])) i++;
+          continue;
+        }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { inString = ch; continue; }
+
+      if (OPEN[ch]) {
+        stack.push({ char: ch, line });
+      } else if (CLOSE[ch]) {
+        const expected = CLOSE[ch];
+        const top = stack.pop();
+        if (!top) {
+          return `Unmatched '${ch}' at line ${line} — no opening '${expected}' found. Check for a missing '${expected}' earlier in the file.`;
+        }
+        if (top.char !== expected) {
+          return `Mismatched delimiter at line ${line}: found '${ch}' but expected '${OPEN[top.char]}' to close '${top.char}' from line ${top.line}.`;
+        }
+      }
+    }
+
+    if (inBlockComment) return 'Unclosed block comment (/* without matching */).';
+    if (inString && inString !== '`') return `Unclosed string literal (${inString}) — check for a missing closing quote.`;
+    if (stack.length > 0) {
+      const unclosed = stack[stack.length - 1];
+      return `Unclosed '${unclosed.char}' from line ${unclosed.line} — expected '${OPEN[unclosed.char]}' before end of file. ${stack.length} unclosed delimiter(s) total.`;
+    }
+
+    return null;
+  }
+
   getPendingEdits(): PendingEdit[] {
     return this.pendingEdits.filter((e) => e.status === 'pending');
   }
@@ -434,8 +796,12 @@ export class ToolExecutor {
   }
 
   private upsertPendingEdit(nextEdit: Omit<PendingEdit, 'editCount'>): PendingEdit {
+    // Match open (pending) or just-accepted same-path edit so multi-edit
+    // turns still coalesce into one reviewable snapshot.
     const existing = this.pendingEdits.find(
-      (edit) => edit.path === nextEdit.path && edit.status === 'pending'
+      (edit) =>
+        edit.path === nextEdit.path &&
+        (edit.status === 'pending' || edit.status === 'accepted'),
     );
 
     if (existing) {
@@ -444,6 +810,7 @@ export class ToolExecutor {
       existing.kind = nextEdit.kind;
       existing.addedLines = nextEdit.addedLines;
       existing.removedLines = nextEdit.removedLines;
+      existing.status = nextEdit.status;
       existing.editCount += 1;
       return existing;
     }
@@ -491,9 +858,42 @@ export class ToolExecutor {
       }
 
       case 'write_file': {
+        // Plan mode: only allow plan documents under .openllm/plans/.
+        // Rewrite bare plan.md / any .md path into that directory.
+        let writeTargetPath = resolvedPath!;
+        // Guard: warn when writing to a bare filename (no directory path)
+        // that resolves to the workspace root. This is a common model mistake
+        // that creates junk files at the root instead of the intended subdirectory.
+        if (rawPath && !rawPath.includes('/') && !rawPath.includes('\\')
+            && rawPath.includes('.') && !this.planModeActive) {
+          return {
+            result:
+              `Error: "${rawPath}" has no directory path and would be written to the workspace root. ` +
+              `Include the full relative path, e.g. "src/${rawPath}" or "server/src/routes/${rawPath}". ` +
+              `Writing bare filenames to the root is blocked to prevent misplaced files.`,
+          };
+        }
+        if (this.planModeActive) {
+          const sourcePath = rawPath || resolvedPath || '';
+          const rewritten = resolvePlanWritePath(sourcePath);
+          if (!rewritten || !isOpenllmPlansPath(rewritten)) {
+            return {
+              result: `Error: Plan mode can only write plan documents under ${OPENLLM_PLANS_DIR}/ (e.g. ${OPENLLM_PLANS_DIR}/my-feature.md). Path "${sourcePath}" is not allowed.`,
+            };
+          }
+          writeTargetPath = this.resolvePath(rewritten);
+          // Keep args.path in sync so tool cards / plan sync see the real path.
+          args.path = rewritten;
+        }
+
         const writeContent = args.content as string | undefined;
         if (!writeContent || writeContent.trim().length === 0) {
-          return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(resolvedPath!)}. You must provide the full file content. Try again with the complete content.` };
+          return { result: `Error: write_file called with empty or missing content for ${this.relativizePath(writeTargetPath)}. You must provide the full file content. Try again with the complete content.` };
+        }
+        // L3: Pre-write syntax check — reject content with unbalanced delimiters.
+        const syntaxError = this.preWriteSyntaxCheck(resolvedPath!, writeContent);
+        if (syntaxError) {
+          return { result: `Error: write_file rejected — syntax error in generated content for ${this.relativizePath(resolvedPath!)}:\n${syntaxError}\nFix the syntax and try again.` };
         }
         // Hard cap: prevents the model from generating a massive file in one shot,
         // which causes inference to hang and frequently truncates mid-file.
@@ -513,14 +913,13 @@ export class ToolExecutor {
             result: `Warning: The generated file may be truncated (last line "${lastLine.trim()}" appears incomplete). If the file was cut off, delete it and call write_file again with the complete version. Proceeding with the partial content.\n\n${writeContent.length > 2000 ? `(Content is ${writeContent.length} chars — check the file on disk for completeness)` : writeContent}`,
           };
         }
-        // In plan mode, allow overwriting plan markdown files (the planner may need
-        // to regenerate the plan when it already exists from a previous session)
-        const resolvedBasename = resolvedPath ? (resolvedPath.split(/[\\/]/).pop() || '') : '';
-        const isResolvedPlanFile = resolvedBasename.toLowerCase().includes('plan') && resolvedBasename.endsWith('.md');
+        // Plan files may be regenerated; always allow overwrite for plans.
+        const isResolvedPlanFile = isPlanMarkdownPath(writeTargetPath) || isOpenllmPlansPath(args.path as string || '');
         const forceOverwrite = args.overwrite === true ||
-          (this.planModeActive && isResolvedPlanFile);
+          (this.planModeActive && isResolvedPlanFile) ||
+          isOpenllmPlansPath(String(args.path || ''));
         return this.writeFile(
-          resolvedPath!,
+          writeTargetPath,
           writeContent,
           (args.description as string) || 'No description provided',
           !!forceOverwrite
@@ -622,8 +1021,13 @@ export class ToolExecutor {
         // 1. Newline-separated: "[x] task one\n[ ] task two" (most common from large models)
         // 2. Comma-separated: "[x] task one, [ ] task two" (as shown in the tool description)
         // We detect which format was used and split accordingly.
-        // Check if the raw string has newline-separated checkbox items
-        const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawItems);
+        //
+        // The marker class MUST include the in-progress markers the tool
+        // description tells the model to use ([•], and the [-]/[.]/[~]
+        // variants models emit). Matching only [ ] and [x] meant a list whose
+        // 2nd..Nth lines were all in-progress failed newline detection and the
+        // whole multi-line checklist collapsed into a single garbled todo.
+        const hasNewlineSeparation = TODO_NEWLINE_ITEM_RE.test(rawItems);
         let items: string[];
         if (hasNewlineSeparation) {
           // Split by newlines, keeping each line as a todo item
@@ -631,7 +1035,7 @@ export class ToolExecutor {
         } else {
           // Comma-separated: split on commas that precede a checkbox marker
           // This avoids breaking items like "Identify frontend files (HTML, CSS, JS)"
-          items = rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+          items = rawItems.split(TODO_COMMA_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
         }
         // Todos are in-memory and chat/session-scoped (this ToolExecutor instance).
         // Do not persist to workspace files — that made todos global across chats.
@@ -714,7 +1118,7 @@ export class ToolExecutor {
             kind: 'edit',
             addedLines: added,
             removedLines: removed,
-            status: 'pending',
+            status: 'accepted',
           });
           pendingEdits.push(edit);
           const relPath = this.relativizePath(snap.path);
@@ -740,16 +1144,190 @@ export class ToolExecutor {
       case 'list_processes':
         return this.listProcessesTool();
 
+      case 'monitor':
+        return this.monitorTool({
+          command: String(args.command || ''),
+          description: String(args.description || ''),
+          timeoutMs:
+            args.timeout_ms != null ? Number(args.timeout_ms) : undefined,
+          persistent:
+            args.persistent === true ||
+            args.persistent === 'true' ||
+            args.persistent === 1,
+        });
+
       case 'task': {
-        const agentName = (args.agent as string) || '';
-        const description = (args.description as string) || '';
-        if (!agentName || !description) {
-          return { result: 'Error: task requires both "agent" and "description" arguments.' };
+              const agentName = (args.agent as string) || '';
+              const description = (args.description as string) || '';
+              if (!agentName || !description) {
+                return { result: 'Error: task requires both "agent" and "description" arguments.' };
+              }
+
+              // Do not let a broad request collapse into the old generic
+              // `task(explorer, "Explore the full project structure")` path.
+              // That was the exact behavior in the reported run: no plan, one
+              // subagent, and no independent review of tests/config/operations.
+              // Return a prescriptive correction so the parent immediately
+              // creates its checklist and uses the now-available batch_task.
+              if (requiresParallelDiscovery(agentName, description)) {
+                const todoInstruction = this.todos.length === 0
+                  ? 'First call todowrite with a 3–5 item outcome checklist. '
+                  : 'Keep the current todowrite checklist and mark the discovery item in progress. ';
+                return {
+                  result:
+                    'Parallel discovery required: this is a broad project-level request, not one indivisible subtask. ' +
+                    todoInstruction +
+                    'Then call batch_task with 2–3 explicit independent scopes, for example: ' +
+                    '(1) explorer: architecture, entry points, runtime dependencies; ' +
+                    '(2) explorer: tests, build/CI, configuration, security, and operational risks; ' +
+                    '(3) explorer: user-facing flows and production-readiness gaps. ' +
+                    'batch_task runs them in the background and returns subagentIds — after dispatching, collect all results with wait_tasks(task_ids=[...], timeout_ms=120000), then synthesize a plan before editing. Do NOT retry this generic single explorer task.',
+                };
+              }
+
+              // ── Agent Team: resolve role (explorer/architect/engineer/verifier) ──
+              const teamRole = (['explorer', 'architect', 'engineer', 'verifier'] as AgentRole[])
+                .find((r) => r === agentName || r === agentName.toLowerCase());
+              const roleDef = teamRole ? AGENT_ROLES[teamRole] : null;
+
+              // Fall back to custom/built-in agent definitions
+              const agentDef = roleDef ? null : getAgent(agentName, this.customAgents);
+              if (!roleDef && !agentDef) {
+                const teamRoles = ['explorer', 'architect', 'engineer', 'verifier'];
+                const customAgents = listAgents(this.customAgents).map((a) => a.name);
+                const available = [...teamRoles, ...customAgents].join(', ');
+                return { result: `Error: Unknown agent "${agentName}". Available: ${available}` };
+              }
+
+              // Check session capacity
+              if (isSessionAtCapacity(this.sessionId)) {
+                return { result: 'Error: Subagent spawn limit reached for this session. Complete remaining work directly.' };
+              }
+
+              // ── AgentBrain: resolve persona/role config ──
+              const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+              const subagentConfig = brain.resolveSubagent({
+                persona: agentName,
+                model: args.model as string | undefined,
+                instructions: description,
+              });
+
+              // Build context seed from parent's recent file reads
+              const parentReads = Array.from(this.recentFileReads || []);
+              const contextSeed = parentReads.length > 0
+                ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
+                : undefined;
+
+              // Role-specific system prompt (overrides default agent prompt)
+              const roleSystemPrompt = roleDef ? roleDef.systemPrompt : undefined;
+              const effectiveContextSeed = [
+                roleSystemPrompt,
+                subagentConfig.instructions,
+                contextSeed,
+              ].filter(Boolean).join('\n\n');
+
+              // Background by default (Grok parity): the parent keeps working
+              // while the child runs, then collects via wait_tasks. Pass
+              // background:false to block until the subagent completes (the
+              // old behavior). An agent definition flagged background:true
+              // always forces background.
+              const wantsBackground = args.background !== false || agentDef?.background === true;
+
+              if (wantsBackground) {
+                // Derived child session so the background subagent does NOT
+                // serialize on the parent's model mutex — otherwise "background"
+                // would block every parent API call and defeat the purpose
+                // (runBatchSubagents uses the same pattern). The parent session
+                // is kept as parentSessionId for UI grouping.
+                const derivedSession = `${this.sessionId}-bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+                const handle = runSubagentBackground({
+                  agentName,
+                  description,
+                  workspaceRoot: this.workspaceRoot,
+                  modelName: subagentConfig.model || this.modelName,
+                  modelOverride: args.model as string | undefined,
+                  apiKey: this.apiKey,
+                  signal: this.abortSignal ?? undefined,
+                  sessionId: derivedSession,
+                  parentSessionId: this.sessionId,
+                  contextSeed: effectiveContextSeed || undefined,
+                  depth: this.depth + 1,
+                  resumeFrom: args.resume_from as string | undefined,
+                  permissions: this.permissions,
+                  planMode: this.planModeActive,
+                  autoApprove: this.autoApprove,
+                });
+                return {
+                  result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background — keep working. Collect its result with wait_tasks(task_ids=["${handle.subagentId}"], timeout_ms=120000), or poll check_subagent(subagentId="${handle.subagentId}").\nTask: ${description.slice(0, 200)}`,
+                };
+              }
+
+              // Synchronous mode (background:false): block until the subagent completes
+              const subResult = await runSubagent({
+                agentName,
+                description,
+                workspaceRoot: this.workspaceRoot,
+                modelName: subagentConfig.model || this.modelName,
+                modelOverride: args.model as string | undefined,
+                apiKey: this.apiKey,
+                signal: this.abortSignal ?? undefined,
+                sessionId: this.sessionId,
+                contextSeed: effectiveContextSeed || undefined,
+                depth: this.depth + 1,
+                resumeFrom: args.resume_from as string | undefined,
+                permissions: this.permissions,
+                planMode: this.planModeActive,
+                autoApprove: this.autoApprove,
+              });
+              const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+
+              // Include files the subagent read so the parent doesn't re-read them
+              const subagentReads = subResult.filesRead?.length
+                ? `\n\nFiles read by subagent:\n${subResult.filesRead.map(f => `  - ${this.relativizePath(f)}`).join('\n')}`
+                : '';
+
+              return {
+                result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}` +
+                  `\n\n[REMINDER: If you have more independent subtasks, use batch_task to run them in parallel. ` +
+                  `batch_task is faster than calling task multiple times sequentially. ` +
+                  `Example: batch_task(tasks=[{agent:"explorer", description:"..."}, {agent:"explorer", description:"..."}])]`,
+              };
+            }
+
+      case 'batch_task': {
+        const tasksRaw = (args.tasks as string) || '';
+        if (!tasksRaw) {
+          return { result: 'Error: batch_task requires a "tasks" argument (JSON array of task objects).' };
         }
-        const agentDef = getAgent(agentName, this.customAgents);
-        if (!agentDef) {
-          const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
-          return { result: `Error: Unknown agent "${agentName}". Available agents: ${available}` };
+        let tasks: Array<{ agent: string; description: string; model?: string; resume_from?: string }>;
+        try {
+          tasks = JSON.parse(tasksRaw);
+          if (!Array.isArray(tasks) || tasks.length === 0) {
+            return { result: 'Error: batch_task "tasks" must be a non-empty JSON array.' };
+          }
+          if (tasks.length < 2) {
+            return { result: 'Error: batch_task is for PARALLEL work and needs AT LEAST 2 tasks. If you only have one subtask, use the `task` tool instead. Otherwise split the work into 2-3 independent tasks and retry batch_task.' };
+          }
+        } catch {
+          return { result: `Error: batch_task "tasks" is not valid JSON. Provide a JSON array of {agent, description, model?} objects.` };
+        }
+        if (tasks.length > 3) {
+          return { result: `Error: batch_task supports a maximum of 3 concurrent subagents (got ${tasks.length}).` };
+        }
+        // Validate all agents exist before dispatching any
+        for (const t of tasks) {
+          if (!t.agent || !t.description) {
+            return { result: 'Error: each task must have "agent" and "description" fields.' };
+          }
+          const def = getAgent(t.agent, this.customAgents);
+          if (!def) {
+            const available = listAgents(this.customAgents).map((a) => a.name).join(', ');
+            return { result: `Error: Unknown agent "${t.agent}". Available agents: ${available}` };
+          }
+        }
+        // Check session capacity
+        if (isSessionAtCapacity(this.sessionId)) {
+          return { result: 'Error: Subagent spawn limit reached for this session. Complete remaining work directly.' };
         }
         // Build context seed from parent's recent file reads
         const parentReads = Array.from(this.recentFileReads || []);
@@ -757,28 +1335,193 @@ export class ToolExecutor {
           ? `Files already read: ${parentReads.join(', ')}\nDo NOT re-read these files — use the parent's knowledge.`
           : undefined;
 
-        // Run subagent synchronously (from the tool's perspective)
-        const subResult = await runSubagent({
-          agentName,
-          description,
-          workspaceRoot: this.workspaceRoot,
-          modelName: this.modelName,
-          modelOverride: args.model as string | undefined,
-          apiKey: this.apiKey,
-          signal: this.abortSignal ?? undefined,
-          sessionId: this.sessionId,
-          contextSeed,
-        });
-        const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
+        // Background by default (Grok parity): dispatch all subagents, return
+        // their IDs immediately, and let the parent keep working while they
+        // run. The parent collects everything with wait_tasks. Pass
+        // background:false to block until every subagent returns.
+        const wantsBackground = args.background !== false;
 
-        // Include files the subagent read so the parent doesn't re-read them
-        const subagentReads = subResult.filesRead?.length
-          ? `\n\nFiles read by subagent:\n${subResult.filesRead.map(f => `  - ${this.relativizePath(f)}`).join('\n')}`
-          : '';
+        if (wantsBackground) {
+          // ── AgentBrain: resolve personas + acquire worktrees for isolation ──
+          const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+          const batchBase = Date.now().toString(36);
+          const handles = tasks.map((t, i) => {
+            const cfg = brain.resolveSubagent({ persona: t.agent, model: t.model, instructions: t.description });
+            // Derived child session per member so none of them serialize on the
+            // parent's mutex (same pattern runBatchSubagents uses).
+            const derivedSession = `${this.sessionId}-bg-${batchBase}-${i}`;
+            return runSubagentBackground({
+              agentName: t.agent,
+              description: t.description,
+              workspaceRoot: this.workspaceRoot,
+              modelName: cfg.model || this.modelName,
+              modelOverride: t.model,
+              apiKey: this.apiKey,
+              signal: this.abortSignal ?? undefined,
+              sessionId: derivedSession,
+              parentSessionId: this.sessionId,
+              contextSeed: cfg.instructions
+                ? `${cfg.instructions}\n\n${contextSeed || ''}`
+                : contextSeed,
+              depth: this.depth + 1,
+              resumeFrom: t.resume_from,
+              permissions: this.permissions,
+              planMode: this.planModeActive,
+              autoApprove: this.autoApprove,
+            });
+          });
+          const ids = handles.map((h) => h.subagentId);
+          const idList = ids.map((id) => `"${id}"`).join(', ');
+          return {
+            result:
+              `[Background Batch: ${tasks.length} subagents] Dispatched in parallel. Keep working.\n` +
+              `IDs: ${ids.join(', ')}\n\n` +
+              `Collect all results with wait_tasks(task_ids=[${idList}], timeout_ms=120000), or poll each ID with check_subagent.\n\n` +
+              tasks.map((t, i) => `  ${i + 1}. ${handles[i].subagentId} [${t.agent}]: ${t.description.slice(0, 100)}`).join('\n'),
+          };
+        }
+
+        // Synchronous mode (background:false): block until all subagents return
+        // ── AgentBrain: resolve personas + acquire worktrees for isolation ──
+        const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+        const subResults = await runBatchSubagents(
+          tasks.map(t => {
+            const cfg = brain.resolveSubagent({ persona: t.agent, model: t.model, instructions: t.description });
+            return {
+              agentName: t.agent,
+              description: t.description,
+              workspaceRoot: this.workspaceRoot,
+              modelName: cfg.model || this.modelName,
+              modelOverride: t.model,
+              apiKey: this.apiKey,
+              signal: this.abortSignal ?? undefined,
+              sessionId: this.sessionId,
+              contextSeed: cfg.instructions
+                ? `${cfg.instructions}\n\n${contextSeed || ''}`
+                : contextSeed,
+              resumeFrom: t.resume_from,
+              permissions: this.permissions,
+              planMode: this.planModeActive,
+              autoApprove: this.autoApprove,
+            };
+          }),
+          this.depth, // parent depth
+        );
+
+        // Aggregate results
+        const summary = subResults.map((r, i) => {
+          const status = r.completed ? 'completed' : `stopped after ${r.stepsUsed} steps`;
+          const reads = r.filesRead?.length
+            ? `\n  Files read: ${r.filesRead.join(', ')}`
+            : '';
+          return `[Batch Task ${i + 1}: ${tasks[i].agent}] ${status}${reads}\n${r.result}`;
+        }).join('\n\n---\n\n');
+
+        return { result: summary };
+      }
+
+      case 'wait_tasks': {
+        const rawIds = (args.task_ids as string) || '';
+        if (!rawIds) {
+          return { result: 'Error: wait_tasks requires a "task_ids" argument (JSON array of subagent IDs, e.g. ["sub-123","sub-456"]).' };
+        }
+        let ids: string[] = [];
+        try {
+          const parsed = JSON.parse(rawIds);
+          if (Array.isArray(parsed)) {
+            ids = parsed.map(String).filter(Boolean);
+          } else if (typeof parsed === 'string' && parsed.includes(',')) {
+            ids = parsed.split(',').map((s) => s.trim()).filter(Boolean);
+          } else {
+            ids = [String(parsed)];
+          }
+        } catch {
+          // Not JSON — fall back to comma-separated list
+          ids = rawIds.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+        if (ids.length === 0) {
+          return { result: 'Error: wait_tasks could not parse any subagent IDs from task_ids. Provide a JSON array like ["sub-123","sub-456"].' };
+        }
+        // Cap the batch so one misbehaving call cannot bloat the parent context
+        // (each result preview is up to 800 chars).
+        const MAX_WAIT_IDS = 10;
+        const truncatedCount = Math.max(0, ids.length - MAX_WAIT_IDS);
+        const waitIds = ids.slice(0, MAX_WAIT_IDS);
+        const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
+          ? Math.min(Math.round(args.timeout_ms), 600000)
+          : 120000;
+
+        const outcome = await waitForBackgroundSubagents(waitIds, timeoutMs, 'all');
+
+        const lines: string[] = [];
+        for (const h of outcome.handles) {
+          const status = h.status === 'completed' ? 'completed' : 'failed';
+          const result = h.result?.result ?? '(no result)';
+          const steps = h.result?.stepsUsed ?? 0;
+          lines.push(`[${h.subagentId}] [${h.agentName}] ${status} after ${steps} steps\n${result.slice(0, 800)}`);
+        }
+        if (outcome.stillRunning.length > 0) {
+          lines.push(`[STILL RUNNING after ${Math.round(outcome.elapsedMs / 1000)}s] ${outcome.stillRunning.join(', ')} — wait longer with wait_tasks or continue without them.`);
+        }
+        if (outcome.unknown.length > 0) {
+          lines.push(`[UNKNOWN IDS] ${outcome.unknown.join(', ')} — not found. Use list_subagents to see valid IDs.`);
+        }
+        if (truncatedCount > 0) {
+          lines.push(`[NOTE] ${truncatedCount} additional ID(s) omitted (cap ${MAX_WAIT_IDS}). Wait for them separately if needed.`);
+        }
 
         return {
-          result: `[Task: ${agentName}] ${status}${subagentReads}\n\n${subResult.result}`,
+          result:
+            `[wait_tasks] ${outcome.handles.length}/${ids.length} done${outcome.timedOut ? ' (timeout)' : ''} after ${Math.round(outcome.elapsedMs / 1000)}s\n\n` +
+            lines.join('\n\n'),
         };
+      }
+
+      case 'check_subagent': {
+        const subagentId = (args.subagentId as string) || '';
+        if (!subagentId) {
+          return { result: 'Error: check_subagent requires a "subagentId" argument.' };
+        }
+        const handle = getBackgroundSubagent(subagentId);
+        if (!handle) {
+          return { result: `Error: No background subagent with ID "${subagentId}". Use list_subagents to see all active subagents.` };
+        }
+        if (handle.status === 'running') {
+          const elapsed = Math.round((Date.now() - handle.startedAt) / 1000);
+          return { result: `Subagent "${handle.agentName}" (${subagentId}) is still running (${elapsed}s elapsed). Use wait_tasks(task_ids=["${subagentId}"], timeout_ms=120000) to wait for it, or check again later.` };
+        }
+        const status = handle.status === 'completed' ? 'completed' : 'failed';
+        const result = handle.result?.result ?? '(no result)';
+        const steps = handle.result?.stepsUsed ?? 0;
+        return {
+          result: `[Subagent: ${handle.agentName}] ${status} after ${steps} steps\n\n${result}`,
+        };
+      }
+
+      case 'list_subagents': {
+        const handles = listBackgroundSubagents();
+        if (handles.length === 0) {
+          return { result: 'No background subagents in this session.' };
+        }
+        // Build a tree view: root subagents (no parent) first, then children indented
+        const byId = new Map(handles.map(h => [h.subagentId, h]));
+        const roots = handles.filter(h => !h.parentSubagentId || !byId.has(h.parentSubagentId));
+        const lines: string[] = [];
+        const renderNode = (h: BackgroundSubagentHandle, indent: string) => {
+          const elapsed = Math.round((Date.now() - h.startedAt) / 1000);
+          const role = h.agentRole ? ` (${h.agentRole})` : '';
+          const children = h.childIds?.length ? ` → ${h.childIds.length} child(ren)` : '';
+          lines.push(`${indent}- ${h.subagentId} [${h.agentName}${role}] ${h.status} (${elapsed}s)${children}`);
+          lines.push(`${indent}  Task: ${h.description.slice(0, 80)}`);
+          if (h.childIds) {
+            for (const childId of h.childIds) {
+              const child = byId.get(childId);
+              if (child) renderNode(child, indent + '  ');
+            }
+          }
+        };
+        for (const root of roots) renderNode(root, '');
+        return { result: `Background subagents (${handles.length}):\n${lines.join('\n')}` };
       }
 
       case 'skill': {
@@ -892,6 +1635,16 @@ export class ToolExecutor {
         return { result: `Forgot ${removed} memory fact(s).` };
       }
 
+      case 'search_mcp_tools': {
+        const query = typeof args.query === 'string' ? args.query : '';
+        if (!query.trim()) {
+          return { result: 'Error: search_mcp_tools requires a non-empty "query" argument.' };
+        }
+        const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.floor(args.limit) : 10;
+        const result = await searchMcpTools(query, limit);
+        return { result };
+      }
+
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
@@ -912,18 +1665,28 @@ export class ToolExecutor {
       result: redactSecrets(r.result),
     });
 
+    // Honor Stop immediately — do not start new tool work after abort.
+    if (this.abortSignal?.aborted) {
+      return redact({ result: 'Skipped: generation stopped by user' });
+    }
+
     // Check permission first
     let perm = this.getToolPermission(toolName);
 
-    // In plan mode, writing to plan/TODO markdown files should never prompt —
-    // the whole point of plan mode is to produce those files.
+    // In plan mode, writing plan docs under .openllm/plans/ should never prompt.
     if (
       this.planModeActive &&
       (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
     ) {
       const targetPath = String(args.path || (args.file as string) || '');
-      if (isPlanMarkdownFile(targetPath)) {
+      const rewritten = resolvePlanWritePath(targetPath) || targetPath;
+      if (isOpenllmPlansPath(rewritten) || isPlanMarkdownPath(targetPath)) {
         perm = 'allow';
+      } else if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch') {
+        // Block non-plan mutations in plan mode even if permissions say allow.
+        return redact({
+          result: `Error: Plan mode only allows writing plan documents under ${OPENLLM_PLANS_DIR}/. Path "${targetPath}" is not allowed.`,
+        });
       }
     }
 
@@ -940,29 +1703,48 @@ export class ToolExecutor {
     }
 
     // Risky tools with 'ask' permission require interactive approval.
-    if (perm === 'ask') {
-      // For terminal tools, run the sandbox check first so obviously dangerous
-      // commands are blocked instead of being presented for approval.
-      if (riskClass === 'terminal') {
-        const decision = this.sandbox.evaluate(args.command as string);
-        if (!decision.allowed && !decision.needsApproval) {
-          return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
-        }
-      }
+        if (perm === 'ask') {
+          // Grok parity: run the auto-mode permission classifier first.
+          // If the classifier says 'allow', skip the interactive approval prompt.
+          const classifierCtx: ClassifierContext = {
+            toolName,
+            args,
+            command: typeof args.command === 'string' ? args.command : undefined,
+            workspaceRoot: this.workspaceRoot,
+          };
+          const fastPath = autoModeFastPath(classifierCtx);
+          if (fastPath && fastPath.verdict === 'allow') {
+            // Auto-approved by classifier — execute directly.
+            const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+            const out = await this.executeApprovedTool(toolName, args, approval.command);
+            return redact(this.postProcessToolOutput(out, toolName));
+          }
+          if (fastPath && fastPath.verdict === 'deny') {
+            return redact({ result: `Error: Auto-mode classifier denied: ${fastPath.reason}` });
+          }
 
-      const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-      const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
-      const review = autoReviewEscalation({
-        toolName,
-        command: approval.command,
-        path: args.path as string | undefined,
-        risk: reviewRisk,
-      });
-      if (review.verdict === 'deny') {
-        return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
-      }
-      return redact(approval);
-    }
+          // For terminal tools, run the sandbox check first so obviously dangerous
+          // commands are blocked instead of being presented for approval.
+          if (riskClass === 'terminal') {
+            const decision = this.sandbox.evaluate(args.command as string);
+            if (!decision.allowed && !decision.needsApproval) {
+              return redact({ result: `Error: ${decision.reason || 'Command blocked by sandbox'}` });
+            }
+          }
+
+          const approval = await this.buildApprovalResponse(toolName, args, riskClass);
+          const reviewRisk = riskClass === 'destructive' ? 'dangerous' : riskClass === 'terminal' ? 'workspace-write' : riskClass;
+          const review = autoReviewEscalation({
+            toolName,
+            command: approval.command,
+            path: args.path as string | undefined,
+            risk: reviewRisk,
+          });
+          if (review.verdict === 'deny') {
+            return redact({ result: `Error: Auto-review denied this action. ${review.reason}`, needsApproval: false });
+          }
+          return redact(approval);
+        }
 
     // perm === 'allow': execute the risky tool directly.
     const approval = await this.buildApprovalResponse(toolName, args, riskClass);
@@ -1301,6 +2083,16 @@ export class ToolExecutor {
         };
       }
 
+      // L3: Pre-write syntax check on the RESULTING file content.
+      // Catches edits that break delimiter balance (e.g. removing a closing
+      // brace, adding an unclosed string). Rejects before writing to disk.
+      const editSyntaxError = this.preWriteSyntaxCheck(path, proposed);
+      if (editSyntaxError) {
+        return {
+          result: `Error: edit_file rejected — the edit would introduce a syntax error in ${this.relativizePath(path)}:\n${editSyntaxError}\nThe file was NOT modified. Fix the replacement string and try again.`,
+        };
+      }
+
       const { added, removed } = calculateLineDiffStats(original, proposed);
 
       // Apply immediately so subsequent model steps see the updated file state.
@@ -1317,7 +2109,7 @@ export class ToolExecutor {
         kind: 'edit',
         addedLines: added,
         removedLines: removed,
-        status: 'pending',
+        status: 'accepted',
       });
 
       const relPath = this.relativizePath(path);
@@ -1371,34 +2163,57 @@ export class ToolExecutor {
         // File doesn't exist yet - that's fine for new files
       }
 
-      // Refuse to overwrite existing files — force the model to use edit_file instead
+      // The file already exists. Previously this returned a hard error to force
+      // the model to use edit_file, but that wasted a step and caused small
+      // models to loop by retrying write_file (they didn't understand they had
+      // to switch tools). Now we auto-redirect: a write_file on an existing
+      // file is transparently performed as a full-content overwrite routed
+      // through the normal edit/diff/review flow below (the `fileExists` branch).
+      // This succeeds instead of failing, produces a reviewable + revertible
+      // edit, and the result message nudges the model toward edit_file /
+      // apply_patch for future changes. `overwrite=true` (set by the agent-loop
+      // fallback after repeated failed edits) takes the same path explicitly.
       // Note: fileExists check (not just `if (original)`) because empty files
       // have original="" which is falsy, but they still exist on disk.
-      // If overwrite=true (forced by agent loop fallback after failed edits),
-      // proceed with the write and treat it as a replacement.
-      if (fileExists && !overwrite) {
-        // Include the full file content so the model can immediately use
-        // edit_file without needing a separate read_file call. Small models
-        // (3B) often loop by retrying write_file when they get this error,
-        // because they don't understand they need to switch tools.
-        const lines = original.split('\n');
-        const numberedContent = lines
-          .map((line, i) => `${i + 1}: ${line}`)
-          .join('\n');
-        return {
-          result: `Error: File ${this.relativizePath(path)} already exists (you may have created it earlier in this task) — write_file is ONLY for NEW files. Use edit_file to modify it. Here is the current file content so you can pick the exact search string:\n\n${numberedContent}\n\nNow use edit_file with the exact text from above as the "search" argument.`,
-        };
-      }
+      const autoOverwriteExisting = fileExists && !overwrite;
 
       const normalizedContent = normalizeLineEndings(content);
+
+      // Overwrite guard: if this file was written in a recent step and the
+      // new content is completely different (doesn't share any prefix with
+      // the previous content), warn the model that it may be overwriting
+      // the wrong file.
+      const pathKey = path.replace(/\\/g, '/').toLowerCase();
+      const prevWrite = this.recentlyWrittenFiles.get(pathKey);
+      if (prevWrite && this.currentStepNumber - prevWrite.step < 3
+          && prevWrite.content.length > 50
+          && !normalizedContent.startsWith(prevWrite.content.substring(0, 50))) {
+        return {
+          result:
+            `Warning: You are overwriting "${this.relativizePath(path)}" with completely different content. ` +
+            `This file was written in step ${prevWrite.step} and the new content does not extend the old. ` +
+            `If you intended to write to a different file, include the correct path. ` +
+            `If this is intentional, call write_file again with overwrite=true.`,
+        };
+      }
+      // Record this write for future overwrite detection
+      this.recentlyWrittenFiles.set(pathKey, { content: normalizedContent, step: this.currentStepNumber });
+
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
-      this.fileRegistry.recordWrite(path, this.currentStepNumber);
+            this.fileRegistry.recordWrite(path, this.currentStepNumber);
+            // Grok parity: track agent-authored hunks for change attribution.
+            this.hunkTracker.recordAgentHunk(
+              path, 1, normalizedContent.split('\n').length,
+              normalizedContent.split('\n').length, original ? original.split('\n').length : 0,
+              '', this.currentStepNumber, 'write_file',
+            );
 
       const relPath = this.relativizePath(path);
       const lintDiag = await this.getLintDiagnostics(relPath);
 
       if (fileExists) {
         const { added, removed } = calculateLineDiffStats(original, normalizedContent);
+        // Files are written immediately — mark accepted so UI never gates on Accept.
         const edit = this.upsertPendingEdit({
           id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           path,
@@ -1408,17 +2223,17 @@ export class ToolExecutor {
           kind: 'edit',
           addedLines: added,
           removedLines: removed,
-          status: 'pending',
+          status: 'accepted',
         });
         return {
-          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}`,
+          result: `Updated ${relPath}.\nDescription: ${description}\nChanges: +${added} -${removed} lines${lintDiag}${autoOverwriteExisting ? "\nNote: this file already existed — write_file was auto-redirected to a full-content edit. For future changes prefer edit_file (single change) or apply_patch (multi-hunk)." : ""}`,
           pendingEdit: edit,
         };
       }
 
       const lineCount = normalizedContent.split('\n').length;
-      // New files must also return pendingEdit so chat "Created N files" cards,
-      // turn log, and Undo all work the same as edits.
+      // New files return pendingEdit (accepted) so chat "Created N files" cards,
+      // turn log, and Undo all work the same as edits — no Accept gate.
       const edit = this.upsertPendingEdit({
         id: `write-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
@@ -1428,7 +2243,7 @@ export class ToolExecutor {
         kind: 'create',
         addedLines: lineCount,
         removedLines: 0,
-        status: 'pending',
+        status: 'accepted',
       });
 
       return {
@@ -1857,11 +2672,16 @@ export class ToolExecutor {
     }
 
     try {
-      const result = await codingTauri.mcpCallTool(serverName, toolName, args);
-      return { result };
-    } catch (err) {
-      return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
-    }
+          // ── AgentBrain: check MCP server liveness before calling ──
+          const brain = getAgentBrain(this.workspaceRoot, this.modelName, this.sessionId);
+          if (!brain.checkMcpLiveness(serverName)) {
+            return { result: `Error: MCP server '${serverName}' is not responding (liveness check failed). Try again later or check the server.` };
+          }
+          const result = await codingTauri.mcpCallTool(serverName, toolName, args);
+          return { result };
+        } catch (err) {
+          return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
+        }
   }
 
   /** In-memory todo state for the current session. */
@@ -1932,7 +2752,7 @@ export class ToolExecutor {
       kind: 'edit',
       addedLines: added,
       removedLines: removed,
-      status: 'pending',
+      status: 'accepted',
     });
 
     const relPath = this.relativizePath(rawPath);
@@ -1972,7 +2792,9 @@ export class ToolExecutor {
   /** Format todos for display to the model. */
   private formatTodos(): string {
     if (this.todos.length === 0) return 'No todos set.';
-    const done = this.todos.filter((t) => /\[x\]/i.test(t)).length;
+    // Anchored: an unanchored /\[x\]/ counted items whose *text* mentioned
+    // "[x]" (e.g. "[ ] fix [x] parsing") as complete.
+    const done = this.todos.filter((t) => isTodoDone(t)).length;
     const total = this.todos.length;
     const lines = this.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n');
     return `Todo list (${done}/${total} complete):\n${lines}`;
@@ -1982,8 +2804,8 @@ export class ToolExecutor {
   getTodosAsMarkdown(): string {
     if (this.todos.length === 0) return '';
     return this.todos.map((t) => {
-      const isDone = /^\[x\]/i.test(t);
-      const text = t.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '');
+      const isDone = isTodoDone(t);
+      const text = stripTodoMarker(t);
       return `- [${isDone ? 'x' : ' '}] ${text}`;
     }).join('\n');
   }
@@ -2070,15 +2892,106 @@ export class ToolExecutor {
         }
       }
 
-      const result = await terminalRunCommand(command, this.workspaceRoot, maxTimeSecs);
+      // Persistent shell cwd + sticky env: run in current shellCwd with env
+      // prefix, capture final pwd via marker. Pure `cd` / pure `export` are
+      // pre-checked; state updates only after a successful exit (cwd) or on
+      // pure export parse (env).
+      const ranIn = this.shellCwd;
+      const pureCdTarget = tryParsePureCd(command, this.shellCwd);
+      if (pureCdTarget) {
+        const pre = applyShellCwd(
+          pureCdTarget,
+          this.shellCwd,
+          this.workspaceRoot,
+          this.shellPlatform,
+        );
+        if (pre.rejected) {
+          return (
+            `Error: cd target is outside the workspace root and was blocked.\n` +
+            `Workspace: ${this.workspaceRoot}\nRequested: ${pureCdTarget}\n` +
+            `Current shell cwd remains: ${this.shellCwd}`
+          );
+        }
+      }
+
+      // Pure export / $env: and leading exports in compound commands.
+      const pureExport = tryParsePureExport(command, this.shellPlatform);
+      const leading = extractLeadingExports(command, this.shellPlatform);
+      const envCandidate =
+        pureExport ??
+        (Object.keys(leading.exports).length > 0 ? leading.exports : null);
+      if (pureExport) {
+        const blockedKeys = Object.keys(pureExport).filter((k) => !isEnvKeyAllowed(k));
+        if (blockedKeys.length > 0 && blockedKeys.length === Object.keys(pureExport).length) {
+          return (
+            `Error: env key(s) blocked from sticky session state: ${blockedKeys.join(', ')}.\n` +
+            `System paths and loader overrides cannot persist across run_command.`
+          );
+        }
+      }
+
+      const wrapped = wrapCommandWithSessionState(
+        command,
+        this.shellPlatform,
+        this.shellEnv,
+      );
+      const result = await terminalRunCommand(wrapped, this.shellCwd, maxTimeSecs);
       if (!boundRunId) boundRunId = result.run_id;
 
-      let output = '';
-      if (result.stdout) output += result.stdout;
+      let combined = '';
+      if (result.stdout) combined += result.stdout;
       if (result.stderr) {
-        if (output) output += '\n';
-        output += `[stderr] ${result.stderr}`;
+        if (combined) combined += '\n';
+        combined += `[stderr] ${result.stderr}`;
       }
+
+      const { cleaned, cwd: markerCwd } = parseCwdMarker(combined);
+      let output = cleaned;
+
+      // Only update cwd after a successful (or non-timeout) command so failed
+      // cds do not stick the session in a missing directory.
+      const commandOk = !result.timed_out && result.exit_code === 0;
+      if (commandOk && markerCwd) {
+        const applied = applyShellCwd(
+          markerCwd,
+          this.shellCwd,
+          this.workspaceRoot,
+          this.shellPlatform,
+        );
+        if (!applied.rejected) {
+          this.shellCwd = applied.cwd;
+        }
+      } else if (commandOk && pureCdTarget) {
+        const applied = applyShellCwd(
+          pureCdTarget,
+          this.shellCwd,
+          this.workspaceRoot,
+          this.shellPlatform,
+        );
+        if (!applied.rejected) {
+          this.shellCwd = applied.cwd;
+        }
+      }
+
+      // Sticky env: apply pure export / leading exports after success.
+      let envKeysForFooter: string[] | undefined;
+      if (commandOk && envCandidate) {
+        const appliedEnv = applyShellEnv(envCandidate, this.shellEnv);
+        this.shellEnv = appliedEnv.env;
+        if (appliedEnv.applied.length > 0) {
+          envKeysForFooter = Object.keys(this.shellEnv);
+        }
+        if (appliedEnv.rejected.length > 0) {
+          output += `\n[shell env rejected (not sticky): ${appliedEnv.rejected.join(', ')}]`;
+        }
+      } else if (Object.keys(this.shellEnv).length > 0) {
+        envKeysForFooter = Object.keys(this.shellEnv);
+      }
+
+      const cwdChanged =
+        this.shellCwd.replace(/\\/g, '/').toLowerCase() !==
+        ranIn.replace(/\\/g, '/').toLowerCase();
+
       if (result.timed_out) {
         output += `\n\n[Command timed out after ${result.elapsed_secs}s]`;
       } else if (result.exit_code !== 0) {
@@ -2089,6 +3002,13 @@ export class ToolExecutor {
       if (result.truncated) {
         output += '\n[Output truncated at 50KB]';
       }
+      output += `\n${formatCwdFooter(
+        ranIn,
+        this.workspaceRoot,
+        this.shellCwd,
+        cwdChanged,
+        envKeysForFooter,
+      )}`;
 
       handlers?.onExit?.(result);
       return output;
@@ -2526,7 +3446,7 @@ export class ToolExecutor {
       return { result: 'Error: start_process requires "id" and "command" arguments.' };
     }
     try {
-      await terminalStartProcess(id, command, this.workspaceRoot, this.currentRunId ?? undefined);
+      await terminalStartProcess(id, command, this.shellCwd || this.workspaceRoot, this.currentRunId ?? undefined);
       return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
     } catch (err) {
       return { result: `Error starting process: ${err}` };
@@ -2539,6 +3459,13 @@ export class ToolExecutor {
     }
     try {
       const output = await terminalReadProcessOutput(id);
+      // Advance monitor surface cursor when the model explicitly reads.
+      const mon = this.monitors.get(id);
+      if (mon) {
+        const extracted = extractMonitorEvents(output, 0);
+        mon.surfacedChars = extracted.newSurfaced;
+        if (extracted.exited) mon.completedNotified = true;
+      }
       if (output.includes('[running]')) {
         return { result: `${output} — Server started successfully. Do NOT poll again. Proceed with your next task.` };
       }
@@ -2554,6 +3481,7 @@ export class ToolExecutor {
     }
     try {
       await terminalKillProcess(id);
+      this.monitors.delete(id);
       return { result: `Process ${id} killed.` };
     } catch (err) {
       return { result: `Error killing process: ${err}` };
@@ -2566,9 +3494,90 @@ export class ToolExecutor {
       if (ids.length === 0) {
         return { result: '[list_processes] No running background processes.' };
       }
-      return { result: `[list_processes] Running processes (${ids.length}):\n${ids.map((id) => `  - ${id}`).join('\n')}` };
+      const lines = ids.map((id) => {
+        const mon = this.monitors.get(id);
+        if (mon) {
+          return `  - ${id} [monitor: ${mon.description}]`;
+        }
+        return `  - ${id}`;
+      });
+      return { result: `[list_processes] Running processes (${ids.length}):\n${lines.join('\n')}` };
     } catch (err) {
       return { result: `Error listing processes: ${err}` };
     }
+  }
+
+  /** Start a background monitor (long-running watch with between-turn events). */
+  private async monitorTool(input: {
+    command: string;
+    description: string;
+    timeoutMs?: number;
+    persistent?: boolean;
+  }): Promise<{ result: string }> {
+    const validated = validateMonitorInput(input);
+    if (!validated.ok) {
+      return { result: `Error: ${validated.error}` };
+    }
+    this.monitorSeq += 1;
+    const id = makeMonitorId(input.description, this.monitorSeq);
+    try {
+      await terminalStartProcess(
+        id,
+        input.command,
+        this.shellCwd || this.workspaceRoot,
+        this.currentRunId ?? undefined,
+      );
+      const rec: MonitorRecord = {
+        id,
+        command: input.command,
+        description: input.description.trim(),
+        persistent: validated.persistent,
+        timeoutMs: validated.timeoutMs,
+        startedAt: Date.now(),
+        surfacedChars: 0,
+        completedNotified: false,
+      };
+      this.monitors.set(id, rec);
+      return { result: formatMonitorStartMessage(rec) };
+    } catch (err) {
+      return { result: `Error starting monitor: ${err}` };
+    }
+  }
+
+  /**
+   * Drain new monitor stdout into reminder body strings for the agent loop.
+   * Best-effort: failures for individual monitors are skipped.
+   */
+  async drainMonitorReminders(): Promise<string[]> {
+    const reminders: string[] = [];
+    const now = Date.now();
+    for (const rec of Array.from(this.monitors.values())) {
+      if (isMonitorTimedOut(rec, now) && !rec.completedNotified) {
+        reminders.push(formatMonitorTimeoutReminder(rec));
+        // Soft-complete so we don't spam timeout every turn; process may still run.
+        rec.completedNotified = true;
+        continue;
+      }
+      try {
+        const output = await terminalReadProcessOutput(rec.id);
+        const extracted = extractMonitorEvents(output, rec.surfacedChars);
+        rec.surfacedChars = extracted.newSurfaced;
+        for (const ev of extracted.events) {
+          reminders.push(formatMonitorEventReminder(rec, ev));
+        }
+        if (extracted.exited && !rec.completedNotified) {
+          reminders.push(formatMonitorExitReminder(rec, extracted.exitHint));
+          rec.completedNotified = true;
+        }
+      } catch {
+        // Process may have exited and been reaped — drop registry entry.
+        if (!rec.completedNotified) {
+          reminders.push(formatMonitorExitReminder(rec, '(no longer listed)'));
+          rec.completedNotified = true;
+        }
+        this.monitors.delete(rec.id);
+      }
+    }
+    return reminders;
   }
 }

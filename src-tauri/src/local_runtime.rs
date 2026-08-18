@@ -87,49 +87,70 @@ pub struct RuntimeManager {
     cached_spawn_params: Mutex<Option<RuntimeSpawnParams>>,
 }
 
-/// L2.4: model-specific speculative draft allowlist.
+/// Speculative decoding configuration for the new --spec-type API (llama.cpp b10098+).
 ///
-/// Blind ngram drafting is disabled by default (L0) because it fails to beat
-/// the baseline on many modern MoE models. When the user opts into speculative
-/// decoding we prefer a *real* draft model from this allowlist (matched by a
-/// substring of the main model's filename), falling back to ngram only if no
-/// allowlist entry matches. The draft GGUF must exist on disk next to the
-/// model or under `model_root`; otherwise speculative is skipped entirely.
-struct DraftEntry {
-    matches: &'static str,   // substring of the main model filename
-    draft: &'static str,     // draft GGUF filename
-    use_mtp: bool,           // multi-token prediction vs chained draft
+/// Three tiers:
+/// 1. EAGLE-3: best acceptance rate, requires a trained draft model on disk.
+/// 2. MTP (Multi-Token Prediction): uses the model's built-in MTP heads, no
+///    separate draft model needed, but costs VRAM. Mitigated with q4_0 draft KV.
+/// 3. ngram-mod: zero VRAM, zero draft model, ~16MB shared hash pool.
+///    Always used as the baseline (works on every model).
+struct SpecEntry {
+    /// Substring match against the main model filename (lowercase).
+    matches: &'static str,
+    /// EAGLE-3 draft GGUF filename (looked up next to model or under model_root).
+    eagle3_draft: Option<&'static str>,
+    /// Whether the model has built-in MTP heads.
+    has_mtp: bool,
 }
 
-const DRAFT_ALLOWLIST: &[DraftEntry] = &[
-    DraftEntry { matches: "qwen2.5-7b", draft: "qwen2.5-0.5b-instruct-q8_0.gguf", use_mtp: false },
-    DraftEntry { matches: "qwen2.5-14b", draft: "qwen2.5-0.5b-instruct-q8_0.gguf", use_mtp: false },
-    DraftEntry { matches: "qwen2.5-32b", draft: "qwen2.5-3b-instruct-q8_0.gguf", use_mtp: false },
-    DraftEntry { matches: "llama-3.1-8b", draft: "llama-3.2-1b-instruct-q8_0.gguf", use_mtp: false },
-    DraftEntry { matches: "llama-3.2-3b", draft: "llama-3.2-1b-instruct-q8_0.gguf", use_mtp: false },
+const SPEC_ALLOWLIST: &[SpecEntry] = &[
+    // Qwen3-Coder family (2026 agentic workhorses)
+    SpecEntry { matches: "qwen3-coder-30b", eagle3_draft: Some("qwen3-a3b-eagle3.gguf"), has_mtp: true },
+    SpecEntry { matches: "qwen3-coder-next", eagle3_draft: None, has_mtp: true },
+    SpecEntry { matches: "qwen3-coder-480b", eagle3_draft: None, has_mtp: true },
+    // Qwen3 general family
+    SpecEntry { matches: "qwen3-32b", eagle3_draft: Some("qwen3-32b-eagle3.gguf"), has_mtp: true },
+    SpecEntry { matches: "qwen3-14b", eagle3_draft: Some("qwen3-14b-eagle3.gguf"), has_mtp: true },
+    SpecEntry { matches: "qwen3-8b", eagle3_draft: Some("qwen3-8b-eagle3.gguf"), has_mtp: true },
+    SpecEntry { matches: "qwen3-4b", eagle3_draft: Some("qwen3-4b-eagle3.gguf"), has_mtp: true },
+    // Qwen2.5-Coder (legacy, draft model pairing)
+    SpecEntry { matches: "qwen2.5-7b", eagle3_draft: None, has_mtp: false },
+    SpecEntry { matches: "qwen2.5-14b", eagle3_draft: None, has_mtp: false },
+    SpecEntry { matches: "qwen2.5-32b", eagle3_draft: None, has_mtp: false },
+    // LLaMA family
+    SpecEntry { matches: "llama-3.1-8b", eagle3_draft: Some("eagle3-llama3.1-instruct-8b.gguf"), has_mtp: false },
+    SpecEntry { matches: "llama-3.2-3b", eagle3_draft: None, has_mtp: false },
 ];
 
-/// Resolve a draft model for `model_path` if it hits the allowlist and the
-/// draft GGUF exists on disk. Returns (draft_path, use_mtp).
-fn resolve_draft_spec(
+/// Resolve speculative decoding config for a model.
+/// Returns (eagle3_draft_path, has_mtp) if the model hits the allowlist.
+fn resolve_spec_config(
     model_path: &Path,
     model_root: &Path,
-) -> Option<(PathBuf, bool)> {
-    let file_name = model_path.file_name()?.to_string_lossy().to_lowercase();
-    for entry in DRAFT_ALLOWLIST {
+) -> (Option<PathBuf>, bool) {
+    let file_name = match model_path.file_name() {
+        Some(n) => n.to_string_lossy().to_lowercase(),
+        None => return (None, false),
+    };
+    for entry in SPEC_ALLOWLIST {
         if file_name.contains(entry.matches) {
-            // Prefer the draft next to the model, then under model_root.
-            for base in [model_path.parent(), Some(model_root)] {
-                if let Some(base) = base {
-                    let candidate = base.join(entry.draft);
-                    if candidate.exists() {
-                        return Some((candidate, entry.use_mtp));
+            // Look for EAGLE-3 draft next to the model, then under model_root.
+            let eagle3_path = entry.eagle3_draft.and_then(|draft_name| {
+                for base in [model_path.parent(), Some(model_root)] {
+                    if let Some(base) = base {
+                        let candidate = base.join(draft_name);
+                        if candidate.exists() {
+                            return Some(candidate);
+                        }
                     }
                 }
-            }
+                None
+            });
+            return (eagle3_path, entry.has_mtp);
         }
     }
-    None
+    (None, false)
 }
 
 /// L2.3: parse the `llama-server --version` output into a short version string.
@@ -423,6 +444,17 @@ impl RuntimeManager {
         if is_local {
             body["stop"] = serde_json::json!([]);
         }
+        // 4.1: Anthropic prompt caching for cloud Claude models.
+        // Automatic caching: a single top-level cache_control tells Anthropic
+        // to cache everything up to the last cacheable block and move the
+        // breakpoint forward as the conversation grows. Cache reads cost 0.1x
+        // base input price (90% discount).
+        // NOTE: Only sent for direct Anthropic API calls (model starts with
+        // "claude" or "anthropic/"). OpenRouter may not pass this field through
+        // correctly — if using OpenRouter, the field is harmlessly ignored.
+        if !is_local && (model_name.starts_with("claude") || model_name.starts_with("anthropic/")) {
+            body["cache_control"] = serde_json::json!({"type": "ephemeral"});
+        }
         // NOTE: Grammar-constrained mode was previously always-on for local
         // models to force structured JSON tool-call output. However, this caused
         // llama-server to stall on large outputs (e.g. write_file with 192 lines)
@@ -504,7 +536,10 @@ ws ::= [ \t\n]*"#
         // after emitting the final chunk without closing the connection.
         // Set generously so slow CPU-only inference (large prompts on a
         // 7B model) doesn't get cut off before its first token arrives.
-        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        // Must be >= MODEL_TURN_TIMEOUT_MS (180s) from agentConstants.ts
+        // so slow cloud models (free-tier OpenRouter, large context) don't
+        // get their stream force-closed before the first token arrives.
+        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
         loop {
             // Read next chunk with a stall timeout to prevent infinite hangs.
@@ -1014,6 +1049,12 @@ ws ::= [ \t\n]*"#
                 // Give the OS a moment to release the port before we re-bind.
                 tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             }
+            // Production fix: clear slot-cache on model change/shutdown to prevent
+            // unbounded disk growth. Each model's KV cache can be 400MB+ per slot.
+            let slot_cache_dir = self.model_root.join(".slot-cache");
+            if slot_cache_dir.exists() {
+                let _ = std::fs::remove_dir_all(&slot_cache_dir);
+            }
         }
         Ok(())
     }
@@ -1155,27 +1196,50 @@ ws ::= [ \t\n]*"#
             command.arg("--flash-attn").arg("on");
         }
         if speculative_decoding {
-            // L2.4: prefer a real draft model from the allowlist; fall back to
-            // blind ngram only if no allowlist entry (with an existing draft GGUF)
-            // matches this model.
-            match resolve_draft_spec(&model_path, &self.model_root) {
-                Some((draft_path, use_mtp)) => {
-                    command.arg("--model-draft").arg(&draft_path);
-                    if use_mtp {
-                        command.arg("--mtp");
-                    }
-                    eprintln!(
-                        "[RuntimeManager] Speculative decoding via draft model: {}",
-                        draft_path.display()
-                    );
-                }
-                None => {
-                    command
-                        .arg("--spec-type")
-                        .arg("ngram-simple")
-                        .arg("--spec-draft-n-max")
-                        .arg("64");
-                }
+            // New --spec-type API (llama.cpp b10098+). Three tiers:
+            // 1. EAGLE-3 draft model (best acceptance, requires draft GGUF on disk)
+            // 2. MTP (built-in heads, no draft model, costs VRAM → mitigate with q4_0 KV)
+            // 3. ngram-mod (always-on baseline: ~16MB, shared pool, zero VRAM)
+            let (eagle3_path, has_mtp) = resolve_spec_config(&model_path, &self.model_root);
+
+            // Always enable ngram-mod as the baseline (works on every model).
+            command
+                .arg("--spec-type")
+                .arg("ngram-mod")
+                .arg("--spec-draft-n-max")
+                .arg("64");
+
+            if let Some(draft_path) = eagle3_path {
+                // EAGLE-3: highest acceptance rate for supported models.
+                command
+                    .arg("--spec-type")
+                    .arg("draft-eagle3")
+                    .arg("-md")
+                    .arg(&draft_path);
+                eprintln!(
+                    "[RuntimeManager] Speculative decoding: ngram-mod + EAGLE-3 draft: {}",
+                    draft_path.display()
+                );
+            } else if has_mtp {
+                // MTP: use the model's built-in prediction heads.
+                // Conserve VRAM: n-max 1 + q4_0 draft KV (discussion #23751:
+                // n-max 2 dropped context from 137k→14k on Qwen3.6-27B Q4).
+                command
+                    .arg("--spec-type")
+                    .arg("draft-mtp")
+                    .arg("--spec-draft-n-max")
+                    .arg("1")
+                    .arg("--spec-draft-type-k")
+                    .arg("q4_0")
+                    .arg("--spec-draft-type-v")
+                    .arg("q4_0");
+                eprintln!(
+                    "[RuntimeManager] Speculative decoding: ngram-mod + MTP (q4_0 draft KV)"
+                );
+            } else {
+                eprintln!(
+                    "[RuntimeManager] Speculative decoding: ngram-mod (baseline)"
+                );
             }
         }
         // Prompt-cache CLI changed in recent llama.cpp server builds:
@@ -1187,7 +1251,22 @@ ws ::= [ \t\n]*"#
                 .arg("--cache-prompt")
                 // Soft cap on in-memory prompt cache (MiB). Default in server is 8192.
                 .arg("--cache-ram")
-                .arg("8192");
+                .arg("8192")
+                // Reuse KV cache across requests when the prompt prefix matches.
+                // Min chunk size of 256 tokens — the agent's system prompt + tool
+                // schemas are ~11k tokens, so steps 2-N skip re-encoding the prefix.
+                .arg("--cache-reuse")
+                .arg("256");
+
+            // Persist slot KV to disk for warm restarts across app sessions.
+            // Next launch: system prompt KV restored in ~37ms instead of full
+            // re-encode (4185-token prompt → 415MB cache, 37ms restore).
+            let slot_cache_dir = self.model_root.join(".slot-cache");
+            if let Err(e) = std::fs::create_dir_all(&slot_cache_dir) {
+                eprintln!("[RuntimeManager] Warning: could not create slot cache dir: {}", e);
+            } else {
+                command.arg("--slot-save-path").arg(&slot_cache_dir);
+            }
         } else {
             command
                 .arg("--no-cache-prompt")

@@ -130,3 +130,92 @@ export function packAgentContext(input: PackAgentContextInput): ContextPack {
   text = text.slice(0, maxChars) + '\n...';
   return { text, tokens: estimateTokens(text) };
 }
+
+// ── 4.6: Working memory delta ──
+// Instead of rebuilding the full pack every step (which wastes tokens and
+// changes the WM content every step, hurting cache reuse), send only what
+// CHANGED since the last step. Full pack every 10 steps as a checkpoint.
+
+/** Snapshot of the previous step's working memory for delta computation. */
+export interface WmSnapshot {
+  phase: string;
+  todos: string[];
+  editedFiles: string[];
+  verificationResults: string[];
+  runningProcesses: string[];
+  lastResults: string[];
+  recentlyReadFiles: string[];
+}
+
+/**
+ * Build a delta working memory pack that only includes sections that changed
+ * since the last snapshot. Returns the delta text and the new snapshot.
+ * Call with `forceFull=true` every 10 steps to send the complete pack.
+ */
+export function packAgentContextDelta(
+  input: PackAgentContextInput,
+  prev: WmSnapshot | null,
+  forceFull: boolean,
+): { pack: ContextPack; snapshot: WmSnapshot } {
+  const snapshot: WmSnapshot = {
+    phase: input.phase,
+    todos: input.todos,
+    editedFiles: input.editedFiles,
+    verificationResults: input.verificationResults,
+    runningProcesses: input.runningProcesses,
+    lastResults: input.lastResults,
+    recentlyReadFiles: input.recentlyReadFiles ?? [],
+  };
+
+  // First step or forced full: send the complete pack.
+  if (!prev || forceFull) {
+    const full = packAgentContext(input);
+    return { pack: full, snapshot };
+  }
+
+  // Build delta: only sections that changed.
+  const lines: string[] = [`## Step ${input.stepCount}/${input.maxSteps} (${input.stepsRemaining} left)`];
+
+  if (input.phase !== prev.phase) {
+    lines.push(`Phase: ${prev.phase} → ${input.phase}`);
+  }
+
+  // Todos: only show if changed.
+  const todosChanged = JSON.stringify(input.todos) !== JSON.stringify(prev.todos);
+  if (todosChanged && input.todos.length > 0) {
+    const done = input.todos.filter((t) => /^\[x\]/i.test(t.trim())).length;
+    lines.push(`Todos: ${done}/${input.todos.length} done`);
+  }
+
+  // Edited files: only show NEW files since last step.
+  const newEdits = input.editedFiles.filter((f) => !prev.editedFiles.includes(f));
+  if (newEdits.length > 0) {
+    lines.push(`+ edited: ${newEdits.join(', ')}`);
+  }
+
+  // Verification: only show if changed.
+  if (JSON.stringify(input.verificationResults) !== JSON.stringify(prev.verificationResults)) {
+    if (input.verificationResults.length > 0) {
+      lines.push(`verify: ${input.verificationResults.join('; ')}`);
+    }
+  }
+
+  // Running processes: only show if changed.
+  if (JSON.stringify(input.runningProcesses) !== JSON.stringify(prev.runningProcesses)) {
+    lines.push(`running: ${input.runningProcesses.length > 0 ? input.runningProcesses.join(', ') : 'none'}`);
+  }
+
+  // Last results: always show (they're the most recent tool output).
+  if (input.lastResults.length > 0) {
+    lines.push(`last: ${input.lastResults.slice(0, 3).join(' | ')}`);
+  }
+
+  // Recently read: only show NEW reads.
+  const newReads = (input.recentlyReadFiles ?? []).filter((f) => !prev.recentlyReadFiles.includes(f));
+  if (newReads.length > 0) {
+    lines.push(`+ read: ${newReads.slice(0, 5).join(', ')}`);
+  }
+
+  const text = lines.join('\n');
+  return { pack: { text, tokens: estimateTokens(text) }, snapshot };
+}

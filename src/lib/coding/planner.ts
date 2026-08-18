@@ -14,12 +14,6 @@ export interface AgentPlan {
   steps: PlanStep[];
 }
 
-export interface PlanExecutionResult {
-  plan: AgentPlan;
-  completed: boolean;
-  finalResult?: string;
-}
-
 // ─── Hierarchical planning with verification functions ─────────────────────
 
 export type VerificationType = 'typecheck' | 'test' | 'lint' | 'file_exists' | 'contains' | 'custom';
@@ -162,6 +156,10 @@ export async function executeHierarchicalPlan(
   verifier: HierarchicalPlanVerifier,
   options?: {
     maxRetries?: number;
+    /** Upper bound on replan passes; stops the loop when a model keeps
+     *  returning plans that fail the same way (prevents an unbounded
+     *  hot loop / OOM). */
+    maxReplans?: number;
     onReplan?: (
       failedNode: PlanNode,
       context: { goal: string; previousResults: string[] }
@@ -169,7 +167,9 @@ export async function executeHierarchicalPlan(
   }
 ): Promise<HierarchicalPlanExecutionResult> {
   const maxRetries = options?.maxRetries ?? 1;
+  const maxReplans = options?.maxReplans ?? 3;
   const workingPlan = cloneHierarchicalPlan(plan);
+  let replansUsed = 0;
 
   while (true) {
     const allNodes = flattenNodes(workingPlan.nodes);
@@ -246,7 +246,8 @@ export async function executeHierarchicalPlan(
       continue;
     }
 
-    if (options?.onReplan) {
+    if (options?.onReplan && replansUsed < maxReplans) {
+      replansUsed++;
       const newPlan = await options.onReplan(node, {
         goal: workingPlan.goal,
         previousResults,
@@ -277,15 +278,6 @@ export async function replanHierarchical(
 ): Promise<HierarchicalAgentPlan> {
   const rawPlanText = await generateNewPlan(newGoalContext);
   return generateHierarchicalPlan(plan.goal, rawPlanText, options);
-}
-
-export type PlanExecutor = (
-  step: PlanStep,
-  context: { goal: string; previousResults: string[] }
-) => Promise<{ success: boolean; result?: string; error?: string }>;
-
-function clonePlan(plan: AgentPlan): AgentPlan {
-  return JSON.parse(JSON.stringify(plan)) as AgentPlan;
 }
 
 /**
@@ -326,100 +318,6 @@ export function generatePlan(goal: string, rawPlanText: string): AgentPlan {
   }
 
   return { goal, steps };
-}
-
-/**
- * Execute a plan step-by-step, retrying failed steps and optionally replanning.
- */
-export async function executePlan(
-  plan: AgentPlan,
-  executor: PlanExecutor,
-  options?: {
-    maxRetries?: number;
-    onReplan?: (
-      failedStep: PlanStep,
-      context: { goal: string; previousResults: string[] }
-    ) => Promise<AgentPlan | null>;
-  }
-): Promise<PlanExecutionResult> {
-  const maxRetries = options?.maxRetries ?? 1;
-  const workingPlan = clonePlan(plan);
-
-  let index = 0;
-  while (index < workingPlan.steps.length) {
-    const step = workingPlan.steps[index];
-    if (step.status === 'done') {
-      index++;
-      continue;
-    }
-
-    const previousResults = workingPlan.steps
-      .slice(0, index)
-      .filter((s) => s.status === 'done' && s.result !== undefined)
-      .map((s) => s.result as string);
-
-    step.status = 'in_progress';
-    let outcome: { success: boolean; result?: string; error?: string };
-    try {
-      outcome = await executor(step, {
-        goal: workingPlan.goal,
-        previousResults,
-      });
-    } catch (err) {
-      outcome = {
-        success: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    if (outcome.success) {
-      step.status = 'done';
-      step.result = outcome.result;
-      index++;
-      continue;
-    }
-
-    if (step.retries < maxRetries) {
-      step.retries++;
-      step.status = 'pending';
-      continue;
-    }
-
-    if (options?.onReplan) {
-      const newPlan = await options.onReplan(step, {
-        goal: workingPlan.goal,
-        previousResults,
-      });
-
-      if (newPlan) {
-        const completedSteps = workingPlan.steps
-          .slice(0, index)
-          .filter((s) => s.status === 'done')
-          .map((s) => ({ ...s }));
-        const newPlanSteps = newPlan.steps.map((s) => ({
-          ...s,
-          id: s.id || uuidv4(),
-          status: 'pending' as const,
-        }));
-
-        // Replace the remainder of the plan with the replanned steps.
-        workingPlan.steps = [...completedSteps, ...newPlanSteps];
-        index = completedSteps.length > 0 ? completedSteps.length - 1 : 0;
-        continue;
-      }
-    }
-
-    step.status = 'failed';
-    step.result = outcome.error;
-    return { plan: workingPlan, completed: false };
-  }
-
-  const finalResult =
-    workingPlan.steps.length > 0
-      ? workingPlan.steps[workingPlan.steps.length - 1].result
-      : undefined;
-
-  return { plan: workingPlan, completed: true, finalResult };
 }
 
 /**

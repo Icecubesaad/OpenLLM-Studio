@@ -1,17 +1,59 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentComposer } from './AgentComposer';
 import { expandMentions } from '../../lib/coding/mentions';
+import { runGitCommand } from '../../lib/coding/tauri';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
+
+vi.mock('../../lib/coding/tauri', () => ({
+  runGitCommand: vi.fn(async (_root: string, args: string[]) => {
+    if (args[0] === 'branch') return 'main\nfeature-x\nrelease/1.0\n';
+    if (args[0] === 'checkout') return '';
+    return '';
+  }),
+  globSearch: vi.fn(async () => []),
+  searchCode: vi.fn(async () => []),
+  lspWorkspaceSymbols: vi.fn(async () => []),
+  mcpListServers: vi.fn(async () => []),
+  logFlow: vi.fn(),
+}));
+
+const mockedRunGitCommand = vi.mocked(runGitCommand);
 
 vi.mock('../../lib/coding/mentions', () => ({
   expandMentions: vi.fn((message: string) =>
     Promise.resolve(message.replace('@folder/src', '(folder src: a.ts, b.ts)')),
   ),
+  // The composer imports the full mentions API; stub the remainder so the
+  // mock factory matches the module's real exports.
+  detectMentionTrigger: vi.fn(() => null),
+  insertMention: vi.fn((text: string, _caret: number, value: string) => text),
+  fetchMentionSuggestions: vi.fn(async () => []),
+  invalidateMentionCache: vi.fn(),
 }));
 
 const mockedExpandMentions = vi.mocked(expandMentions);
+
+vi.mock('../../lib/coding/skills', () => ({
+  loadAgentSkills: vi.fn(async () => [
+    {
+      id: 'code-review',
+      name: 'Code Review',
+      description: 'Review a diff',
+      content: 'Review instructions',
+      allowImplicitInvocation: true,
+    },
+    {
+      id: 'api-conventions',
+      name: 'API Conventions',
+      description: 'HTTP handler style',
+      content: 'Convention body',
+      allowImplicitInvocation: true,
+    },
+  ]),
+  formatSkillDefinitions: vi.fn(() => ''),
+}));
 
 const categorizedModels: CategorizedModels = {
   local: ['llama3', 'qwen2'],
@@ -45,13 +87,13 @@ describe('AgentComposer mention expansion', () => {
     const user = userEvent.setup();
     const { onSend } = renderComposer({ workspaceRoot: '/ws' });
 
-    const textarea = screen.getByPlaceholderText('Do anything');
+    const textarea = screen.getByPlaceholderText(/Do anything/);
     await user.type(textarea, 'look at @folder/src');
     await user.keyboard('{Enter}');
 
     await waitFor(() => {
       expect(mockedExpandMentions).toHaveBeenCalledWith('look at @folder/src', '/ws');
-      expect(onSend).toHaveBeenCalledWith('look at (folder src: a.ts, b.ts)');
+      expect(onSend).toHaveBeenCalledWith('look at (folder src: a.ts, b.ts)', undefined);
     });
   });
 });
@@ -91,6 +133,10 @@ describe('AgentComposer model dropdown', () => {
 });
 
 describe('AgentComposer context chips', () => {
+  beforeEach(() => {
+    mockedRunGitCommand.mockClear();
+  });
+
   it('renders the project name as a non-interactive label (not a button)', () => {
     renderComposer({ projectName: 'my-cool-project', hasMessages: false });
     const label = screen.getByText('my-cool-project');
@@ -102,5 +148,77 @@ describe('AgentComposer context chips', () => {
   it('keeps the branch pill interactive', () => {
     renderComposer({ projectName: 'p', branchName: 'feature-x', workspaceRoot: '/some/path', hasMessages: false });
     expect(screen.getByText('feature-x').closest('button')).not.toBeNull();
+  });
+
+  it('lists branches on open and switches on click', async () => {
+    const user = userEvent.setup();
+    const onBranchChange = vi.fn();
+    renderComposer({
+      projectName: 'p',
+      branchName: 'main',
+      workspaceRoot: '/some/path',
+      hasMessages: false,
+      onBranchChange,
+    });
+
+    // Open the dropdown via the pill below the composer controls.
+    await user.click(screen.getByText('main'));
+    // Branch list is loaded lazily from git.
+    const branchItem = await screen.findByText('feature-x');
+    await user.click(branchItem);
+
+    expect(mockedRunGitCommand).toHaveBeenCalledWith('/some/path', ['branch', '--format=%(refname:short)']);
+    expect(mockedRunGitCommand).toHaveBeenCalledWith('/some/path', ['checkout', 'feature-x']);
+    expect(onBranchChange).toHaveBeenCalledWith('feature-x');
+  });
+
+  it('lists skill names directly in the slash picker', async () => {
+    const user = userEvent.setup();
+    renderComposer({ projectName: 'p', workspaceRoot: '/some/path', hasMessages: false });
+
+    await user.type(screen.getByPlaceholderText(/Do anything/), '/');
+
+    // Skills appear as first-class slash entries alongside the meta commands.
+    expect(await screen.findByText('/skills Code Review')).toBeInTheDocument();
+    expect(screen.getByText('/skills API Conventions')).toBeInTheDocument();
+  });
+
+  it('inserts /skills "<id>" when a skill entry is picked from the slash menu', async () => {
+    const user = userEvent.setup();
+    renderComposer({ projectName: 'p', workspaceRoot: '/some/path', hasMessages: false });
+
+    await user.type(screen.getByPlaceholderText(/Do anything/), '/');
+    await user.click(await screen.findByText('/skills Code Review'));
+
+    expect((screen.getByPlaceholderText(/Do anything/) as HTMLTextAreaElement).value).toBe(
+      '/skills "code-review" ',
+    );
+  });
+
+  it('surfaces a checkout failure instead of silently closing the dropdown', async () => {
+    const user = userEvent.setup();
+    const onBranchChange = vi.fn();
+    mockedRunGitCommand.mockImplementation(async (_root: string, args: string[]) => {
+      if (args[0] === 'branch') return 'main\nfeature-x\n';
+      if (args[0] === 'checkout') throw new Error('Your local changes would be overwritten by checkout');
+      return '';
+    });
+    renderComposer({
+      projectName: 'p',
+      branchName: 'main',
+      workspaceRoot: '/some/path',
+      hasMessages: false,
+      onBranchChange,
+    });
+
+    await user.click(screen.getByText('main'));
+    const branchItem = await screen.findByText('feature-x');
+    await user.click(branchItem);
+
+    // The failure must not be swallowed: the composer should surface it.
+    await waitFor(() => {
+      expect(screen.getByText(/could not switch|overwritten|failed/i)).toBeInTheDocument();
+    });
+    expect(onBranchChange).not.toHaveBeenCalled();
   });
 });

@@ -133,7 +133,7 @@ export async function terminalStartProcess(
   cwd: string,
   runId?: string
 ): Promise<void> {
-  return await invoke<void>('terminal_start_process', { id, command, cwd, owner_run_id: runId });
+  return await invoke<void>('terminal_start_process', { id, command, workspace_root: cwd, cwd, owner_run_id: runId });
 }
 
 /** Kill all background processes owned by a given agent run id. */

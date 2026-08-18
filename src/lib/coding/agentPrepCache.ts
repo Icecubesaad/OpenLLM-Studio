@@ -31,6 +31,13 @@ let rulesCache: Timed<ProjectRules> | null = null;
 let skillsCache: Timed<Skill[]> | null = null;
 let envCache: Timed<EnvSnapshot> | null = null;
 
+function sameRoot(a: string | undefined, b: string): boolean {
+  if (!a) return false;
+  const na = a.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const nb = b.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return na === nb;
+}
+
 export function clearAgentPrepCache(workspaceRoot?: string): void {
   if (!workspaceRoot) {
     projectContextCache = null;
@@ -40,11 +47,11 @@ export function clearAgentPrepCache(workspaceRoot?: string): void {
     envCache = null;
     return;
   }
-  if (projectContextCache?.workspaceRoot === workspaceRoot) projectContextCache = null;
-  if (memoryCache?.workspaceRoot === workspaceRoot) memoryCache = null;
-  if (rulesCache?.workspaceRoot === workspaceRoot) rulesCache = null;
-  if (skillsCache?.workspaceRoot === workspaceRoot) skillsCache = null;
-  if (envCache?.workspaceRoot === workspaceRoot) envCache = null;
+  if (sameRoot(projectContextCache?.workspaceRoot, workspaceRoot)) projectContextCache = null;
+  if (sameRoot(memoryCache?.workspaceRoot, workspaceRoot)) memoryCache = null;
+  if (sameRoot(rulesCache?.workspaceRoot, workspaceRoot)) rulesCache = null;
+  if (sameRoot(skillsCache?.workspaceRoot, workspaceRoot)) skillsCache = null;
+  if (sameRoot(envCache?.workspaceRoot, workspaceRoot)) envCache = null;
 }
 
 export async function getCachedOrLoad<T>(

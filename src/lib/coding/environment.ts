@@ -22,20 +22,22 @@ function detectOs(): string {
   return 'unknown';
 }
 
-/** Read git branch + dirty-file count via the existing terminal command channel.
- *  Best-effort — never throws; returns undefined on failure. */
+/** Read git branch + dirty-file count via the Rust `run_git_command` invoke.
+ *  Best-effort — never throws; returns undefined on failure. Uses the same
+ *  channel as the branch dropdown (works in sandboxed Windows / OneDrive
+ *  workspaces where the interactive terminal channel can hang). */
 async function readGitStatus(workspaceRoot: string): Promise<{ branch: string; dirty: number } | undefined> {
   try {
-    const branch = await invoke<string>('terminal_run_command', {
-      command: 'git rev-parse --abbrev-ref HEAD',
-      cwd: workspaceRoot,
+    const branch = await invoke<string>('run_git_command', {
+      workspaceRoot,
+      args: ['rev-parse', '--abbrev-ref', 'HEAD'],
     });
-    const status = await invoke<string>('terminal_run_command', {
-      command: 'git status --porcelain',
-      cwd: workspaceRoot,
+    const status = await invoke<string>('run_git_command', {
+      workspaceRoot,
+      args: ['status', '--porcelain'],
     });
-    const dirty = status.split('\n').filter((l) => l.trim().length > 0).length;
-    return { branch: branch.trim(), dirty };
+    const dirty = (status ?? '').split('\n').filter((l) => l.trim().length > 0).length;
+    return { branch: (branch ?? '').trim(), dirty };
   } catch {
     return undefined;
   }

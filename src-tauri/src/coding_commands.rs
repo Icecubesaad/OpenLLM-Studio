@@ -1,6 +1,7 @@
 use crate::policy::Policy;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -9,6 +10,55 @@ use rusqlite::Connection;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Cached canonicalized workspace root. Re-canonicalizing on every validate_path
+/// call causes intermittent "Path is outside workspace root" errors on Windows
+/// when OneDrive or path casing causes canonicalize() to return a different
+/// path than what the frontend sent. The root is set once when the workspace
+/// is opened and reused for all subsequent validations.
+static CACHED_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Set the cached canonicalized workspace root. Called when the workspace is
+/// opened or changed. After this, validate_path uses the cached root instead
+/// of re-canonicalizing on every call.
+pub fn set_cached_workspace_root(root: &Path) {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut cache = CACHED_ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some(canonical);
+}
+
+/// Get the cached canonicalized workspace root, or canonicalize the given
+/// root if no cache is set yet (first-call fallback).
+fn get_cached_root(workspace_root: &str) -> PathBuf {
+    let cache = CACHED_ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref cached) = *cache {
+        // Verify the cached root is still valid for this workspace_root.
+        // On Windows, compare case-insensitively.
+        #[cfg(target_os = "windows")]
+        {
+            let cached_str = cached.to_string_lossy().to_lowercase();
+            let root_str = PathBuf::from(workspace_root)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|_| workspace_root.to_lowercase());
+            if cached_str == root_str || root_str.starts_with(&cached_str) || cached_str.starts_with(&root_str) {
+                return cached.clone();
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            return cached.clone();
+        }
+    }
+    drop(cache);
+    // Fallback: canonicalize now and cache for next time.
+    let canonical = PathBuf::from(workspace_root)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(workspace_root));
+    let mut cache = CACHED_ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some(canonical.clone());
+    canonical
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileNode {
@@ -24,9 +74,7 @@ pub struct FileNode {
 /// Rejects parent-directory traversal (`..`), rejects absolute paths outside
 /// the workspace, and follows symlinks to detect escapes.
 fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let root = PathBuf::from(workspace_root)
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    let root = get_cached_root(workspace_root);
 
     let input = PathBuf::from(path);
 
@@ -113,9 +161,7 @@ fn validate_path(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
 /// Rejects parent-directory traversal (`..`), rejects absolute paths outside
 /// the workspace, and catches symlink escapes in the ancestor chain.
 fn validate_path_for_write(path: &str, workspace_root: &str) -> Result<PathBuf, String> {
-    let root = PathBuf::from(workspace_root)
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    let root = get_cached_root(workspace_root);
 
     let input = PathBuf::from(path);
 
@@ -268,6 +314,10 @@ pub async fn read_workspace_file(
         return Err(format!("Path is not a file: {}", validated.display()));
     }
 
+    // SEC: sandbox scope check on the resolved (post-symlink) path.
+    // No-op unless sandbox_apply was called with a pinned workspace root.
+    let _ = crate::sandbox::validate_path(&validated, false)?;
+
     tokio::fs::read_to_string(&validated)
         .await
         .map_err(|e| format!("Failed to read file: {}", e))
@@ -289,6 +339,9 @@ pub async fn write_workspace_file(
             .await
             .map_err(|e| format!("Failed to create directory: {}", e))?;
     }
+
+    // SEC: sandbox write-scope check on the resolved path.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
 
     tokio::fs::write(&validated, content)
         .await
@@ -385,6 +438,9 @@ pub async fn apply_diff(
 
     let new_content = apply_fuzzy_edit(&original, &search, &replace)?;
 
+    // SEC: sandbox write-scope check — apply_diff writes to disk.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
+
     tokio::fs::write(&validated, &new_content)
         .await
         .map_err(|e| format!("Failed to write file: {}", e))?;
@@ -400,6 +456,9 @@ pub async fn create_workspace_directory(
 ) -> Result<(), String> {
     let _ = require_workspace_scope(&workspace_root, &path)?;
     let validated = validate_path_for_write(&path, &workspace_root)?;
+
+    // SEC: sandbox write-scope check.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
 
     tokio::fs::create_dir_all(&validated)
         .await
@@ -422,6 +481,9 @@ pub async fn delete_workspace_path(
     if validated == root {
         return Err("Cannot delete the workspace root directory".to_string());
     }
+
+    // SEC: sandbox write-scope check on the resolved path.
+    let _ = crate::sandbox::validate_path(&validated, true)?;
 
     if validated.is_dir() {
         tokio::fs::remove_dir_all(&validated)
@@ -447,6 +509,10 @@ pub async fn rename_workspace_path(
     let _ = require_workspace_scope(&workspace_root, &new_path)?;
     let validated_old = validate_path(&old_path, &workspace_root)?;
     let validated_new = validate_path_for_write(&new_path, &workspace_root)?;
+
+    // SEC: sandbox scope checks — both ends must be inside the sandbox root.
+    let _ = crate::sandbox::validate_path(&validated_old, true)?;
+    let _ = crate::sandbox::validate_path(&validated_new, true)?;
 
     // Ensure the new path's parent directory exists
     if let Some(parent) = validated_new.parent() {
@@ -506,6 +572,12 @@ pub async fn duplicate_workspace_path(
             return Err("Could not find a unique copy name".to_string());
         }
     };
+
+    // SEC: sandbox scope checks — both source and destination must be inside
+    // the sandbox root (the destination derives from the validated source, so
+    // this is consistency with the other workspace mutators).
+    let _ = crate::sandbox::validate_path(&validated, true)?;
+    let _ = crate::sandbox::validate_path(&duplicate_path, true)?;
 
     if validated.is_file() {
         tokio::fs::copy(&validated, &duplicate_path)
@@ -567,6 +639,21 @@ fn cloud_context_window(model_name: &str) -> i32 {
     200_000
 }
 
+/// BE-02: one toast per process so a flaky DB doesn't spam the UI every step.
+fn emit_settings_load_warning_once(app_handle: &tauri::AppHandle, detail: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
+    static EMITTED: AtomicBool = AtomicBool::new(false);
+    if EMITTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let msg = format!(
+        "Optimization settings could not be loaded (using defaults): {}",
+        detail
+    );
+    let _ = app_handle.emit("settings-load-warning", msg);
+}
+
 /// Chat with the coding agent (no DB required, larger context window)
 #[tauri::command]
 pub async fn coding_agent_chat(
@@ -582,8 +669,31 @@ pub async fn coding_agent_chat(
     _force_grammar: Option<bool>,
     stream_id: Option<String>,
 ) -> Result<crate::models::ChatCompletionResult, String> {
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    // Subscription gating: enforced in Rust only when gating_enabled() is
+    // flipped on (env OPENLLM_ENFORCE_GATING=1). While off this is a
+    // pass-through and the app stays fully free. See SUBSCRIPTION_GATING.md.
+    license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+
+    // Server-enforced step ceiling (P1-3): the TS MAX_AGENT_STEPS is a UI
+    // preference a DevTools user could raise; this hard cap lives in Rust and
+    // cannot be bypassed. Count completed agent turns (assistant messages that
+    // carried tool calls) in the transcript and refuse to continue past the
+    // ceiling. 300 is far above any legitimate build and well below a runaway
+    // loop.
+    const MAX_AGENT_STEPS_RUST: usize = 300;
+    let steps_taken = messages
+        .iter()
+        .filter(|m| {
+            m.role == "assistant"
+                && m.tool_calls.as_ref().map(|c| !c.is_empty()).unwrap_or(false)
+        })
+        .count();
+    if steps_taken > MAX_AGENT_STEPS_RUST {
+        return Err(format!(
+            "Agent step ceiling reached ({} steps). Start a new session to continue.",
+            MAX_AGENT_STEPS_RUST
+        ));
+    }
 
     let provider = provider.as_deref().unwrap_or("");
     let is_openrouter = provider == "openrouter" || (provider.is_empty() && model_name.contains('/'));
@@ -592,9 +702,24 @@ pub async fn coding_agent_chat(
 
     // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
     // Cloud models: best-effort per-model window (provider still enforces real limits).
-    let db_settings = rusqlite::Connection::open(db_path.as_path())
-        .ok()
-        .and_then(|conn| crate::db::get_optimization_settings(&conn).ok());
+    // BE-02: do not silently swallow DB errors — log + one-time frontend toast.
+    let db_settings = match rusqlite::Connection::open(db_path.as_path()) {
+        Ok(conn) => match crate::db::get_optimization_settings(&conn) {
+            Ok(settings) => Some(settings),
+            Err(e) => {
+                tracing::warn!("[coding_agent_chat] Failed to load optimization settings: {}", e);
+                eprintln!("[coding_agent_chat] Failed to load optimization settings: {}", e);
+                emit_settings_load_warning_once(&app_handle, &e.to_string());
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!("[coding_agent_chat] Failed to open DB for settings: {}", e);
+            eprintln!("[coding_agent_chat] Failed to open DB for settings: {}", e);
+            emit_settings_load_warning_once(&app_handle, &e.to_string());
+            None
+        }
+    };
 
     let options = if is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
@@ -638,10 +763,10 @@ pub async fn coding_agent_chat(
         }
     };
 
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // if is_openrouter || is_openai || is_claude {
-    //     license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
-    // }
+    // Subscription gating: enforced in Rust only when gating_enabled() is on.
+    if is_openrouter || is_openai || is_claude {
+        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    }
 
     let mut token_count = 0;
     let app_handle_tc = app_handle.clone();
@@ -1080,6 +1205,8 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
 /// NOT EXISTS, so this is safe to run repeatedly and never diverges from the
 /// canonical plugin migrations.
 pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
+    // Chat (conversations/messages) first so Chat page never races agent-only bootstrap.
+    crate::commands::ensure_chat_schema(conn)?;
     ensure_agent_tables(conn)?;
     crate::commands::ensure_optimization_settings_schema(conn)?;
     let _ = crate::license_manager::ensure_license_tables(conn);
@@ -1177,8 +1304,16 @@ pub fn delete_project_db(
     // lowercase, but a project upserted before this fix may be stored with
     // mixed casing. A literal `=` match would hit 0 rows and the "deleted"
     // project would silently survive (and re-seed on next launch).
-    // Cascade: drop the project's sessions too (agent_messages follow via the
-    // existing ON DELETE CASCADE on agent_sessions).
+    // Cascade: explicitly delete agent_messages first. SQLite FK enforcement is
+    // OFF by default at runtime, so ON DELETE CASCADE on agent_sessions is inert
+    // unless PRAGMA foreign_keys=ON — orphaned messages would accumulate forever.
+    conn.execute(
+        "DELETE FROM agent_messages WHERE session_id IN (
+            SELECT id FROM agent_sessions
+            WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))
+        )",
+        rusqlite::params![workspace_root],
+    ).map_err(|e| format!("Delete messages error: {}", e))?;
     conn.execute(
         "DELETE FROM agent_sessions WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))",
         rusqlite::params![workspace_root],
@@ -1246,9 +1381,9 @@ pub async fn create_agent_session(
     model_name: String,
     workspace_root: String,
 ) -> Result<AgentSession, String> {
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
-    // license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
+    // Subscription gating: enforced in Rust only when gating_enabled() is on.
+    license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
+    license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
     create_agent_session_db(db_path.as_path(), title, model_name, workspace_root)
 }
 
@@ -1417,6 +1552,32 @@ pub async fn clear_agent_messages(
         rusqlite::params![session_id],
     )
     .map_err(|e| format!("Delete messages error: {}", e))?;
+    Ok(())
+}
+
+/// Keep the oldest `keep_count` messages of a session and delete the rest.
+///
+/// Used by the Rewind feature: after restoring a checkpoint, the persisted
+/// conversation must match the truncated in-memory one, otherwise a session
+/// reload resurrects the rewound-away turns.
+#[tauri::command]
+pub async fn truncate_agent_messages(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    keep_count: usize,
+) -> Result<(), String> {
+    let conn = open_db_connection(db_path.as_path())?;
+    conn.execute(
+        "DELETE FROM agent_messages \
+         WHERE session_id = ?1 AND id NOT IN ( \
+           SELECT id FROM agent_messages \
+           WHERE session_id = ?1 \
+           ORDER BY created_at ASC, rowid ASC \
+           LIMIT ?2 \
+         )",
+        rusqlite::params![session_id, keep_count as i64],
+    )
+    .map_err(|e| format!("Truncate messages error: {}", e))?;
     Ok(())
 }
 

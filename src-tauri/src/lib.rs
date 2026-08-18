@@ -25,6 +25,7 @@ pub mod model_store;
 pub mod optimization;
 pub mod permissions;
 pub mod policy;
+pub mod sandbox;
 pub mod search_commands;
 pub mod skills_commands;
 pub mod team_client;
@@ -63,6 +64,43 @@ fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // APP-03: Capture panics to a log file. Packaged Tauri webviews hide stderr,
+    // so without this an unwrap() crash is invisible to users and support.
+    {
+        let panic_log_path = std::env::temp_dir().join("openllm-studio-panic.log");
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let name = thread.name().unwrap_or("<unnamed>");
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown".into());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "Box<Any>".to_string()
+            };
+            let line = format!(
+                "[{}] PANIC in thread '{}': {} @ {}\n",
+                chrono::Utc::now().to_rfc3339(),
+                name,
+                payload,
+                location
+            );
+            eprintln!("{}", line.trim_end());
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&panic_log_path)
+            {
+                use std::io::Write;
+                let _ = f.write_all(line.as_bytes());
+            }
+        }));
+    }
+
     // Initialize tracing subscriber for structured logging.
     // In debug: all traces go to stderr. In release: filtered by env var.
     {
@@ -82,6 +120,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations(
@@ -248,7 +287,33 @@ pub fn run() {
             // Store the database path in app state for easy access
             let db_path = app_data_dir.join("openllm_studio.db");
             println!("[SETUP] Database path: {}", db_path.to_string_lossy());
-            
+
+            // Pre-migration safety net (P2-2): snapshot the DB once per app
+            // version before any schema change, so a botched migration can
+            // always be rolled back from Settings → Backup.
+            if db_path.exists() {
+                let backups_dir = app_data_dir.join("backups");
+                let marker = backups_dir.join(format!(".pre-migration-{}", env!("CARGO_PKG_VERSION")));
+                if std::fs::create_dir_all(&backups_dir).is_ok() && !marker.exists() {
+                    let snapshot = backups_dir
+                        .join(format!("pre-migration-{}.db", env!("CARGO_PKG_VERSION")));
+                    if !snapshot.exists() {
+                        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                            let _ = rusqlite::Connection::open(&snapshot).and_then(|mut snapshot_conn| {
+                                let mut backup =
+                                    rusqlite::backup::Backup::new(&conn, &mut snapshot_conn)?;
+                                backup.run_to_completion(
+                                    5,
+                                    std::time::Duration::from_millis(250),
+                                    None,
+                                )
+                            });
+                        }
+                    }
+                    let _ = std::fs::write(&marker, chrono::Utc::now().to_rfc3339());
+                }
+            }
+
             // Enable WAL mode for better concurrency and crash resilience
             if let Ok(conn) = rusqlite::Connection::open(&db_path) {
                 let _ = conn.pragma_update(None, "journal_mode", "WAL");
@@ -538,6 +603,7 @@ pub fn run() {
             coding_commands::get_agent_messages,
             coding_commands::save_agent_message,
             coding_commands::clear_agent_messages,
+            coding_commands::truncate_agent_messages,
             coding_commands::rename_agent_session,
             coding_commands::delete_agent_session,
             coding_commands::create_workspace_directory,
@@ -568,6 +634,16 @@ pub fn run() {
             search_commands::run_tests,
             coding_commands::load_permissions,
             coding_commands::save_permission,
+            policy::set_workspace_root,
+            sandbox::sandbox_status,
+            sandbox::sandbox_apply,
+            sandbox::sandbox_validate_path,
+            app_logging::get_crash_log,
+            app_logging::report_crash,
+            commands::backup_database,
+            commands::list_database_backups,
+            commands::restore_database,
+            commands::delete_database_backup,
             web_commands::web_fetch,
             web_commands::web_search,
             mcp::commands::mcp_list_servers,
@@ -593,6 +669,7 @@ pub fn run() {
             skills_commands::global_skills_dir,
             skills_commands::migrate_legacy_skills,
             skills_commands::import_skill_from_path,
+            skills_commands::import_skills_from_path,
             lsp::commands::lsp_start_server,
             lsp::commands::lsp_stop_server,
             lsp::commands::lsp_go_to_definition,

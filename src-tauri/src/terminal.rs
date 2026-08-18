@@ -165,12 +165,42 @@ pub fn classify_command(command: &str) -> CommandClass {
     CommandClass::Unknown
 }
 
+/// Reject commands that must never execute — the Rust-side sandbox boundary.
+///
+/// Both `terminal_run_command` (sync) and `terminal_start_process` (background)
+/// call this before spawning anything, so a DevTools user who bypasses the
+/// frontend policy cannot make the agent `rm -rf ~/`, format a disk, shut down
+/// the host, or fork-bomb the machine.
+pub fn reject_dangerous(command: &str) -> Result<(), String> {
+    if classify_command(command) == CommandClass::Dangerous {
+        Err(format!(
+            "Command classified as Dangerous and blocked by the sandbox policy: {}",
+            command
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 fn is_dangerous(lower: &str, tokens: &[&str]) -> bool {
-    // rm -rf / or rm -rf /* or similar recursive deletion of the root filesystem
-    if lower.contains("rm")
-        && lower.contains("-rf")
-        && (lower.contains(" /") || lower.contains(" /*") || lower.ends_with(" /"))
-    {
+    // `rm -rf` targeting root, home, or the workspace itself — recursive
+    // deletion of the whole filesystem / user data / current project. Matches
+    // the TS-side DANGEROUS_PATTERNS (sandbox.ts) so the Rust boundary blocks
+    // what the frontend policy would. `rm -rf node_modules` etc. stays allowed.
+    if lower.contains("rm") && lower.contains("-rf") {
+        let targets = [
+            " /", " /*", " ~", " ~/", " $home", " ${home}", " .", " ./", " .\\",
+        ];
+        let ends = [" /", " /*", " ~", " ~/", " .", " ./"];
+        if targets.iter().any(|t| lower.contains(t))
+            || ends.iter().any(|e| lower.ends_with(e))
+        {
+            return true;
+        }
+    }
+
+    // `del /s /q C:\...` — Windows recursive force delete of a drive root.
+    if lower.contains("del") && lower.contains("/s") && lower.contains("/q") && lower.contains(":\\") {
         return true;
     }
 
@@ -184,6 +214,14 @@ fn is_dangerous(lower: &str, tokens: &[&str]) -> bool {
         .iter()
         .any(|t| t.starts_with("mkfs") || t == &"format" || t == &"format.com")
     {
+        return true;
+    }
+
+    // Machine lifecycle commands — shutting down / rebooting the host the
+    // agent is running on is never a legitimate agent action.
+    if tokens.iter().any(|t| {
+        t == &"shutdown" || t == &"reboot" || t == &"poweroff" || t == &"halt"
+    }) {
         return true;
     }
 
@@ -823,7 +861,19 @@ pub async fn terminal_run_command(
     cwd: String,
     max_time_secs: Option<u64>,
     app_handle: tauri::AppHandle,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<CommandOutput, String> {
+    // SEC: `cwd` arrives straight from the frontend. Without this guard a raw
+    // IPC call (or a bug in the TS-side shell-cwd tracking) could run an
+    // arbitrary command from anywhere on the user's disk. `terminal_start_process`
+    // already validated its cwd; this command did not.
+    let allowed_root = workspace_state.get_or_adopt(&cwd)?;
+    crate::policy::require_workspace_within_allowed(
+        &allowed_root,
+        &cwd,
+    )?;
+    // SEC: sandbox scope check on the cwd (no-op unless a sandbox is active).
+    let _ = crate::sandbox::validate_path(std::path::Path::new(&cwd), false)?;
     terminal_run_command_inner(command, cwd, max_time_secs, Some(app_handle)).await
 }
 
@@ -834,6 +884,7 @@ async fn terminal_run_command_inner(
     app_handle: Option<tauri::AppHandle>,
 ) -> Result<CommandOutput, String> {
     let run_id = uuid::Uuid::new_v4().to_string();
+    reject_dangerous(&command)?;
     let class = classify_command(&command);
     match class {
         CommandClass::LongRunning | CommandClass::Server | CommandClass::Watcher => {
@@ -852,16 +903,31 @@ async fn terminal_run_command_inner(
         let shell_exe = which_powershell();
         let is_powershell = shell_exe.to_lowercase().contains("pwsh")
             || shell_exe.to_lowercase().contains("powershell");
-        let mut c = TokioCommand::new(&shell_exe);
-        if is_powershell {
+        // If the command contains bash-style chaining (&&, ||, $(), ;;),
+        // use cmd.exe instead of PowerShell. cmd.exe supports && natively
+        // while PowerShell treats it as a syntax error. This prevents the
+        // agent's compound commands from failing silently.
+        let has_bash_constructs = command.contains("&&")
+            || command.contains("||")
+            || command.contains("$(")
+            || command.contains(";;");
+        if is_powershell && has_bash_constructs {
+            // Route to cmd.exe which supports && and || natively.
+            let mut c = TokioCommand::new("cmd.exe");
+            c.arg("/C").arg(&command);
+            c
+        } else if is_powershell {
+            let mut c = TokioCommand::new(&shell_exe);
             c.arg("-NoProfile")
                 .arg("-NonInteractive")
                 .arg("-Command")
                 .arg(&command);
+            c
         } else {
+            let mut c = TokioCommand::new(&shell_exe);
             c.arg("/C").arg(&command);
+            c
         }
-        c
     };
 
     #[cfg(not(target_os = "windows"))]
@@ -895,7 +961,14 @@ async fn terminal_run_command_inner(
     #[cfg(windows)]
     let job = windows_process_tree::create_job();
 
-    let max_time = max_time_secs.unwrap_or(30);
+    // Use a longer default timeout for Test/Install-classified commands since
+    // they often need more time (vitest cold-start, npm install, cargo build).
+    let default_timeout: u64 = match class {
+        CommandClass::Test => 120,
+        CommandClass::Install => 300,
+        _ => 30,
+    };
+    let max_time = max_time_secs.unwrap_or(default_timeout);
 
     let mut child = cmd
         .stdout(Stdio::piped())
@@ -1271,12 +1344,18 @@ pub(crate) async fn terminal_start_process_inner(
     }
 
     // Scope guard: workspace_root must be inside the app's configured workspace.
-    let allowed_root = workspace_state.get()?;
+    let allowed_root = workspace_state.get_or_adopt(&workspace_root)?;
     let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
 
     // Scope guard: cwd must be inside the command's workspace_root.
     let workspace_policy = crate::policy::Policy::new(&workspace_root)?;
     let _ = workspace_policy.require_scope(&cwd)?;
+
+    // Sandbox boundary: background processes get the same dangerous-command
+    // block as the synchronous runner — `rm -rf ~/`, format, shutdown, fork
+    // bomb, etc. must be refused at the Rust boundary regardless of what the
+    // (bypassable) frontend approves.
+    reject_dangerous(&command)?;
 
     #[cfg(target_os = "windows")]
     let mut child = {
@@ -1480,7 +1559,7 @@ pub(crate) async fn terminal_kill_process_inner(
 ) -> Result<(), String> {
     // Scope guard: the caller-supplied workspace must be within the allowed root,
     // and the process must have been started in the same workspace.
-    let allowed_root = workspace_state.get()?;
+    let allowed_root = workspace_state.get_or_adopt(&workspace_root)?;
     let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
 
     let mut processes = manager.processes.lock().map_err(|e| e.to_string())?;
@@ -1546,7 +1625,7 @@ pub(crate) async fn terminal_kill_owned_processes_inner(
     workspace_state: &crate::policy::WorkspaceState,
 ) -> Result<usize, String> {
     // Scope guard: the caller-supplied workspace must be within the allowed root.
-    let allowed_root = workspace_state.get()?;
+    let allowed_root = workspace_state.get_or_adopt(&workspace_root)?;
     let _ = crate::policy::require_workspace_within_allowed(&allowed_root, &workspace_root)?;
 
     let mut map = manager.processes.lock().map_err(|e| e.to_string())?;
@@ -1600,8 +1679,53 @@ mod tests {
     #[test]
     fn classify_dangerous_commands() {
         assert_eq!(classify_command("rm -rf /"), CommandClass::Dangerous);
+        assert_eq!(classify_command("rm -rf /*"), CommandClass::Dangerous);
+        assert_eq!(classify_command("rm -rf ~/"), CommandClass::Dangerous);
+        assert_eq!(classify_command("rm -rf $HOME"), CommandClass::Dangerous);
+        assert_eq!(classify_command("rm -rf ."), CommandClass::Dangerous);
+        assert_eq!(classify_command("rm -rf ./"), CommandClass::Dangerous);
+        assert_eq!(classify_command("del /s /q C:\\Users\\me"), CommandClass::Dangerous);
+        assert_eq!(classify_command("shutdown /s /t 0"), CommandClass::Dangerous);
+        assert_eq!(classify_command("sudo reboot"), CommandClass::Dangerous);
         assert_eq!(classify_command("dd if=/dev/zero of=/dev/sda"), CommandClass::Dangerous);
         assert_eq!(classify_command(":(){ :|: & };:"), CommandClass::Dangerous);
+    }
+
+    #[test]
+    fn classify_non_destructive_rm_stays_allowed() {
+        // Scoped deletions inside the workspace are legitimate agent actions.
+        assert_ne!(classify_command("rm -rf node_modules"), CommandClass::Dangerous);
+        assert_ne!(classify_command("rm -rf dist"), CommandClass::Dangerous);
+        assert_ne!(classify_command("rm -rf build/output"), CommandClass::Dangerous);
+    }
+
+    #[test]
+    fn reject_dangerous_blocks_at_boundary() {
+        for cmd in [
+            "rm -rf /",
+            "rm -rf ~/",
+            "rm -rf $HOME",
+            "rm -rf .",
+            "del /s /q C:\\Windows\\System32",
+            "shutdown -h now",
+            "reboot",
+            ":(){ :|: & };:",
+        ] {
+            assert!(
+                reject_dangerous(cmd).is_err(),
+                "expected {cmd:?} to be rejected at the Rust boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_dangerous_allows_legit_commands() {
+        for cmd in ["npm test", "cargo build", "echo hello", "git status", "rm -rf node_modules"] {
+            assert!(
+                reject_dangerous(cmd).is_ok(),
+                "expected {cmd:?} to pass the Rust boundary"
+            );
+        }
     }
 
     #[test]

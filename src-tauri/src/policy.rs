@@ -208,6 +208,30 @@ impl WorkspaceState {
             .cloned()
             .ok_or_else(|| "No workspace root configured".to_string())
     }
+
+    /// Return the allowed workspace root, adopting `candidate` if none is set.
+    ///
+    /// Why this exists: the guard used to call `get()?` directly, but nothing
+    /// in the production app ever called `set()` (only tests did). That made
+    /// every guarded command fail with "No workspace root configured" —
+    /// silently disabling `terminal_start_process` and all `lsp_*` commands —
+    /// while providing no actual containment.
+    ///
+    /// Trust-on-first-use is a strict improvement over that: the first root the
+    /// backend sees is pinned, and every later call with a different root is
+    /// rejected. The frontend also calls `set_workspace_root` when a project is
+    /// opened, which closes the first-use window in normal operation.
+    pub fn get_or_adopt(&self, candidate: &str) -> Result<PathBuf, String> {
+        let mut guard = self.root.lock().map_err(|e| e.to_string())?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let canonical = Path::new(candidate)
+            .canonicalize()
+            .map_err(|e| format!("Invalid workspace root: {}", e))?;
+        *guard = Some(canonical.clone());
+        Ok(canonical)
+    }
 }
 
 /// Validate that `workspace_root` resolves inside `allowed_root`.
@@ -221,6 +245,20 @@ pub fn require_workspace_within_allowed(
 ) -> Result<PathBuf, String> {
     let allowed_policy = Policy::new(allowed_root)?;
     allowed_policy.require_scope(workspace_root)
+}
+
+/// Pin the backend's allowed workspace root.
+///
+/// Called by the frontend whenever the user opens or switches project, so that
+/// backend scope guards (`require_workspace_within_allowed`) compare against
+/// the root the user actually chose rather than adopting whatever root the
+/// first guarded command happened to pass.
+#[tauri::command]
+pub fn set_workspace_root(
+    workspace_root: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
+) -> Result<(), String> {
+    workspace_state.set(&workspace_root)
 }
 
 /// Return the effective permission for a tool given a loaded permission map.
@@ -425,5 +463,23 @@ mod tests {
             policy.check_tool_permission("run_command").unwrap(),
             Permission::Ask
         );
+    }
+
+    #[test]
+    fn workspace_state_adopts_once_and_blocks_other_workspace() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let first_root = first.path().canonicalize().unwrap();
+        let second_root = second.path().canonicalize().unwrap();
+        let state = WorkspaceState::new();
+
+        let adopted = state.get_or_adopt(first_root.to_str().unwrap()).unwrap();
+        assert_eq!(adopted, first_root);
+
+        // A later caller cannot replace the pinned root by choosing another
+        // path; command handlers reject that second path against this root.
+        let pinned = state.get_or_adopt(second_root.to_str().unwrap()).unwrap();
+        assert_eq!(pinned, first_root);
+        assert!(require_workspace_within_allowed(&pinned, second_root.to_str().unwrap()).is_err());
     }
 }

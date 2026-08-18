@@ -40,8 +40,8 @@ const CONTEXT_WINDOW_BY_MODEL: Record<string, number> = {
   'deepseek': 65536,
 };
 
-function normalizeModelId(modelName: string): string {
-  return modelName.toLowerCase().replace(/[_:/]/g, '-');
+function normalizeModelId(modelName: string | null | undefined): string {
+  return (modelName ?? '').toLowerCase().replace(/[_:/]/g, '-');
 }
 
 /**
@@ -217,6 +217,26 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'write_file',
     'run_command',
     'run_tests',
+    // Code intelligence + git (read-only / low-risk)
+    'search_codebase',
+    'find_symbol',
+    'get_callers',
+    'get_callees',
+    'get_implementations',
+    'blast_radius',
+    'git_status',
+    'git_diff',
+    // Subagent orchestration. Standard (7–14B) local agents must be able to
+    // run the same preflight the system prompt requires: two independent
+    // discovery tasks in a batch, then synthesize a plan. The derived child
+    // session IDs in runBatchSubagents prevent the batch from serializing on
+    // the parent mutex; model-server capacity is governed by the existing
+    // batch cap (max 3), not by silently removing the capability.
+    'task',
+    'batch_task',
+    'check_subagent',
+    'list_subagents',
+    'wait_tasks',
   ];
 
   const full = [
@@ -224,12 +244,34 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'batch_patch',
     'start_process',
     'kill_process',
+    'monitor',
     'delete_path',
     'rename_path',
     'create_directory',
-    'task',
+    // ── Subagent orchestration ──
+    // `batch_task`, `check_subagent`, and `list_subagents` were missing from
+    // every tier, so filterToolsByModel() stripped them before the model ever
+    // saw them. The system prompts and the `task` tool description both tell
+    // the agent that batch_task is the PREFERRED way to delegate and that
+    // background subagents are polled via check_subagent — none of which was
+    // callable. Parallel delegation was silently impossible on every model.
+    // (`task` itself comes from the standard tier.)
+    'batch_task',
+    'check_subagent',
+    'list_subagents',
+    'wait_tasks',
     'websearch',
     'webfetch',
+    'memory_store',
+    'memory_recall',
+    'memory_forget',
+    // Git write ops + checkpoints + skill + MCP discovery
+    'git_commit',
+    'git_branch',
+    'create_checkpoint',
+    'undo_checkpoint',
+    'skill',
+    'search_mcp_tools',
   ];
 
   const cloud = Array.from(
@@ -239,6 +281,9 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
       'read_process_output',
       'list_processes',
       'glob',
+      'memory_store',
+      'memory_recall',
+      'memory_forget',
     ])
   );
 

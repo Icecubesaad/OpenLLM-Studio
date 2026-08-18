@@ -35,7 +35,10 @@ describe('coding tool prompts', () => {
     for (const description of descriptions) {
       expect(description.toLowerCase()).not.toContain('approval');
       expect(description.toLowerCase()).not.toContain('accept');
-      expect(description.toLowerCase()).not.toContain('reject');
+      // "rejected" legitimately appears as tool behavior ("write_file is
+      // rejected on existing files") — what must never appear is an ask for
+      // user approval before editing.
+      expect(description.toLowerCase()).not.toContain('ask the user');
     }
   });
 });

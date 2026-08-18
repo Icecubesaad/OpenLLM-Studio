@@ -35,9 +35,16 @@ const SECRET_PATTERNS: Array<{ name: string; regex: RegExp }> = [
   { name: 'openai_key', regex: /\bsk-[a-zA-Z0-9]{20,60}\b/g },
   { name: 'anthropic_key', regex: /\bsk-ant-[a-zA-Z0-9]{20,80}\b/g },
   { name: 'aws_key', regex: /\bAKIA[0-9A-Z]{16}\b/g },
-  { name: 'aws_secret', regex: /\b[A-Za-z0-9/+=]{40}\b/g },
+  // Generic catch-alls MUST be gated on a secret-indicating label
+  // (e.g. `api_key: ...`, `aws_secret_access_key: ...`). Ungated patterns
+  // redact benign long tokens — filenames, commit hashes, slugs — which
+  // corrupts tool output. For example, a git_status result listing
+  // `AGENTIC_TAB_FINAL_AUDIT_2026-07-18.md` was redacted to
+  // `[REDACTED_API_KEY].md`, and 40-char SHA-1 commit hashes were redacted
+  // to `[REDACTED_AWS_SECRET]`. See safety.test.ts regression cases.
+  { name: 'aws_secret', regex: /\b(?:aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|aws[_-]?secret)\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])['"]?/gi },
   { name: 'basic_auth', regex: /\b[A-Za-z0-9_\-]+:[A-Za-z0-9_\-]{20,}\b/g },
-  { name: 'api_key', regex: /\b[A-Za-z0-9_\-]{20,60}\b/g },
+  { name: 'api_key', regex: /\b(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?token|auth[_-]?token|secret|token)\s*[:=]\s*['"]?[A-Za-z0-9_\-]{20,60}(?![A-Za-z0-9_\-])['"]?/gi },
 ];
 
 interface RedactionMatch {

@@ -1,4 +1,5 @@
-import { invoke } from '../tauriInvoke';
+import { invoke, isTauri } from '../tauriInvoke';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
 export async function openFolderDialog(): Promise<string | null> {
@@ -24,6 +25,55 @@ export async function openFileDialog(): Promise<string | null> {
     return selected.slice(4);
   }
   return selected;
+}
+
+export interface SandboxStatus {
+  active: boolean;
+  profile: string;
+}
+
+export async function applySandbox(
+  workspaceRoot: string,
+  networkEnabled = true,
+): Promise<{ applied: boolean; profile: string; already_active?: boolean }> {
+  return invoke('sandbox_apply', {
+    workspaceRoot,
+    profile: 'workspace',
+    allowedRead: [],
+    allowedWrite: [],
+    networkEnabled,
+  });
+}
+
+export async function getSandboxStatus(): Promise<SandboxStatus> {
+  return invoke('sandbox_status');
+}
+
+export interface DatabaseBackupInfo {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+/** Create a consistent snapshot of the app database (Settings → Backup). */
+export async function backupDatabase(): Promise<DatabaseBackupInfo> {
+  return invoke<DatabaseBackupInfo>('backup_database');
+}
+
+/** List database backups, newest first. */
+export async function listDatabaseBackups(): Promise<DatabaseBackupInfo[]> {
+  return invoke<DatabaseBackupInfo[]>('list_database_backups');
+}
+
+/** Restore the database from a backup file (takes effect after restart). */
+export async function restoreDatabase(backupPath: string): Promise<string> {
+  return invoke<string>('restore_database', { backupPath });
+}
+
+/** Delete a backup file (backend refuses paths outside the backups dir). */
+export async function deleteDatabaseBackup(backupPath: string): Promise<void> {
+  return invoke<void>('delete_database_backup', { backupPath });
 }
 
 export async function readWorkspaceFile(
@@ -138,10 +188,22 @@ export async function applyDiff(
   return await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
 }
 
+/** Metrics from llama-server / cloud providers (optional — not all paths fill this). */
+export interface InferenceMetrics {
+  prompt_tokens?: number;
+  eval_tokens?: number;
+  total_duration_ms?: number;
+  tokens_per_second?: number;
+  prompt_tokens_per_second?: number;
+  eval_duration_ms?: number;
+}
+
 export interface ChatCompletionResult {
   content: string;
   tool_calls: ToolCallResult[];
   finish_reason?: string;
+  /** Present when the backend reports real usage (local metrics / cloud usage). */
+  metrics?: InferenceMetrics | null;
 }
 
 export async function codingAgentChat(
@@ -153,6 +215,8 @@ export async function codingAgentChat(
   forceGrammar?: boolean,
   signal?: AbortSignal,
   streamId?: string,
+  /** Wall-clock cap for this model turn. 0 / omitted = no extra timeout. */
+  timeoutMs?: number,
 ): Promise<ChatCompletionResult> {
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
@@ -163,16 +227,64 @@ export async function codingAgentChat(
     forceGrammar: forceGrammar ?? false,
     streamId: streamId ?? null,
   });
-  if (!signal) return invokePromise;
+
+  // Race abort + optional timeout. Once settled, ignore late invoke results so
+  // Stop never leaves a "zombie" promise that re-enters the agent loop.
   return new Promise<ChatCompletionResult>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn();
+    };
+
+    const onAbort = () => {
+      settle(() => reject(new DOMException('Aborted', 'AbortError')));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
       return;
     }
-    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    invokePromise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    if (timeoutMs && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        settle(() =>
+          reject(
+            new Error(
+              `Model turn timed out after ${Math.round(timeoutMs / 1000)}s with no response. ` +
+                `The provider may be overloaded or stuck — try again, switch models, or press Stop.`,
+            ),
+          ),
+        );
+      }, timeoutMs);
+    }
+
+    invokePromise.then(
+      (value) => settle(() => resolve(value)),
+      (err) => settle(() => reject(err)),
+    );
   });
+}
+
+/**
+ * P4: cancel the in-flight model generation server-side (llama-server /
+ * cloud stream). The JS abort only stops the frontend promise; without this
+ * the Rust invoke keeps generating and burns tokens. Best-effort — no-op in
+ * non-Tauri (test/Node) contexts.
+ */
+export async function stopAgentGeneration(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('stop_chat_generation');
+  } catch {
+    // Best-effort — the stream may already have finished.
+  }
 }
 
 export async function searchCode(
@@ -323,15 +435,84 @@ export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
   return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
 }
 
+/** Keep the oldest `keepCount` messages of an agent session and delete the rest. */
+export async function truncateAgentSessionMessages(sessionId: string, keepCount: number): Promise<void> {
+  return await invoke<void>('truncate_agent_messages', { sessionId, keepCount });
+}
+
 export async function runGitCommand(workspaceRoot: string, args: string[]): Promise<string> {
   return invoke<string>('run_git_command', { workspaceRoot, args });
+}
+
+/**
+ * Open an external http(s) URL in the system browser.
+ *
+ * In the Tauri WebView, `window.open(url, '_blank')` is NOT reliably routed to
+ * the OS browser (WebView2 blocks / silently no-ops it). Use the opener plugin
+ * explicitly; fall back to `window.open` in browser dev mode.
+ */
+export function openExternalUrl(url: string): void {
+  if (isTauri()) {
+    void openUrl(url).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
 }
 
 export async function createBranch(workspaceRoot: string, branchName: string): Promise<void> {
   await runGitCommand(workspaceRoot, ['checkout', '-b', branchName]);
 }
 
+/** Areas of the agent pipeline that get tagged flow logging. */
+export type FlowArea =
+  | 'send'      // composer → panel send path
+  | 'composer'  // composer-side send/mention handling
+  | 'prep'      // context assembly before the model loop
+  | 'run'       // AgentRunner lifecycle
+  | 'model'     // model call / response
+  | 'tool'      // tool execution
+  | 'rewind'    // checkpoint / rewind
+  | 'git'       // branch / remote ops
+  | 'session'   // session lifecycle
+  | 'skill';    // skill discovery / invocation / marketplace
+
+function safeStringify(value: unknown): string {
+  try {
+    const s = JSON.stringify(value);
+    return s === undefined ? String(value) : s;
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Tagged, always-on flow log for debugging the agent pipeline. Every step of
+ * the send → prep → model → tool → response chain logs here so a failing run
+ * can be traced from a single grep of `[flow:`. Writes to the console AND the
+ * agent-log ring (exportable from Settings → About).
+ */
+export function logFlow(area: FlowArea, message: string, data?: unknown): void {
+  const suffix = data === undefined ? '' : ` ${safeStringify(data)}`;
+  const line = `[flow:${area}] ${message}${suffix}`;
+  // eslint-disable-next-line no-console
+  console.log(line);
+  void agentLog(line).catch(() => {});
+}
+
 export async function agentLog(message: string): Promise<void> {
+  // Capture the last 50 agent log lines in localStorage so the diagnostic
+  // report export in Settings → About can include recent agent activity.
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem('openllm:agentLogs');
+      const logs: string[] = existing ? JSON.parse(existing) : [];
+      logs.push(`${new Date().toISOString()} ${message}`);
+      while (logs.length > 50) logs.shift();
+      localStorage.setItem('openllm:agentLogs', JSON.stringify(logs));
+    }
+  } catch { /* localStorage may be unavailable */ }
   return await invoke<void>('agent_log', { message });
 }
 

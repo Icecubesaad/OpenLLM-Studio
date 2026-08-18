@@ -1,4 +1,6 @@
 import { filterToolsByModel } from './modelTiers';
+import { AGENT_DEFINITIONS, type AgentDefinition } from './agents';
+import { AGENT_ROLES } from './agentTeam';
 
 /** When the number of available MCP tools exceeds this threshold, the agent is
  *  shown only the `search_mcp_tools` meta-tool instead of the full enumerated list. */
@@ -46,6 +48,42 @@ async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
   }
 }
 
+/**
+ * Keyword-search the available MCP tools (the `search_mcp_tools` meta-tool's
+ * backend). Reuses the shared cache so it never blocks a step on a fresh
+ * listing. Ranks by simple substring relevance across the namespaced name,
+ * tool name, and description. Returns a formatted, ready-to-return string.
+ */
+export async function searchMcpTools(query: string, limit = 10): Promise<string> {
+  const tools = await fetchMcpToolsList();
+  if (tools.length === 0) {
+    return 'No MCP tools are currently available. Check that MCP servers are configured and running in Settings.';
+  }
+  const q = query.trim().toLowerCase();
+  const terms = q.split(/\s+/).filter(Boolean);
+  const scored = tools
+    .map((t) => {
+      const haystack = `${t.namespaced_name} ${t.tool_name} ${t.description ?? ''}`.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (haystack.includes(term)) score += 1;
+        if (t.tool_name.toLowerCase().includes(term)) score += 1; // tool-name match weighs more
+      }
+      return { t, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, limit));
+
+  if (scored.length === 0) {
+    return `No MCP tools matched "${query}". ${tools.length} MCP tools are available — try broader keywords.`;
+  }
+  const lines = scored.map(
+    ({ t }) => `- ${t.namespaced_name}: ${t.description?.trim() || '(no description)'}`
+  );
+  return `Found ${scored.length} MCP tool(s) matching "${query}":\n${lines.join('\n')}\n\nCall one by emitting a tool call with its namespaced name and the tool's own parameters.`;
+}
+
 export interface ToolSystemMessageDescription {
   /** Natural language explanation of when/how to use this tool */
   prefix: string;
@@ -68,6 +106,65 @@ export interface ToolParameter {
 }
 
 export type AgentMode = 'plan' | 'build' | 'auto';
+
+/**
+ * Build the live delegation roster advertised by the `task` tool description.
+ *
+ * Grok parity: grok-build-main builds its task-tool description at build time
+ * from the actual subagent catalog (`build_task_description()` in
+ * xai-grok-agent/src/builder.rs). We mirror that: the description must always
+ * reflect the agents that actually exist at runtime — team roles + built-in
+ * definitions + custom `.openllm/agents/*.md` agents — so the model never
+ * sees a stale hardcoded roster that contradicts the executor.
+ */
+export function buildDelegationRoster(
+  customAgents: AgentDefinition[] = [],
+): Array<{ name: string; description: string; background: boolean }> {
+  const roster: Array<{ name: string; description: string; background: boolean }> = [];
+  const seen = new Set<string>();
+  const push = (name: string, description: string, background: boolean) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    roster.push({ name, description, background });
+  };
+
+  // Team roles first — they are the canonical delegation targets.
+  for (const role of ['explorer', 'architect', 'engineer', 'verifier'] as const) {
+    const def = AGENT_ROLES[role];
+    if (def) push(role, def.description, false);
+  }
+
+  // Built-in definitions (skip hidden/internal agents like compaction/title).
+  for (const def of Object.values(AGENT_DEFINITIONS)) {
+    if (def.mode === 'hidden') continue;
+    push(def.name, def.description, !!def.background);
+  }
+
+  // Custom agents from `.openllm/agents/*.md`.
+  for (const def of customAgents) {
+    if (def.mode === 'hidden') continue;
+    push(def.name, def.description, !!def.background);
+  }
+
+  return roster;
+}
+
+/**
+ * Build the `task` tool description from the live roster. Replaces the
+ * static "Available agents: …" string so custom agents are discoverable and
+ * the roster can never drift from the executor's validation.
+ */
+export function buildTaskToolDescription(customAgents: AgentDefinition[] = []): string {
+  const roster = buildDelegationRoster(customAgents);
+  const lines = roster
+    .map((a) => `- ${a.name}: ${a.description}${a.background ? ' (runs in background)' : ''}`)
+    .join('\n');
+  return (
+    'Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split.\n' +
+    `Available agents:\n${lines}\n\n` +
+    'Subagents run in the BACKGROUND by default (background=true): the tool returns a subagentId immediately and you keep working. Collect the result later with wait_tasks(task_ids=[...], timeout_ms=...) or poll check_subagent(subagentId). Pass background=false to block until this subagent finishes. To continue a previous subagent\'s research instead of starting fresh, pass resume_from with its subagentId — it resumes from the prior transcript. Subagents do NOT see your conversation — include file paths, context, and expected output in the description.'
+  );
+}
 
 export const PROCESS_TOOLS: ToolDefinition[] = [
   {
@@ -128,6 +225,42 @@ export const PROCESS_TOOLS: ToolDefinition[] = [
       exampleArgs: [],
     },
     parameters: {},
+  },
+  {
+    name: 'monitor',
+    description:
+      'Start a background monitor that watches a long-running command. Each new stdout line is delivered as a system reminder between turns so you can keep working. Prefer selective filters in the command (e.g. grep --line-buffered). Use kill_process with the returned id to stop. Prefer monitor over polling read_process_output in a loop.',
+    systemMessageDescription: {
+      prefix:
+        'To watch a long-running command without polling, use monitor with command and a short description. Events arrive as system reminders; stop with kill_process(id).',
+      exampleArgs: [
+        ['command', 'npm run test -- --watch'],
+        ['description', 'watch unit tests'],
+        ['timeout_ms', '600000'],
+      ],
+    },
+    parameters: {
+      command: {
+        type: 'string',
+        required: true,
+        description: 'Shell command or script. Each stdout line is an event; exit ends the watch.',
+      },
+      description: {
+        type: 'string',
+        required: true,
+        description: 'Short human-readable description shown in every monitor reminder.',
+      },
+      timeout_ms: {
+        type: 'number',
+        required: false,
+        description: 'Kill the monitor after this deadline (ms). Default 36000000 (10h). Max 36000000. Ignored when persistent is true.',
+      },
+      persistent: {
+        type: 'boolean',
+        required: false,
+        description: 'Run until kill_process or session end (no timeout). Default false.',
+      },
+    },
   },
 ];
 
@@ -277,9 +410,9 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      'Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.',
+      'Create a NEW file with the complete content provided. write_file is REJECTED on files that already exist — you MUST use edit_file (single surgical change) or apply_patch (multi-hunk edit) to modify an existing file. Only call write_file for files that do not exist yet. If unsure whether a file exists, read_file or list_directory first; if it exists, switch to edit_file/apply_patch.',
     systemMessageDescription: {
-      prefix: 'To create or fully overwrite a file, use write_file with the filepath and the complete file contents.',
+      prefix: 'To create a NEW file that does not exist yet, use write_file with the filepath and the complete file contents. If the file ALREADY exists, do NOT use write_file — use edit_file (one change) or apply_patch (multiple changes) instead; write_file is rejected on existing files.',
       exampleArgs: [['path', 'src/utils.ts'], ['content', 'export function add(a: number, b: number) { return a + b; }'], ['description', 'Create utility file with add function']],
     },
     parameters: {
@@ -846,16 +979,16 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'todowrite',
     description:
-      'Set this chat\'s task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete.',
+      'Set this chat\'s task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Format: one item per line. Prefixes: [x] = done, [•] = in progress (only ONE at a time), [ ] = pending.',
     systemMessageDescription: {
-      prefix: 'To set or update THIS chat\'s task checklist, use todowrite with a comma-separated list of items. Prefix completed items with "[x]". Todos are not global project state.',
-      exampleArgs: [['items', '[x] Fix login bug, [ ] Add validation, [ ] Write tests']],
+      prefix: 'To set or update THIS chat\'s task checklist, use todowrite with newline-separated items. Use [x] for done, [•] for the single active item, [ ] for pending.',
+      exampleArgs: [['items', '[x] Explore codebase structure\n[•] Fix auth token refresh bug\n[ ] Add integration tests\n[ ] Update README']],
     },
     parameters: {
       items: {
         type: 'string',
         required: true,
-        description: 'Comma-separated list of todo items for this chat only. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"',
+        description: 'Newline-separated todo items. Prefixes: [x] done, [•] in progress (max 1), [ ] pending. Example: "[x] Research done\\n[•] Implement fix\\n[ ] Write tests"',
       },
     },
   },
@@ -882,18 +1015,18 @@ export const CODING_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'task',
-    description:
-      'Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent\'s work is committed directly — review it after.',
-    systemMessageDescription: {
-      prefix: 'To delegate a subtask, use task with the agent name and description of what to do.',
-      exampleArgs: [['agent', 'explore'], ['description', 'Find all API route files and list their endpoints']],
-    },
-    parameters: {
-      agent: {
-        type: 'string',
-        required: true,
-        description: 'Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.',
-      },
+        description:
+          'Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split. The live roster of available agents is injected into this description at runtime (see buildTaskToolDescription) — read it before delegating. Subagents run in the BACKGROUND by default (background=true): the tool returns a subagentId immediately and you keep working, then collect the result with wait_tasks (or check_subagent). Pass background=false to block until this subagent finishes.',
+        systemMessageDescription: {
+          prefix: 'Use task ONLY for a single indivisible subtask. For 2+ parallel tasks, use batch_task instead. Runs in the background by default — collect with wait_tasks.',
+          exampleArgs: [['agent', 'verifier'], ['description', 'Run the test suite and report results']],
+        },
+        parameters: {
+          agent: {
+            type: 'string',
+            required: true,
+            description: 'Agent to use: "explorer" (read-only research), "architect" (plan approach), "engineer" (implement), "verifier" (test), "build" (all tools), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.',
+          },
       description: {
         type: 'string',
         required: true,
@@ -904,14 +1037,94 @@ export const CODING_TOOLS: ToolDefinition[] = [
         required: false,
         description: 'Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.',
       },
+      background: {
+        type: 'boolean',
+        required: false,
+        description: 'Run in the background (default true): returns a subagentId immediately so the parent keeps working; collect the result with wait_tasks(task_ids=["<id>"], timeout_ms=...). Set false to block until the subagent completes.',
+      },
+      resume_from: {
+        type: 'string',
+        required: false,
+        description: 'Optional subagentId of a prior background subagent whose transcript this run should resume from (Grok resume parity). The new subagent continues the prior conversation instead of starting fresh — use it when the same research/dig needs to continue. Requires the prior subagent to have completed.',
+      },
     },
+  },
+  {
+    name: 'batch_task',
+    description:
+      'DISPATCH MULTIPLE SUBAGENTS IN PARALLEL, IN THE BACKGROUND. THIS IS THE DEFAULT AND PREFERRED WAY TO DELEGATE. Use this for ANY work with 2+ independent parts. The tool returns the subagentIds immediately and you KEEP WORKING while they run; collect all results later with wait_tasks(task_ids=[...], timeout_ms=...) (or check_subagent per ID). Pass background=false to block until every subagent returns. Examples: explore frontend + explore backend; research module A + write tests for module B; audit security + audit performance. Min 2, max 3 concurrent subagents. Call this tool FIRST for most non-trivial tasks.',
+    systemMessageDescription: {
+      prefix: 'ALWAYS prefer batch_task over task. Dispatches subagents in the background and returns their IDs — collect with wait_tasks.',
+      exampleArgs: [['tasks', '[{"agent":"explorer","description":"Map architecture and entry points"},{"agent":"explorer","description":"Analyze tests and CI config"}]']],
+    },
+    parameters: {
+      tasks: {
+        type: 'string',
+        required: true,
+        description: 'JSON array of task objects (AT LEAST 2, max 3), each with: agent (string), description (string), model (optional string), resume_from (optional string — subagentId of a prior completed background subagent to continue from). Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]',
+      },
+      background: {
+        type: 'boolean',
+        required: false,
+        description: 'Run in the background (default true): returns all subagentIds immediately so the parent keeps working; collect with wait_tasks(task_ids=["<id1>","<id2>"], timeout_ms=...). Set false to block until all subagents finish.',
+      },
+    },
+  },
+  {
+    name: 'wait_tasks',
+    description:
+      'WAIT FOR BACKGROUND SUBAGENTS AND COLLECT THEIR RESULTS. Pass the subagentIds returned by task/batch_task. Blocks until ALL listed subagents finish (or until the timeout_ms deadline). Use this instead of repeatedly polling check_subagent — it waits efficiently and returns every result at once. If the deadline passes, it reports which are still running so you can decide whether to wait longer or proceed.',
+    systemMessageDescription: {
+      prefix: 'After dispatching background subagents, collect their results with wait_tasks using the returned subagentIds.',
+      exampleArgs: [['task_ids', '["sub-1234567890-abc123", "sub-0987654321-xyz789"]'], ['timeout_ms', '120000']],
+    },
+    parameters: {
+      task_ids: {
+        type: 'string',
+        required: true,
+        description: 'JSON array of subagentIds to wait for, e.g. ["sub-123","sub-456"]. Can also be a comma-separated list.',
+      },
+      timeout_ms: {
+        type: 'number',
+        required: false,
+        description: 'Maximum milliseconds to wait (default 120000 = 2 minutes). On timeout, returns partial results with still-running IDs listed.',
+      },
+    },
+  },
+  {
+    name: 'check_subagent',
+    description:
+      'Check the status of a background subagent. Returns the result if the subagent has completed, or a running status if still in progress.',
+    systemMessageDescription: {
+      prefix: 'To check on a background subagent, use check_subagent with the subagent ID.',
+      exampleArgs: [['subagentId', 'sub-1234567890-abc123']],
+    },
+    parameters: {
+      subagentId: {
+        type: 'string',
+        required: true,
+        description: 'The subagent ID returned by a background task call.',
+      },
+    },
+  },
+  {
+    name: 'list_subagents',
+    description:
+      'List all background subagents for this session, showing their status (running/completed/failed) and agent names. Use this to check on background work before deciding to wait or move on.',
+    systemMessageDescription: {
+      prefix: 'To see all background subagents, use list_subagents (no arguments).',
+      exampleArgs: [],
+    },
+    parameters: {},
   },
   ...PROCESS_TOOLS,
   ...MEMORY_TOOLS,
 ];
 
-export function getToolDefinitionsForPrompt(): string {
+export function getToolDefinitionsForPrompt(customAgents: AgentDefinition[] = []): string {
   return CODING_TOOLS.map((tool) => {
+    const description =
+      tool.name === 'task' ? buildTaskToolDescription(customAgents) : tool.description;
     const params = Object.entries(tool.parameters)
       .map(([name, param]) => {
         const required = param.required ? 'required' : 'optional';
@@ -919,18 +1132,19 @@ export function getToolDefinitionsForPrompt(): string {
       })
       .join('\n');
 
-    return `- ${tool.name}: ${tool.description}\n  Parameters:\n${params}`;
+    return `- ${tool.name}: ${description}\n  Parameters:\n${params}`;
   }).join('\n\n');
 }
 
-export function formatToolsForOllama(): string {
+export function formatToolsForOllama(customAgents: AgentDefinition[] = []): string {
   const HIDDEN_TOOLS = new Set(['create_directory']);
   return JSON.stringify(
     CODING_TOOLS.filter((tool) => !HIDDEN_TOOLS.has(tool.name)).map((tool) => ({
       type: 'function',
       function: {
         name: tool.name,
-        description: tool.description,
+        description:
+          tool.name === 'task' ? buildTaskToolDescription(customAgents) : tool.description,
         parameters: {
           type: 'object',
           properties: Object.fromEntries(
@@ -948,10 +1162,27 @@ export function formatToolsForOllama(): string {
   );
 }
 
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'read_process_output', 'list_processes', 'memory_recall']);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'webfetch', 'websearch', 'attempt_completion', 'todowrite', 'task', 'batch_task', 'check_subagent', 'list_subagents', 'wait_tasks', 'read_process_output', 'list_processes', 'memory_recall']);
 
-/** Tools exposed when the agent is in plan mode (read/search/list only). */
-const PLAN_MODE_TOOL_NAMES = new Set(['read_file', 'list_directory', 'search_code', 'search_codebase', 'find_symbol', 'get_callers', 'get_callees', 'get_implementations', 'blast_radius', 'glob', 'grep', 'lsp', 'memory_recall']);
+/** Tools exposed in plan mode: read/search + plan writes + todos + completion. */
+const PLAN_MODE_TOOL_NAMES = new Set([
+  'read_file',
+  'list_directory',
+  'search_code',
+  'search_codebase',
+  'find_symbol',
+  'get_callers',
+  'get_callees',
+  'get_implementations',
+  'blast_radius',
+  'glob',
+  'grep',
+  'lsp',
+  'memory_recall',
+  'write_file',
+  'todowrite',
+  'attempt_completion',
+]);
 
 function toolToOpenAI(tool: ToolDefinition): unknown {
   return {
@@ -1005,14 +1236,24 @@ export async function getPlanModeTools(): Promise<unknown[]> {
 
 export async function getToolsForModel(
   selectedModel: unknown,
-  mode?: AgentMode
+  mode?: AgentMode,
+  customAgents: AgentDefinition[] = [],
 ): Promise<unknown[]> {
   // Hide create_directory — write_file creates parent dirs automatically,
   // and small models waste steps calling it unnecessarily.
   const HIDDEN_TOOLS = new Set(['create_directory']);
+  // Grok parity: the task tool description is rebuilt from the LIVE roster
+  // (team roles + built-ins + custom .openllm/agents/*.md) every run, so the
+  // model sees exactly the agents the executor can actually spawn.
+  const liveTaskDescription = buildTaskToolDescription(customAgents);
   const base = CODING_TOOLS.filter(
     (tool) => !HIDDEN_TOOLS.has(tool.name)
-  ).map(toolToOpenAI) as { function: { name: string } }[];
+  ).map((tool) => {
+    if (tool.name === 'task') {
+      return toolToOpenAI({ ...tool, description: liveTaskDescription });
+    }
+    return toolToOpenAI(tool);
+  }) as { function: { name: string } }[];
 
   let allTools: { function: { name: string } }[] = base;
   try {
@@ -1115,4 +1356,85 @@ function formatMcpToolsMessage(mcpTools: { namespaced_name: string; server_name:
     lines.push(`- \`${t.namespaced_name}\` (from server "${t.server_name}"): ${t.description || '(no description)'}`);
   }
   return lines.join('\n');
+}
+
+// ── GAP #20: Model-Specific Tool Formatting ──
+
+export type ToolFormatStyle = 'json' | 'xml' | 'minimal';
+
+/**
+ * Detect the preferred tool format style for a model.
+ * - Claude: works well with standard JSON schemas (already optimal)
+ * - GPT-4o/o1/o3: standard JSON schemas (already optimal)
+ * - Local small models (≤7B): need simplified schemas with fewer optional params
+ * - Gemini: standard JSON schemas work fine
+ * - Unknown models: default to full JSON (safe default — most models handle it)
+ */
+export function getToolFormatStyle(modelName: string | null | undefined): ToolFormatStyle {
+  if (!modelName) return 'json';
+  const id = modelName.toLowerCase();
+
+  // Cloud models handle full JSON schemas well
+  if (id.includes('claude') || id.includes('gpt') || id.includes('o1') || id.includes('o3') || id.includes('gemini')) {
+    return 'json';
+  }
+
+  // Local models: check parameter count for capability
+  const paramMatch = id.match(/(\d+(?:\.\d+)?)\s*b/);
+  if (paramMatch) {
+    const billions = parseFloat(paramMatch[1]);
+    if (billions <= 7) return 'minimal';
+    return 'json'; // 8B+ models handle full schemas
+  }
+
+  // Unknown model — default to full JSON (safe: most models handle it, stripping can break tool calling)
+  return 'json';
+}
+
+/**
+ * Adapt tool definitions for a specific model's capabilities.
+ * For 'minimal' style: strip optional parameters, shorten descriptions.
+ * For 'json' style: return as-is (full schema).
+ */
+export function adaptToolsForModel(
+  tools: Array<{ type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }>,
+  modelName: string | null | undefined,
+): Array<{ type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }> {
+  const style = getToolFormatStyle(modelName);
+
+  if (style === 'json') {
+    return tools; // Full schemas work fine for capable models
+  }
+
+  // Minimal: strip optional params, shorten descriptions to first sentence
+  return tools.map((tool) => {
+    const params = tool.function.parameters as { properties?: Record<string, { required?: boolean; description?: string }>; required?: string[] };
+    const requiredSet = new Set(params.required || []);
+
+    // Keep only required properties for small models
+    const minimalProps: Record<string, unknown> = {};
+    if (params.properties) {
+      for (const [key, prop] of Object.entries(params.properties)) {
+        if (requiredSet.has(key) || (prop as { required?: boolean }).required) {
+          minimalProps[key] = {
+            type: (prop as { type?: string }).type || 'string',
+            description: ((prop as { description?: string }).description || '').split('.')[0],
+          };
+        }
+      }
+    }
+
+    return {
+      type: tool.type,
+      function: {
+        name: tool.function.name,
+        description: tool.function.description.split('.')[0], // First sentence only
+        parameters: {
+          type: 'object',
+          properties: minimalProps,
+          required: [...requiredSet],
+        },
+      },
+    };
+  });
 }

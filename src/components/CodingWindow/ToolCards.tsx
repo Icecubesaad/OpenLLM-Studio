@@ -72,6 +72,185 @@ export function estimateLinesFromRawJsonString(rawEscaped: string): number {
   return newlines + (rawEscaped.length > 0 ? 1 : 0);
 }
 
+export interface SubagentToolCardProps {
+  toolName: string;
+  args: Record<string, unknown>;
+  status: 'pending' | 'executing' | 'completed' | 'failed';
+  resultContent?: string;
+  onSelect?: (path: string, args: Record<string, unknown>) => void;
+  defaultCollapsed?: boolean;
+}
+
+/** Parsed subagent task from streaming or completed args. */
+interface SubagentTaskInfo {
+  agent: string;
+  description: string;
+}
+
+function parseSubagentTasks(args: Record<string, unknown>, rawArgs: string): SubagentTaskInfo[] {
+  const extract = (key: string): string => {
+    if (typeof args[key] === 'string') return args[key] as string;
+    const re = new RegExp(`["']${key}["']\\s*:\\s*["']([^"']+)["']`);
+    const m = rawArgs.match(re);
+    return m ? m[1] : '';
+  };
+  const agent = extract('agent') || extract('Agent');
+  const description = extract('description') || extract('Description') ||
+    extract('prompt') || extract('goal');
+  if (agent || description) return [{ agent, description }];
+
+  // batch_task: parse tasks array
+  const tasksRaw = typeof args.tasks === 'string' ? args.tasks : '';
+  if (tasksRaw) {
+    try {
+      const parsed = JSON.parse(tasksRaw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((t: { agent?: string; description?: string }) => ({
+          agent: t.agent || '',
+          description: t.description || '',
+        }));
+      }
+    } catch { /* streaming, not complete yet */ }
+  }
+  // Try partial extraction from raw
+  const tasksMatch = rawArgs.match(/"tasks"\s*:\s*\[/);
+  if (tasksMatch) {
+    const agentMatches = [...rawArgs.matchAll(/"agent"\s*:\s*"([^"]+)"/g)];
+    const descMatches = [...rawArgs.matchAll(/"description"\s*:\s*"([^"]+)"/g)];
+    if (agentMatches.length > 0) {
+      return agentMatches.map((m, i) => ({
+        agent: m[1],
+        description: descMatches[i]?.[1] || '',
+      }));
+    }
+  }
+  return [];
+}
+
+/**
+ * Claude Code-style subagent card. Shows a bordered box with one row per
+ * subagent: agent name badge + task description, spinner while running,
+ * check/x when done. Shows a loading shimmer while the task text is still
+ * streaming (never a bare ","). Whole box is clickable → opens the
+ * subagents inspector view.
+ */
+export function SubagentToolCard({
+  toolName,
+  args,
+  status,
+  resultContent,
+  onSelect,
+  defaultCollapsed = true,
+}: SubagentToolCardProps) {
+  const rawArgs = (args.__raw as string | undefined) || '';
+  const tasks = parseSubagentTasks(args, rawArgs);
+  const isInProgress = status === 'pending' || status === 'executing';
+  const isDone = status === 'completed';
+  const isFailed = status === 'failed' ||
+    (status === 'completed' && !!resultContent && resultContent.trimStart().startsWith('Error'));
+  const isBatch = toolName === 'batch_task';
+  const [expanded, setExpanded] = useState(!defaultCollapsed);
+
+  useEffect(() => {
+    if (!defaultCollapsed) setExpanded(true);
+  }, [defaultCollapsed]);
+
+  const hasTaskInfo = tasks.length > 0 && tasks.some(t => t.description || t.agent);
+  const runningCount = isInProgress ? tasks.length : 0;
+
+  const handleClick = () => {
+    if (onSelect) {
+      onSelect('', args);
+    } else {
+      setExpanded(!expanded);
+    }
+  };
+
+  return (
+    <div className="flex flex-col mb-1.5 font-sans">
+      <div
+        className={cn(
+          'border rounded-lg px-2.5 py-2 cursor-pointer transition-colors',
+          isInProgress
+            ? 'border-amber-500/30 bg-amber-500/[0.03] hover:bg-amber-500/[0.06]'
+            : isFailed
+            ? 'border-red-500/20 bg-red-500/[0.02] hover:bg-red-500/[0.05]'
+            : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)]',
+        )}
+        onClick={handleClick}
+      >
+        {/* Header row */}
+        <div className="flex items-center gap-1.5 text-[13px]">
+          <svg className="w-3.5 h-3.5 flex-shrink-0 text-amber-400/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span className={cn(
+            'font-medium',
+            isInProgress ? 'text-amber-400/90' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
+          )}>
+            {isBatch
+              ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
+              : 'Subagent'}
+          </span>
+          {/* Status indicator */}
+          {isInProgress && (
+            <span className="flex items-center gap-1 text-[12px] text-amber-400/70">
+              <Spinner className="w-3 h-3" />
+              {runningCount > 0 ? `running ${runningCount}…` : 'starting…'}
+            </span>
+          )}
+          {isDone && !isFailed && (
+            <svg className="w-3.5 h-3.5 text-[#3fb950] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+          )}
+          {isFailed && (
+            <svg className="w-3.5 h-3.5 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          )}
+          <div className="flex-1" />
+          {/* Inspector chevron */}
+          <svg className="w-3 h-3 text-[#8a8a8a] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+          </svg>
+        </div>
+        {/* Task rows */}
+        <div className="mt-1.5 space-y-1">
+          {hasTaskInfo ? (
+            tasks.map((t, i) => (
+              <div key={i} className="flex items-start gap-1.5 text-[12.5px] min-w-0">
+                {/* Agent badge */}
+                <span className={cn(
+                  'flex-shrink-0 px-1.5 py-0.5 rounded text-[11px] font-mono font-medium',
+                  isInProgress
+                    ? 'bg-amber-500/15 text-amber-300/80'
+                    : isFailed
+                    ? 'bg-red-500/10 text-red-400/70'
+                    : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]',
+                )}>
+                  {t.agent || 'agent'}
+                </span>
+                {/* Task description */}
+                <span className="text-[#e8e4dc] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                  {t.description ? truncate(t.description, 60) : '…'}
+                </span>
+              </div>
+            ))
+          ) : (
+            /* Loading shimmer when task text hasn't streamed yet */
+            <div className="flex items-center gap-1.5 text-[12.5px]">
+              <div className="h-4 w-14 rounded bg-[rgba(250,249,245,0.06)] animate-pulse" />
+              <div className="h-3.5 flex-1 max-w-[200px] rounded bg-[rgba(250,249,245,0.04)] animate-pulse" />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export interface UnifiedToolCardProps {
   toolName: string;
   args: Record<string, unknown>;
@@ -94,6 +273,22 @@ export function UnifiedToolCard({
   onSelect: _onSelect,
   defaultCollapsed = true,
 }: UnifiedToolCardProps) {
+  // Delegate subagent tools to the dedicated boxed card (Claude Code style).
+  // wait_tasks stays on the generic card: SubagentToolCard only parses
+  // agent/description/tasks args and would show an eternal shimmer for
+  // task_ids; the generic card has a dedicated wait_tasks label below.
+  if (toolName === 'task' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents') {
+    return (
+      <SubagentToolCard
+        toolName={toolName}
+        args={args}
+        status={status}
+        resultContent={resultContent}
+        onSelect={_onSelect}
+        defaultCollapsed={defaultCollapsed}
+      />
+    );
+  }
   const actionMap: Record<string, { active: string; past: string }> = {
     read_file: { active: 'Reading', past: 'Read' },
     write_file: { active: 'Creating', past: 'Created' },
@@ -109,7 +304,15 @@ export function UnifiedToolCard({
     delete_path: { active: 'Deleting', past: 'Deleted' },
     rename_path: { active: 'Renaming', past: 'Renamed' },
     task: { active: 'Running subagent', past: 'Subagent finished' },
-    invoke_subagent: { active: 'Running subagent', past: 'Subagent finished' },
+    batch_task: { active: 'Running parallel subagents', past: 'Parallel subagents finished' },
+    check_subagent: { active: 'Checking subagent', past: 'Checked subagent' },
+    list_subagents: { active: 'Listing subagents', past: 'Listed subagents' },
+    wait_tasks: { active: 'Waiting for subagents', past: 'Collected subagent results' },
+    websearch: { active: 'Searching the web', past: 'Searched the web' },
+    webfetch: { active: 'Fetching page', past: 'Fetched page' },
+    memory_store: { active: 'Storing memory', past: 'Stored memory' },
+    memory_recall: { active: 'Recalling memory', past: 'Recalled memory' },
+    memory_forget: { active: 'Forgetting memory', past: 'Forgot memory' },
   };
   const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
 
@@ -178,6 +381,10 @@ export function UnifiedToolCard({
   const query =
     (typeof args.query === 'string' ? args.query : '') ||
     extractFromRaw('query') ||
+    '';
+  const webUrl =
+    (typeof args.url === 'string' ? args.url : '') ||
+    extractFromRaw('url') ||
     '';
 
   const cleanedPath =
@@ -267,14 +474,70 @@ export function UnifiedToolCard({
   // Build the primary one-line label. Never show past-tense "Created" while
   // the tool is still running; never show incomplete paths like "c:".
   const buildLabel = (): string => {
-    if (toolName === 'task' || toolName === 'invoke_subagent') {
-      const taskGoal = (typeof args.prompt === 'string' ? args.prompt : '') || 
-                       (typeof args.goal === 'string' ? args.goal : '') || 
-                       extractFromRaw('prompt') || 
-                       extractFromRaw('goal') || 
+    if (toolName === 'task') {
+      // Support both subagents-branch fields (prompt/goal) and parity `agent`+`description`.
+      const taskGoal = (typeof args.description === 'string' ? args.description : '') ||
+                       (typeof args.prompt === 'string' ? args.prompt : '') ||
+                       (typeof args.goal === 'string' ? args.goal : '') ||
+                       extractFromRaw('description') ||
+                       extractFromRaw('prompt') ||
+                       extractFromRaw('goal') ||
                        extractFromRaw('Prompt') || '';
+      const agentName = (typeof args.agent === 'string' ? args.agent : '') ||
+                        extractFromRaw('agent') || '';
+      const prefix = agentName
+        ? `${isInProgress ? 'Running' : 'Ran'} ${agentName}`
+        : (isInProgress ? 'Running subagent' : 'Subagent finished');
       if (!taskGoal) return isInProgress ? 'Running subagent…' : 'Subagent finished';
-      return `${isInProgress ? 'Running subagent' : 'Subagent finished'} "${truncate(taskGoal, 40)}"`;
+      return `${prefix} "${truncate(taskGoal, 40)}"`;
+    }
+    if (toolName === 'batch_task') {
+      const tasksRaw = (typeof args.tasks === 'string' ? args.tasks : '') || '';
+      let count = 0;
+      try { count = JSON.parse(tasksRaw).length; } catch { /* ignore */ }
+      if (count === 0) return isInProgress ? 'Running parallel subagents…' : 'Parallel subagents finished';
+      return `${isInProgress ? 'Running' : 'Finished'} ${count} parallel subagents`;
+    }
+    if (toolName === 'check_subagent') {
+      const subId = (typeof args.subagentId === 'string' ? args.subagentId : '') || '';
+      if (!subId) return isInProgress ? 'Checking subagent…' : 'Checked subagent';
+      return `${isInProgress ? 'Checking' : 'Checked'} subagent ${subId.slice(0, 16)}`;
+    }
+    if (toolName === 'list_subagents') {
+      return isInProgress ? 'Listing subagents…' : 'Listed subagents';
+    }
+    if (toolName === 'wait_tasks') {
+      const rawIds = (typeof args.task_ids === 'string' ? args.task_ids : '') || '';
+      let count = 0;
+      try { const p = JSON.parse(rawIds); if (Array.isArray(p)) count = p.length; } catch { count = rawIds.split(',').filter(Boolean).length; }
+      const label = count > 0 ? `${count} subagent${count !== 1 ? 's' : ''}` : 'subagents';
+      return isInProgress ? `Waiting for ${label}…` : `Collected ${label} results`;
+    }
+    if (toolName === 'websearch') {
+      const q = (typeof args.query === 'string' ? args.query : '') || extractFromRaw('query') || '';
+      if (!q) return isInProgress ? 'Searching the web…' : 'Searched the web';
+      return `${isInProgress ? 'Searching' : 'Searched'} "${truncate(q, 40)}"`;
+    }
+    if (toolName === 'webfetch') {
+      const u = (typeof args.url === 'string' ? args.url : '') || extractFromRaw('url') || '';
+      if (!u) return isInProgress ? 'Fetching page…' : 'Fetched page';
+      // Show just the hostname + path start for readability
+      let short = u;
+      try { short = new URL(u).hostname + new URL(u).pathname.slice(0, 30); } catch { /* keep raw */ }
+      return `${isInProgress ? 'Fetching' : 'Fetched'} ${truncate(short, 45)}`;
+    }
+    if (toolName === 'memory_store') {
+      const entity = (typeof args.entity === 'string' ? args.entity : '') || extractFromRaw('entity') || '';
+      if (!entity) return isInProgress ? 'Storing memory…' : 'Stored memory';
+      return `${isInProgress ? 'Remembering' : 'Remembered'} ${truncate(entity, 35)}`;
+    }
+    if (toolName === 'memory_recall') {
+      const q = (typeof args.query === 'string' ? args.query : '') || extractFromRaw('query') || '';
+      if (!q) return isInProgress ? 'Recalling…' : 'Recalled memory';
+      return `${isInProgress ? 'Recalling' : 'Recalled'} "${truncate(q, 35)}"`;
+    }
+    if (toolName === 'memory_forget') {
+      return isInProgress ? 'Forgetting…' : 'Forgot memory';
     }
     if (toolName === 'search_code' || toolName === 'grep') {
       if (!query) return isInProgress ? 'Searching…' : 'Searched codebase';
@@ -365,7 +628,7 @@ export function UnifiedToolCard({
         )}
         onClick={() => setExpanded(!expanded)}
       >
-        {toolName === 'task' || toolName === 'invoke_subagent' ? (
+        {toolName === 'task' || toolName === 'batch_task' || toolName === 'check_subagent' || toolName === 'list_subagents' ? (
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -378,6 +641,20 @@ export function UnifiedToolCard({
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+        ) : toolName === 'websearch' ? (
+          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="2" y1="12" x2="22" y2="12" />
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+          </svg>
+        ) : toolName === 'webfetch' ? (
+          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
+          </svg>
+        ) : toolName === 'memory_store' || toolName === 'memory_recall' || toolName === 'memory_forget' ? (
+          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
           </svg>
         ) : toolName === 'list_directory' || toolName === 'create_directory' ? (
           <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -444,11 +721,29 @@ export function UnifiedToolCard({
         )}
       </div>
 
-      {expanded && (pathReady || commandReady || query || lineBadge) && (
+      {expanded && (pathReady || commandReady || query || webUrl || lineBadge || toolName.startsWith('memory_')) && (
         <div className="flex items-center gap-1.5 text-[13px] mt-1 flex-wrap">
           <span className="text-[#8a8a8a]">{displayAction}</span>
 
-          {handleOpen ? (
+          {toolName === 'webfetch' && webUrl ? (
+            <span className="text-[#6CB6FF] font-mono text-[12px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={webUrl}>
+              {truncate(webUrl, 70)}
+            </span>
+          ) : toolName === 'websearch' && query ? (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              "{truncate(query, 50)}"
+            </span>
+          ) : toolName === 'memory_store' ? (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              {(typeof args.entity === 'string' ? args.entity : '') || extractFromRaw('entity') || 'fact'}
+              {' → '}
+              {truncate((typeof args.observation === 'string' ? args.observation : '') || extractFromRaw('observation') || '', 50)}
+            </span>
+          ) : toolName === 'memory_recall' ? (
+            <span className="text-[#e8e4dc] font-medium min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+              "{truncate((typeof args.query === 'string' ? args.query : '') || extractFromRaw('query') || '', 50)}"
+            </span>
+          ) : handleOpen ? (
             <button
               onClick={handleOpen}
               className="text-[#6CB6FF] hover:underline focus:outline-none min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"

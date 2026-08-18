@@ -48,10 +48,28 @@ interface TestRunResult {
   detected_framework: string;
 }
 
+interface MockConversation {
+  id: string;
+  model_name: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockConversationMessage {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
 interface MockStore {
   projects: Project[];
   sessions: Record<string, AgentSession[]>;
   messages: Record<string, AgentMessageRow[]>;
+  conversations: MockConversation[];
+  conversationMessages: Record<string, MockConversationMessage[]>;
   files: Record<string, Record<string, string>>;
   permissions: Record<string, Record<string, string>>;
 }
@@ -64,7 +82,7 @@ function isBrowser(): boolean {
 
 function loadStore(): MockStore {
   if (!isBrowser()) {
-    return { projects: [], sessions: {}, messages: {}, files: {}, permissions: {} };
+    return { projects: [], sessions: {}, messages: {}, conversations: [], conversationMessages: {}, files: {}, permissions: {} };
   }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -74,7 +92,7 @@ function loadStore(): MockStore {
   } catch {
     // ignore
   }
-  return { projects: [], sessions: {}, messages: {}, files: {}, permissions: {} };
+  return { projects: [], sessions: {}, messages: {}, conversations: [], conversationMessages: {}, files: {}, permissions: {} };
 }
 
 function saveStore(store: MockStore): void {
@@ -180,8 +198,110 @@ export const mockHandlers: Record<
     return ensureSessions(workspaceRoot);
   },
 
-  get_conversations: async () => [],
-  get_messages: async () => [],
+  get_conversations: async () => store.conversations.slice().sort(
+    (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+  ),
+
+  create_conversation: async (args: Record<string, unknown>) => {
+    const conversation = {
+      id: uuid(),
+      model_name: String(args.modelName ?? ''),
+      title: String(args.title ?? 'New Chat'),
+      created_at: now(),
+      updated_at: now(),
+    };
+    store.conversations.push(conversation);
+    saveStore(store);
+    return conversation;
+  },
+
+  update_conversation: async (args: Record<string, unknown>) => {
+    const id = String(args.id ?? '');
+    const conversation = store.conversations.find((c) => c.id === id);
+    if (!conversation) {
+      throw new Error(`Conversation ${id} not found`);
+    }
+    if (args.title != null) conversation.title = String(args.title);
+    if (args.modelName != null) conversation.model_name = String(args.modelName);
+    conversation.updated_at = now();
+    saveStore(store);
+    return conversation;
+  },
+
+  delete_conversation: async (args: Record<string, unknown>) => {
+    const id = String(args.id ?? '');
+    store.conversations = store.conversations.filter((c) => c.id !== id);
+    delete store.conversationMessages[id];
+    saveStore(store);
+    return undefined;
+  },
+
+  get_messages: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    return store.conversationMessages[conversationId] ?? [];
+  },
+
+  save_message_with_id: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    const id = String(args.id ?? uuid());
+    const role = String(args.role ?? 'user');
+    const content = String(args.content ?? '');
+    const createdAt = args.createdAt ? String(args.createdAt) : now();
+    const list = (store.conversationMessages[conversationId] ??= []);
+    const existingIdx = list.findIndex((m) => m.id === id);
+    const message = { id, conversation_id: conversationId, role, content, created_at: createdAt };
+    if (existingIdx >= 0) list[existingIdx] = message;
+    else list.push(message);
+    saveStore(store);
+    return message;
+  },
+
+  save_message: async (args: Record<string, unknown>) => {
+    return mockHandlers.save_message_with_id(args);
+  },
+
+  update_message: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    const id = String(args.id ?? '');
+    const list = store.conversationMessages[conversationId] ?? [];
+    const message = list.find((m) => m.id === id);
+    if (!message) throw new Error(`Message ${id} not found`);
+    if (args.content != null) message.content = String(args.content);
+    if (args.role != null) message.role = String(args.role);
+    saveStore(store);
+    return message;
+  },
+
+  delete_message: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    const id = String(args.id ?? '');
+    store.conversationMessages[conversationId] = (store.conversationMessages[conversationId] ?? []).filter(
+      (m) => m.id !== id
+    );
+    saveStore(store);
+    return undefined;
+  },
+
+  send_chat_message: async (args: Record<string, unknown>) => {
+    // Mirror the backend: persist the outgoing user message so a later
+    // get_messages reload shows it (the frontend wipes optimistic rows once
+    // the DB is the source of truth).
+    const conversationId = String(args.conversationId ?? '');
+    const outgoing = (args.messages ?? []) as { role?: string; content?: string }[];
+    const userMessage = [...outgoing].reverse().find((m) => m.role === 'user');
+    const list = (store.conversationMessages[conversationId] ??= []);
+    if (userMessage && userMessage.content) {
+      list.push({
+        id: uuid(),
+        conversation_id: conversationId,
+        role: 'user',
+        content: userMessage.content,
+        created_at: now(),
+      });
+    }
+    saveStore(store);
+    return 'Mock assistant reply';
+  },
 
   create_agent_session: async (args: Record<string, unknown>) => {
     const workspaceRoot = String(args.workspaceRoot ?? '');
@@ -260,10 +380,23 @@ export const mockHandlers: Record<
   },
 
   detect_hardware: async () => ({
-    cpu: { brand: 'Mock CPU', cores: 4 },
-    gpus: [],
-    ram_gb: 8,
-    vram_gb: 0,
+    gpu_name: 'Mock GPU',
+    gpu_backend: 'cpu_only',
+    vram_gb: 16,
+    ram_gb: 32,
+    cpu_cores: 8,
+    os: 'browser',
+    cpu_name: 'Mock CPU',
+    is_shared_memory: false,
+    selected_gpu_name: 'Mock GPU',
+    available_gpus: [
+      {
+        name: 'Mock GPU',
+        backend: 'cpu_only',
+        vram_gb: 16,
+        is_shared_memory: false,
+      },
+    ],
   }),
 
   get_optimization_settings: async () => ({
@@ -293,11 +426,25 @@ export const mockHandlers: Record<
     if (command === 'status --porcelain=v1 -b') {
       return '## main...origin/main\n';
     }
+    if (command === 'status --porcelain') {
+      return '';
+    }
+    if (command === 'rev-parse --is-inside-work-tree') {
+      return 'true\n';
+    }
     if (command === 'rev-parse --abbrev-ref HEAD') {
       return 'main\n';
     }
+    if (command.startsWith('branch --format')) {
+      return 'main\nfeature-x\nrelease/1.0\n';
+    }
     if (command === 'branch -vv') {
       return '* main                abc1234 [origin/main] latest commit\n';
+    }
+    if (command.startsWith('checkout ')) {
+      // Browser dev has no real git worktree to switch — just acknowledge the
+      // checkout so the composer pill + git view can update.
+      return '';
     }
     if (command === 'remote -v') {
       return 'origin\thttps://github.com/user/repo.git (fetch)\norigin\thttps://github.com/user/repo.git (push)\n';
@@ -367,6 +514,34 @@ export const mockHandlers: Record<
     const workspaceRoot = String(args.workspaceRoot ?? '');
     return store.permissions[workspaceRoot] ?? {};
   },
+
+  // No-op in browser dev: the backend scope guard only exists in the Tauri build.
+  set_workspace_root: async () => undefined,
+
+  sandbox_status: async () => ({ active: false, profile: 'none' }),
+  sandbox_apply: async () => ({ applied: true, profile: 'workspace' }),
+  sandbox_validate_path: async () => undefined,
+
+  get_crash_log: async () => 'No crash log available (browser mock).',
+  report_crash: async () => ({
+    reportId: 'mock-crash',
+    written: true,
+    path: '(browser mock) crash-reports/crash-mock-crash.json',
+    uploaded: false,
+    error: null,
+  }),
+  'plugin:updater|check': async () => null,
+  'plugin:updater|install': async () => undefined,
+
+  backup_database: async () => ({
+    name: 'openllm-studio-backup-mock.db',
+    path: '/mock/backups/openllm-studio-backup-mock.db',
+    sizeBytes: 1024,
+    createdAt: new Date().toISOString(),
+  }),
+  list_database_backups: async () => [],
+  restore_database: async () => 'Mock: database restored. Restart the app for changes to take effect.',
+  delete_database_backup: async () => undefined,
 
   save_permission: async (args: Record<string, unknown>) => {
     const workspaceRoot = String(args.workspaceRoot ?? '');

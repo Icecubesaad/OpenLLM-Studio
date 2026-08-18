@@ -4,6 +4,14 @@ import { CODING_TOOLS } from './tools';
 export type TrustLevel = 'low' | 'medium' | 'high';
 export const TRUST_LEVELS: TrustLevel[] = ['low', 'medium', 'high'];
 
+// ── P-2: Permission modes (Claude Code / Codex parity) ──
+// plan:          read-only, no mutations allowed
+// workspace-write: default — writes allowed in workspace, ask for terminal/destructive
+// untrusted:     ask for EVERYTHING (B2B default)
+// never-ask:     auto-approve all (only safe inside sandbox)
+// NOTE: the runtime uses trust tiers (getPermissionsForTrustLevel), not these
+// modes. The mode functions were dead code and have been removed.
+
 export interface ToolPermission {
   tool: string;
   allow: boolean;
@@ -39,11 +47,26 @@ export const DEFAULT_PERMISSIONS: Record<string, ToolPermissionValue> = {
   websearch: 'ask',
   search_mcp_tools: 'allow',
   task: 'ask',
+  batch_task: 'ask',
+  check_subagent: 'allow',
+  list_subagents: 'allow',
+  wait_tasks: 'allow',
   lsp: 'ask',
-  start_process: 'allow',
+  // SEC: start_process spawns an arbitrary shell command just like run_command
+  // (see terminal_start_process). It MUST default to 'ask'; leaving it on
+  // 'allow' let the agent bypass the run_command approval gate entirely by
+  // routing the same command through start_process. This map is the fallback
+  // used by checkPermission() whenever a tool is missing from the effective
+  // permissions map — including the window before applyAccessPermissions()
+  // resolves on a freshly constructed ToolExecutor (permissions starts as {}).
+  start_process: 'ask',
   read_process_output: 'allow',
+  // kill_process only terminates ids in the agent's own process registry
+  // (terminal_kill_process validates against the workspace root), so it is
+  // not a privilege boundary — keep it friction-free.
   kill_process: 'allow',
   list_processes: 'allow',
+  monitor: 'ask',
   skill: 'allow',
   git_status: 'allow',
   git_diff: 'allow',
@@ -69,6 +92,7 @@ export const READONLY_DENIED_TOOLS: string[] = [
   'run_tests',
   'start_process',
   'kill_process',
+  'monitor',
   'git_commit',
   'git_branch',
   'create_checkpoint',
@@ -190,35 +214,45 @@ export function getPermissionsForTrustLevel(
         break;
       }
       case 'low':
-      default: {
-        // True read-only: allow exploration tools only; deny all mutations.
-        if (
-          tool.startsWith('read_') ||
-          tool === 'list_directory' ||
-          tool === 'search_code' ||
-          tool === 'search_codebase' ||
-          tool === 'find_symbol' ||
-          tool === 'get_callers' ||
-          tool === 'get_callees' ||
-          tool === 'get_implementations' ||
-          tool === 'blast_radius' ||
-          tool === 'glob' ||
-          tool === 'grep' ||
-          tool === 'git_status' ||
-          tool === 'git_diff' ||
-          tool === 'memory_recall' ||
-          tool === 'search_mcp_tools' ||
-          tool === 'list_processes' ||
-          tool === 'attempt_completion' ||
-          tool === 'skill' ||
-          tool === 'todowrite'
-        ) {
-          map[tool] = allowAll(tool, false);
-        } else {
-          map[tool] = deny(tool);
-        }
-        break;
-      }
+            default: {
+              // Low trust: reads are free, writes require confirmation, terminal/destructive denied.
+              if (
+                tool.startsWith('read_') ||
+                tool === 'list_directory' ||
+                tool === 'search_code' ||
+                tool === 'search_codebase' ||
+                tool === 'find_symbol' ||
+                tool === 'get_callers' ||
+                tool === 'get_callees' ||
+                tool === 'get_implementations' ||
+                tool === 'blast_radius' ||
+                tool === 'glob' ||
+                tool === 'grep' ||
+                tool === 'git_status' ||
+                tool === 'git_diff' ||
+                tool === 'memory_recall' ||
+                tool === 'search_mcp_tools' ||
+                tool === 'list_processes' ||
+                tool === 'attempt_completion' ||
+                tool === 'skill' ||
+                tool === 'todowrite'
+              ) {
+                map[tool] = allowAll(tool, false);
+              } else if (
+                tool === 'write_file' ||
+                tool === 'edit_file' ||
+                tool === 'apply_patch' ||
+                tool === 'batch_patch' ||
+                tool === 'create_directory' ||
+                tool === 'rename_path' ||
+                tool === 'memory_store'
+              ) {
+                map[tool] = ask(tool);
+              } else {
+                map[tool] = deny(tool);
+              }
+              break;
+            }
     }
   }
 
@@ -273,3 +307,12 @@ export function checkPermission(
 ): ToolPermissionValue {
   return permissions[toolName] ?? DEFAULT_PERMISSIONS[toolName] ?? 'ask';
 }
+
+/**
+ * Get tool permissions for a given permission mode.
+ * - plan: read-only, all mutations denied
+ * - workspace-write: reads + writes allowed, terminal/destructive ask
+ * - untrusted: everything asks (B2B default)
+ * - never-ask: everything allowed (sandbox-only)
+ * NOTE: removed — the runtime uses trust tiers, not these modes.
+ */

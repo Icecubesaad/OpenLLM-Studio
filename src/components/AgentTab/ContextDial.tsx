@@ -30,7 +30,7 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
     <div
       className="relative flex-shrink-0"
       style={{ width: size, height: size }}
-      title={`Context: ~${used.toLocaleString()} / ${budget.toLocaleString()} estimated tokens (chars÷4) · ${Math.round(pct)}%`}
+      title={`Context: ≈${used.toLocaleString()} / ${budget.toLocaleString()} tokens · ${Math.round(pct)}%`}
     >
       <svg width={size} height={size} className="-rotate-90">
         <circle

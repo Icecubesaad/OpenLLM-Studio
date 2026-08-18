@@ -32,21 +32,21 @@ export function SessionTokenBadge({ session, contextTokens, costPerKToken = 0.00
 
   return (
     <div className="flex items-center gap-3 px-3 py-1.5 text-[10px] font-mono text-[#8FA1B8] border-b border-[rgba(250,249,245,0.06)] bg-[#0A0A0A]">
-      <span className="flex items-center gap-1">
-        <span className="text-[#6c6a64]">ctx</span>
+      <span className="flex items-center gap-1" title="≈ tokens currently in the context window (chars÷4 estimate)">
+        <span className="text-[#6c6a64]">ctx ≈</span>
         <span>{contextTokens.toLocaleString()}</span>
       </span>
       <span className="text-[#2A2A28]">·</span>
-      <span className="flex items-center gap-1" title="Cumulative input + output tokens used by this session">
+      <span className="flex items-center gap-1" title="Cumulative input + output tokens used by this session (from model usage when available)">
         <span className="text-[#6c6a64]">sess</span>
         <span>{cumulative.toLocaleString()}</span>
       </span>
       {cumulative > 0 && (
         <>
           <span className="text-[#2A2A28]">·</span>
-          <span className="flex items-center gap-1" title="Estimated spend (in + out) at default cost">
-            <span className="text-[#6c6a64]">~</span>
-            <span>${cost.toFixed(4)}</span>
+          <span className="flex items-center gap-1" title="Rough spend estimate at default $/1K — not a bill">
+            <span className="text-[#6c6a64]">~$</span>
+            <span>{cost.toFixed(4)}</span>
           </span>
         </>
       )}

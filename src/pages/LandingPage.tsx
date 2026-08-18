@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type MouseEvent } from 'react';
 import { useAppStore } from '../store/appStore';
 import { getRecentProjects, addRecentProject } from '../lib/coding/workspace';
+import { forgetProjectLocally } from '../lib/coding/projectLocalState';
 import { openFolderDialog } from '../lib/coding/tauri';
 import { listModels, checkOllamaHealth } from '../lib/tauri';
 import { invoke } from '@tauri-apps/api/core';
@@ -117,16 +118,27 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
 
       const elapsed = performance.now() - t0;
       const remaining = Math.max(0, 2000 - elapsed);
-      setTimeout(() => setTimerDone(true), remaining);
+      // APP-19: track the timer so unmount can clear it (not only the event unlisten).
+      timerId = window.setTimeout(() => setTimerDone(true), remaining);
     };
 
-    load();
+    let timerId: number | undefined;
+    let cancelled = false;
+    void load().finally(() => {
+      if (cancelled && timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    });
 
     const unlisten = listen<DownloadProgress>('binary-download-progress', (event) => {
       setProgress(event.payload);
     });
 
-    return () => { unlisten.then(fn => fn()); };
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      unlisten.then((fn) => fn());
+    };
   }, [setInstalledModels, setOllamaConnected, setOllamaVersion]);
 
   useEffect(() => {
@@ -177,6 +189,21 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
     setWorkspaceRoot(path);
     onNavigate('coding');
   }, [setWorkspaceRoot, onNavigate]);
+
+  const handleRemoveRecentProject = useCallback((path: string, e: MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    forgetProjectLocally(path);
+    setRecentProjects(getRecentProjects());
+    // If the removed project is the currently restored workspace, clear it so
+    // reopening the app does not jump back into a "deleted" recent project.
+    const current = useAppStore.getState().workspaceRoot;
+    if (current) {
+      const a = current.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const b = path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (a === b) setWorkspaceRoot(null);
+    }
+  }, [setWorkspaceRoot]);
 
   if (stage === 'loading') {
     return (
@@ -359,19 +386,33 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             )}
 
             {recentProjects.map((path) => (
-              <button
+              <div
                 key={path}
-                onClick={() => handleSelectProject(path)}
-                className="w-full text-left px-3 py-2 rounded-lg text-xs text-[#B1ADA1] hover:text-[#e8e4dc] hover:bg-[#2A2A30] transition-all flex items-center gap-2 group"
+                className="w-full flex items-center gap-1 rounded-lg hover:bg-[#2A2A30] transition-all group"
               >
-                <svg className="w-4 h-4 shrink-0 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
-                </svg>
-                <span className="truncate flex-1">{formatPath(path)}</span>
-                <svg className="w-3.5 h-3.5 text-[#6c6a64] opacity-0 group-hover:opacity-100 transition-all -translate-x-1 group-hover:translate-x-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="m9 4.5 6 6-6 6" />
-                </svg>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectProject(path)}
+                  className="flex-1 min-w-0 text-left px-3 py-2 text-xs text-[#B1ADA1] hover:text-[#e8e4dc] transition-all flex items-center gap-2"
+                  title={path}
+                >
+                  <svg className="w-4 h-4 shrink-0 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
+                  </svg>
+                  <span className="truncate flex-1">{formatPath(path)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleRemoveRecentProject(path, e)}
+                  className="shrink-0 mr-1.5 p-1.5 rounded-md text-[#6c6a64] opacity-0 group-hover:opacity-100 hover:text-[#E07070] hover:bg-[rgba(224,112,112,0.10)] transition-all"
+                  title="Remove from recent"
+                  aria-label={`Remove ${formatPath(path)} from recent projects`}
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
             ))}
 
             <button

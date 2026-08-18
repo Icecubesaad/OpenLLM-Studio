@@ -36,6 +36,7 @@ export function SkillsPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hasLegacySkills, setHasLegacySkills] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,7 +85,7 @@ export function SkillsPanel({
     return () => {
       cancelled = true;
     };
-  }, [workspaceRoot, refreshKey]);
+  }, [workspaceRoot, refreshKey, reloadKey]);
 
   if (loading) {
     return (
@@ -106,8 +107,15 @@ export function SkillsPanel({
         <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
           <SkillsIcon className="w-5 h-5 text-[#E07070]" />
         </div>
-        <p className="text-[13px] text-[#6c6a64] mb-1.5">Failed to load skills</p>
-        <p className="text-[11px] text-[#4a4844] max-w-[220px]">{error}</p>
+        <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load skills</p>
+        <p className="text-[11px] text-[#6c6a64] max-w-[220px] break-words">{error}</p>
+        <button
+          type="button"
+          onClick={() => setReloadKey((key) => key + 1)}
+          className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[11px] font-medium text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -187,6 +195,8 @@ export function SkillsPanel({
               <button
                 type="button"
                 onClick={() => onToggleSkill?.(skill.id)}
+                aria-pressed={!isSelected}
+                aria-label={`${isSelected ? 'Enable' : 'Disable'} skill ${skill.name}`}
                 className={`w-full flex items-start gap-2 px-2 py-2 rounded-lg text-left border transition-colors ${
                   isSelected
                     ? 'bg-[rgba(224,112,112,0.06)] border-[rgba(224,112,112,0.18)] hover:bg-[rgba(224,112,112,0.10)]'

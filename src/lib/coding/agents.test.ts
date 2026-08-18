@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { getAgent, listAgents, AGENT_DEFINITIONS } from './agents';
+import {
+  getAgent,
+  listAgents,
+  AGENT_DEFINITIONS,
+  SUBAGENT_RESTRICTED_TOOLS,
+  SUBAGENT_REQUIRED_TOOLS,
+} from './agents';
 
 describe('Agent definitions', () => {
   it('includes a plan agent that can write files', () => {
@@ -56,3 +62,15 @@ describe('Agent definitions', () => {
     expect(general.allowedTools).toContain('edit_file');
   });
 });
+
+
+  it('reserves orchestration/checklist tools while preserving attempt_completion', () => {
+    expect(SUBAGENT_RESTRICTED_TOOLS).toEqual(new Set(['task', 'batch_task', 'todowrite']));
+    expect(SUBAGENT_REQUIRED_TOOLS).toEqual(['attempt_completion']);
+
+    // All built-in specialist prompts require this tool to end cleanly.
+    for (const name of ['general', 'explore', 'explorer', 'architect', 'engineer', 'verifier']) {
+      expect(getAgent(name)!.systemPrompt).toContain('attempt_completion');
+    }
+    expect(AGENT_DEFINITIONS.engineer.allowedTools).not.toContain('todowrite');
+  });

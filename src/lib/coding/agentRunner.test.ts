@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   AgentRunner,
   buildToolFailureRecoveryPrompt,
+  classifyGenerationError,
   isPlanMarkdownPath,
   isToolLoop,
   planStateFromTodoItems,
@@ -20,9 +21,11 @@ const codingAgentChat = vi.hoisted(() =>
   })),
 );
 const agentLog = vi.hoisted(() => vi.fn(async () => {}));
+const logFlow = vi.hoisted(() => vi.fn());
 vi.mock('./tauri', () => ({
   codingAgentChat,
   agentLog,
+  logFlow,
   readWorkspaceFile: vi.fn(),
   listWorkspaceFiles: vi.fn(),
   createAgentSession: vi.fn(),
@@ -31,7 +34,14 @@ vi.mock('./tauri', () => ({
   saveAgentMessage: vi.fn(),
   globSearch: vi.fn(),
   lspDocumentSymbols: vi.fn(),
-  loadPermissions: vi.fn(() => ({})),
+  loadPermissions: vi.fn(() => ({
+    write_file: 'allow',
+    edit_file: 'allow',
+    read_file: 'allow',
+    run_command: 'allow',
+    attempt_completion: 'allow',
+    todowrite: 'allow',
+  })),
 }));
 
 // Accumulate pending edits across mocked tool calls so getPendingEdits reflects reality.
@@ -41,6 +51,8 @@ let mockTodos: string[] = [];
 // Mock ToolExecutor with the methods AgentRunner uses.
 const mockExecutor = {
   setPlanMode: vi.fn(),
+  setAutoApprove: vi.fn(),
+  setDepth: vi.fn(),
   beginStep: vi.fn(),
   endStep: vi.fn(),
   rollbackStep: vi.fn(async () => 0),
@@ -68,7 +80,7 @@ const mockExecutor = {
         addedLines: 1,
         removedLines: 0,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       };
       mockPendingEdits.push(edit);
       return { result: 'OK: wrote file', pendingEdit: edit };
@@ -90,16 +102,24 @@ const mockExecutor = {
         addedLines: 1,
         removedLines: 0,
         editCount: 1,
-        status: 'pending',
+        status: 'accepted',
       };
       mockPendingEdits.push(edit);
       return { result: 'OK: wrote file after approval', pendingEdit: edit };
     }
     return { result: 'OK: mock approved tool result' };
   }),
-  getPendingEdits: vi.fn(() => [...mockPendingEdits]),
+  getPendingEdits: vi.fn(() => mockPendingEdits.filter((e) => e.status === 'pending')),
+  getAllEdits: vi.fn(() => [...mockPendingEdits]),
   getTodos: vi.fn(() => [...mockTodos]),
+  // Mirrors ToolExecutor.getCustomAgents — needed for the live task-tool
+  // roster passed into getToolsForModel by AgentRunner.
+  getCustomAgents: vi.fn(() => []),
   setStepNumber: vi.fn(),
+  hasSessionRead: vi.fn(() => false),
+  trackFileRead: vi.fn(),
+  getMemoryForContext: vi.fn(async () => ''),
+  autoLearnFromFailures: vi.fn(async () => {}),
 };
 
 vi.mock('./toolExecutor', () => {
@@ -114,9 +134,32 @@ vi.mock('./tools', async () => {
   const actual = await vi.importActual<typeof import('./tools')>('./tools');
   return {
     ...actual,
-    getToolsForModel: vi.fn(async () => []),
+    getToolsForModel: vi.fn(async () => [
+      { function: { name: 'read_file' } },
+      { function: { name: 'write_file' } },
+      { function: { name: 'edit_file' } },
+      { function: { name: 'run_command' } },
+      { function: { name: 'attempt_completion' } },
+      { function: { name: 'todowrite' } },
+      { function: { name: 'search_code' } },
+      { function: { name: 'list_directory' } },
+    ]),
   };
 });
+
+// Mock hooks (P-3) — no-op in tests.
+vi.mock('./hooks', () => ({
+  runPreToolUseHooks: vi.fn(async () => ({ action: 'allow' })),
+  runPostToolUseHooks: vi.fn(async () => ({})),
+  runPostToolBatchHooks: vi.fn(async () => ({})),
+  runStopHooks: vi.fn(async () => {}),
+  runUserPromptSubmitHooks: vi.fn(async () => ({})),
+}));
+
+// Mock verification (GAP 9 / 4.7) — always pass in tests.
+vi.mock('./verification', () => ({
+  runVerificationGate: vi.fn(async () => ({ passed: true, results: [] })),
+}));
 
 vi.mock('./subagents', async () => {
   const actual = await vi.importActual<typeof import('./subagents')>('./subagents');
@@ -133,6 +176,28 @@ vi.mock('./prompts', () => ({
 function wait(ms = 10) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+describe('classifyGenerationError', () => {
+  it('hints at API key issues for 401/unauthorized', () => {
+    const out = classifyGenerationError('401 Unauthorized: invalid API key');
+    expect(out).toContain('401');
+    expect(out).toMatch(/API key/i);
+  });
+
+  it('hints at model selection when model is missing', () => {
+    const out = classifyGenerationError('model not found: gpt-xyz');
+    expect(out).toMatch(/Select an available model/i);
+  });
+
+  it('hints at network when fetch fails', () => {
+    const out = classifyGenerationError('fetch failed: ECONNREFUSED');
+    expect(out).toMatch(/Network|daemon/i);
+  });
+
+  it('passes through unknown errors unchanged', () => {
+    expect(classifyGenerationError('something weird')).toBe('something weird');
+  });
+});
 
 describe('AgentRunner', () => {
   beforeEach(() => {
@@ -330,13 +395,14 @@ describe('AgentRunner', () => {
       addedLines: 1,
       removedLines: 0,
       editCount: 1,
-      status: 'pending',
+      status: 'accepted',
     };
     mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
       result: 'OK: wrote file',
       pendingEdit,
     });
-    codingAgentChat.mockResolvedValue({
+    mockPendingEdits.push(pendingEdit);
+    codingAgentChat.mockResolvedValueOnce({
       content: '',
       tool_calls: [
         {
@@ -366,6 +432,237 @@ describe('AgentRunner', () => {
     expect(result.pendingEdits.length).toBeGreaterThanOrEqual(1);
     expect(capturedEdits.length).toBeGreaterThanOrEqual(1);
     expect(capturedEdits[capturedEdits.length - 1].path).toBe('src/lib/new.ts');
+  });
+
+  it('fires post-edit verification without blocking the loop when the gate is slow', async () => {
+    const verification = await import('./verification');
+    const runVerificationGate = vi.mocked(verification.runVerificationGate);
+    // A gate that never settles (simulating a 30s+ project typecheck). The
+    // runner must NOT await it — the loop continues and completes normally.
+    runVerificationGate.mockResolvedValueOnce(
+      new Promise<never>(() => {}),
+    );
+
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'tc-verify-1',
+          type: 'function',
+          function: {
+            name: 'write_file',
+            arguments: JSON.stringify({ path: 'src/lib/a.ts', content: 'export const a = 1;' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'tc-verify-2',
+          type: 'function',
+          function: {
+            name: 'attempt_completion',
+            arguments: JSON.stringify({ summary: 'Done' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+    });
+    // Simulate a real project manifest so the async gate fires at all.
+    (runner as unknown as { workspaceHasProjectManifest: () => Promise<boolean> }).workspaceHasProjectManifest =
+      async () => true;
+
+    const startedAt = Date.now();
+    const result = await runner.run([{ role: 'user', content: 'write a file then finish' }]);
+    const elapsed = Date.now() - startedAt;
+
+    expect(result.completed).toBe(true);
+    // The gate was fired, but the run finished without waiting for it.
+    expect(runVerificationGate).toHaveBeenCalled();
+    expect(elapsed).toBeLessThan(5000);
+  });
+
+  it('injects post-edit verification failures into the next model call without stalling', async () => {
+    const verification = await import('./verification');
+    const runVerificationGate = vi.mocked(verification.runVerificationGate);
+    const capturedMessages: unknown[][] = [];
+
+    // First gate call (async post-edit) fails fast; later calls (completion
+    // hard gate) pass — the model must not be blocked from finishing after
+    // the failure was surfaced.
+    runVerificationGate.mockImplementation(async () => {
+      if (runVerificationGate.mock.calls.length === 1) {
+        return {
+          passed: false,
+          results: [
+            {
+              command: 'tsc --noEmit',
+              passed: false,
+              stdout: '',
+              stderr: 'error TS2339: Property x does not exist',
+            },
+          ],
+          summary: '1 of 1 verification command(s) failed.',
+        };
+      }
+      return { passed: true, results: [] };
+    });
+
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      capturedMessages.push(messages as unknown[]);
+      const call = codingAgentChat.mock.calls.length;
+      if (call === 1) {
+        return {
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-verify-fail-1',
+              type: 'function',
+              function: {
+                name: 'write_file',
+                arguments: JSON.stringify({ path: 'src/lib/b.ts', content: 'export const b = 2;' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        };
+      }
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-verify-fail-2',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+    });
+    (runner as unknown as { workspaceHasProjectManifest: () => Promise<boolean> }).workspaceHasProjectManifest =
+      async () => true;
+
+    const result = await runner.run([{ role: 'user', content: 'write then finish' }]);
+    expect(result.completed).toBe(true);
+
+    // The failure must appear in the model's context for the following turn.
+    const secondCall = capturedMessages[1];
+    expect(secondCall).toBeDefined();
+    const systemTexts = (secondCall as { role: string; content: string }[])
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content);
+    expect(systemTexts.some((t) => t.includes('[ASYNC VERIFY]'))).toBe(true);
+    expect(systemTexts.some((t) => t.includes('error TS2339'))).toBe(true);
+  });
+
+  it('B2: does not force completion through after the verification rejection cap', async () => {
+    const verification = await import('./verification');
+    const runVerificationGate = vi.mocked(verification.runVerificationGate);
+    // Verification ALWAYS fails — the model can never legitimately complete.
+    runVerificationGate.mockResolvedValue({
+      passed: false,
+      results: [
+        {
+          command: 'tsc --noEmit',
+          passed: false,
+          stdout: '',
+          stderr: 'error TS2339: Property x does not exist',
+        },
+      ],
+      summary: '1 of 1 verification command(s) failed.',
+    });
+
+    // First call edits a file (so the gate fires); then the model keeps trying
+    // to complete and keeps getting rejected until the cap is hit.
+    codingAgentChat.mockImplementation(async () => {
+      const call = codingAgentChat.mock.calls.length;
+      if (call === 1) {
+        return {
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-b2-write',
+              type: 'function',
+              function: {
+                name: 'write_file',
+                arguments: JSON.stringify({ path: 'src/lib/c.ts', content: 'export const c = 3;' }),
+              },
+            },
+          ],
+          finish_reason: 'stop',
+        };
+      }
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: `tc-b2-complete-${call}`,
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+    });
+    (runner as unknown as { workspaceHasProjectManifest: () => Promise<boolean> }).workspaceHasProjectManifest =
+      async () => true;
+
+    const result = await runner.run([{ role: 'user', content: 'write then finish' }]);
+
+    // The run must NOT claim completion with a red typecheck.
+    expect(result.completed).toBe(false);
+    // The model's claimed "Done" summary must not be surfaced as a completion.
+    expect(result.summary).not.toBe('Done');
+  });
+
+  it('L1: auto-continues past the per-run step ceiling when autoContinueSteps is set', async () => {
+    codingAgentChat.mockImplementation(async () => ({
+      content: '',
+      tool_calls: [
+        {
+          id: `tc-l1-${codingAgentChat.mock.calls.length}`,
+          type: 'function',
+          function: { name: 'todowrite', arguments: JSON.stringify({ items: ['a'] }) },
+        },
+      ],
+      finish_reason: 'stop',
+    }));
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      maxStepsOverride: 2,
+      autoContinueSteps: 5,
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'keep working' }]);
+
+    // Continued well past the 2-step ceiling instead of hard-stopping at 2.
+    expect(result.steps).toBeGreaterThan(2);
   });
 
   it('reports running as true during execution and false after completion', async () => {
@@ -1188,6 +1485,253 @@ describe('AgentRunner', () => {
     expect(events[0]).toMatchObject({ type: 'command', command: 'npm test' });
   });
 
+  it('keeps a single working-memory block updated in place across steps', async () => {
+    const captured: Array<Array<{ role: string; content?: string }>> = [];
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      captured.push(messages as Array<{ role: string; content?: string }>);
+      if (captured.length === 1) {
+        return {
+          content: '',
+          tool_calls: [
+            {
+              id: 'tc-1',
+              type: 'function',
+              function: { name: 'run_command', arguments: JSON.stringify({ command: 'npm test' }) },
+            },
+          ],
+          finish_reason: 'stop',
+        };
+      }
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-2',
+            type: 'function',
+            function: { name: 'attempt_completion', arguments: JSON.stringify({ summary: 'done' }) },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: {},
+    });
+
+    await runner.run([{ role: 'user', content: 'fix the bug and run tests' }]);
+
+    const last = captured[captured.length - 1] ?? [];
+    // One [WORKING MEMORY] block, updated in place — never one per step, which
+    // would stack stale snapshots and collide with the current state.
+    expect(last.filter((m) => m.content?.includes('[WORKING MEMORY]'))).toHaveLength(1);
+  });
+
+  it('does not assert ORCHESTRATOR authority for a simple conjunctive task', async () => {
+    const captured: Array<Array<{ role: string; content?: string }>> = [];
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      captured.push(messages as Array<{ role: string; content?: string }>);
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-1',
+            type: 'function',
+            function: { name: 'attempt_completion', arguments: JSON.stringify({ summary: 'done' }) },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: {},
+    });
+
+    await runner.run([{ role: 'user', content: 'fix the bug and run tests' }]);
+
+    const first = captured[0] ?? [];
+    // A single "and" is not delegation scale — no "You are the ORCHESTRATOR"
+    // nudge that forbids self-exploration and forces batch_task.
+    expect(first.some((m) => m.content?.includes('PRIORITY: Use batch_task'))).toBe(false);
+  });
+
+  it('still asserts ORCHESTRATOR authority for explicit exploration queries', async () => {
+    const captured: Array<Array<{ role: string; content?: string }>> = [];
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      captured.push(messages as Array<{ role: string; content?: string }>);
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-1',
+            type: 'function',
+            function: { name: 'attempt_completion', arguments: JSON.stringify({ summary: 'done' }) },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      callbacks: {},
+    });
+
+    await runner.run([{ role: 'user', content: 'explore the codebase structure' }]);
+
+    const first = captured[0] ?? [];
+    expect(first.some((m) => m.content?.includes('PRIORITY: Use batch_task'))).toBe(true);
+  });
+
+  it('never asserts ORCHESTRATOR authority for tiers without batch_task', async () => {
+    const captured: Array<Array<{ role: string; content?: string }>> = [];
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      captured.push(messages as Array<{ role: string; content?: string }>);
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-1',
+            type: 'function',
+            function: { name: 'attempt_completion', arguments: JSON.stringify({ summary: 'done' }) },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    // 0.5B → limited tier: task/batch_task are not in its allowlist, so the
+    // nudge ("use batch_task … do NOT explore yourself") would be a false
+    // authority — it forbids the only path the model actually has.
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder:0.5b',
+      workspaceRoot: '/tmp/ws',
+      callbacks: {},
+    });
+
+    await runner.run([{ role: 'user', content: 'explore the codebase structure' }]);
+
+    const first = captured[0] ?? [];
+    expect(first.some((m) => m.content?.includes('PRIORITY: Use batch_task'))).toBe(false);
+  });
+
+  it('sends a full working-memory pack after compaction, never a bare delta', async () => {
+    const captured: Array<Array<{ role: string; content?: string }>> = [];
+    let callCount = 0;
+    codingAgentChat.mockImplementation(async (_model, messages) => {
+      captured.push(messages as Array<{ role: string; content?: string }>);
+      callCount += 1;
+      if (callCount < 4) {
+        // First three turns: run_command, reporting a huge prompt-token count
+        // so shouldCompact fires once the conversation reaches MIN messages.
+        return {
+          content: '',
+          tool_calls: [
+            {
+              id: `tc-${callCount}`,
+              type: 'function',
+              function: { name: 'run_command', arguments: JSON.stringify({ command: 'npm test' }) },
+            },
+          ],
+          finish_reason: 'stop',
+          metrics: { prompt_tokens: 100000, eval_tokens: 10 },
+        };
+      }
+      return {
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: { name: 'attempt_completion', arguments: JSON.stringify({ summary: 'done' }) },
+          },
+        ],
+        finish_reason: 'stop',
+      };
+    });
+
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      // Large budget so the observed prompt-token count is the only compaction
+      // trigger. After compaction the WM snapshot is stale, so the next
+      // working-memory block must be a FULL pack (## Phase, ## Todos …) — a
+      // bare delta would reference state the model no longer has in context.
+      contextBudget: 5000,
+      callbacks: {},
+    });
+
+    await runner.run([{ role: 'user', content: 'fix the bug and run tests' }]);
+
+    const wmBlocks = captured.flatMap((msgs) =>
+      msgs.filter((m) => m.content?.startsWith('[WORKING MEMORY]')),
+    );
+    expect(wmBlocks.length).toBeGreaterThan(0);
+    // The final working-memory block (after compaction fired) must be a full
+    // pack, not a delta referencing a snapshot the compaction discarded.
+    const lastWm = wmBlocks[wmBlocks.length - 1]?.content ?? '';
+    expect(lastWm).toContain('## Phase');
+  });
+
+  it('stamps tool events with the runner session so sidebar history never cross-tags chats', async () => {
+    codingAgentChat
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-cmd',
+            type: 'function',
+            function: {
+              name: 'run_command',
+              arguments: JSON.stringify({ command: 'npm test' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            id: 'tc-done',
+            type: 'function',
+            function: {
+              name: 'attempt_completion',
+              arguments: JSON.stringify({ summary: 'Done after command' }),
+            },
+          },
+        ],
+        finish_reason: 'stop',
+      });
+
+    const events: Array<{ type: string; command: string; output: string; sessionId?: string }> = [];
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      sessionId: 'session-a',
+      callbacks: {
+        onToolEvent: (event) => {
+          if (event.type === 'command') {
+            events.push(event as { type: string; command: string; output: string; sessionId?: string });
+          }
+        },
+      },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'run tests' }]);
+    expect(result.completed).toBe(true);
+    expect(events).toHaveLength(1);
+    // The emitting session travels with the event so the sidebar filter can
+    // attribute it to the right chat even when a backgrounded run fires late.
+    expect(events[0].sessionId).toBe('session-a');
+  });
+
   it('emits a durable contextFile tool event when read_file completes', async () => {
     codingAgentChat
       .mockResolvedValueOnce({
@@ -1324,8 +1868,9 @@ describe('AgentRunner', () => {
 });
 
 describe('isPlanMarkdownPath', () => {
-  it('matches plan.md and *plan*.md / todo files', () => {
+  it('matches plan.md, .openllm/plans/*, *plan*.md / todo files', () => {
     expect(isPlanMarkdownPath('plan.md')).toBe(true);
+    expect(isPlanMarkdownPath('.openllm/plans/discord-app.md')).toBe(true);
     expect(isPlanMarkdownPath('docs/launch-plan.md')).toBe(true);
     expect(isPlanMarkdownPath('TODO.md')).toBe(true);
     expect(isPlanMarkdownPath('src/app.tsx')).toBe(false);
@@ -1345,6 +1890,12 @@ describe('planStateFromTodoItems', () => {
 
     const allDone = planStateFromTodoItems(['[x] One', '[x] Two']);
     expect(allDone.status).toBe('completed');
+
+    const active = planStateFromTodoItems(['[•] Implement', '[ ] Verify']);
+    expect(active.steps).toEqual([
+      { description: 'Implement', done: false, inProgress: true },
+      { description: 'Verify', done: false },
+    ]);
   });
 
   it('strips legacy [Project]/[Chat] prefixes', () => {

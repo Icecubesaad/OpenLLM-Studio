@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { createBranch, runGitCommand } from '../../lib/coding/tauri';
+import { createBranch, runGitCommand, openExternalUrl } from '../../lib/coding/tauri';
 import { parseGitStatus, parseGitBranch, type GitStatus, type GitBranch } from '../../lib/coding/gitTools';
 import { LoadingSpinner } from '../LoadingSpinner';
 import { useAppStore } from '../../store/appStore';
@@ -73,13 +73,52 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
       setInlineError('Please enter a commit message.');
       return;
     }
+    // UX-18: stage only paths currently shown in status — never `git add -A`,
+    // which silently picks up stray artifacts (dist/, *.stackdump, etc.).
+    const status = gitStatus;
+    if (!status) {
+      setInlineError('No git status loaded.');
+      return;
+    }
+    const trackedPaths = [
+      ...status.added,
+      ...status.modified,
+      ...status.deleted,
+      ...status.renamed.map((r) => r.newPath),
+      ...status.conflicted,
+    ];
+    const untrackedPaths = [...status.untracked];
+    let pathsToStage = [...trackedPaths];
+    if (untrackedPaths.length > 0) {
+      const sample = untrackedPaths.slice(0, 5).join('\n  ');
+      const more =
+        untrackedPaths.length > 5 ? `\n  …and ${untrackedPaths.length - 5} more` : '';
+      const includeUntracked = window.confirm(
+        `Stage ${untrackedPaths.length} untracked file(s)?\n\n  ${sample}${more}\n\n` +
+          'Cancel stages only already-tracked changes (safer).',
+      );
+      if (includeUntracked) {
+        pathsToStage = [...pathsToStage, ...untrackedPaths];
+      }
+    }
+    // Dedupe + drop empties.
+    pathsToStage = Array.from(new Set(pathsToStage.map((p) => p.trim()).filter(Boolean)));
+    if (pathsToStage.length === 0) {
+      setInlineError('Nothing to commit. Select or include untracked files first.');
+      return;
+    }
 
     setInlineError(null);
     setCommitting(true);
     try {
-      await runGitCommand(workspaceRoot, ['add', '-A']);
+      // Stage in chunks — Windows command-line length limits can bite on huge trees.
+      const CHUNK = 40;
+      for (let i = 0; i < pathsToStage.length; i += CHUNK) {
+        const chunk = pathsToStage.slice(i, i + CHUNK);
+        await runGitCommand(workspaceRoot, ['add', '--', ...chunk]);
+      }
       await runGitCommand(workspaceRoot, ['commit', '-m', message]);
-      addToast('Committed changes', 'success');
+      addToast(`Committed ${pathsToStage.length} path(s)`, 'success');
       setCommitMessage('');
       await refreshStatus();
     } catch (err) {
@@ -89,7 +128,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
     } finally {
       setCommitting(false);
     }
-  }, [commitMessage, refreshStatus, workspaceRoot, addToast]);
+  }, [commitMessage, gitStatus, refreshStatus, workspaceRoot, addToast]);
 
   const handlePush = useCallback(async () => {
     setPushing(true);
@@ -200,7 +239,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
 
   const openRemote = useCallback(async () => {
     if (remoteUrl) {
-      window.open(remoteUrl, '_blank', 'noopener,noreferrer');
+      openExternalUrl(remoteUrl);
       return;
     }
     setRemoteLoading(true);
@@ -208,7 +247,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
       const raw = await runGitCommand(workspaceRoot, ['remote', 'get-url', 'origin']);
       const url = normalizeGitRemoteUrl(raw.trim()) ?? raw.trim();
       setRemoteUrl(url);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      openExternalUrl(url);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       addToast(`No remote configured: ${errorMessage}`, 'error');
@@ -255,8 +294,9 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
                   }
                 }}
                 disabled={branchLoading}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus:outline-none"
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                 title="Switch branch"
+                aria-label="Switch branch"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
                   <circle cx="12" cy="12" r="3" />
@@ -298,7 +338,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
                         }}
                         placeholder="Branch name"
                         disabled={createBranchLoading}
-                        className="w-full px-2 py-1 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-md text-[#faf9f5] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50"
+                        className="w-full px-2 py-1 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-md text-[#faf9f5] placeholder-[#6c6a64] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50"
                       />
                       {branchError && (
                         <div className="text-[10px] text-[#C15F3C]">{branchError}</div>
@@ -308,7 +348,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
                     <>
                       <button
                         onClick={startBranchCreation}
-                        className="w-full text-left px-3 py-1.5 text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors focus:outline-none flex items-center gap-1.5"
+                        className="w-full text-left px-3 py-1.5 text-[12px] text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] flex items-center gap-1.5"
                       >
                         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -329,7 +369,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
                             key={branch.name}
                             onClick={() => switchBranch(branch.name)}
                             disabled={branch.current}
-                            className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors focus:outline-none ${
+                            className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                               branch.current
                                 ? 'bg-[rgba(193,95,60,0.12)] text-[#faf9f5] cursor-default'
                                 : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:text-[#faf9f5]'
@@ -352,7 +392,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
             onClick={openRemote}
             disabled={remoteLoading}
             title="Open remote repository"
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#8a8a8a] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus:outline-none"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
               <circle cx="12" cy="12" r="10" />
@@ -378,7 +418,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
               <button
                 onClick={handleInitRepo}
                 disabled={initLoading}
-                className="px-3 py-1.5 rounded-lg bg-[#C15F3C] text-white text-[11px] font-medium hover:bg-[#A84E2F] disabled:opacity-50 transition-colors focus:outline-none"
+                className="px-3 py-1.5 rounded-lg bg-[#C15F3C] text-white text-[11px] font-medium hover:bg-[#A84E2F] disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
               >
                 {initLoading ? 'Initializing…' : 'Initialize Git repository'}
               </button>
@@ -436,7 +476,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
             }}
             placeholder="Commit message"
             disabled={committing || pushing}
-            className="w-full px-3 py-2 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg text-[#faf9f5] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50 transition-colors"
+            className="w-full px-3 py-2 text-[12px] bg-[#141413] border border-[rgba(250,249,245,0.08)] rounded-lg text-[#faf9f5] placeholder-[#6c6a64] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] focus:border-[rgba(250,249,245,0.18)] disabled:opacity-50 transition-colors"
           />
           {inlineError && (
             <div className="text-[11px] text-[#C15F3C]">{inlineError}</div>
@@ -447,7 +487,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
           <button
             onClick={handleCommit}
             disabled={committing || pushing || entries.length === 0}
-            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus:outline-none"
+            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           >
             {committing && <LoadingSpinner size="sm" color="dark" />}
             <span>Commit</span>
@@ -455,7 +495,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
           <button
             onClick={handlePull}
             disabled={committing || pushing || pulling}
-            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus:outline-none"
+            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           >
             {pulling && <LoadingSpinner size="sm" color="gray" />}
             <span>Pull</span>
@@ -463,7 +503,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
           <button
             onClick={handlePush}
             disabled={committing || pushing || pulling}
-            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus:outline-none"
+            className="flex-1 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.10)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
           >
             {pushing && <LoadingSpinner size="sm" color="gray" />}
             <span>Push</span>

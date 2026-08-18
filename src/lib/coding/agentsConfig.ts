@@ -30,6 +30,16 @@ export interface AgentConfig {
     bash: AgentPermission;
     web: AgentPermission;
   };
+  /** Tools to deny, removed from the inherited/specified set. */
+  disallowedTools?: string[];
+  /** Always run as a background subagent when true. */
+  background?: boolean;
+  /** Reasoning effort level (passed to model if supported). */
+  effort?: string;
+  /** Display color for the subagent in the UI. */
+  color?: string;
+  /** Maximum agentic turns (Claude Code convention). */
+  maxTurns?: number;
 }
 
 /** Tools every agent gets for exploration. */
@@ -60,6 +70,7 @@ const BASH_TOOLS = [
   'kill_process',
   'list_processes',
   'read_process_output',
+  'monitor',
 ];
 
 /** Tools gated by the `web` permission. */
@@ -94,9 +105,13 @@ export function toAgentDefinition(config: AgentConfig): AgentDefinition {
     displayName: config.name,
     description: config.description,
     allowedTools: permissionsToAllowedTools(config.permissions),
+    disallowedTools: config.disallowedTools,
     systemPrompt: config.prompt,
     model: config.model,
-    maxSteps: 25,
+    background: config.background,
+    effort: config.effort,
+    color: config.color,
+    maxTurns: config.maxTurns ?? 25,
   };
 }
 
@@ -230,6 +245,21 @@ export function parseAgentMarkdown(name: string, content: string): AgentConfig {
     web: coercePermission(rawPermissions.web, 'deny'),
   };
 
+  // Parse disallowedTools: comma-separated string or array
+  let disallowedTools: string[] | undefined;
+  if (typeof raw.disallowedTools === 'string' && raw.disallowedTools.trim()) {
+    disallowedTools = String(raw.disallowedTools).split(',').map((s: string) => s.trim()).filter(Boolean);
+  } else if (Array.isArray(raw.disallowedTools)) {
+    disallowedTools = raw.disallowedTools.map((s: unknown) => String(s).trim()).filter(Boolean);
+  }
+
+  // Parse background: boolean
+  const background = raw.background === 'true' || raw.background === true;
+
+  // Parse maxTurns: number
+  const maxTurns = raw.maxTurns ? parseInt(String(raw.maxTurns), 10) : undefined;
+  const validMaxTurns = maxTurns && !isNaN(maxTurns) && maxTurns > 0 ? maxTurns : undefined;
+
   return {
     name: String(raw.name || name),
     description: String(
@@ -238,5 +268,10 @@ export function parseAgentMarkdown(name: string, content: string): AgentConfig {
     model: raw.model ? String(raw.model) : undefined,
     prompt: body.trim() || undefined,
     permissions,
+    disallowedTools: disallowedTools?.length ? disallowedTools : undefined,
+    background: background || undefined,
+    effort: raw.effort ? String(raw.effort) : undefined,
+    color: raw.color ? String(raw.color) : undefined,
+    maxTurns: validMaxTurns,
   };
 }

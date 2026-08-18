@@ -38,7 +38,7 @@ export class ErrorRecovery {
    * Classify an error to determine handling strategy
    */
   classifyError(error: Error): RecoverableError {
-    const message = error.message.toLowerCase();
+    const message = String(error?.message ?? error ?? '').toLowerCase();
 
     // Network errors
     if (message.includes('network') || message.includes('timeout') || message.includes('connection')) {

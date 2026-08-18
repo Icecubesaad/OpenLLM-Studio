@@ -66,9 +66,15 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-      # ─── macOS post-build: ad-hoc re-sign and (optionally) notarize ───
-      - name: Ad-hoc re-sign macOS .app (always)
+      # ─── macOS post-build: re-sign with the real identity when the
+      # APPLE_SIGNING_IDENTITY secret is present, otherwise ad-hoc (dev/beta).
+      # The previous version ALWAYS re-signed with `-` (ad-hoc), which wiped a
+      # real Developer ID signature before notarization. Signing is env-driven
+      # so local/PR builds stay ad-hoc while release builds get a real cert.
+      - name: Re-sign macOS .app (Developer ID or ad-hoc)
         if: matrix.label == 'macos-aarch64' || matrix.label == 'macos-x86_64'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
           APP_PATH=$(find src-tauri/target -name "OpenLLM Studio.app" -type d | head -1)
@@ -77,13 +83,19 @@ jobs:
             exit 0
           fi
           echo "Re-signing: $APP_PATH"
-          # Deep ad-hoc re-sign with the project's entitlements. This rewrites
-          # the signature in-place so the binary is structurally valid even
-          # when the build chain produces a partial signature.
-          codesign --force --deep --sign - \
-            --entitlements src-tauri/entitlements.plist \
-            --options runtime \
-            "$APP_PATH"
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            # Real Developer ID Application certificate — production signing.
+            codesign --force --deep --sign "$APPLE_SIGNING_IDENTITY" \
+              --entitlements src-tauri/entitlements.plist \
+              --options runtime \
+              "$APP_PATH"
+          else
+            # Ad-hoc fallback for dev/beta builds without a certificate.
+            codesign --force --deep --sign - \
+              --entitlements src-tauri/entitlements.plist \
+              --options runtime \
+              "$APP_PATH"
+          fi
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           echo "Re-signed OK."
 
@@ -96,8 +108,7 @@ jobs:
         run: |
           if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
             echo "Apple notarization secrets not configured — skipping notarization."
-            echo "App is ad-hoc signed. End users will need to right-click → Open the first time,"
-            echo "or run: xattr -d com.apple.quarantine '/Applications/OpenLLM Studio.app'"
+            echo "Without a Developer ID cert the app is ad-hoc signed; users must right-click → Open the first time."
             exit 0
           fi
           set -euo pipefail
@@ -117,6 +128,33 @@ jobs:
           # Staple the notarization ticket
           xcrun stapler staple "$APP_PATH"
           echo "Notarized and stapled."
+
+      # ─── Windows code signing: import the .pfx into the runner cert store.
+      # tauri.conf.json declares digestAlgorithm + timestampUrl; the thumbprint
+      # is injected via src-tauri/tauri.windows.conf.json so local builds (no
+      # cert) keep working and CI signs only when the secret exists.
+      - name: Import Windows code-signing certificate
+        if: matrix.platform == 'windows-latest'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WINDOWS_CERTIFICATE:-}" ] || [ -z "${WINDOWS_CERTIFICATE_PASSWORD:-}" ] || [ -z "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
+            echo "Windows code-signing secrets not configured — building unsigned (SmartScreen warning will show)."
+            exit 0
+          fi
+          mkdir -p certificate
+          printf '%s' "$WINDOWS_CERTIFICATE" > certificate/tempCert.txt
+          certutil -decode certificate/tempCert.txt certificate/certificate.pfx >/dev/null
+          rm -f certificate/tempCert.txt
+          powershell -NoProfile -Command "Import-PfxCertificate -FilePath certificate/certificate.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString -String '$WINDOWS_CERTIFICATE_PASSWORD' -Force -AsPlainText)" >/dev/null
+          # Inject the thumbprint via a platform config merge (kept out of the
+          # repo so local Windows builds without a cert stay unsigned).
+          printf '{"bundle":{"windows":{"certificateThumbprint":"%s"}}}' "$WINDOWS_CERTIFICATE_THUMBPRINT" > src-tauri/tauri.windows.conf.json
+          echo "Windows certificate imported; thumbprint injected."
 
       - name: Upload artifacts
         if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')

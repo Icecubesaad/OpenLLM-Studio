@@ -5,10 +5,9 @@ export interface TasksPanelProps {
   planRefreshKey?: number;
   /** Live checklist for the active chat only — never workspace-global task files. */
   plan?: PlanState | null;
-  onToggleStep?: (index: number) => void;
 }
 
-export function TasksPanel({ plan, onToggleStep }: TasksPanelProps) {
+export function TasksPanel({ plan }: TasksPanelProps) {
   const steps =
     plan?.status === 'completed'
       ? (plan.steps ?? []).map((s) => ({ ...s, done: true }))
@@ -54,25 +53,25 @@ export function TasksPanel({ plan, onToggleStep }: TasksPanelProps) {
         <div className="text-[11px] font-semibold text-[#a09d96] uppercase tracking-wider mb-2">
           This chat
         </div>
-        {steps.map((step, index) => (
-          <PlanStepRow
-            key={index}
-            step={step}
-            onToggle={onToggleStep ? () => onToggleStep(index) : undefined}
-          />
-        ))}
+        <div className="space-y-2" role="list" aria-label="Tasks for this chat">
+          {steps.map((step, index) => (
+            <PlanStepRow
+              key={index}
+              step={step}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
-function PlanStepRow({ step, onToggle }: { step: PlanStepState; onToggle?: () => void }) {
+function PlanStepRow({ step }: { step: PlanStepState }) {
   return (
     <div
-      className={`flex items-start gap-2 py-0.5 group ${onToggle ? 'cursor-pointer' : ''}`}
-      onClick={onToggle}
-      role={onToggle ? 'button' : undefined}
-      aria-pressed={step.done}
+      className="flex items-start gap-2 py-0.5 group"
+      role="listitem"
+      aria-label={`${step.done ? 'Completed' : 'Pending'}: ${step.description}`}
     >
       <div
         className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 mt-0.5 border ${

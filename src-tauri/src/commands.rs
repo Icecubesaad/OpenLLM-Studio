@@ -1,6 +1,6 @@
 use crate::db;
 use crate::models::{Conversation, DownloadProgress, LoadedModel, Message, Model, OllamaVersion};
-use rusqlite::Connection;
+use rusqlite::{backup::Backup, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
@@ -132,6 +132,43 @@ fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
         .app_data_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
         .join("models")
+}
+
+/// Ensure chat tables exist. After a manual DB wipe, rusqlite `ensure_all_schema`
+/// used to recreate only agent/project tables; tauri-plugin-sql migrations may
+/// not re-run, leaving Chat page queries failing with "no such table: conversations".
+pub(crate) fn ensure_chat_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversations_updated_at ON conversations(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id);
+        CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at);
+        "#,
+    )
+    .map_err(|e| format!("Failed to ensure chat schema: {}", e))?;
+
+    // Idempotent column adds from later migrations (010, 015).
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_name TEXT", []);
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN edited_at TEXT", []);
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN metadata TEXT", []);
+    Ok(())
 }
 
 pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
@@ -482,7 +519,9 @@ pub async fn get_conversations(db_path: String) -> Result<Vec<Conversation>, Str
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
-    // Schema is guaranteed by ensure_all_schema() at startup.
+    // Safety net: after a manual DB wipe, agent tables may exist without chat tables.
+    ensure_chat_schema(&conn)?;
+
     db::get_conversations(&conn)
         .map_err(|e| e.to_string())
 }
@@ -529,20 +568,7 @@ pub async fn create_conversation(
             err_msg
         })?;
     
-    // Verify the conversations table exists
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
-        [],
-        |row| row.get(0)
-    ).unwrap_or(false);
-    
-    if !table_exists {
-        println!("[CMD] ERROR: conversations table does not exist! Running migrations manually...");
-        // Run the initial schema migration
-        conn.execute_batch(include_str!("../migrations/001_initial_schema.sql"))
-            .map_err(|e| format!("Failed to create schema: {}", e))?;
-        println!("[CMD] Schema created successfully");
-    }
+    ensure_chat_schema(&conn)?;
     
     db::create_conversation(&conn, &model_name, &title)
         .map_err(|e| {
@@ -835,10 +861,12 @@ pub async fn send_chat_message(
             .collect()
         };
 
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // if is_openrouter || is_openai || is_claude {
-    //     license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
-    // }
+    // Subscription gating: enforced in Rust only when gating_enabled() is on
+    // (env OPENLLM_ENFORCE_GATING=1). While off this is a pass-through and the
+    // app stays fully free. See SUBSCRIPTION_GATING.md.
+    if is_openrouter || is_openai || is_claude {
+        license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
+    }
 
     let mut token_count = 0u64;
     let conv_id = conversation_id.clone();
@@ -2857,5 +2885,183 @@ pub fn set_proxy_settings(
         "INSERT OR REPLACE INTO enterprise_config (key, value, applied_at) VALUES ('proxy_settings', ?1, ?2)",
         rusqlite::params![json, chrono::Utc::now().timestamp()],
     ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
+
+// ── Database backup & restore (P2-2) ──
+//
+// Backups are consistent snapshots (SQLite online-backup API, safe under WAL)
+// stored in <app_data_dir>/backups/. Restore/delete are containment-checked to
+// that folder so an arbitrary file path can never be touched.
+
+/// Resolve the app's SQLite database path (same file the SQL plugin uses).
+fn resolve_app_db_path(app_handle: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to get app data dir: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    Ok(dir.join("openllm_studio.db"))
+}
+
+/// Resolve the backups directory, creating it if needed.
+fn resolve_backups_dir(app_handle: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to get app data dir: {e}"))?;
+    let backups = dir.join("backups");
+    std::fs::create_dir_all(&backups).map_err(|e| format!("Failed to create backups dir: {e}"))?;
+    Ok(backups)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseBackupInfo {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+/// Create a consistent snapshot of the database.
+#[tauri::command]
+pub fn backup_database(app_handle: tauri::AppHandle) -> Result<DatabaseBackupInfo, String> {
+    let db_path = resolve_app_db_path(&app_handle)?;
+    if !db_path.exists() {
+        return Err("No database to back up yet — start a conversation first.".to_string());
+    }
+    let backups_dir = resolve_backups_dir(&app_handle)?;
+    let name = format!(
+        "openllm-studio-backup-{}.db",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    let dest = backups_dir.join(&name);
+
+    let conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {e}"))?;
+    let mut dest_conn = rusqlite::Connection::open(&dest)
+        .map_err(|e| format!("Failed to open backup destination: {e}"))?;
+    let mut backup = Backup::new(&conn, &mut dest_conn)
+        .map_err(|e| format!("Failed to start backup: {e}"))?;
+    backup
+        .run_to_completion(5, std::time::Duration::from_millis(250), None)
+        .map_err(|e| format!("Backup failed: {e}"))?;
+
+    let size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    Ok(DatabaseBackupInfo {
+        name,
+        path: dest.to_string_lossy().to_string(),
+        size_bytes,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+/// List backups in the app's backups directory, newest first.
+#[tauri::command]
+pub fn list_database_backups(app_handle: tauri::AppHandle) -> Result<Vec<DatabaseBackupInfo>, String> {
+    let backups_dir = resolve_backups_dir(&app_handle)?;
+    let mut out: Vec<DatabaseBackupInfo> = Vec::new();
+    let entries = std::fs::read_dir(&backups_dir)
+        .map_err(|e| format!("Failed to read backups dir: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.extension().map(|e| e == "db").unwrap_or(false) {
+            let metadata = entry.metadata().ok();
+            let created_at = metadata
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .map(|t| {
+                    let dt: chrono::DateTime<chrono::Utc> = t.into();
+                    dt.to_rfc3339()
+                })
+                .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+            out.push(DatabaseBackupInfo {
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                path: path.to_string_lossy().to_string(),
+                size_bytes: metadata.as_ref().map(|m| m.len()).unwrap_or(0),
+                created_at,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(out)
+}
+
+/// Restore the database from a backup (containment-checked to the backups dir).
+///
+/// A safety snapshot of the current DB is taken first, then the backup is
+/// written INTO the live database via SQLite's online backup API. Unlike a raw
+/// file copy this works even while the SQL plugin holds the DB open (no Windows
+/// sharing violation) and never leaves stale WAL/SHM files behind.
+#[tauri::command]
+pub fn restore_database(app_handle: tauri::AppHandle, backup_path: String) -> Result<String, String> {
+    let backups_dir = resolve_backups_dir(&app_handle)?;
+    let canonical_dir = backups_dir
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve backups dir: {e}"))?;
+    let src = std::path::Path::new(&backup_path)
+        .canonicalize()
+        .map_err(|e| format!("Backup file not found: {e}"))?;
+
+    // Containment: only files inside the backups dir can be restored.
+    if !src.starts_with(&canonical_dir) || !src.is_file() {
+        return Err("Restore source must be a file inside the app's backup folder.".to_string());
+    }
+
+    let db_path = resolve_app_db_path(&app_handle)?;
+    if !db_path.exists() {
+        return Err("No database to restore into — start the app once first.".to_string());
+    }
+
+    // Safety net: snapshot the current DB before overwriting it.
+    if db_path.exists() {
+        let safety_dest = backups_dir.join(format!(
+            "pre-restore-{}.db",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        let conn = rusqlite::Connection::open(&db_path)
+            .map_err(|e| format!("Failed to open database: {e}"))?;
+        let mut safety_conn = rusqlite::Connection::open(&safety_dest)
+            .map_err(|e| format!("Failed to open safety snapshot: {e}"))?;
+        let mut backup = Backup::new(&conn, &mut safety_conn)
+            .map_err(|e| format!("Safety snapshot failed: {e}"))?;
+        backup
+            .run_to_completion(5, std::time::Duration::from_millis(250), None)
+            .map_err(|e| format!("Safety snapshot failed: {e}"))?;
+    }
+
+    // Write the backup INTO the live DB connection — safe against the SQL
+    // plugin's open handle and preserves the app's WAL/journal state.
+    let src_conn = rusqlite::Connection::open(&src)
+        .map_err(|e| format!("Failed to open backup file: {e}"))?;
+    let mut db_conn = rusqlite::Connection::open(&db_path)
+        .map_err(|e| format!("Failed to open database: {e}"))?;
+    let mut backup = Backup::new(&src_conn, &mut db_conn)
+        .map_err(|e| format!("Failed to start restore: {e}"))?;
+    backup
+        .run_to_completion(5, std::time::Duration::from_millis(250), None)
+        .map_err(|e| format!("Restore failed: {e}"))?;
+
+    Ok("Database restored. A restart is recommended to refresh all in-memory state.".to_string())
+}
+
+/// Delete a backup file (containment-checked to the backups dir).
+#[tauri::command]
+pub fn delete_database_backup(app_handle: tauri::AppHandle, backup_path: String) -> Result<(), String> {
+    let backups_dir = resolve_backups_dir(&app_handle)?;
+    let canonical_dir = backups_dir
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve backups dir: {e}"))?;
+    let target = std::path::Path::new(&backup_path)
+        .canonicalize()
+        .map_err(|e| format!("Backup file not found: {e}"))?;
+    if !target.starts_with(&canonical_dir) || !target.is_file() {
+        return Err("Refusing to delete a file outside the backup folder.".to_string());
+    }
+    std::fs::remove_file(&target).map_err(|e| format!("Failed to delete backup: {e}"))?;
     Ok(())
 }

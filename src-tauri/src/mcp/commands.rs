@@ -26,17 +26,22 @@ pub async fn mcp_start_server(
     name: String,
     workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<(), String> {
-    // Subscription gating disabled while the app is fully free. See SUBSCRIPTION_GATING.md.
-    // license_manager.require_feature(crate::license_manager::Feature::McpServers)?;
-    // Check active server count against tier limit
-    let active = manager.list_servers().await.unwrap_or_default();
-    let active_count = active.iter().filter(|s| s.running).count() as u32;
-    let max = license_manager.max_active_mcp_servers();
-    if active_count >= max {
-        return Err(format!(
-            "MCP server limit reached. Your current tier allows {max} active servers. \
-             Upgrade to Pro for unlimited servers."
-        ));
+    // Subscription gating: enforced in Rust only when gating_enabled() is on
+    // (env OPENLLM_ENFORCE_GATING=1). While off, feature gates pass through
+    // AND the per-tier active-server cap is not applied, so the free product
+    // stays fully free. See SUBSCRIPTION_GATING.md.
+    license_manager.require_feature(crate::license_manager::Feature::McpServers)?;
+    if license_manager.gating_enabled() {
+        // Check active server count against tier limit
+        let active = manager.list_servers().await.unwrap_or_default();
+        let active_count = active.iter().filter(|s| s.running).count() as u32;
+        let max = license_manager.max_active_mcp_servers();
+        if active_count >= max {
+            return Err(format!(
+                "MCP server limit reached. Your current tier allows {max} active servers. \
+                 Upgrade to Pro for unlimited servers."
+            ));
+        }
     }
     let root = workspace_state.get().ok().map(|p| p.to_string_lossy().to_string());
     manager.start_one(&name, root.as_deref()).await

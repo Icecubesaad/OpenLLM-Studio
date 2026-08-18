@@ -68,8 +68,8 @@ describe('ToolExecutor file registry integration', () => {
 
   it('records write_file events after a successful write', async () => {
     executor.setStepNumber(2);
-    await executor.executeTool('write_file', { path: 'foo.txt', content: 'hello;\n', overwrite: true });
-    expect(executor.fileRegistry.getFileHistory('/workspace/foo.txt')).toEqual([
+    await executor.executeTool('write_file', { path: 'src/foo.txt', content: 'hello;\n', overwrite: true });
+    expect(executor.fileRegistry.getFileHistory('/workspace/src/foo.txt')).toEqual([
       { step: 2, action: 'write' },
     ]);
   });
@@ -320,50 +320,53 @@ describe('ToolExecutor step lifecycle', () => {
   });
 
   it('beginStep clears current step edit tracking and optionally sets step number', async () => {
-    await executor.executeToolWithLimits('write_file', { path: 'foo.txt', content: 'new content;\n', overwrite: true });
-    expect(executor.getPendingEdits()).toHaveLength(1);
+    await executor.executeToolWithLimits('write_file', { path: 'src/foo.txt', content: 'new content;\n', overwrite: true });
+    // Writes auto-apply (accepted) — no Accept gate; tracked via getAllEdits.
+    expect(executor.getPendingEdits()).toHaveLength(0);
+    expect(executor.getAllEdits()).toHaveLength(1);
+    expect(executor.getAllEdits()[0].status).toBe('accepted');
 
     executor.beginStep(5);
     expect(executor.getStepNumber()).toBe(5);
     const reverted = await executor.rollbackStep();
     expect(reverted).toBe(0);
-    expect(executor.getPendingEdits()).toHaveLength(1);
+    expect(executor.getAllEdits()).toHaveLength(1);
   });
 
   it('endStep finalizes edits so they are no longer rolled back by rollbackStep', async () => {
-    await executor.executeToolWithLimits('write_file', { path: 'foo.txt', content: 'new content;\n', overwrite: true });
-    const edit = executor.getPendingEdits()[0];
+    await executor.executeToolWithLimits('write_file', { path: 'src/foo.txt', content: 'new content;\n', overwrite: true });
+    const edit = executor.getAllEdits()[0];
     expect(edit).toBeDefined();
 
     executor.endStep();
     const reverted = await executor.rollbackStep();
     expect(reverted).toBe(0);
-    expect(executor.getPendingEdits()).toHaveLength(1);
-    expect(executor.getPendingEdits()[0].id).toBe(edit.id);
+    expect(executor.getAllEdits()).toHaveLength(1);
+    expect(executor.getAllEdits()[0].id).toBe(edit.id);
   });
 
   it('rollbackStep reverts edits created during the current step and clears tracking', async () => {
-    await executor.executeToolWithLimits('write_file', { path: 'foo.txt', content: 'new content;\n', overwrite: true });
-    expect(executor.getPendingEdits()).toHaveLength(1);
-    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/foo.txt', 'new content;\n', '/workspace');
+    await executor.executeToolWithLimits('write_file', { path: 'src/foo.txt', content: 'new content;\n', overwrite: true });
+    expect(executor.getAllEdits()).toHaveLength(1);
+    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/src/foo.txt', 'new content;\n', '/workspace');
 
     const reverted = await executor.rollbackStep();
     expect(reverted).toBe(1);
-    expect(executor.getPendingEdits()).toHaveLength(0);
-    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/foo.txt', 'original content', '/workspace');
+    expect(executor.getAllEdits()).toHaveLength(0);
+    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/src/foo.txt', 'original content', '/workspace');
   });
 
   it('rollbackStep only reverts edits from the current step', async () => {
-    await executor.executeToolWithLimits('write_file', { path: 'a.txt', content: 'a new;\n', overwrite: true });
+    await executor.executeToolWithLimits('write_file', { path: 'src/a.txt', content: 'a new;\n', overwrite: true });
     executor.beginStep(2);
     readWorkspaceFile.mockResolvedValue('b original');
-    await executor.executeToolWithLimits('write_file', { path: 'b.txt', content: 'b new;\n', overwrite: true });
+    await executor.executeToolWithLimits('write_file', { path: 'src/b.txt', content: 'b new;\n', overwrite: true });
 
     const reverted = await executor.rollbackStep();
     expect(reverted).toBe(1);
-    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/b.txt', 'b original', '/workspace');
-    expect(executor.getPendingEdits()).toHaveLength(1);
-    expect(executor.getPendingEdits()[0].path).toBe('/workspace/a.txt');
+    expect(writeWorkspaceFile).toHaveBeenLastCalledWith('/workspace/src/b.txt', 'b original', '/workspace');
+    expect(executor.getAllEdits()).toHaveLength(1);
+    expect(executor.getAllEdits()[0].path).toBe('/workspace/src/a.txt');
   });
 });
 
@@ -502,35 +505,108 @@ describe('ToolExecutor risk classification and approval gating', () => {
     readWorkspaceFile.mockRejectedValue(new Error('file not found'));
     executor.setPermissions({ write_file: 'allow' });
     const out = await executor.executeToolWithLimits('write_file', {
-      path: 'foo.txt',
+      path: 'src/foo.txt',
       content: 'hello;\n',
       description: 'test',
     });
     expect(out.needsApproval).toBeFalsy();
-    expect(out.result).toContain('Created foo.txt');
-    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/foo.txt', 'hello;\n', '/workspace');
+    expect(out.result).toContain('Created src/foo.txt');
+    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/src/foo.txt', 'hello;\n', '/workspace');
   });
 
   it('executeToolWithPermission overrides permission for a single call', async () => {
     readWorkspaceFile.mockRejectedValue(new Error('file not found'));
     executor.setPermissions({ write_file: 'ask' });
     const out = await executor.executeToolWithPermission('write_file', {
-      path: 'foo.txt',
+      path: 'src/foo.txt',
       content: 'hello;\n',
       description: 'test',
     }, 'allow');
     expect(out.needsApproval).toBeFalsy();
-    expect(out.result).toContain('Created foo.txt');
-    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/foo.txt', 'hello;\n', '/workspace');
+    expect(out.result).toContain('Created src/foo.txt');
+    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/src/foo.txt', 'hello;\n', '/workspace');
 
     // Original permission map is restored, so a follow-up call still asks.
     writeWorkspaceFile.mockClear();
     const out2 = await executor.executeToolWithLimits('write_file', {
-      path: 'bar.txt',
+      path: 'src/bar.txt',
       content: 'world',
       description: 'test',
     });
     expect(out2.needsApproval).toBe(true);
     expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('ToolExecutor plan mode writes', () => {
+  const workspaceRoot = '/workspace';
+  let executor: ToolExecutor;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readWorkspaceFile.mockRejectedValue(new Error('file not found'));
+    listWorkspaceFiles.mockRejectedValue(new Error('not a dir'));
+    createWorkspaceDirectory.mockResolvedValue(undefined);
+    writeWorkspaceFile.mockResolvedValue(undefined);
+    executor = new ToolExecutor(workspaceRoot);
+    executor.setPlanMode(true);
+    executor.setPermissions({ write_file: 'allow' });
+  });
+
+  it('rewrites plan.md into .openllm/plans/plan.md', async () => {
+    const out = await executor.executeToolWithLimits('write_file', {
+      path: 'plan.md',
+      content: '# My Plan\n\n## Goal\nShip it.\n',
+      description: 'save plan',
+    });
+    expect(out.result).not.toMatch(/^Error:/);
+    expect(writeWorkspaceFile).toHaveBeenCalledWith(
+      expect.stringMatching(/[\\/]\.openllm[\\/]plans[\\/]plan\.md$/),
+      expect.stringContaining('# My Plan'),
+      '/workspace',
+    );
+    expect(out.pendingEdit?.status).toBe('accepted');
+    expect(executor.getPendingEdits()).toHaveLength(0);
+    expect(executor.getAllEdits()).toHaveLength(1);
+  });
+
+  it('rejects non-markdown application source writes in plan mode', async () => {
+    const out = await executor.executeToolWithLimits('write_file', {
+      path: 'src/app.ts',
+      content: 'export const x = 1;\n',
+      description: 'code',
+    });
+    expect(out.result).toMatch(/Plan mode only allows writing plan documents/);
+    expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('ToolExecutor todowrite checklist parsing', () => {
+  it('keeps newline-separated in-progress items as separate todos', async () => {
+    const executor = new ToolExecutor('/workspace');
+    const out = await executor.executeTool('todowrite', {
+      items: '[x] Inspect\n[•] Implement\n[ ] Verify',
+    });
+
+    expect(executor.getTodos()).toEqual(['[x] Inspect', '[•] Implement', '[ ] Verify']);
+    expect(out.result).toContain('Todo list (1/3 complete)');
+    expect(executor.getTodosAsMarkdown()).toBe('- [x] Inspect\n- [ ] Implement\n- [ ] Verify');
+  });
+});
+
+
+describe('ToolExecutor broad-discovery guard', () => {
+  it('rejects one generic explorer for production-readiness work and prescribes a parallel plan', async () => {
+    const executor = new ToolExecutor('/workspace');
+    const out = await executor.executeTool('task', {
+      agent: 'explorer',
+      description: 'Explore the full project structure to make this production ready.',
+    });
+
+    expect(out.result).toContain('Parallel discovery required');
+    expect(out.result).toContain('todowrite');
+    expect(out.result).toContain('batch_task');
+    expect(out.result).toContain('2–3 explicit independent scopes');
   });
 });

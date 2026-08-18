@@ -24,6 +24,10 @@ export interface VerificationOptions {
   workspaceRoot: string;
   paths?: string[];
   commands?: string[];
+  /** Per-command timeout in seconds. Defaults to 120 (generous for the
+   *  attempt_completion hard gate). The async post-edit gate passes a shorter
+   *  bound so a slow typecheck degrades gracefully instead of blocking the loop. */
+  timeoutSecs?: number;
 }
 
 export type CommandResolver = (ctx?: ProjectContext) => string | null;
@@ -90,13 +94,16 @@ export function inferVerificationCommands(
 async function runWorkspaceCommand(
   command: string,
   workspaceRoot: string,
+  timeoutSecs: number,
 ): Promise<Omit<VerificationResult, 'command' | 'passed'>> {
   try {
-    const output = await terminalRunCommand(command, workspaceRoot, 120);
+    const output = await terminalRunCommand(command, workspaceRoot, timeoutSecs);
     return {
       stdout: output.stdout ?? '',
       stderr: output.stderr ?? '',
-      exitCode: output.exit_code ?? 0,
+      // A timed-out command did not finish — report it as a failure rather
+      // than letting `exit_code ?? 0` mask an unfinished typecheck as a pass.
+      exitCode: output.timed_out ? 124 : (output.exit_code ?? 0),
     };
   } catch {
     // Non-Tauri / test environment fallback.
@@ -158,11 +165,13 @@ export async function runVerificationGate(
     };
   }
 
+  const timeoutSecs = options.timeoutSecs ?? 120;
   const results: VerificationResult[] = [];
   for (const command of uniqueCommands) {
     const { stdout, stderr, exitCode } = await runWorkspaceCommand(
       command,
       workspaceRoot,
+      timeoutSecs,
     );
     results.push({
       command,

@@ -92,7 +92,7 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.",
+      "description": "Create a NEW file with the complete content provided. write_file is REJECTED on files that already exist — you MUST use edit_file (single surgical change) or apply_patch (multi-hunk edit) to modify an existing file. Only call write_file for files that do not exist yet. If unsure whether a file exists, read_file or list_directory first; if it exists, switch to edit_file/apply_patch.",
       "name": "write_file",
       "parameters": {
         "properties": {
@@ -687,12 +687,12 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.",
+      "description": "Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Format: one item per line. Prefixes: [x] = done, [•] = in progress (only ONE at a time), [ ] = pending.",
       "name": "todowrite",
       "parameters": {
         "properties": {
           "items": {
-            "description": "Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"",
+            "description": "Newline-separated todo items. Prefixes: [x] done, [•] in progress (max 1), [ ] pending. Example: "[x] Research done\\n[•] Implement fix\\n[ ] Write tests"",
             "type": "string",
           },
         },
@@ -729,13 +729,28 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent's work is committed directly — review it after.",
+      "description": "Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split.
+Available agents:
+- explorer: Read-only agent that maps the problem space and gathers context.
+- architect: Plans the implementation approach based on explorer findings.
+- engineer: Executes the implementation plan — writes code, runs commands.
+- verifier: Validates the implementation — runs tests, checks correctness.
+- build: Full coding agent with all tools — default behaviour
+- plan: Read-only exploration and planning. Creates a todo list but makes no edits.
+- general: Multi-step subtask agent. Runs a focused subtask with all file tools.
+- explore: Fast read-only research. Finds files, reads code, searches patterns. No edits.
+
+Subagents run in the BACKGROUND by default (background=true): the tool returns a subagentId immediately and you keep working. Collect the result later with wait_tasks(task_ids=[...], timeout_ms=...) or poll check_subagent(subagentId). Pass background=false to block until this subagent finishes. To continue a previous subagent's research instead of starting fresh, pass resume_from with its subagentId — it resumes from the prior transcript. Subagents do NOT see your conversation — include file paths, context, and expected output in the description.",
       "name": "task",
       "parameters": {
         "properties": {
           "agent": {
-            "description": "Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.",
+            "description": "Agent to use: "explorer" (read-only research), "architect" (plan approach), "engineer" (implement), "verifier" (test), "build" (all tools), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.",
             "type": "string",
+          },
+          "background": {
+            "description": "Run in the background (default true): returns a subagentId immediately so the parent keeps working; collect the result with wait_tasks(task_ids=["<id>"], timeout_ms=...). Set false to block until the subagent completes.",
+            "type": "boolean",
           },
           "description": {
             "description": "What the subtask agent should do. Be specific about the goal and expected output.",
@@ -745,11 +760,92 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
             "description": "Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.",
             "type": "string",
           },
+          "resume_from": {
+            "description": "Optional subagentId of a prior background subagent whose transcript this run should resume from (Grok resume parity). The new subagent continues the prior conversation instead of starting fresh — use it when the same research/dig needs to continue. Requires the prior subagent to have completed.",
+            "type": "string",
+          },
         },
         "required": [
           "agent",
           "description",
         ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "DISPATCH MULTIPLE SUBAGENTS IN PARALLEL, IN THE BACKGROUND. THIS IS THE DEFAULT AND PREFERRED WAY TO DELEGATE. Use this for ANY work with 2+ independent parts. The tool returns the subagentIds immediately and you KEEP WORKING while they run; collect all results later with wait_tasks(task_ids=[...], timeout_ms=...) (or check_subagent per ID). Pass background=false to block until every subagent returns. Examples: explore frontend + explore backend; research module A + write tests for module B; audit security + audit performance. Min 2, max 3 concurrent subagents. Call this tool FIRST for most non-trivial tasks.",
+      "name": "batch_task",
+      "parameters": {
+        "properties": {
+          "background": {
+            "description": "Run in the background (default true): returns all subagentIds immediately so the parent keeps working; collect with wait_tasks(task_ids=["<id1>","<id2>"], timeout_ms=...). Set false to block until all subagents finish.",
+            "type": "boolean",
+          },
+          "tasks": {
+            "description": "JSON array of task objects (AT LEAST 2, max 3), each with: agent (string), description (string), model (optional string), resume_from (optional string — subagentId of a prior completed background subagent to continue from). Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]",
+            "type": "string",
+          },
+        },
+        "required": [
+          "tasks",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "WAIT FOR BACKGROUND SUBAGENTS AND COLLECT THEIR RESULTS. Pass the subagentIds returned by task/batch_task. Blocks until ALL listed subagents finish (or until the timeout_ms deadline). Use this instead of repeatedly polling check_subagent — it waits efficiently and returns every result at once. If the deadline passes, it reports which are still running so you can decide whether to wait longer or proceed.",
+      "name": "wait_tasks",
+      "parameters": {
+        "properties": {
+          "task_ids": {
+            "description": "JSON array of subagentIds to wait for, e.g. ["sub-123","sub-456"]. Can also be a comma-separated list.",
+            "type": "string",
+          },
+          "timeout_ms": {
+            "description": "Maximum milliseconds to wait (default 120000 = 2 minutes). On timeout, returns partial results with still-running IDs listed.",
+            "type": "number",
+          },
+        },
+        "required": [
+          "task_ids",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Check the status of a background subagent. Returns the result if the subagent has completed, or a running status if still in progress.",
+      "name": "check_subagent",
+      "parameters": {
+        "properties": {
+          "subagentId": {
+            "description": "The subagent ID returned by a background task call.",
+            "type": "string",
+          },
+        },
+        "required": [
+          "subagentId",
+        ],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "List all background subagents for this session, showing their status (running/completed/failed) and agent names. Use this to check on background work before deciding to wait or move on.",
+      "name": "list_subagents",
+      "parameters": {
+        "properties": {},
+        "required": [],
         "type": "object",
       },
     },
@@ -824,6 +920,38 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
       "parameters": {
         "properties": {},
         "required": [],
+        "type": "object",
+      },
+    },
+    "type": "function",
+  },
+  {
+    "function": {
+      "description": "Start a background monitor that watches a long-running command. Each new stdout line is delivered as a system reminder between turns so you can keep working. Prefer selective filters in the command (e.g. grep --line-buffered). Use kill_process with the returned id to stop. Prefer monitor over polling read_process_output in a loop.",
+      "name": "monitor",
+      "parameters": {
+        "properties": {
+          "command": {
+            "description": "Shell command or script. Each stdout line is an event; exit ends the watch.",
+            "type": "string",
+          },
+          "description": {
+            "description": "Short human-readable description shown in every monitor reminder.",
+            "type": "string",
+          },
+          "persistent": {
+            "description": "Run until kill_process or session end (no timeout). Default false.",
+            "type": "boolean",
+          },
+          "timeout_ms": {
+            "description": "Kill the monitor after this deadline (ms). Default 36000000 (10h). Max 36000000. Ignored when persistent is true.",
+            "type": "number",
+          },
+        },
+        "required": [
+          "command",
+          "description",
+        ],
         "type": "object",
       },
     },
@@ -935,7 +1063,7 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
     - replace (string, required): The code to replace the search match with
     - description (string, required): Human-readable description of what this edit does
 
-- write_file: Create a new file or fully overwrite an existing file with the complete content provided. Use this when writing a file from scratch or replacing the entire file. Use edit_file or apply_patch for surgical changes to existing files.
+- write_file: Create a NEW file with the complete content provided. write_file is REJECTED on files that already exist — you MUST use edit_file (single surgical change) or apply_patch (multi-hunk edit) to modify an existing file. Only call write_file for files that do not exist yet. If unsure whether a file exists, read_file or list_directory first; if it exists, switch to edit_file/apply_patch.
   Parameters:
     - path (string, required): Path for the new file (relative to workspace root, or absolute)
     - content (string, required): The COMPLETE content for the new file (must include everything — headers, boilerplate, etc.)
@@ -1073,20 +1201,51 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
   Parameters:
     - stashRef (string, required): The stash ref returned by create_checkpoint
 
-- todowrite: Set the task todo list. Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Items prefixed with [x] are considered complete. Call this at any time to update the plan.
+- todowrite: Set this chat's task todo list (session-local only — not shared across chats). Replaces ALL existing todos with the given items. Use this to plan steps, track progress, and mark sub-tasks as done. Format: one item per line. Prefixes: [x] = done, [•] = in progress (only ONE at a time), [ ] = pending.
   Parameters:
-    - items (string, required): Comma-separated list of todo items. Prefix completed items with [x]. Example: "[x] Done task, [ ] Pending task"
+    - items (string, required): Newline-separated todo items. Prefixes: [x] done, [•] in progress (max 1), [ ] pending. Example: "[x] Research done\\n[•] Implement fix\\n[ ] Write tests"
 
 - skill: Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.
   Parameters:
     - skill_id (string, required): The unique identifier of the skill to invoke.
     - parameters (string, optional): Optional JSON object containing parameters to pass to the skill.
 
-- task: Delegate a subtask to a specialized agent. The agent runs autonomously and returns its results. Use this for parallel work, deep research, or complex sub-problems that deserve dedicated focus. Available agents: build (all tools), plan (read-only planning), general (file ops), explore (fast research). The agent's work is committed directly — review it after.
+- task: Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split.
+Available agents:
+- explorer: Read-only agent that maps the problem space and gathers context.
+- architect: Plans the implementation approach based on explorer findings.
+- engineer: Executes the implementation plan — writes code, runs commands.
+- verifier: Validates the implementation — runs tests, checks correctness.
+- build: Full coding agent with all tools — default behaviour
+- plan: Read-only exploration and planning. Creates a todo list but makes no edits.
+- general: Multi-step subtask agent. Runs a focused subtask with all file tools.
+- explore: Fast read-only research. Finds files, reads code, searches patterns. No edits.
+
+Subagents run in the BACKGROUND by default (background=true): the tool returns a subagentId immediately and you keep working. Collect the result later with wait_tasks(task_ids=[...], timeout_ms=...) or poll check_subagent(subagentId). Pass background=false to block until this subagent finishes. To continue a previous subagent's research instead of starting fresh, pass resume_from with its subagentId — it resumes from the prior transcript. Subagents do NOT see your conversation — include file paths, context, and expected output in the description.
   Parameters:
-    - agent (string, required): Agent to use: "explore" (read-only research), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.
+    - agent (string, required): Agent to use: "explorer" (read-only research), "architect" (plan approach), "engineer" (implement), "verifier" (test), "build" (all tools), "plan" (create a todo plan), "general" (multi-step file ops), or a custom agent name.
     - description (string, required): What the subtask agent should do. Be specific about the goal and expected output.
     - model (string, optional): Optional model override for this subagent (e.g. "anthropic/claude-haiku-4"). Defaults to the parent model.
+    - background (boolean, optional): Run in the background (default true): returns a subagentId immediately so the parent keeps working; collect the result with wait_tasks(task_ids=["<id>"], timeout_ms=...). Set false to block until the subagent completes.
+    - resume_from (string, optional): Optional subagentId of a prior background subagent whose transcript this run should resume from (Grok resume parity). The new subagent continues the prior conversation instead of starting fresh — use it when the same research/dig needs to continue. Requires the prior subagent to have completed.
+
+- batch_task: DISPATCH MULTIPLE SUBAGENTS IN PARALLEL, IN THE BACKGROUND. THIS IS THE DEFAULT AND PREFERRED WAY TO DELEGATE. Use this for ANY work with 2+ independent parts. The tool returns the subagentIds immediately and you KEEP WORKING while they run; collect all results later with wait_tasks(task_ids=[...], timeout_ms=...) (or check_subagent per ID). Pass background=false to block until every subagent returns. Examples: explore frontend + explore backend; research module A + write tests for module B; audit security + audit performance. Min 2, max 3 concurrent subagents. Call this tool FIRST for most non-trivial tasks.
+  Parameters:
+    - tasks (string, required): JSON array of task objects (AT LEAST 2, max 3), each with: agent (string), description (string), model (optional string), resume_from (optional string — subagentId of a prior completed background subagent to continue from). Example: [{"agent":"explore","description":"Find API routes"},{"agent":"general","description":"Add tests for auth.ts"}]
+    - background (boolean, optional): Run in the background (default true): returns all subagentIds immediately so the parent keeps working; collect with wait_tasks(task_ids=["<id1>","<id2>"], timeout_ms=...). Set false to block until all subagents finish.
+
+- wait_tasks: WAIT FOR BACKGROUND SUBAGENTS AND COLLECT THEIR RESULTS. Pass the subagentIds returned by task/batch_task. Blocks until ALL listed subagents finish (or until the timeout_ms deadline). Use this instead of repeatedly polling check_subagent — it waits efficiently and returns every result at once. If the deadline passes, it reports which are still running so you can decide whether to wait longer or proceed.
+  Parameters:
+    - task_ids (string, required): JSON array of subagentIds to wait for, e.g. ["sub-123","sub-456"]. Can also be a comma-separated list.
+    - timeout_ms (number, optional): Maximum milliseconds to wait (default 120000 = 2 minutes). On timeout, returns partial results with still-running IDs listed.
+
+- check_subagent: Check the status of a background subagent. Returns the result if the subagent has completed, or a running status if still in progress.
+  Parameters:
+    - subagentId (string, required): The subagent ID returned by a background task call.
+
+- list_subagents: List all background subagents for this session, showing their status (running/completed/failed) and agent names. Use this to check on background work before deciding to wait or move on.
+  Parameters:
+
 
 - start_process: Start a long-running background process (server, dev server, watcher, etc.). Returns immediately — use read_process_output to poll output. The process output is buffered; read_process_output drains the buffer and returns new output since last read. Use kill_process to stop it. Use run_command for short-lived commands that should block.
   Parameters:
@@ -1104,6 +1263,13 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
 - list_processes: List all running background process IDs. Returns only still-running processes (zombies are excluded).
   Parameters:
 
+
+- monitor: Start a background monitor that watches a long-running command. Each new stdout line is delivered as a system reminder between turns so you can keep working. Prefer selective filters in the command (e.g. grep --line-buffered). Use kill_process with the returned id to stop. Prefer monitor over polling read_process_output in a loop.
+  Parameters:
+    - command (string, required): Shell command or script. Each stdout line is an event; exit ends the watch.
+    - description (string, required): Short human-readable description shown in every monitor reminder.
+    - timeout_ms (number, optional): Kill the monitor after this deadline (ms). Default 36000000 (10h). Max 36000000. Ignored when persistent is true.
+    - persistent (boolean, optional): Run until kill_process or session end (no timeout). Default false.
 
 - memory_store: Store a fact in long-term memory. Provide an entity, relation, and observation. The agent can recall this fact later with memory_recall.
   Parameters:

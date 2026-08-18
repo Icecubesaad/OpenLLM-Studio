@@ -61,7 +61,8 @@ export function isCloudModel(modelId: string): CloudProvider | null {
   return null;
 }
 
-export function detectProvider(modelId: string): CloudProvider {
+export function detectProvider(modelId: string | null | undefined): CloudProvider {
+  if (!modelId) return 'openrouter';
   if (modelId.includes('/')) return 'openrouter';
   if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
   if (

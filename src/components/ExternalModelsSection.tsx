@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { getExternalModelPaths, addExternalModelPath, removeExternalModelPath } from '../lib/tauri';
+import { getExternalModelPaths, addExternalModelPath, removeExternalModelPath, listModels } from '../lib/tauri';
 import { openFolderDialog } from '../lib/coding/tauri';
 import type { ExternalModelPath } from '../lib/types';
+import { useAppStore } from '../store/appStore';
 
 function SectionCard({ children }: { children: React.ReactNode }) {
   return (
@@ -30,6 +31,16 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
   const [isAdding, setIsAdding] = useState(false);
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const setInstalledModels = useAppStore((s) => s.setInstalledModels);
+
+  const refreshGlobalModels = useCallback(async () => {
+    try {
+      const models = await listModels();
+      setInstalledModels(models);
+    } catch {
+      // Non-fatal — the local list still updates on next app-wide poll.
+    }
+  }, [setInstalledModels]);
 
   const loadPaths = useCallback(async () => {
     try {
@@ -64,6 +75,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
       setIsAdding(true);
       await addExternalModelPath(dbPath, selected);
       await loadPaths();
+      await refreshGlobalModels();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to add directory';
       // Surface a friendly message for the UNIQUE-constraint case.
@@ -83,6 +95,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
       setRemovingId(id);
       await removeExternalModelPath(dbPath, id);
       await loadPaths();
+      await refreshGlobalModels();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove directory');
     } finally {
