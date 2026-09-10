@@ -118,8 +118,13 @@ vi.mock('../CodingWindow/TerminalPanel', () => ({
   TerminalPanel: () => <div data-testid="terminal-panel" />,
 }));
 
+let mcpPageProps: Record<string, unknown> = {};
+
 vi.mock('../CodingWindow/McpPage', () => ({
-  McpPage: () => <div data-testid="mcp-page" />,
+  McpPage: (props: Record<string, unknown>) => {
+    mcpPageProps = props;
+    return <div data-testid="mcp-page" />;
+  },
 }));
 
 function getOuterInspectorPanel(): HTMLElement | null {
@@ -147,6 +152,8 @@ describe('AgentTab inspector width persistence', () => {
     localStorage.clear();
     agentChatPanelProps = {};
     agentInspectorProps = {};
+    mcpPageProps = {};
+    window.history.replaceState({}, '', '/');
     resetMockStore();
   });
 
@@ -154,6 +161,8 @@ describe('AgentTab inspector width persistence', () => {
     localStorage.clear();
     agentChatPanelProps = {};
     agentInspectorProps = {};
+    mcpPageProps = {};
+    window.history.replaceState({}, '', '/');
     resetMockStore();
   });
 
@@ -500,4 +509,36 @@ describe('AgentTab inspector width persistence', () => {
     expect((agentChatPanelProps.sessions as { title: string }[])[0].title).toBe('Renamed Chat');
   });
 
+});
+
+
+
+describe('AgentTab MCP route', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mcpPageProps = {};
+    resetMockStore();
+    window.history.replaceState({}, '', '/#agent/mcp');
+  });
+
+  afterEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('hydrates the MCP surface from the route and follows browser back navigation', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    expect(await screen.findByTestId('mcp-page')).toBeInTheDocument();
+    expect(typeof mcpPageProps.onClose).toBe('function');
+
+    act(() => {
+      window.history.replaceState({}, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('mcp-page')).not.toBeInTheDocument();
+      expect(screen.getByTestId('agent-inspector')).toBeInTheDocument();
+    });
+  });
 });

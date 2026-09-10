@@ -21,6 +21,14 @@ export default defineConfig({
       'e2e',
       'src-tauri',
       'to-be-reviewed',
+      // QA gauntlet workspaces: they contain full repo copies (agent-created
+      // worktrees) whose tests must never run under this vitest root.
+      '**/.qa-*/**',
+      '**/.openllm/worktrees/**',
+      '.qa-swe/**',
+      '.qa-s12/**',
+      '.qa-s13/**',
+      '**/.qa-ws*/**',
     ],
     // Monaco-loaded component tests can push a fork worker past Node's
     // default ~2GB heap; give workers headroom so the suite is not flaky.

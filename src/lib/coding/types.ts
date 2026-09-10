@@ -73,6 +73,8 @@ export interface FileChangeSnapshot {
   kind?: 'create' | 'edit';
 }
 
+import { extractImageAttachment } from '../attachments';
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
@@ -102,7 +104,9 @@ export function resolveAttachmentName(msg: {
   const fromField = msg.attachmentName?.trim();
   if (fromField) return fromField;
   const m = msg.content?.match(ATTACHED_FILE_MARKER);
-  return m?.[1]?.trim() || undefined;
+  if (m?.[1]?.trim()) return m[1].trim();
+  // Image attachments use their own marker (`[Attached image: NAME]`).
+  return extractImageAttachment(msg.content ?? '').name;
 }
 
 /** Body text without the `[Attached: name]` prefix. */

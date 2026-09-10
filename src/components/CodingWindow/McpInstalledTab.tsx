@@ -308,8 +308,8 @@ export function McpInstalledTab({
   return (
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
-      <div className="px-4 py-3 flex items-center justify-between">
-        <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">Configured Servers</h2>
+      <div className="px-4 py-3 flex items-center justify-between flex-shrink-0">
+        <h2 className="text-[13px] font-semibold text-[#e8e4dc] tracking-wide">Configured servers</h2>
         <div className="flex items-center gap-3">
           <button
             onClick={toggleTelemetry}
@@ -437,7 +437,7 @@ export function McpInstalledTab({
               <div className="flex items-center gap-2">
                 <span
                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                    running ? 'bg-[#7AC090]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
+                    running ? 'bg-[#D38A70]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
                   }`}
                   role="img"
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
@@ -464,7 +464,7 @@ export function McpInstalledTab({
                 <button
                   onClick={() => testOne(cfg.name)}
                   disabled={busyServer === cfg.name}
-                  className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                  className="click-scale p-1 rounded text-[#777] hover:text-[#D38A70] transition-colors disabled:opacity-40"
                   title="Test connection"
                   aria-label={`Test ${cfg.name}`}
                 >
@@ -510,7 +510,7 @@ export function McpInstalledTab({
                   <button
                     onClick={() => startOne(cfg.name)}
                     disabled={busyServer === cfg.name}
-                    className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                    className="click-scale p-1 rounded text-[#777] hover:text-[#D38A70] transition-colors disabled:opacity-40"
                     title="Start"
                     aria-label={`Start ${cfg.name}`}
                   >

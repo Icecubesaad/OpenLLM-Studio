@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 // ── Sandbox profiles (Grok parity) ──
 
@@ -98,8 +98,9 @@ impl Default for SandboxMetrics {
 
 // ── Global sandbox state ──
 
-static SANDBOX: OnceLock<SandboxState> = OnceLock::new();
+static SANDBOX: OnceLock<RwLock<SandboxState>> = OnceLock::new();
 
+#[derive(Clone)]
 struct SandboxState {
     config: SandboxConfig,
     applied: bool,
@@ -167,16 +168,15 @@ impl SandboxManager {
 
     /// Check if a filesystem path is allowed for the given operation.
     pub fn check_fs_access(&mut self, path: &Path, write: bool) -> bool {
-        let ws = &self.config.workspace_root;
-        let in_workspace = path.starts_with(ws);
+        let in_workspace = path_is_within_scope(path, &self.config.workspace_root);
 
         let allowed = if write {
             in_workspace
-                || self.config.allowed_write_paths.iter().any(|p| path.starts_with(p))
+                || self.config.allowed_write_paths.iter().any(|root| path_is_within_scope(path, root))
         } else {
             in_workspace
-                || self.config.allowed_read_paths.iter().any(|p| path.starts_with(p))
-                || self.config.allowed_write_paths.iter().any(|p| path.starts_with(p))
+                || self.config.allowed_read_paths.iter().any(|root| path_is_within_scope(path, root))
+                || self.config.allowed_write_paths.iter().any(|root| path_is_within_scope(path, root))
         };
 
         if allowed {
@@ -257,17 +257,27 @@ impl SandboxManager {
         }
     }
 
-    /// Install the sandbox globally (once per process).
+    /// Install or update the application-level sandbox configuration.
+    ///
+    /// The OS-level sandbox cannot be widened in a running process on every
+    /// platform, but the agent's Rust command guards must track the project the
+    /// user currently selected. Keeping this state reconfigurable avoids the
+    /// misleading first-workspace-wins failures in the command/file tools.
     pub fn install(self) -> Result<(), String> {
         let profile_name = format!("{:?}", self.config.profile);
-        let applied = true;
+        let state = SandboxState {
+            config: self.config,
+            applied: true,
+            profile_name,
+        };
+        if let Some(lock) = SANDBOX.get() {
+            let mut active = lock.write().map_err(|e| e.to_string())?;
+            *active = state;
+            return Ok(());
+        }
         SANDBOX
-            .set(SandboxState {
-                config: self.config,
-                applied,
-                profile_name,
-            })
-            .map_err(|_| "Sandbox already installed".to_string())
+            .set(RwLock::new(state))
+            .map_err(|_| "Failed to install sandbox state".to_string())
     }
 
     /// Get the current sandbox metrics.
@@ -418,29 +428,47 @@ impl SandboxManager {
     }
 }
 
+/// Return whether `path` is contained by `root` using the same normalization
+/// and Windows verbatim-path handling as every other backend workspace guard.
+fn path_is_within_scope(path: &Path, root: &Path) -> bool {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    resolved
+        .to_str()
+        .and_then(|candidate| crate::policy::require_workspace_scope(candidate, root).ok())
+        .is_some()
+}
+
 /// Check if the sandbox is active.
 pub fn is_sandbox_active() -> bool {
-    SANDBOX.get().map(|s| s.applied).unwrap_or(false)
+    SANDBOX
+        .get()
+        .and_then(|lock| lock.read().ok())
+        .map(|state| state.applied)
+        .unwrap_or(false)
 }
 
 /// Get the active sandbox profile name.
 pub fn active_profile() -> Option<String> {
-    SANDBOX.get().map(|s| s.profile_name.clone())
+    SANDBOX
+        .get()
+        .and_then(|lock| lock.read().ok())
+        .map(|state| state.profile_name.clone())
 }
 
 /// Validate a path against the active sandbox. Returns Ok(()) if allowed.
 pub fn validate_path(path: &Path, write: bool) -> Result<(), String> {
     match SANDBOX.get() {
-        Some(state) => {
+        Some(lock) => {
+            let state = lock.read().map_err(|e| e.to_string())?;
             let ws = &state.config.workspace_root;
-            let in_workspace = path.starts_with(ws);
+            let in_workspace = path_is_within_scope(path, ws);
             let allowed = if write {
                 in_workspace
-                    || state.config.allowed_write_paths.iter().any(|p| path.starts_with(p))
+                    || state.config.allowed_write_paths.iter().any(|root| path_is_within_scope(path, root))
             } else {
                 in_workspace
-                    || state.config.allowed_read_paths.iter().any(|p| path.starts_with(p))
-                    || state.config.allowed_write_paths.iter().any(|p| path.starts_with(p))
+                    || state.config.allowed_read_paths.iter().any(|root| path_is_within_scope(path, root))
+                    || state.config.allowed_write_paths.iter().any(|root| path_is_within_scope(path, root))
             };
             if allowed {
                 Ok(())
@@ -480,17 +508,9 @@ pub fn sandbox_apply(
     allowed_write: Vec<String>,
     network_enabled: bool,
 ) -> Result<serde_json::Value, String> {
-    // Idempotent: the sandbox is a process-global OnceLock, so the second
-    // project-open of the same session must not fail. Returning the active
-    // status keeps the frontend happy while preserving first-wins pinning.
-    if is_sandbox_active() {
-        return Ok(serde_json::json!({
-            "applied": true,
-            "profile": active_profile().unwrap_or_else(|| "none".to_string()),
-            "already_active": true,
-        }));
-    }
-
+    // Reconfigure the Rust-level workspace guard whenever the user switches
+    // projects. `SandboxManager::install` atomically replaces this state, so
+    // commands never retain the first workspace opened in the desktop process.
     // Canonicalize the root so `starts_with` checks in validate_path match the
     // canonicalized paths the file-op commands enforce. Without this a casing
     // difference (Linux/macOS) or a symlink/`..` in the picker path would

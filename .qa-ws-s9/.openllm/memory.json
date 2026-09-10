@@ -1,0 +1,66 @@
+{
+  "graph": {
+    "entities": {
+      "project": [
+        {
+          "id": "mt3ychyp-se7791",
+          "entity": "project",
+          "relation": "uses_language",
+          "observation": "TypeScript/JavaScript",
+          "tags": [
+            "tech-stack",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:43:06.481Z"
+        },
+        {
+          "id": "mt3ychyz-6pmmga",
+          "entity": "project",
+          "relation": "named",
+          "observation": "qa-ws",
+          "tags": [
+            "identity",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:43:06.491Z"
+        }
+      ],
+      "workspace": [
+        {
+          "id": "mt3ychzk-y45w9a",
+          "entity": "workspace",
+          "relation": "located_at",
+          "observation": "C:\\Users\\saadq\\OneDrive\\Documents\\code\\startups\\OPENLLM\\.qa-ws-s9",
+          "tags": [
+            "environment",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:43:06.512Z"
+        }
+      ],
+      "search": [
+        {
+          "id": "mt3yeium-n0v6yb",
+          "entity": "search",
+          "relation": "found_for_.",
+          "observation": "[grep: \".\" — 5 matches across 2 files]\n\n.openllm/memory.json:\n  L14:           \"timestamp\": \"2026-08-22T05:43:06.481Z\"\n  L25:           \"timestamp\": \"2026-08-22T05:43:06.491Z\"\n  L33:           \"observation\": \"C:\\\\Users\\\\saadq\\\\OneDrive\\\\Documents\\\\code\\\\startups\\\\OPENLLM\\\\.qa-ws-s9\",\n  L38:",
+          "tags": [
+            "discovery"
+          ],
+          "timestamp": "2026-08-22T05:44:40.942Z"
+        },
+        {
+          "id": "mt3yfa81-e397vx",
+          "entity": "search",
+          "relation": "found_for_apple|banana|cherry",
+          "observation": "[grep: apple|banana|cherry] No matches.",
+          "tags": [
+            "discovery"
+          ],
+          "timestamp": "2026-08-22T05:45:16.418Z"
+        }
+      ]
+    }
+  },
+  "profile": {}
+}

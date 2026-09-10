@@ -696,7 +696,9 @@ pub async fn coding_agent_chat(
     }
 
     let provider = provider.as_deref().unwrap_or("");
-    let is_openrouter = provider == "openrouter" || (provider.is_empty() && model_name.contains('/'));
+    let is_ninerouter = provider == "ninerouter";
+    let is_openrouter = provider == "openrouter"
+        || (provider.is_empty() && model_name.contains('/') && !is_ninerouter);
     let is_openai = provider == "openai";
     let is_claude = provider == "claude";
 
@@ -721,7 +723,7 @@ pub async fn coding_agent_chat(
         }
     };
 
-    let options = if is_openrouter || is_openai || is_claude {
+    let options = if is_ninerouter || is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_ctx: Some(cloud_context_window(&model_name)),
@@ -764,14 +766,53 @@ pub async fn coding_agent_chat(
     };
 
     // Subscription gating: enforced in Rust only when gating_enabled() is on.
-    if is_openrouter || is_openai || is_claude {
+    if is_ninerouter || is_openrouter || is_openai || is_claude {
         license_manager.require_feature(crate::license_manager::Feature::CloudProviders)?;
     }
 
     let mut token_count = 0;
     let app_handle_tc = app_handle.clone();
 
-    let result = if is_openrouter {
+    let result = if is_ninerouter {
+        // 9router local proxy — any Bearer token is accepted by the router.
+        let key = api_key.unwrap_or_else(|| "ninerouter-local".to_string());
+        let stream_id_tc = stream_id.clone();
+        let stream_id_delta = stream_id.clone();
+        runtime_manager
+            .stream_ninerouter_chat_completion(
+                &model_name,
+                &key,
+                &messages,
+                Some(&options),
+                tools.as_ref(),
+                move |token| {
+                    token_count += 1;
+                    let mut token_event = serde_json::json!({
+                        "content": token,
+                        "seq": token_count,
+                    });
+                    if let Some(ref sid) = stream_id_tc {
+                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                    }
+                    app_handle
+                        .emit("agent-token", &token_event)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                },
+                move |delta| {
+                    let mut delta_val = serde_json::to_value(&delta).unwrap();
+                    if let Some(obj) = delta_val.as_object_mut() {
+                        if let Some(ref sid) = stream_id_delta {
+                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        }
+                    }
+                    app_handle_tc
+                        .emit("chat-tool-delta", &delta_val)
+                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                },
+            )
+            .await
+            .map_err(|e| format!("Chat failed: {}", e))?
+    } else if is_openrouter {
         let key = api_key.ok_or_else(|| "OpenRouter API key is required for cloud models. Set it in Settings > AI Providers.".to_string())?;
         let stream_id_tc = stream_id.clone();
         let stream_id_delta = stream_id.clone();
@@ -926,7 +967,7 @@ pub async fn coding_agent_chat(
 
     // Record usage metrics for per-member tracking
     if let Some(metrics) = &result.metrics {
-        let provider_str = if provider == "openrouter" || provider == "openai" || provider == "claude" { Some(provider.to_string()) } else { Some("local".to_string()) };
+        let provider_str = if provider == "openrouter" || provider == "openai" || provider == "claude" || provider == "ninerouter" { Some(provider.to_string()) } else { Some("local".to_string()) };
         let user_id = rusqlite::Connection::open(db_path.as_path()).ok()
             .and_then(|conn| {
                 let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));

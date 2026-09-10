@@ -1,3 +1,10 @@
+import {
+  isTodoDone,
+  isTodoInProgress,
+  normalizeTodoItems,
+  stripTodoMarker,
+} from '../../lib/coding/todoMarkers';
+
 function Spinner({ className = '' }: { className?: string }) {
   return (
     <svg className={`animate-spin ${className}`} fill="none" viewBox="0 0 24 24">
@@ -30,15 +37,9 @@ interface TodoItem {
 }
 
 function parseTodoItem(item: string): TodoItem {
-  const done = /^\[x\]/i.test(item);
-  const inProgress = /^\[•\]/.test(item) || /^\[\.\]/.test(item) || /^\[-\]/.test(item);
-  const text = item
-    .replace(/^\[x\]\s*/i, '')
-    .replace(/^\[•\]\s*/, '')
-    .replace(/^\[\.\]\s*/, '')
-    .replace(/^\[-\]\s*/, '')
-    .replace(/^\[\s\]\s*/i, '');
-  return { text, done, inProgress };
+  const done = isTodoDone(item);
+  const inProgress = isTodoInProgress(item);
+  return { text: stripTodoMarker(item), done, inProgress };
 }
 
 interface PlanTodoCardProps {
@@ -55,19 +56,9 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
   let todoItems: TodoItem[] = [];
 
   if (items && items.length > 0) {
-    todoItems = items.map(parseTodoItem);
-  } else if (rawArgs?.items && typeof rawArgs.items === 'string') {
-    const rawStr = rawArgs.items as string;
-    // Detect newline-separated checkbox items vs comma-separated
-    const hasNewlineSeparation = /\n\s*\[[ x•.\-]\]/i.test(rawStr);
-    let raw: string[];
-    if (hasNewlineSeparation) {
-      raw = rawStr.split('\n').map((s: string) => s.trim()).filter(Boolean);
-    } else {
-      // Split on commas only when followed by a checkbox marker
-      raw = rawStr.split(/,\s*(?=\[[ x•.\-]\])/i).map((s: string) => s.trim()).filter(Boolean);
-    }
-    todoItems = raw.map(parseTodoItem);
+    todoItems = normalizeTodoItems(items).map(parseTodoItem);
+  } else if (rawArgs?.items !== undefined) {
+    todoItems = normalizeTodoItems(rawArgs.items).map(parseTodoItem);
   } else if (resultContent) {
     const parsed = parseTodoItemsFromResult(resultContent);
     todoItems = parsed.map(parseTodoItem);

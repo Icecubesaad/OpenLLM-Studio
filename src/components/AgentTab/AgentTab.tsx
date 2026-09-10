@@ -18,6 +18,13 @@ import type { Project } from '../../lib/coding/tauri';
 import { McpPage } from '../CodingWindow/McpPage';
 import { SkillsBrowseDialog } from './SkillsBrowseDialog';
 import { NewSkillDialog } from './NewSkillDialog';
+import { PersonasDialog } from './PersonasDialog';
+import {
+  listPersonas,
+  savePersonas,
+  resolvePersonaModel,
+  type AgentPersona,
+} from '../../lib/coding/personas';
 import {
   loadSkillsConfig,
   saveSkillsConfig,
@@ -54,12 +61,45 @@ function normalizeRoot(root: string | null | undefined): string | null {
   if (root == null || typeof root !== 'string') return null;
   const trimmed = root.trim();
   if (!trimmed) return null;
-  let normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
-  // Lowercase the entire path: Windows filesystem paths are case-insensitive,
-  // and OneDrive/backend canonicalization can yield different casing, which
-  // previously let the same project appear twice (duplicate highlighted tabs).
-  normalized = normalized.toLowerCase();
+  let normalized = trimmed
+    .replace(/^\\\\\?\\/, '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+  // Preserve case on POSIX paths. Only Windows path identity is
+  // case-insensitive; lowercasing every root made Linux/macOS projects fail.
+  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized.toLowerCase();
   return normalized || null;
+}
+
+function workspaceRootKey(root: string): string {
+  const normalized = normalizeRoot(root) ?? root;
+  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+const MCP_ROUTE_HASH = '#agent/mcp';
+
+function isMcpRoute(): boolean {
+  return typeof window !== 'undefined' && window.location.hash === MCP_ROUTE_HASH;
+}
+
+function setMcpRoute(mode: 'push' | 'replace'): void {
+  if (typeof window === 'undefined' || isMcpRoute()) return;
+  const url = `${window.location.pathname}${window.location.search}${MCP_ROUTE_HASH}`;
+  window.history[mode === 'push' ? 'pushState' : 'replaceState'](
+    { ...(window.history.state ?? {}), openllmAgentSurface: 'mcp' },
+    '',
+    url,
+  );
+}
+
+function clearMcpRoute(): void {
+  if (typeof window === 'undefined' || !isMcpRoute()) return;
+  const url = `${window.location.pathname}${window.location.search}`;
+  window.history.replaceState(
+    { ...(window.history.state ?? {}), openllmAgentSurface: 'chat' },
+    '',
+    url,
+  );
 }
 
 function dedupeProjects(projects: Project[]): Project[] {
@@ -67,8 +107,8 @@ function dedupeProjects(projects: Project[]): Project[] {
   const result: Project[] = [];
   for (const p of projects) {
     const root = normalizeRoot(p.workspace_root);
-    if (!root || seen.has(root.toLowerCase())) continue;
-    seen.add(root.toLowerCase());
+    if (!root || seen.has(workspaceRootKey(root))) continue;
+    seen.add(workspaceRootKey(root));
     result.push({ ...p, workspace_root: root });
   }
   return result;
@@ -92,7 +132,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // We still handle project switching caches locally.
   const sessions = useAppStore((s) => s.agentSessions);
   const setSessions = useAppStore((s) => s.setAgentSessions);
-  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  // One source of truth for both the full Agent workspace and the legacy
+  // editor-side agent pane. A local mirror made the two surfaces select
+  // different conversations after switching tabs.
+  const activeSessionId = useAppStore((s) => s.activeAgentSessionId);
+  const setActiveSessionId = useAppStore((s) => s.setActiveAgentSessionId);
   const [projects, setProjects] = useState<Project[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
   const TERMINAL_HEIGHT_KEY = 'openllm:agentTerminalHeight';
@@ -168,20 +212,87 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     return () => clearTimeout(timer);
   }, [chatLoading]);
   const [hasActiveConversation, setHasActiveConversation] = useState(false);
-  const [mcpPageOpen, setMcpPageOpen] = useState(false);
+  const [mcpPageOpen, setMcpPageOpen] = useState(() => isMcpRoute());
+  // Keep the full MCP surface reachable with browser Back/Forward as well as
+  // the in-app close control. This is intentionally scoped to the page-like
+  // MCP view; inspector drill-ins retain their existing local Back stack.
+  useEffect(() => {
+    const syncMcpRoute = () => setMcpPageOpen(isMcpRoute());
+    window.addEventListener('popstate', syncMcpRoute);
+    window.addEventListener('hashchange', syncMcpRoute);
+    return () => {
+      window.removeEventListener('popstate', syncMcpRoute);
+      window.removeEventListener('hashchange', syncMcpRoute);
+    };
+  }, []);
+  const openMcpPage = useCallback(() => {
+    setMcpRoute('push');
+    setMcpPageOpen(true);
+  }, []);
+  const closeMcpPage = useCallback(() => {
+    clearMcpRoute();
+    setMcpPageOpen(false);
+    setMcpRefreshKey((key) => key + 1);
+  }, []);
   // Bumped when the MCP page closes so the sidebar MCP row/panel picks up
   // servers the user just installed, started, or stopped.
   const [mcpRefreshKey, setMcpRefreshKey] = useState(0);
   const [disabledSkillIds, setDisabledSkillIds] = useState<string[]>([]);
+  // ── Agent Personas (custom-GPT-style presets) ──
+  const [personas, setPersonas] = useState<AgentPersona[]>([]);
+  const [activePersonaId, setActivePersonaId] = useState<string | null>(null);
+  const [personasDialogOpen, setPersonasDialogOpen] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    listPersonas().then((list) => {
+      if (!cancelled) setPersonas(list);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  const activePersona = useMemo(
+    () => personas.find((p) => p.id === activePersonaId) ?? null,
+    [personas, activePersonaId],
+  );
+  /** Persona's extra system-prompt block injected into every run path. */
+  const personaSystemExtra = activePersona?.systemPromptExtra || undefined;
+  /** Union of user-disabled skills and the active persona's disabled skills. */
+  const effectiveDisabledSkillIds = useMemo(() => {
+    const personaDisabled = activePersona?.disabledSkillIds ?? [];
+    if (personaDisabled.length === 0) return disabledSkillIds;
+    return Array.from(new Set([...disabledSkillIds, ...personaDisabled]));
+  }, [disabledSkillIds, activePersona]);
+  // Selecting a persona with a preferredModel switches the model (user's later
+  // manual picks still win because handleModelChange writes selectedModel).
+  const handlePersonaChange = useCallback((id: string | null) => {
+    setActivePersonaId(id);
+    if (!id) return;
+    const persona = personas.find((p) => p.id === id);
+    if (persona) {
+      setSelectedModel(resolvePersonaModel(selectedModelRef.current, persona, false));
+    }
+  }, [personas]);
+  const handleSavePersonas = useCallback((next: AgentPersona[]) => {
+    setPersonas(next);
+    void savePersonas(next).catch(() => {});
+    // Deselect a deleted persona.
+    setActivePersonaId((current) =>
+      current && next.some((p) => p.id === current) ? current : null,
+    );
+  }, []);
   // Durable disable: seed from .openllm/skills.json on project open.
   useEffect(() => {
+    // Clear first so a slow/missing config in project B never displays project
+    // A's disabled skills while the new file is loading.
+    setDisabledSkillIds([]);
     if (!workspaceRoot) return;
     let cancelled = false;
     loadSkillsConfig(workspaceRoot)
       .then((cfg) => {
         if (!cancelled) setDisabledSkillIds(cfg.disabled);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setDisabledSkillIds([]);
+      });
     return () => {
       cancelled = true;
     };
@@ -209,6 +320,19 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [inspectorWidth]);
 
   const [branchName, setBranchName] = useState<string | null>(null);
+
+  // Project-scoped UI state must never survive a workspace change. This also
+  // covers roots changed outside this component (for example, Landing recents),
+  // not only switches initiated by the Agent sidebar.
+  useEffect(() => {
+    setInspectorView({ type: 'environment' });
+    setLivePlan(null);
+    setModelContextUsed(null);
+    setCommandBadgeCount(0);
+    setChatLoadError(null);
+    setPendingEdits([]);
+    useAppStore.getState().clearAgentTurnChanges();
+  }, [workspaceRoot, setPendingEdits]);
 
   /** Called after a successful `git checkout` from the composer branch
    *  dropdown. Updates the pill AND refreshes the Git view so the right
@@ -243,6 +367,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     ids.push(...categorizedModels.openrouter.map((m) => m.id));
     ids.push(...categorizedModels.openai.map((m) => m.id));
     ids.push(...categorizedModels.claude.map((m) => m.id));
+    // 9router models MUST be included: this list drives the "selection still
+    // valid?" guard below — omitting them made every 9router pick snap back
+    // to allModelIds[0] immediately after selection.
+    ids.push(...(categorizedModels.ninerouter ?? []).map((m) => m.id));
     return ids;
   }, [categorizedModels]);
 
@@ -253,6 +381,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   );
 
   const hasModels = allModelIds.length > 0;
+
+  // Stable identity for the memoized SessionSidebar: only recompute when the
+  // session list itself changes, not on every streaming-tick parent render.
+  const persistentSessions = useMemo(
+    () => sessions.filter((s) => !s.id.startsWith('temp-')),
+    [sessions],
+  );
 
   // If the persisted model selection is not actually available (no API key,
   // model uninstalled, etc.), fall back to the first available model so the
@@ -480,6 +615,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [workspaceRoot, sessions]);
 
   const handleOpenProject = useCallback(async () => {
+    if (isRunning) {
+      addToast('Stop the running agent before switching projects.', 'error');
+      return;
+    }
     try {
       const selected = await openFolderDialog();
       if (selected && typeof selected === 'string') {
@@ -497,12 +636,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     } catch (err) {
       console.error('[AgentTab] Failed to open directory:', err);
     }
-  }, [setWorkspaceRoot, setContextFiles, setActiveMainTab]);
+  }, [isRunning, addToast, setWorkspaceRoot, setContextFiles, setActiveMainTab]);
 
   // Stable callback so the memoized SessionSidebar doesn't re-render on every
   // AgentTab render (an inline arrow here was breaking React.memo and forcing
   // the entire left sidebar to reconcile during agent runs).
-  const handleOpenPlugins = useCallback(() => setMcpPageOpen(true), [setMcpPageOpen]);
+  const handleOpenPlugins = useCallback(() => openMcpPage(), [openMcpPage]);
   const [skillBrowseOpen, setSkillBrowseOpen] = useState(false);
   const [newSkillOpen, setNewSkillOpen] = useState(false);
   const [globalSkillCatalogKey, setGlobalSkillCatalogKey] = useState(0);
@@ -526,7 +665,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       setDisabledSkillIds(next);
       if (workspaceRoot) {
         saveSkillsConfig(workspaceRoot, { version: 1, disabled: next, imports: [] }).catch(
-          () => {},
+          () => {
+            // Silent failure here means toggles silently revert on next
+            // launch — surface it instead of swallowing.
+            useAppStore.getState().addToast('Failed to save skill settings — changes may not persist.', 'error');
+          },
         );
       }
     },
@@ -718,6 +861,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [workspaceRoot, selectedModel, addToast, sessions]);
 
   const handleSelectProject = useCallback((root: string) => {
+    const normalizedTarget = normalizeRoot(root) ?? root;
+    if (normalizedTarget !== workspaceRoot && isRunning) {
+      addToast('Stop the running agent before switching projects.', 'error');
+      return;
+    }
     // Switching to a different project: show the loading state immediately and
     // load that project's pinned sources (persisted per-project) rather than
     // leaking or wiping them. Always land on a fresh temp composer for the
@@ -760,12 +908,16 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     emptySessionIdsRef.current.set(normalizedRoot, new Set([temp.id]));
     setWorkspaceRoot(root);
     setActiveMainTab('agent');
-  }, [setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles, setPendingEdits, selectedModel]);
+  }, [workspaceRoot, isRunning, addToast, setWorkspaceRoot, setActiveMainTab, projectSessions, setSessions, setActiveSessionId, setContextFiles, setPendingEdits, selectedModel]);
 
   const handleSelectSession = useCallback((id: string | null, root?: string) => {
     // If the chat belongs to a different project than the one currently open,
     // switch into that project first (preserving its pinned context + chat list).
     if (root && normalizeRoot(root) !== workspaceRoot) {
+      if (isRunning) {
+        addToast('Stop the running agent before switching projects.', 'error');
+        return;
+      }
       if (id) pendingSessionIdRef.current = id;
       handleSelectProject(root);
       return;
@@ -787,7 +939,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     } else if (!isRunning) {
       setHasActiveConversation(false);
     }
-  }, [workspaceRoot, handleSelectProject, isRunning, activeSessionId]);
+  }, [workspaceRoot, handleSelectProject, isRunning, activeSessionId, addToast]);
 
   // Persist a session rename to the DB and update every local session list
   // (current view + cross-project cache) so the new title shows everywhere.
@@ -1036,51 +1188,16 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     }
   }, [addToast, workspaceRoot, setContextFiles, setPendingEdits]);
 
-  const handleNewSessionInProject = useCallback(async (root: string) => {
-    // When switching to a *different* project, load that project's pinned
-    // sources (persisted per-project); starting a new chat in the same project
-    // keeps its existing pins.
+  const handleNewSessionInProject = useCallback((root: string) => {
     if (normalizeRoot(root) !== workspaceRoot) {
-      setContextFiles(loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []);
-    }
-    setWorkspaceRoot(root);
-    setActiveMainTab('agent');
-    setHasActiveConversation(false);
-
-    const listForRoot = projectSessions.get(root) ?? sessions;
-    const existingEmpty = listForRoot.find(
-      (s) => s.messages.length === 0 && s.id.startsWith('temp-'),
-    );
-    if (existingEmpty) {
-      setActiveSessionId(existingEmpty.id);
-      persistContextFor(root, []);
+      // handleSelectProject creates the fresh draft and restores that project's
+      // pinned context. Do not reuse `sessions` here: it belongs to the old
+      // workspace and previously caused cross-project drafts/context loss.
+      handleSelectProject(root);
       return;
     }
-
-    const projectName = root.replace(/\\/g, '/').split('/').filter(Boolean).pop() || root;
-    await upsertProject(normalizeRoot(root) ?? root, projectName);
-    const updatedProjects = await listProjects();
-    setProjects(dedupeProjects(updatedProjects));
-
-    // Draft only — no DB session until first message is sent in this project.
-    const temp: ChatSession = {
-      id: `temp-${Date.now()}`,
-      title: 'New Chat',
-      messages: [],
-      modelName: selectedModel,
-      createdAt: new Date().toISOString(),
-      lastActiveAt: new Date().toISOString(),
-    };
-    setSessions((prev) => [
-      temp,
-      ...prev.filter((s) => !(s.id.startsWith('temp-') && s.messages.length === 0)),
-    ]);
-    setActiveSessionId(temp.id);
-    const projectSet = emptySessionIdsRef.current.get(root) ?? new Set<string>();
-    projectSet.add(temp.id);
-    emptySessionIdsRef.current.set(root, projectSet);
-    persistContextFor(root, []);
-  }, [setWorkspaceRoot, setActiveMainTab, selectedModel, projectSessions, sessions, persistContextFor]);
+    handleNewSession();
+  }, [workspaceRoot, handleSelectProject, handleNewSession]);
 
   const handleSend = useCallback((message: string, attachment?: { name: string; text: string }) => {
     // A missing panel ref used to drop sends silently (composer enabled but
@@ -1173,14 +1290,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       emptySessionIdsRef.current.get(workspaceRoot)?.delete(activeSessionId);
     }
   }, [workspaceRoot, activeSessionId, isRunning, chatLoading, sessions]);
-
-  // Store mirrors so the Editor-side agent panel shares the same conversation.
-  const setActiveAgentSessionId = useAppStore((s) => s.setActiveAgentSessionId);
-
-  // Keep active session id in the store for the Editor agent pane.
-  useEffect(() => {
-    if (activeSessionId) setActiveAgentSessionId(activeSessionId);
-  }, [activeSessionId, setActiveAgentSessionId]);
 
   // Derive conversation chrome from session list so Editor↔Agent tab switches
   // (and remount edge cases) never flash the empty welcome over an open chat.
@@ -1427,7 +1536,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       onToolEvent={handleToolEvent}
       onPhaseChange={setAgentPhase}
       onPlanUpdate={handlePlanUpdate}
-      disabledSkillIds={disabledSkillIds}
+      disabledSkillIds={effectiveDisabledSkillIds}
+      personaSystemExtra={personaSystemExtra}
       onOpenInspectorView={openInspector}
       onModelContextUsageChange={setModelContextUsed}
     />
@@ -1439,7 +1549,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
         {leftPanelOpen && (
           <SessionSidebar
             workspaceRoot={workspaceRoot}
-            sessions={sessions.filter((s) => !s.id.startsWith('temp-'))}
+            // Memoized child: keep the array identity stable across streaming
+            // re-renders or the memo never pays off (audit finding #4).
+            sessions={persistentSessions}
             activeSessionId={activeSessionId.startsWith('temp-') ? null : activeSessionId}
             onSelectSession={handleSelectSession}
             onNewSession={handleNewSession}
@@ -1464,10 +1576,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           {mcpPageOpen ? (
             <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
               <McpPage
-            onClose={() => {
-              setMcpPageOpen(false);
-              setMcpRefreshKey((k) => k + 1);
-            }}
+            onClose={closeMcpPage}
             initialTab="installed"
           />
             </div>
@@ -1515,78 +1624,96 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   </div>
                 )}
 
-                {/* ─── Floating Top-Left Breadcrumb & Sidebar Toggle ─── */}
-                <div className="absolute top-3 left-4 z-20 flex items-center gap-3" style={{ pointerEvents: 'none' }}>
-                  <div className="flex items-center bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm" style={{ pointerEvents: 'auto' }}>
+                {/* ─── Top Header Bar matching Image 1 & 2 ─── */}
+                <div className="absolute top-2.5 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
+                  <div className="flex items-center gap-2 pointer-events-auto min-w-0">
                     <button
                       onClick={() => setLeftPanelOpen(!leftPanelOpen)}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
-                        leftPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] shadow-sm ${
+                        leftPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96]'
                       }`}
                       title="Toggle Sidebar (Left Panel)"
                       aria-label="Toggle sidebar"
                     >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                         <rect x="3" y="3" width="18" height="18" rx="2" />
                         <path strokeLinecap="round" strokeLinejoin="round" d="M9 3v18" />
                       </svg>
                     </button>
-                  </div>
-                  {hasActiveConversation && (
-                    <div className="flex items-center px-3 py-1 bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg shadow-sm text-[13px] font-medium tracking-wide" style={{ pointerEvents: 'auto' }}>
-                      <span className="text-[#a09d96] uppercase">{projectName}</span>
-                      <span className="text-[#3c3a35] mx-2">/</span>
-                      <span className="text-[#e8e4dc] truncate max-w-[400px]">{activeSessionTitle}</span>
-                    </div>
-                  )}
-                </div>
 
-                {/* ─── Floating Top-Right Toggles (Cursor/VS Code style) ─── */}
-                <div className="absolute top-3 right-4 z-20 flex items-center gap-2">
-                  {isRunning && (
-                    <div
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] text-[11px] text-[#a09d96] shadow-sm"
-                      data-testid="agent-phase-indicator"
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          agentPhase === AgentPhase.complete
-                            ? 'bg-[#7AC090]'
-                            : agentPhase === AgentPhase.repair
-                            ? 'bg-[#E07070]'
-                            : 'bg-[#C15F3C]'
+                    {hasActiveConversation && (
+                      <div className="flex items-center gap-2 px-2.5 py-1 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg shadow-sm text-[12px] min-w-0">
+                        <span className="text-[#dedbd2] font-medium truncate max-w-[280px]">
+                          {activeSessionTitle}
+                        </span>
+                        <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(250,249,245,0.04)] text-[#a09d96] text-[11px] shrink-0 font-medium">
+                          <svg className="w-3 h-3 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                          </svg>
+                          <span>{projectName}</span>
+                        </div>
+                        {branchName && (
+                          <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(250,249,245,0.04)] text-[#a09d96] text-[11px] shrink-0 font-medium">
+                            <svg className="w-3 h-3 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                              <line x1="6" y1="3" x2="6" y2="15" />
+                              <circle cx="18" cy="6" r="3" />
+                              <circle cx="6" cy="18" r="3" />
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M18 9a9 9 0 01-9 9" />
+                            </svg>
+                            <span>{branchName}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ─── Top-Right Toggles ─── */}
+                  <div className="flex items-center gap-2 pointer-events-auto shrink-0">
+                    {isRunning && (
+                      <div
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] text-[11px] text-[#a09d96] shadow-sm"
+                        data-testid="agent-phase-indicator"
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            agentPhase === AgentPhase.complete
+                              ? 'bg-[#7AC090]'
+                              : agentPhase === AgentPhase.repair
+                              ? 'bg-[#E07070]'
+                              : 'bg-[#C15F3C]'
+                          }`}
+                        />
+                        <span>{PHASE_LABELS[agentPhase]}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm">
+                      <button
+                        onClick={handleToggleTerminal}
+                        className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                          showTerminal ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
                         }`}
-                      />
-                      <span>{PHASE_LABELS[agentPhase]}</span>
+                        title="Toggle Terminal"
+                        aria-label="Toggle terminal"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                          <rect x="3" y="3" width="18" height="18" rx="2" />
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 15h18" />
+                        </svg>
+                      </button>
+                      <button
+                        onClick={handleToggleRightPanel}
+                        className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                          rightPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                        }`}
+                        title="Toggle Right Panel (Document / Inspector)"
+                        aria-label="Toggle inspector"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                          <rect x="3" y="3" width="18" height="18" rx="2" />
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M15 3v18" />
+                        </svg>
+                      </button>
                     </div>
-                  )}
-                  <div className="flex items-center bg-[rgba(20,20,19,0.8)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg p-0.5 shadow-sm">
-                    <button
-                      onClick={handleToggleTerminal}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
-                        showTerminal ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
-                      }`}
-                      title="Toggle Terminal (Bottom Panel)"
-                      aria-label="Toggle terminal"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                        <rect x="3" y="3" width="18" height="18" rx="2" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 15h18" />
-                      </svg>
-                    </button>
-                    <button
-                      onClick={handleToggleRightPanel}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
-                        rightPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
-                      }`}
-                      title="Toggle Inspector (Right Sidebar)"
-                      aria-label="Toggle inspector"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                        <rect x="3" y="3" width="18" height="18" rx="2" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 3v18" />
-                      </svg>
-                    </button>
                   </div>
                 </div>
 
@@ -1650,6 +1777,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         variant="inline"
                         messages={activeSessionMessages}
                         modelContextUsed={modelContextUsed}
+                        personas={personas}
+                        activePersonaId={activePersonaId}
+                        onPersonaChange={handlePersonaChange}
+                        onManagePersonas={() => setPersonasDialogOpen(true)}
                       />
                     </div>
                   </div>
@@ -1683,6 +1814,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   hasMessages={hasActiveConversation}
                   messages={activeSessionMessages}
                   modelContextUsed={modelContextUsed}
+                  personas={personas}
+                  activePersonaId={activePersonaId}
+                  onPersonaChange={handlePersonaChange}
+                  onManagePersonas={() => setPersonasDialogOpen(true)}
                 />
               )}
             </div>
@@ -1734,7 +1869,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                 onClearCommandBadge={() => setCommandBadgeCount(0)}
                 onOpenGitDiff={handleOpenGitDiff}
                 plan={livePlan}
-                disabledSkillIds={disabledSkillIds}
+                // Effective (user + persona-merged) set so the SkillsPanel
+                // toggle display matches what the agent actually loads — with
+                // an active persona disabling a skill, the panel must show it
+                // off, not raw user-only ids.
+                disabledSkillIds={effectiveDisabledSkillIds}
                 onDisabledSkillsChange={persistDisabledSkillIds}
                 skillRefreshKey={skillRefreshKey}
                 // Raw id (may be a `temp-` draft id) on purpose: passing null
@@ -1788,6 +1927,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
             setInspectorView({ type: 'skills' });
           }
         }}
+      />
+
+      <PersonasDialog
+        open={personasDialogOpen}
+        personas={personas}
+        onSave={handleSavePersonas}
+        onClose={() => setPersonasDialogOpen(false)}
       />
     </div>
   );

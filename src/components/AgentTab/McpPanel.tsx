@@ -101,8 +101,8 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
         <McpIcon className="w-4 h-4 text-[#C15F3C] flex-shrink-0" />
         <h2 className="text-[12px] font-medium text-[#e8e4dc] flex-shrink-0">MCP</h2>
         {runningCount > 0 && (
-          <span className="flex items-center gap-1 text-[11px] text-[#7AC090] min-w-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#7AC090] flex-shrink-0" />
+          <span className="flex items-center gap-1 text-[11px] text-[#D38A70] min-w-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D38A70] flex-shrink-0" />
             <span className="truncate">{runningCount} running</span>
           </span>
         )}
@@ -174,7 +174,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
                   key={server.name}
                   className={`rounded-lg border transition-colors min-w-0 ${
                     server.running
-                      ? 'border-[rgba(122,192,144,0.2)] bg-[rgba(122,192,144,0.02)]'
+                      ? 'border-[rgba(193,95,60,0.2)] bg-[rgba(193,95,60,0.02)]'
                       : server.error
                         ? 'border-[rgba(224,112,112,0.18)] bg-[rgba(224,112,112,0.02)]'
                         : 'border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.015)]'
@@ -191,7 +191,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
                       <span
                         className={`w-2 h-2 rounded-full flex-shrink-0 ${
                           server.running
-                            ? 'bg-[#7AC090]'
+                            ? 'bg-[#D38A70]'
                             : server.error
                               ? 'bg-[#E07070]'
                               : 'bg-[#4a4844]'
@@ -207,7 +207,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
                       {/* Status as text, not colour alone. */}
                       <span
                         className={`text-[10px] flex-shrink-0 ${
-                          server.running ? 'text-[#7AC090]' : 'text-[#6c6a64]'
+                          server.running ? 'text-[#D38A70]' : 'text-[#6c6a64]'
                         }`}
                       >
                         {server.running ? 'running' : server.error ? 'error' : 'stopped'}

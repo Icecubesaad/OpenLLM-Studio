@@ -116,9 +116,9 @@ export function OptimizationSettingsSection({
           <input
             type="range"
             min={2048}
-            max={131072}
+            max={262144}
             step={1024}
-            value={Math.min(131072, Math.max(2048, settings.num_ctx))}
+            value={Math.min(262144, Math.max(2048, settings.num_ctx))}
             onChange={(e) => {
               const raw = parseInt(e.target.value, 10);
               if (!Number.isFinite(raw)) return;
@@ -133,7 +133,7 @@ export function OptimizationSettingsSection({
             className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer accent-[#C15F3C] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#C15F3C] [&::-moz-range-thumb]:border-0"
           />
           <div className="flex flex-wrap gap-1.5 mt-2">
-            {[4096, 8192, 16384, 32768, 65536, 131072].map((n) => (
+            {[4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
               <button
                 key={n}
                 type="button"

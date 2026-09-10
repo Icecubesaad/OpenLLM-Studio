@@ -31,13 +31,16 @@
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
+    "test:qa": "node scripts/run-qa-evals.mjs",
     "test:e2e": "wdio run wdio.conf.ts",
     "test:e2e:build": "npm run build:tauri && npm run test:e2e",
     "test:all": "npm run test && npm run test:e2e",
     "test:rust": "cd src-tauri && cargo test",
     "test:agent": "tsx tests/agent-performance/run-automated-tests.ts",
     "test:real-agent": "tsx tests/agent-performance/run-real-model-test.ts",
-    "test:advanced-agent": "tsx tests/agent-performance/run-advanced-tests.ts"
+    "test:advanced-agent": "tsx tests/agent-performance/run-advanced-tests.ts",
+    "dev:9router": "node --env-file=.env.local node_modules/vite/bin/vite.js",
+    "tauri:9router": "node --env-file=.env.local node_modules/.bin/tauri dev"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.6.0",

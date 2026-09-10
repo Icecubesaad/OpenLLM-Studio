@@ -400,14 +400,30 @@ describe('ToolExecutor MCP permission gate', () => {
     const out = await executor.executeTool('mcp_server__write_file', { path: 'foo.txt', content: 'hello' });
     expect(loadPermissions).toHaveBeenCalledWith(workspaceRoot);
     expect(mcpCallTool).not.toHaveBeenCalled();
-    expect(out.result).toMatch(/User denied permission for MCP tool 'server\/write_file'/);
+    // Prefixed with Error so the agent loop classifies a denial as a failure.
+    expect(out.result).toMatch(/^Error: Permission denied for MCP tool 'server\/write_file'/);
   });
 
-  it('prompts for mutating MCP tools when permission is ask', async () => {
+  it('raises a real approval request for mutating MCP tools when permission is ask', async () => {
     loadPermissions.mockResolvedValue({ 'mcp_server__delete_file': 'ask' });
     const out = await executor.executeTool('mcp_server__delete_file', { path: 'foo.txt' });
     expect(mcpCallTool).not.toHaveBeenCalled();
-    expect(out.result).toMatch(/MCP tool 'server\/delete_file' requires user approval/);
+    // Previously this returned prose telling the model to prompt the user, which
+    // it cannot do — no dialog appeared and the agent stalled.
+    expect(out.needsApproval).toBe(true);
+    expect(out.command).toBe('__TOOL__mcp_server__delete_file');
+    expect(out.result).toMatch(/requires user approval: server\/delete_file/);
+  });
+
+  it('runs an approved MCP tool without asking again', async () => {
+    loadPermissions.mockResolvedValue({ 'mcp_server__delete_file': 'ask' });
+    const out = await executor.executeToolWithPermission(
+      'mcp_server__delete_file',
+      { path: 'foo.txt' },
+      'allow',
+    );
+    expect(mcpCallTool).toHaveBeenCalledWith('server', 'delete_file', { path: 'foo.txt' });
+    expect(out.result).toBe('done');
   });
 
   it('allows mutating MCP tools when permission is allow', async () => {
@@ -421,14 +437,14 @@ describe('ToolExecutor MCP permission gate', () => {
     loadPermissions.mockResolvedValue({ mcp_server: 'deny' });
     const out = await executor.executeTool('mcp_server__update_record', { id: 1 });
     expect(mcpCallTool).not.toHaveBeenCalled();
-    expect(out.result).toMatch(/User denied permission/);
+    expect(out.result).toMatch(/Permission denied/);
   });
 
   it('detects mutating verbs case-insensitively', async () => {
     loadPermissions.mockResolvedValue({ 'mcp_server__DEPLOY': 'deny' });
     const out = await executor.executeTool('mcp_server__DEPLOY', {});
     expect(mcpCallTool).not.toHaveBeenCalled();
-    expect(out.result).toMatch(/User denied permission/);
+    expect(out.result).toMatch(/Permission denied/);
   });
 });
 
@@ -608,5 +624,65 @@ describe('ToolExecutor broad-discovery guard', () => {
     expect(out.result).toContain('todowrite');
     expect(out.result).toContain('batch_task');
     expect(out.result).toContain('2–3 explicit independent scopes');
+  });
+});
+
+describe('ToolExecutor internal file protection', () => {
+  it('blocks reading internal .openllm replays and snapshots', async () => {
+    const executor = new ToolExecutor('/workspace');
+    const replayOut = await executor.executeTool('read_file', {
+      path: '.openllm/replays/session-123.json',
+    });
+    expect(replayOut.result).toContain('is an internal runtime file and cannot be read');
+
+    const snapOut = await executor.executeTool('read_file', {
+      path: '.openllm/session-snapshot.json',
+    });
+    expect(snapOut.result).toContain('is an internal runtime file and cannot be read');
+
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+  });
+
+  it('allows reading legitimate .openllm/plans and .openllm/memory.md', async () => {
+    readWorkspaceFile.mockResolvedValue('# Plan content');
+    const executor = new ToolExecutor('/workspace');
+    const planOut = await executor.executeTool('read_file', {
+      path: '.openllm/plans/my-plan.md',
+    });
+    expect(planOut.result).toContain('# Plan content');
+    expect(readWorkspaceFile).toHaveBeenCalled();
+  });
+});
+
+
+
+describe('ToolExecutor todowrite structured payloads', () => {
+  it('normalizes a JSON-encoded task array instead of storing it as one todo', async () => {
+    const executor = new ToolExecutor('/workspace');
+    const out = await executor.executeTool('todowrite', {
+      items: JSON.stringify([
+        { item: 'Explore workspace structure', status: 'done', marker: 'x' },
+        { item: 'Implement the agent workflow', status: 'in-progress', marker: '•' },
+        { item: 'Validate the changes', status: 'pending' },
+      ]),
+    });
+
+    expect(executor.getTodos()).toEqual([
+      '[x] Explore workspace structure',
+      '[•] Implement the agent workflow',
+      '[ ] Validate the changes',
+    ]);
+    expect(out.result).toContain('Todo list (1/3 complete)');
+    expect(out.result).not.toContain('"item"');
+  });
+
+  it('rejects unrecognized structured todo input instead of displaying it as a todo', async () => {
+    const executor = new ToolExecutor('/workspace');
+    const out = await executor.executeTool('todowrite', {
+      items: JSON.stringify([{ status: 'done' }]),
+    });
+
+    expect(executor.getTodos()).toEqual([]);
+    expect(out.result).toContain('requires at least one task with text');
   });
 });

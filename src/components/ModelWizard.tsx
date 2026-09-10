@@ -142,6 +142,9 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       setDownloading(false);
       setActiveDownloadModelName(null);
       alert('Download complete.\n\nThe model is ready to use in the chat.');
+      // Close only AFTER success — the wizard stays up during the whole
+      // download so the step-5 progress UI is actually visible.
+      onClose?.();
       return;
     }
     if (downloadProgress.status.startsWith('Error:')) {
@@ -230,7 +233,12 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
     setDownloadProgress(null);
     setActiveDownloadModelName(modelName);
     setWizardStage(`Starting ${selectedFile.quantization || 'selected'} download…`);
-    onClose?.();
+    // NOTE: do NOT close the wizard here. Previously onClose?.() unmounted this
+    // component immediately, making the entire step-5 progress UI (progress
+    // bar, status text, success/error alerts below) unreachable dead code.
+    // The wizard now stays open and renders live download progress; the user
+    // can still dismiss it with the header ✕ — the backend download keeps
+    // running either way.
     try {
       await downloadHfModel(selectedModel.repo_id, selectedFile.filename, modelName, hfToken || undefined);
     } catch (error) {

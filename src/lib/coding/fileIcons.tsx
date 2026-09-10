@@ -111,14 +111,16 @@ function getMeta(name: string | null | undefined): ExtMeta {
 
 interface FileIconProps {
   name?: string | null;
+  path?: string | null;
   size?: number;
   className?: string;
   style?: CSSProperties;
 }
 
-export function FileIcon({ name, size = 16, className = '', style }: FileIconProps) {
-  const { color, label } = getMeta(name);
-  const lower = (name ?? '').toLowerCase();
+export function FileIcon({ name, path, size = 16, className = '', style }: FileIconProps) {
+  const fileName = name ?? path;
+  const { color, label } = getMeta(fileName);
+  const lower = (fileName ?? '').toLowerCase();
   let finalLabel = label;
   let finalColor = color;
   let fontSize = size * 0.6;

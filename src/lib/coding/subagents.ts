@@ -149,6 +149,37 @@ function summarizeToolCall(toolName: string, args: Record<string, unknown>): str
   }
 }
 
+// M4: Global concurrency throttle — limits the total number of subagents
+// running across ALL batches/sessions to prevent overwhelming the model
+// provider (rate limits, memory, context corruption).
+const MAX_GLOBAL_SUBAGENT_CONCURRENCY = 6;
+let globalSubagentCount = 0;
+const globalSubagentQueue: Array<() => void> = [];
+
+// M4 (fixed): must return a Promise so the caller can `await` the wait. The
+// previous version returned `void` and cast a discarded Promise to `void`,
+// so at-cap callers never actually waited — nothing gated concurrency.
+async function acquireGlobalConcurrency(): Promise<void> {
+  if (globalSubagentCount < MAX_GLOBAL_SUBAGENT_CONCURRENCY) {
+    globalSubagentCount++;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    globalSubagentQueue.push(resolve);
+  });
+  // The resolver was invoked by releaseGlobalConcurrency after incrementing
+  // the count, so this caller now holds the slot it was waiting for.
+}
+
+function releaseGlobalConcurrency(): void {
+  globalSubagentCount = Math.max(0, globalSubagentCount - 1);
+  if (globalSubagentQueue.length > 0) {
+    const next = globalSubagentQueue.shift()!;
+    globalSubagentCount++;
+    next();
+  }
+}
+
 /** Increment the subagent count for a session, enforcing the cap. */
 function incrementSessionCount(sessionId: string): boolean {
   const current = sessionSubagentCounts.get(sessionId) ?? 0;
@@ -492,19 +523,43 @@ export function newSubagentDedupState(): SubagentDedupState {
 }
 
 const FILE_SEARCH_TOOLS = new Set(['grep', 'glob', 'list_directory', 'search_code', 'search_codebase']);
+// Symbol/code-intel reads (NEW-4): invalidated by edits, so they sit in the
+// file-search (edit-sensitive) class — a re-query after an edit is legitimate.
+const SYMBOL_SEARCH_TOOLS = new Set([
+  'find_symbol', 'get_callers', 'get_callees', 'get_implementations',
+  'blast_radius', 'lsp',
+]);
 // webfetch/websearch/memory_recall are keyed on URL/query and are NOT
-// invalidated by file edits, so they dedup unconditionally.
+// invalidated by file edits, so they dedup unconditionally. Process reads
+// (NEW-4) are edit-insensitive too — read_process_output/list_processes
+// return the same state over a short window.
 const DEDUP_SEARCH_TOOLS = new Set([
   ...FILE_SEARCH_TOOLS,
+  ...SYMBOL_SEARCH_TOOLS,
   'webfetch',
   'websearch',
   'memory_recall',
+  'read_process_output',
+  'list_processes',
 ]);
 
 function searchKeyFor(toolName: string, args: Record<string, unknown>, workspaceRoot: string): string {
   const pathLike = normalizeSubagentPath(String(args.path || args.dir || ''), workspaceRoot);
   const pattern = String(args.pattern || args.query || args.search || args.url || '').toLowerCase();
-  return `${toolName}:${pathLike}|${pattern}`;
+  // F3: Include file_pattern in the dedup key so grep/glob with different
+  // file_pattern values (e.g. *.ts vs *.js) are not deduped against each other.
+  const filePattern = String(args.file_pattern || '').toLowerCase();
+  // NEW-4: symbol/LSP/process tools identify their query by different args.
+  // Key on whichever is present so identical repeats collapse and different
+  // targets do not.
+  const symbolPart = String(
+    args.symbol_id || args.symbol_ids || args.name || args.names || args.id || '',
+  ).toLowerCase();
+  const lspPart = toolName === 'lsp'
+    ? `:${String(args.operation || '').toLowerCase()}:${String(args.file_path || '').toLowerCase()}:${String(args.line ?? '')}:${String(args.character ?? '')}`
+    : '';
+  const identity = (pattern || symbolPart || (toolName === 'list_processes' ? '__all__' : '')).trim();
+  return `${toolName}:${pathLike}|${identity}|${filePattern}${lspPart}`;
 }
 
 /**
@@ -532,9 +587,9 @@ export function subagentDedupCheck(
     return null;
   }
   if (DEDUP_SEARCH_TOOLS.has(toolName)) {
-    // File searches are invalidated by edits (a re-search after an edit is
-    // legitimate); web/memory lookups are not, so they always dedup.
-    const respectsEdits = FILE_SEARCH_TOOLS.has(toolName);
+    // File/symbol/LSP searches are invalidated by edits (a re-search after an
+    // edit is legitimate); web/memory/process lookups are not, so they always dedup.
+    const respectsEdits = FILE_SEARCH_TOOLS.has(toolName) || SYMBOL_SEARCH_TOOLS.has(toolName);
     if (!respectsEdits || editedFiles.size === 0) {
       const key = searchKeyFor(toolName, args, workspaceRoot);
       if (key && state.searchSeen.has(key)) {
@@ -899,6 +954,10 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // rate-limit retries and trims per-step system-message bloat).
   const remindedSteps = new Set<number>();
 
+  // M4: Acquire global concurrency slot before entering the loop.
+  // This prevents all subagents from running simultaneously across batches.
+  await acquireGlobalConcurrency();
+  try {
   for (let step = 0; step < maxSteps; step++) {
     executor.beginStep(step + 1);
     onStep?.(step + 1, maxSteps);
@@ -1362,17 +1421,16 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
     executor.endStep();
   }
-
-  // Emit final activity state
-    activityEntry.status = completed ? 'completed' : 'failed';
-    activityEntry.endedAt = Date.now();
-    activityEntry.resultPreview = lastResult.slice(0, 300);
-    upsertSubagentActivity({ ...activityEntry });
-
+  } finally {
+    // M4: Release global concurrency slot so waiting subagents can proceed.
+    releaseGlobalConcurrency();
+    // M2 (fixed): decrement MUST run in finally — an exception in the loop
+    // (compaction, executor, verification) would otherwise permanently burn
+    // a session cap slot. The count is a rolling/concurrent budget.
+    decrementSessionCount(countSession);
     // ── GAP #13: Merge worktree edits back, then release to the pool ──
-    // The engineer edits in an isolated worktree. Without the merge-back the
-    // edits are lost when the worktree is released — merge them into the main
-    // workspace first so the parent sees the engineer's changes.
+    // Moved into finally so a thrown subagent doesn't leak an `active`
+    // worktree that gc() never reaps (gc skips active worktrees).
     if (worktreeId) {
       try {
         const { getAgentBrain } = await import('./agentBrain');
@@ -1383,10 +1441,16 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         }
         brain.releaseWorktree(worktreeId);
       } catch {
-        // Worktree merge/release failure is non-fatal — the subagent's own
-        // result still returns; the merge is best-effort.
+        // Worktree merge/release failure is non-fatal — best-effort.
       }
     }
+  }
+
+  // Emit final activity state
+    activityEntry.status = completed ? 'completed' : 'failed';
+    activityEntry.endedAt = Date.now();
+    activityEntry.resultPreview = lastResult.slice(0, 300);
+    upsertSubagentActivity({ ...activityEntry });
 
     // Capture the final transcript so a later run can resume from here (Fix 4).
     // Note: apiMessages may have been reassigned by stagedCompact — the compacted

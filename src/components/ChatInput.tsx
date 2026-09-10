@@ -1,5 +1,5 @@
 import { useState, KeyboardEvent, useRef, useEffect } from 'react';
-import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../lib/attachments';
+import { readAttachmentFile, readImageAttachment, isImageFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../lib/attachments';
 import { ModelMenu } from './ModelMenu';
 import type { ModelOption } from '../lib/modelOptions';
 
@@ -66,7 +66,8 @@ export function ChatInput({
     setAttaching(true);
     setAttachError(null);
     try {
-      const att = await readAttachmentFile(file);
+      // Images bypass the Rust document parser — they become base64 data URLs.
+      const att = isImageFile(file) ? await readImageAttachment(file) : await readAttachmentFile(file);
       setAttachment(att);
       if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
         setAttachError(`Cannot extract text from ${file.name} — the model will be told it is unreadable.`);
@@ -96,6 +97,15 @@ export function ChatInput({
 
   const getFilePreview = (name: string) => {
     const ext = name.split('.').pop()?.toLowerCase() ?? '';
+    if (attachment?.dataUrl) {
+      return (
+        <img
+          src={attachment.dataUrl}
+          alt={name}
+          className="w-10 h-10 rounded-md object-cover flex-shrink-0 border border-[rgba(255,255,255,0.08)]"
+        />
+      );
+    }
     if (ext === 'pdf') {
       return (
         <div className="w-10 h-10 rounded-md bg-[#3a3a3a] flex flex-col items-center justify-center flex-shrink-0">
