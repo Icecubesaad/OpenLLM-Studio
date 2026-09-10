@@ -110,10 +110,14 @@ vi.mock('../../lib/coding/skills', async () => {
   };
 });
 
-vi.mock('../../lib/coding/toolCallParser', () => ({
-  parseToolCallsFromResponse: vi.fn().mockReturnValue([]),
-  findBalancedEnd: vi.fn().mockReturnValue(-1),
-}));
+vi.mock('../../lib/coding/toolCallParser', async () => {
+  const actual = await vi.importActual<typeof import('../../lib/coding/toolCallParser')>('../../lib/coding/toolCallParser');
+  return {
+    ...actual,
+    parseToolCallsFromResponse: vi.fn().mockReturnValue([]),
+    findBalancedEnd: vi.fn().mockReturnValue(-1),
+  };
+});
 
 vi.mock('../../lib/coding/tools', async () => {
   const actual = await vi.importActual<typeof import('../../lib/coding/tools')>('../../lib/coding/tools');
@@ -164,6 +168,8 @@ vi.mock('../../lib/coding/agentConstants', () => ({
   PLAN_PROMPT: '',
   EFFECTIVE_CTX: 20480,
   DEFAULT_EFFECTIVE_CTX: 20480,
+  // L1 auto-continue ceiling passed to AgentRunner by the panel.
+  AUTO_CONTINUE_STEPS: 300,
 }));
 
 vi.mock('../AgentTab/PlanPanel', () => ({

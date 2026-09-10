@@ -43,11 +43,13 @@ function normalizeRoot(root: string | null | undefined): string | null {
   if (root == null || typeof root !== 'string') return null;
   const trimmed = root.trim();
   if (!trimmed) return null;
-  let normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
-  // Lowercase the entire path: Windows filesystem paths are case-insensitive,
-  // and OneDrive/backend canonicalization can yield different casing, which
-  // previously let the same project appear twice (duplicate highlighted tabs).
-  normalized = normalized.toLowerCase();
+  let normalized = trimmed
+    .replace(/^\\\\\?\\/, '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+  // Keep POSIX path casing intact. Only drive-letter paths are
+  // case-insensitive; lowercasing Linux/macOS roots breaks project lookups.
+  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized.toLowerCase();
   return normalized || null;
 }
 
@@ -94,6 +96,7 @@ export const SessionSidebar = memo(function SessionSidebar({
 }: SessionSidebarProps) {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   // Projects whose session list has been expanded past the top-5 truncation.
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
 
@@ -110,6 +113,25 @@ export const SessionSidebar = memo(function SessionSidebar({
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
   const [renameProjectValue, setRenameProjectValue] = useState('');
+
+  // Keep the shortcuts shown in the sidebar truthful. These are scoped to the
+  // mounted Agent workspace and ignore events another surface already handled.
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'n' && !event.shiftKey) {
+        event.preventDefault();
+        onNewSession();
+      } else if (key === 'k' && !event.shiftKey) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [onNewSession]);
 
   const toggleProject = useCallback((root: string) => {
     setCollapsedProjects((prev) => {
@@ -260,42 +282,113 @@ export const SessionSidebar = memo(function SessionSidebar({
     return sessionList.filter((s) => (s.title ?? '').toLowerCase().includes(q));
   };
 
+  const handlePrevSession = () => {
+    if (!activeSessionId || sessions.length <= 1) return;
+    const idx = sessions.findIndex((s) => s.id === activeSessionId);
+    if (idx > 0) {
+      onSelectSession(sessions[idx - 1].id, workspaceRoot ?? undefined);
+    }
+  };
+
+  const handleNextSession = () => {
+    if (!activeSessionId || sessions.length <= 1) return;
+    const idx = sessions.findIndex((s) => s.id === activeSessionId);
+    if (idx !== -1 && idx < sessions.length - 1) {
+      onSelectSession(sessions[idx + 1].id, workspaceRoot ?? undefined);
+    }
+  };
+
   return (
     <div
       data-testid="session-sidebar"
       className="w-[260px] flex-shrink-0 flex flex-col h-full bg-[#111110] border-r border-[rgba(250,249,245,0.05)]"
     >
-      {/* Top actions — Codex-style clean rows */}
-      <div className="flex flex-col pt-3 pb-2 px-2.5 gap-0.5">
-        <SidebarRow
-          icon={<PencilIcon />}
-          label="New session"
-          onClick={onNewSession}
-          shortcut="Ctrl B"
-          data-testid="new-session-button"
-        />
-        <SidebarRow icon={<PluginIcon />} label="Skills & Tools" onClick={onOpenPlugins} />
-        {onBrowseSkills && (
-          <SidebarRow icon={<SkillsImportIcon />} label="Browse global skills" onClick={onBrowseSkills} />
-        )}
+      {/* Top bar with OpenLLM logo and session navigation */}
+      <div className="flex items-center justify-between px-3 pt-2.5 pb-1 flex-shrink-0">
+        <div className="flex items-center gap-2">
+          <div className="w-5 h-5 rounded bg-[#1e1e1c] border border-[rgba(250,249,245,0.1)] flex items-center justify-center font-bold text-[10px] text-[#f0ede6]">
+            O
+          </div>
+          <div className="flex items-center gap-1 text-[#6c6a64]">
+            <button
+              type="button"
+              onClick={handlePrevSession}
+              disabled={!activeSessionId || sessions.findIndex((s) => s.id === activeSessionId) <= 0}
+              className="p-0.5 rounded hover:text-[#a09d96] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              title="Previous chat"
+              aria-label="Previous chat"
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={handleNextSession}
+              disabled={!activeSessionId || sessions.findIndex((s) => s.id === activeSessionId) === -1 || sessions.findIndex((s) => s.id === activeSessionId) >= sessions.length - 1}
+              className="p-0.5 rounded hover:text-[#a09d96] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              title="Next chat"
+              aria-label="Next chat"
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Search bar — Hermes-inspired session search */}
+      {/* Primary actions list (Image 1 & 2 style) */}
+      <div className="flex flex-col pt-1 pb-1.5 px-2 gap-0.5 flex-shrink-0">
+        <SidebarRow
+          icon={<PlusIcon />}
+          label="New task"
+          onClick={onNewSession}
+          shortcut="Ctrl+N"
+          data-testid="new-session-button"
+        />
+        <SidebarRow
+          icon={<SearchIcon />}
+          label="Search"
+          onClick={() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          }}
+          shortcut="Ctrl+K"
+        />
+        <SidebarRow
+          icon={
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 00-.12-1.03l-2.268-9.64a3.375 3.375 0 00-3.285-2.602H7.923a3.375 3.375 0 00-3.285 2.602l-2.268 9.64a4.5 4.5 0 00-.12 1.03v.228m19.5 0a3 3 0 01-3 3H5.25a3 3 0 01-3-3m19.5 0a3 3 0 00-3-3H5.25a3 3 0 00-3 3m16.5-6.75h.008v.008h-.008v-.008zm-3 0h.008v.008h-.008v-.008z" />
+            </svg>
+          }
+          label="MCP servers"
+          onClick={onOpenPlugins}
+        />
+        <SidebarRow
+          icon={<SkillsImportIcon />}
+          label="Skills"
+          onClick={onBrowseSkills || onOpenPlugins}
+        />
+      </div>
+
+      {/* Search bar (collapsible/subtle) */}
       <div className="px-2.5 pb-2">
-        <div className="flex items-center gap-2 px-2.5 py-[7px] rounded-lg bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.06)] focus-within:border-[rgba(193,95,60,0.3)] transition-colors">
+        <div className="flex items-center gap-2 px-2.5 py-[6px] rounded-lg bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.05)] focus-within:border-[rgba(193,95,60,0.3)] transition-colors">
           <SearchIcon />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search sessions..."
+            placeholder="Filter tasks..."
             data-testid="session-search-input"
-            className="flex-1 bg-transparent text-[12px] text-[#e8e4dc] placeholder-[#4a4844] outline-none"
+            className="flex-1 bg-transparent text-[12px] text-[#e8e4dc] placeholder-[#5a5852] outline-none"
           />
         </div>
       </div>
 
-      <div className="mx-2.5 h-px bg-[rgba(250,249,245,0.05)]" />
+      <div className="mx-2.5 h-px bg-[rgba(250,249,245,0.04)]" />
 
       {/* Projects section */}
       <div className="flex-1 overflow-y-auto px-2.5 py-2.5">
@@ -366,7 +459,12 @@ export const SessionSidebar = memo(function SessionSidebar({
                         onClick={() => toggleProject(normalizedProjectRoot)}
                         data-testid={`project-${normalizedProjectRoot}`}
                         aria-current={isCurrent ? 'true' : undefined}
-                        className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                        aria-expanded={!isCollapsed}
+                        className={`flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                          isCurrent
+                            ? 'bg-[rgba(250,249,245,0.06)] text-[#faf9f5]'
+                            : 'hover:bg-[rgba(250,249,245,0.04)]'
+                        }`}
                         title={`${project.name} — click to ${isCollapsed ? 'expand' : 'collapse'} chats`}
                       >
                         <FolderIcon className="w-4 h-4 text-[#6c6a64] group-hover:text-[#a09d96] flex-shrink-0" />
@@ -440,7 +538,9 @@ export const SessionSidebar = memo(function SessionSidebar({
                   <button
                     type="button"
                     onClick={() => toggleProject(normalizedWorkspaceRoot)}
-                    className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                    aria-current="true"
+                    aria-expanded={!collapsedProjects.has(normalizedWorkspaceRoot)}
+                    className="flex-1 flex items-center gap-2 px-2 py-[6px] pr-9 rounded-lg min-w-0 text-left bg-[rgba(250,249,245,0.06)] text-[#faf9f5] hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                     title={`${currentProjectName} — click to ${collapsedProjects.has(normalizedWorkspaceRoot) ? 'expand' : 'collapse'} chats`}
                   >
                     <FolderIcon className="w-4 h-4 text-[#6c6a64] group-hover:text-[#a09d96] flex-shrink-0" />
@@ -506,8 +606,10 @@ export const SessionSidebar = memo(function SessionSidebar({
         )}
       </div>
 
-      {/* Bottom spacer */}
-      <div className="h-2" />
+      {/* User profile footer removed by user request — the row was decorative
+          (avatar + name + two dead buttons) and duplicated Settings in the
+          side nav. Kept: nothing; onOpenPlugins is still reachable from the
+          inspector's MCP panel. */}
 
       {/* Right-click context menu for sessions (Rename / Delete) */}
       {contextMenu && (
@@ -653,16 +755,18 @@ function SessionList({
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}
           >
-            <span className="flex items-center min-w-0 flex-1 gap-1.5">
-              {/* PM-09: live run indicator when this chat is generating in the background */}
-              {isRunningHere && (
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-pulse flex-shrink-0"
-                  title="Agent running"
-                  aria-label="Agent running"
-                  data-testid={`session-running-dot-${thread.id}`}
-                />
-              )}
+            <span className="flex items-center min-w-0 flex-1 gap-2">
+              {/* Status dot matching Image 1 & 2 */}
+              <span
+                className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                  isRunningHere
+                    ? 'bg-[#C15F3C] animate-pulse'
+                    : isActive
+                    ? 'bg-[#7AC090]'
+                    : 'bg-[#4a4844]'
+                }`}
+                aria-hidden
+              />
               {isRenaming ? (
                 <input
                   type="text"
@@ -684,7 +788,7 @@ function SessionList({
                   className="flex-1 min-w-0 text-left truncate"
                 >
                   <span
-                    className={`text-[12px] block ${isActive ? 'font-medium' : ''}`}
+                    className={`text-[12px] block truncate ${isActive ? 'font-medium text-[#faf9f5]' : 'text-[#dedbd2]'}`}
                     title={thread.title || 'Untitled'}
                   >
                     {thread.title || 'Untitled'}
@@ -812,14 +916,6 @@ function MoreIcon() {
     </svg>
   );
 }
-function PencilIcon() {
-  return (
-    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-    </svg>
-  );
-}
-
 function PlusIcon() {
   return (
     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
@@ -841,14 +937,6 @@ function SearchIcon() {
     <svg className="w-3.5 h-3.5 text-[#4a4844] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
       <circle cx="11" cy="11" r="8" />
       <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35" />
-    </svg>
-  );
-}
-
-function PluginIcon() {
-  return (
-    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
     </svg>
   );
 }

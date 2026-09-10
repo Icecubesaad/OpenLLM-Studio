@@ -706,16 +706,16 @@ exports[`tool schema golden snapshots > snapshots the Ollama-formatted tool list
   },
   {
     "function": {
-      "description": "Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.",
+      "description": "Load a skill by its ID and return its full instructions. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. This tool does NOT perform the work: it returns the skill's steps (plus any parameters you pass, echoed back for reference) and you must then carry out those steps yourself with the other tools.",
       "name": "skill",
       "parameters": {
         "properties": {
           "parameters": {
-            "description": "Optional JSON object containing parameters to pass to the skill.",
+            "description": "Optional JSON object of parameters. These are echoed back with the skill instructions for your reference; they are not executed.",
             "type": "string",
           },
           "skill_id": {
-            "description": "The unique identifier of the skill to invoke.",
+            "description": "The unique identifier of the skill to load.",
             "type": "string",
           },
         },
@@ -1205,10 +1205,10 @@ exports[`tool schema golden snapshots > snapshots the tool definitions prompt bl
   Parameters:
     - items (string, required): Newline-separated todo items. Prefixes: [x] done, [•] in progress (max 1), [ ] pending. Example: "[x] Research done\\n[•] Implement fix\\n[ ] Write tests"
 
-- skill: Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.
+- skill: Load a skill by its ID and return its full instructions. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. This tool does NOT perform the work: it returns the skill's steps (plus any parameters you pass, echoed back for reference) and you must then carry out those steps yourself with the other tools.
   Parameters:
-    - skill_id (string, required): The unique identifier of the skill to invoke.
-    - parameters (string, optional): Optional JSON object containing parameters to pass to the skill.
+    - skill_id (string, required): The unique identifier of the skill to load.
+    - parameters (string, optional): Optional JSON object of parameters. These are echoed back with the skill instructions for your reference; they are not executed.
 
 - task: Delegate a SINGLE indivisible subtask to a specialized agent. IMPORTANT: If you have 2+ independent subtasks, use batch_task instead — it runs them in parallel and is much faster. Only use task when the work is genuinely ONE unit that cannot be split.
 Available agents:

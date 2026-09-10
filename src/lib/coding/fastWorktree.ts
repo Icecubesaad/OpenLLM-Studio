@@ -218,7 +218,10 @@ export class FastWorktreeManager {
     await terminalRunCommand(`git branch -D "${wt.branch}" 2>&1`, this.repoRoot);
 
     wt.status = 'removed';
-    this.pool = this.pool.filter((w) => w.id !== worktreeId);
+    // NEW-7 (fixed): the public API accepts id OR path (resolveWorktree matches
+    // both). Filtering by the raw `worktreeId` left the record behind when a
+    // caller passed a path. Filter on the resolved record's id instead.
+    this.pool = this.pool.filter((w) => w.id !== wt.id);
     return true;
   }
 

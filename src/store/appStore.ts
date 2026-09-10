@@ -527,9 +527,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   recordAgentTurnChanges: (edits) =>
     set((state) => {
       if (!edits.length) return state;
-      const byPath = new Map(state.agentTurnChanges.map((e) => [e.path.replace(/\\/g, '/').toLowerCase(), e]));
+      // Windows roots are case-insensitive; POSIX roots are not. Lowercasing
+      // every path merged distinct files such as `Foo.ts` and `foo.ts` on
+      // Linux/macOS before the Inspector could review them separately.
+      const root = state.workspaceRoot?.replace(/\\/g, '/') ?? '';
+      const caseInsensitive = /^[A-Za-z]:\//.test(root) || root.startsWith('//');
+      const pathIdentity = (path: string) => {
+        const normalized = path.replace(/\\/g, '/');
+        return caseInsensitive ? normalized.toLowerCase() : normalized;
+      };
+      const byPath = new Map(state.agentTurnChanges.map((e) => [pathIdentity(e.path), e]));
       for (const edit of edits) {
-        const key = edit.path.replace(/\\/g, '/').toLowerCase();
+        const key = pathIdentity(edit.path);
         const prev = byPath.get(key);
         if (prev) {
           // Keep first original so multi-step edits can fully undo.

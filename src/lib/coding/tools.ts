@@ -995,21 +995,21 @@ export const CODING_TOOLS: ToolDefinition[] = [
   {
     name: 'skill',
     description:
-      'Invoke a loaded skill by its ID. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. The skill receives the provided parameters and executes its defined steps.',
+      'Load a skill by its ID and return its full instructions. Skills are discovered from SKILL.md files in the workspace and provide reusable, project-specific procedures. This tool does NOT perform the work: it returns the skill\'s steps (plus any parameters you pass, echoed back for reference) and you must then carry out those steps yourself with the other tools.',
     systemMessageDescription: {
-      prefix: 'To invoke a loaded skill, use skill with the skill_id and optional parameters as a JSON object.',
+      prefix: 'To read a skill\'s instructions, use skill with the skill_id; it returns the steps for you to carry out.',
       exampleArgs: [['skill_id', 'refactor/move-helper'], ['parameters', '{"old_path":"src/helpers.ts","new_path":"src/utils.ts"}']],
     },
     parameters: {
       skill_id: {
         type: 'string',
         required: true,
-        description: 'The unique identifier of the skill to invoke.',
+        description: 'The unique identifier of the skill to load.',
       },
       parameters: {
         type: 'string',
         required: false,
-        description: 'Optional JSON object containing parameters to pass to the skill.',
+        description: 'Optional JSON object of parameters. These are echoed back with the skill instructions for your reference; they are not executed.',
       },
     },
   },
@@ -1385,6 +1385,11 @@ export function getToolFormatStyle(modelName: string | null | undefined): ToolFo
     const billions = parseFloat(paramMatch[1]);
     if (billions <= 7) return 'minimal';
     return 'json'; // 8B+ models handle full schemas
+  }
+
+  // Lightweight, free-tier router, or small models: use minimal schemas
+  if (id.includes(':free') || id.includes('flash-fin') || id.includes('-lite') || id.includes('-nano') || id.match(/(?:^|[/:_-])\d+\.\d+(?:-|\b)/)) {
+    return 'minimal';
   }
 
   // Unknown model — default to full JSON (safe: most models handle it, stripping can break tool calling)

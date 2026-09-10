@@ -26,7 +26,7 @@ import { ConfigManager, getConfigManager } from './configSystem';
 import { PluginRegistry, discoverPlugins } from './plugins';
 import { FastWorktreeManager, getWorktreeManager } from './fastWorktree';
 import { PromptContext } from './promptContext';
-import { CircuitBreakerRegistry, CrashHandler, getCircuitBreakerRegistry, getCrashHandler, executeWithFallback, isTransientModelError } from './resilience';
+import { CircuitBreakerRegistry, CrashHandler, getCircuitBreakerRegistry, getCrashHandler, executeWithFallback, isTransientModelError, CircuitBreakerOpenError } from './resilience';
 import { normalizeToolOutput } from './toolProtocol';
 import { McpLivenessChecker } from './mcpOAuth';
 import { FileStateTracker, CheckpointStore, SessionRecovery, FolderTrust } from './workspaceSession';
@@ -85,7 +85,6 @@ export class AgentBrain {
     this.workspaceRoot = workspaceRoot;
     this.modelName = modelName;
     this.sessionId = sessionId;
-
     // Initialize all subsystems
     // GAP #5: Use LocalLLMEmbeddingProvider (calls llama.cpp /embedding endpoint,
     // falls back to TF-IDF internally if the server is unavailable).
@@ -253,6 +252,16 @@ export class AgentBrain {
   // ═══════════════════════════════════════════════════════════════
   // DECISION POINT 2: Before Model Call (context enrichment)
   // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Update the parent model this brain resolves against. Called when the user
+   * switches models mid-session so resolveSubagent() falls back to the CURRENT
+   * parent model, not whichever model created the brain first.
+   */
+  setModel(modelName: string, sessionId?: string): void {
+    if (modelName && modelName !== this.modelName) this.modelName = modelName;
+    if (sessionId) this.sessionId = sessionId;
+  }
 
   /**
    * Build the context injection for this step. Called before every model call.
@@ -516,8 +525,15 @@ export class AgentBrain {
       'llm-api',
       fn,
       (error) => {
-        // Fallback: return a structured error that the agent loop can handle
-        // gracefully instead of crashing the entire session.
+        // F2/NEW-2 (fixed): preserve error class fidelity. The runner's retry
+        // loop keys on `err instanceof CircuitBreakerOpenError` to wait out the
+        // breaker. Previously this fallback re-threw a plain Error, so that
+        // branch was unreachable and breaker-open hard-failed the run. Re-throw
+        // the original CircuitBreakerOpenError when that's what tripped the
+        // fallback; only wrap other errors in a structured plain Error.
+        if (error instanceof CircuitBreakerOpenError) {
+          throw error;
+        }
         throw new Error(
           `[CIRCUIT BREAKER] LLM API unavailable (${error.message}). ` +
           `The model endpoint has failed repeatedly. Wait a moment and retry, ` +
@@ -1026,6 +1042,11 @@ let globalBrain: AgentBrain | null = null;
 export function getAgentBrain(workspaceRoot: string, modelName: string, sessionId?: string): AgentBrain {
   if (!globalBrain || globalBrain['workspaceRoot'] !== workspaceRoot) {
     globalBrain = new AgentBrain(workspaceRoot, modelName, sessionId);
+  } else if (modelName) {
+    // The caller's model changed (user switched models mid-session, or a new
+    // session on a different model shares the workspace). Refresh so
+    // resolveSubagent() falls back to the CURRENT parent model.
+    globalBrain.setModel(modelName, sessionId);
   }
   return globalBrain;
 }

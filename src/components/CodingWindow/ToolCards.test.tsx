@@ -186,3 +186,64 @@ describe('CommandRunCard', () => {
     expect(screen.queryByText(/Command: echo hi/)).not.toBeInTheDocument();
   });
 });
+
+
+
+describe('tool result summaries', () => {
+  it('names the glob pattern and match count instead of rendering a bare Found label', async () => {
+    const { getToolResultSummary } = await import('./ToolCards');
+    expect(getToolResultSummary('glob', '[glob: **/*.md — 2 matches]\nF README.md\nF docs/guide.md'))
+      .toBe('2 files match "**/*.md"');
+  });
+
+  it('states when a glob has no matches', async () => {
+    const { getToolResultSummary } = await import('./ToolCards');
+    expect(getToolResultSummary('glob', '[glob: src/**/*.rs] No matches.'))
+      .toBe('No files match "src/**/*.rs"');
+  });
+
+  it('keeps the counts from a bracket-only header instead of returning nothing', async () => {
+    const { getToolResultSummary } = await import('./ToolCards');
+    // The header IS the facts for these tools; stripping it left an empty card.
+    expect(getToolResultSummary('grep', '[grep: "todo" — 12 matches across 3 files]\nsrc/a.ts:\n  L1: todo'))
+      .toBe('"todo" — 12 matches across 3 files');
+    expect(getToolResultSummary('search_code', '[search_code: "useState" — 5 results across 2 files]'))
+      .toBe('"useState" — 5 results across 2 files');
+    expect(getToolResultSummary('find_symbol', '[find_symbol: "AgentRunner" — 1 symbol(s)]'))
+      .toBe('"AgentRunner" — 1 symbol(s)');
+  });
+
+  it('returns null for errors and empty output', async () => {
+    const { getToolResultSummary } = await import('./ToolCards');
+    expect(getToolResultSummary('grep', 'Error: grep requires a pattern.')).toBeNull();
+    expect(getToolResultSummary('grep', '   ')).toBeNull();
+  });
+});
+
+describe('UnifiedToolCard action labels', () => {
+  it('names the tool instead of falling back to a bare Done label', () => {
+    render(
+      <UnifiedToolCard
+        toolName="git_status"
+        args={{}}
+        status="completed"
+        resultContent="On branch main"
+        defaultCollapsed={true}
+      />,
+    );
+    expect(screen.getByText(/Checked git status|On branch main/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^Done$/)).toBeNull();
+  });
+
+  it('derives a readable action for runtime-discovered MCP tools', () => {
+    render(
+      <UnifiedToolCard
+        toolName="mcp_github__list_issues"
+        args={{}}
+        status="executing"
+        defaultCollapsed={true}
+      />,
+    );
+    expect(screen.queryByText(/^Working…$/)).toBeNull();
+  });
+});

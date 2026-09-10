@@ -58,3 +58,5 @@ fix_restart.sh
 plan.md
 grok-*.md
 llama-server-readme.tmp.md
+.env.qa
+.qa-ws

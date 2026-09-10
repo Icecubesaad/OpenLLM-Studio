@@ -449,13 +449,61 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
  *   8. Bare JSON {"name": "...", "arguments": {...}}
  *   9. Truncated / incomplete fallback (regex-based)
  */
+/**
+ * Extract <think>...</think> reasoning blocks (Qwen3, DeepSeek-R1, etc.) from
+ * raw model output. Returns ALL closed segments joined with blank lines as
+ * `thinking`, plus `cleaned` — the content with those blocks removed.
+ *
+ * Streaming case: an unclosed `<think>` (no matching `</think>` yet) means the
+ * model is mid-reasoning; its remainder is returned as `liveThinking` and is
+ * excluded from `cleaned` so partial reasoning never flashes as answer text.
+ */
+export function extractThinkingBlocks(content: string): {
+  thinking: string;
+  cleaned: string;
+  liveThinking: string | null;
+} {
+  if (!content) return { thinking: '', cleaned: '', liveThinking: null };
+
+  const closedRe = /<think>([\s\S]*?)<\/think>/gi;
+  const cleanedParts: Array<string> = [];
+  const thinkingParts: Array<string> = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = closedRe.exec(content)) !== null) {
+    cleanedParts.push(content.slice(last, m.index));
+    thinkingParts.push(m[1].trim());
+    last = m.index + m[0].length;
+  }
+
+  // Tail after the last closed block — may contain an unclosed <think>.
+  const tail = content.slice(last);
+  const openMatch = tail.match(/<think>/i);
+  if (openMatch && openMatch.index !== undefined) {
+    cleanedParts.push(tail.slice(0, openMatch.index));
+    return {
+      thinking: thinkingParts.join('\n\n'),
+      cleaned: cleanedParts.join('').trim(),
+      liveThinking: tail.slice(openMatch.index + openMatch[0].length),
+    };
+  }
+  cleanedParts.push(tail);
+
+  return {
+    thinking: thinkingParts.join('\n\n'),
+    cleaned: cleanedParts.join('').trim(),
+    liveThinking: null,
+  };
+}
+
 export function parseToolCallsFromResponse(content: string): ParsedToolCall[] {
   if (!content || content.trim().length === 0) return [];
 
   // Strip thinking/reasoning blocks (Qwen3, DeepSeek-R1, etc.) before parsing.
   // These models emit ... before tool calls. The thinking content
   // is not a tool call and can confuse extractors if left in place.
-  content = content.replace(/[\s\S]*?<\/think>/gi, '').trim();
+  content = extractThinkingBlocks(content).cleaned;
 
   // Run extractors in order; return first non-empty result
   const extractors = [

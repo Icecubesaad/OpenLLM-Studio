@@ -123,6 +123,14 @@ function parseBillionCount(value: string): number | null {
   if (match) {
     return parseFloat(match[1]);
   }
+  // Match size or version pattern without explicit 'b' (e.g. "ling-3.0-flash-fin:free" -> 3.0)
+  const numMatch = normalized.match(/(?:^|[/:_-])(?:[a-z]+-)?(\d+(?:\.\d+)?)(?:-flash|-mini|-lite|-nano|-fin|\b)/);
+  if (numMatch) {
+    const parsed = parseFloat(numMatch[1]);
+    if (!isNaN(parsed) && parsed > 0 && parsed <= 70) {
+      return parsed;
+    }
+  }
   return null;
 }
 
@@ -156,7 +164,12 @@ export function inferModelTier(selectedModel: unknown): ModelCapabilityTier {
   if (typeof selectedModel === 'string') {
     if (hasCloudProvider(selectedModel)) return 'cloud';
     const billions = parseBillionCount(selectedModel);
-    return billions !== null ? tierFromBillionCount(billions) : 'standard';
+    if (billions !== null) return tierFromBillionCount(billions);
+    const norm = selectedModel.toLowerCase();
+    if (norm.includes(':free') || norm.includes('flash-fin') || norm.includes('-lite') || norm.includes('-nano')) {
+      return 'limited';
+    }
+    return 'standard';
   }
 
   if (selectedModel && typeof selectedModel === 'object') {
@@ -189,6 +202,10 @@ export function inferModelTier(selectedModel: unknown): ModelCapabilityTier {
       const billions = parseBillionCount(modelId);
       if (billions !== null) {
         return tierFromBillionCount(billions);
+      }
+      const norm = modelId.toLowerCase();
+      if (norm.includes(':free') || norm.includes('flash-fin') || norm.includes('-lite') || norm.includes('-nano')) {
+        return 'limited';
       }
     }
   }

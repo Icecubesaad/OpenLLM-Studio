@@ -591,7 +591,7 @@ mod tests {
             available_gpus: None,
         };
         let settings = OptimizationCalculator::calculate(&hw);
-        let params = OptimizationCalculator::spawn_params_from_settings(Some(&settings), Some(&hw));
+        let params = OptimizationCalculator::spawn_params_from_settings(&settings, Some(&hw));
         assert_eq!(params.parallel_slots, 3); // >=16GB
 
         // Low-VRAM / CPU-only → single slot (no concurrency headroom).
@@ -612,7 +612,7 @@ mod tests {
             selected_gpu_name: None,
             available_gpus: None,
         };
-        let params2 = OptimizationCalculator::spawn_params_from_settings(Some(&settings), Some(&cpu_hw));
+        let params2 = OptimizationCalculator::spawn_params_from_settings(&settings, Some(&cpu_hw));
         assert_eq!(params2.parallel_slots, 1);
     }
 }

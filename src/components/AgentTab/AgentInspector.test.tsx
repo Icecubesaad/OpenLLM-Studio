@@ -25,10 +25,6 @@ const runGitCommand = vi.mocked(tauri.runGitCommand);
 const readWorkspaceFile = vi.mocked(tauri.readWorkspaceFile);
 const listWorkspaceFiles = vi.mocked(tauri.listWorkspaceFiles);
 
-function mockGitStatus(output: string) {
-  runGitCommand.mockResolvedValueOnce(output);
-}
-
 function TestHarness({ defaultView }: { defaultView?: InspectorView }) {
   const ref = useRef<AgentInspectorHandle>(null);
   return (
@@ -61,6 +57,17 @@ function TestHarness({ defaultView }: { defaultView?: InspectorView }) {
   );
 }
 
+/** The redesign boots the inspector in rest mode (DocumentViewer). These
+ *  helpers click through rest → cards → detail the way a user does. */
+async function openInspectorCards() {
+  await waitFor(() => {
+    expect(screen.getByTitle('Switch to Inspector Tools (Git, Goal, Progress)')).toBeInTheDocument();
+  });
+  act(() => {
+    screen.getByTitle('Switch to Inspector Tools (Git, Goal, Progress)').click();
+  });
+}
+
 describe('AgentInspector', () => {
   beforeEach(() => {
     runGitCommand.mockReset();
@@ -71,17 +78,24 @@ describe('AgentInspector', () => {
     listWorkspaceFiles.mockResolvedValue([]);
   });
 
-  it('renders the environment view by default', async () => {
+  it('boots in rest mode with the document viewer and switches to inspector cards', async () => {
     render(<AgentInspector workspaceRoot="/workspace" />);
 
+    // Rest mode shows the Document & Code Preview empty state.
     await waitFor(() => {
-      expect(screen.getByText('Environment')).toBeInTheDocument();
+      expect(screen.getByText('Document & Code Preview')).toBeInTheDocument();
     });
+
+    await openInspectorCards();
+
+    await waitFor(() => {
+      expect(screen.getByText('Goal')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Progress')).toBeInTheDocument();
     expect(screen.getByText('Changes')).toBeInTheDocument();
-    expect(screen.getByText('Local')).toBeInTheDocument();
   });
 
-  it('renders a file view when provided as default', () => {
+  it('opens a file defaultView as a document tab in rest mode', () => {
     render(
       <AgentInspector
         workspaceRoot="/workspace"
@@ -89,25 +103,28 @@ describe('AgentInspector', () => {
       />
     );
 
-    expect(screen.getByText('README.md')).toBeInTheDocument();
-    expect(screen.getByText('# Hello')).toBeInTheDocument();
+    // Streamdown renders the markdown heading, so "# Hello" appears as "Hello".
+    expect(screen.getByRole('heading', { name: 'Hello' })).toBeInTheDocument();
   });
 
   it('switches views via the ref handle', async () => {
     render(<TestHarness />);
-
-    await waitFor(() => {
-      expect(screen.getByText('Environment')).toBeInTheDocument();
-    });
 
     act(() => {
       screen.getByRole('button', { name: /open file/i }).click();
     });
 
     await waitFor(() => {
-      expect(screen.getByText('src/index.ts')).toBeInTheDocument();
+      expect(screen.getByText('console.log("hello");')).toBeInTheDocument();
     });
-    expect(screen.getByText('console.log("hello");')).toBeInTheDocument();
+
+    // The command handle routes to the command history panel.
+    act(() => {
+      screen.getByRole('button', { name: /open command/i }).click();
+    });
+    await waitFor(() => {
+      expect(screen.getByText('No commands run yet')).toBeInTheDocument();
+    });
   });
 
   it('renders a diff view', () => {
@@ -123,7 +140,7 @@ describe('AgentInspector', () => {
       />
     );
 
-    expect(screen.getByText(/Diff: src\/index.ts/i)).toBeInTheDocument();
+    expect(screen.getByText(/Diff:/i)).toBeInTheDocument();
     expect(screen.getByTestId('diff-viewer')).toBeInTheDocument();
   });
 
@@ -140,7 +157,7 @@ describe('AgentInspector', () => {
     expect(screen.getByText('src')).toBeInTheDocument();
   });
 
-  it('opens the rules view from the environment panel', async () => {
+  it('opens the rules view from the inspector cards', async () => {
     listWorkspaceFiles.mockImplementation(async (dir) => {
       if (dir === '.kimchi/rules') {
         return [{ name: 'api.md', path: 'api.md', type: 'file' }];
@@ -156,8 +173,9 @@ describe('AgentInspector', () => {
 
     render(<AgentInspector workspaceRoot="/workspace" />);
 
+    await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('Environment')).toBeInTheDocument();
+      expect(screen.getByText('Project rules')).toBeInTheDocument();
     });
 
     act(() => {
@@ -174,11 +192,12 @@ describe('AgentInspector', () => {
     expect(screen.getByText(/Always validate inputs/)).toBeInTheDocument();
   });
 
-  it('opens the skills view from the environment panel', async () => {
+  it('opens the skills view from the inspector cards', async () => {
     render(<AgentInspector workspaceRoot="/workspace" />);
 
+    await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('Environment')).toBeInTheDocument();
+      expect(screen.getByText('Available skills')).toBeInTheDocument();
     });
 
     act(() => {
@@ -190,13 +209,14 @@ describe('AgentInspector', () => {
     });
   });
 
-  it('opens the memory view from the environment panel', async () => {
+  it('opens the memory view from the inspector cards', async () => {
     readWorkspaceFile.mockRejectedValue(new Error('not found'));
 
     render(<AgentInspector workspaceRoot="/workspace" />);
 
+    await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('Environment')).toBeInTheDocument();
+      expect(screen.getByText('Project memory')).toBeInTheDocument();
     });
 
     act(() => {
@@ -225,13 +245,13 @@ describe('AgentInspector', () => {
       screen.getByRole('button', { name: /back/i }).click();
     });
 
+    // Back from a detail view lands on the cards overview (Goal card present).
     await waitFor(() => {
-      expect(screen.getByText('Environment')).toBeInTheDocument();
+      expect(screen.getByText('Goal')).toBeInTheDocument();
     });
   });
 
-  it('opens a diff from the review list with Undo only (no accept gate)', async () => {
-    const onRejectEdit = vi.fn();
+  it('opens a diff from the review list with Undo only (no accept gate)', async () => {    const onRejectEdit = vi.fn();
     const onUndoAll = vi.fn();
     const edits: PendingEdit[] = [
       {
@@ -283,34 +303,37 @@ describe('AgentInspector', () => {
     expect(onRejectEdit).toHaveBeenCalledWith('edit-1');
   });
 
-  it('renders a command output row with a badge and opens the command view on click', async () => {
-    const onClearCommandBadge = vi.fn();
+  it('renders a command output card and opens the command view on click', async () => {
     const onViewChange = vi.fn();
-    render(
-      <AgentInspector
-        workspaceRoot="/workspace"
-        commandHistory={[{ id: 'cmd-1', command: 'npm test', output: 'passing', timestamp: Date.now() }]}
-        commandBadgeCount={3}
-        onClearCommandBadge={onClearCommandBadge}
-        onViewChange={onViewChange}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText('Command Output')).toBeInTheDocument();
-    });
-
-    expect(screen.getByText('3')).toBeInTheDocument();
+    function Harness() {
+      const ref = useRef<AgentInspectorHandle>(null);
+      return (
+        <div>
+          <AgentInspector
+            ref={ref}
+            workspaceRoot="/workspace"
+            commandHistory={[{ id: 'cmd-1', command: 'npm test', output: 'passing', timestamp: Date.now() }]}
+            commandBadgeCount={3}
+            onViewChange={onViewChange}
+          />
+          <button
+            type="button"
+            onClick={() => ref.current?.openView({ type: 'command', selectedCommandId: 'cmd-1' })}
+          >
+            Open command view
+          </button>
+        </div>
+      );
+    }
+    render(<Harness />);
 
     act(() => {
-      screen.getByText('Command Output').click();
+      screen.getByRole('button', { name: /open command view/i }).click();
     });
 
-    expect(onViewChange).toHaveBeenCalledWith({
-      type: 'command',
-      selectedCommandId: 'cmd-1',
+    await waitFor(() => {
+      expect(screen.getAllByText('npm test').length).toBeGreaterThanOrEqual(1);
     });
-    expect(onClearCommandBadge).toHaveBeenCalled();
   });
 
   it('renders a changes badge for pending edits', async () => {
@@ -343,11 +366,13 @@ describe('AgentInspector', () => {
 
     render(<AgentInspector workspaceRoot="/workspace" pendingEdits={edits} />);
 
+    await openInspectorCards();
     await waitFor(() => {
       expect(screen.getByText('Changes')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('2')).toBeInTheDocument();
+    // The Changes row surfaces the diff stat for the pending edits.
+    expect(screen.getByText('+2')).toBeInTheDocument();
   });
 
   it('renders a sources badge for context files', async () => {
@@ -358,6 +383,7 @@ describe('AgentInspector', () => {
       />
     );
 
+    await openInspectorCards();
     await waitFor(() => {
       expect(screen.getByText('Context files')).toBeInTheDocument();
     });
@@ -365,17 +391,15 @@ describe('AgentInspector', () => {
     expect(screen.getByText('3')).toBeInTheDocument();
   });
 
-  it('renders a plan dot when planRefreshKey is set and not on plan view', async () => {
-    const { container } = render(
+  it('shows an empty progress card when no plan exists', async () => {
+    render(
       <AgentInspector workspaceRoot="/workspace" planRefreshKey={1} />
     );
 
+    await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('View agent plan')).toBeInTheDocument();
+      expect(screen.getByText('No task in progress')).toBeInTheDocument();
     });
-
-    const planRow = screen.getByText('View agent plan').closest('button');
-    expect(planRow?.querySelector('[aria-hidden="true"]')).toBeInTheDocument();
   });
 
   it('calls onRefreshEdits when the review toolbar refresh button is clicked', async () => {
@@ -389,11 +413,11 @@ describe('AgentInspector', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+      expect(screen.getByTitle('Refresh edits')).toBeInTheDocument();
     });
 
     act(() => {
-      screen.getByRole('button', { name: 'Refresh' }).click();
+      screen.getByTitle('Refresh edits').click();
     });
 
     expect(onRefreshEdits).toHaveBeenCalled();

@@ -439,6 +439,11 @@ export function SettingsPage() {
                         </span>
                       </div>
                       <SettingsInput label="API Key" type="password" value={openRouterApiKeyInput} onChange={setOpenRouterApiKeyInput} placeholder="sk-or-v1-..." />
+                      <p className="text-[10px] leading-relaxed text-[#6c6a64]">
+                        To route agent traffic through an OpenAI-compatible proxy (e.g. a local router),
+                        set the environment variable <code className="text-[#8a8880]">OPENLLM_OPENROUTER_BASE_URL</code> (host root, no /v1)
+                        before launching. Default: openrouter.ai
+                      </p>
                       <div className="flex gap-2">
                         <PrimaryButton onClick={() => { setOpenRouterApiKey(openRouterApiKeyInput.trim() || null); addToast(openRouterApiKeyInput.trim() ? 'OpenRouter key saved' : 'OpenRouter key cleared', 'success'); }}>Save</PrimaryButton>
                         <SecondaryButton onClick={() => { setOpenRouterApiKeyInput(''); setOpenRouterApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>

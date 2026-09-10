@@ -338,17 +338,22 @@ pub fn run() {
             println!("[SETUP] Runtime root: {}", runtime_root.to_string_lossy());
             
             // Clean up orphaned temp files from both default and custom model roots
+            println!("[SETUP] step: cleanup_temp_files...");
             let _ = cleanup_temp_files(&model_root);
             let _ = cleanup_temp_files(&actual_model_root);
-            
+            println!("[SETUP] step: RuntimeManager::new...");
             app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root, db_path.clone()));
+            println!("[SETUP] step: runtime manager registered");
             
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
             // not just on subsequent saves via the Settings page.
             {
+                println!("[SETUP] step: optimization block start");
                 let runtime = app.state::<local_runtime::RuntimeManager>();
+                println!("[SETUP] step: opening settings db...");
                 if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                    println!("[SETUP] step: settings db opened");
                     let _ = conn.execute(
                         "CREATE TABLE IF NOT EXISTS optimization_settings (
                             id INTEGER PRIMARY KEY,
@@ -366,6 +371,7 @@ pub fn run() {
                         )",
                         [],
                     );
+                    println!("[SETUP] step: optimization table ensured");
                     // Read hardware info and apply user's optimization settings as spawn params
                     if let Ok(hw_info) = conn.query_row(
                         "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
@@ -437,19 +443,26 @@ pub fn run() {
             let db_path_clone = db_path.clone();
             let db_path_for_team = db_path.clone();
             app.manage(db_path);
+            println!("[SETUP] step: db managed");
             
             // Create and register LicenseManager for B2B feature gating
+            println!("[SETUP] step: LicenseManager::new...");
             let license_manager = crate::license_manager::LicenseManager::new(db_path_clone);
+            println!("[SETUP] step: load_from_db...");
             let _ = license_manager.load_from_db();
+            println!("[SETUP] step: license loaded");
             app.manage(license_manager);
 
+            println!("[SETUP] step: team host state...");
             // Create team host (stopped by default) and client
             let team_host = std::sync::RwLock::new(None::<crate::team_host::TeamHost>);
             app.manage(team_host);
             app.manage(crate::team_client::TeamClient::new());
 
             // Ensure team host tables exist
+            println!("[SETUP] step: ensure_tables...");
             let _ = crate::team_host::ensure_tables(&db_path_for_team);
+            println!("[SETUP] step: team tables ensured");
 
             // Register ComplianceSuite for data residency tracking
 
@@ -482,6 +495,7 @@ pub fn run() {
                 }
             }
             
+            println!("[SETUP] step: managers...");
             // Create and store download manager
             let download_manager = download_manager::DownloadManager::new();
             app.manage(download_manager);
@@ -502,46 +516,71 @@ pub fn run() {
             // Servers are started lazily on the first tool call or tools/list request.
             let mcp_manager = mcp::McpManager::new();
             app.manage(mcp_manager);
+            println!("[SETUP] step: mcp ok");
 
             // Create LSP manager for code intelligence
             app.manage(lsp::LspManager::new());
+            println!("[SETUP] step: lsp ok");
             
-            // Setup system tray with the same icon as the titlebar
-            let quit_item = MenuItem::with_id(app, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
-            let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-            
-            let icon = app.default_window_icon()
-                .ok_or_else(|| AppError::RuntimeError("No default window icon available".to_string()))?
-                .clone();
-            let _tray = TrayIconBuilder::new()
-                .icon(icon)
-                .tooltip("OpenLLM Studio")
-                .menu(&menu)
-                .on_menu_event(|app, event| {
-                    match event.id.as_ref() {
-                        "quit" => {
-                            app.exit(0);
-                        }
-                        "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
+            // Setup system tray with the same icon as the titlebar.
+            // HANG FIX (2026-08-22): TrayIconBuilder::build blocked indefinitely on
+            // this machine (shell notification-area deadlock), stalling the whole
+            // setup closure BEFORE invoke_handler registration — the webview loaded
+            // but every command hung, producing a permanent white screen. The tray
+            // is cosmetic: build it off-thread after setup and never let it fail
+            // startup. Markers left in until root cause is confirmed upstream.
+            println!("[SETUP] step: spawning tray thread...");
+            {
+                let app_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let tray_result = (|| -> Result<(), tauri::Error> {
+                        let quit_item = MenuItem::with_id(&app_handle, "quit", "Quit OpenLLM Studio", true, None::<&str>)?;
+                        let show_item = MenuItem::with_id(&app_handle, "show", "Show Window", true, None::<&str>)?;
+                        let menu = Menu::with_items(&app_handle, &[&show_item, &quit_item])?;
+                        let icon = match app_handle.default_window_icon() {
+                            Some(i) => i.clone(),
+                            None => {
+                                eprintln!("[SETUP] no default window icon; tray skipped");
+                                return Ok(());
                             }
-                        }
-                        _ => {}
+                        };
+                        let _tray = TrayIconBuilder::new()
+                            .icon(icon)
+                            .tooltip("OpenLLM Studio")
+                            .menu(&menu)
+                            .on_menu_event(|app, event| {
+                                match event.id.as_ref() {
+                                    "quit" => {
+                                        app.exit(0);
+                                    }
+                                    "show" => {
+                                        if let Some(window) = app.get_webview_window("main") {
+                                            let _ = window.show();
+                                            let _ = window.set_focus();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            })
+                            .on_tray_icon_event(|tray, event| {
+                                if let tauri::tray::TrayIconEvent::Click { .. } = event {
+                                    let app = tray.app_handle();
+                                    if let Some(window) = app.get_webview_window("main") {
+                                        let _ = window.show();
+                                        let _ = window.set_focus();
+                                    }
+                                }
+                            })
+                            .build(&app_handle)?;
+                        println!("[SETUP] tray built");
+                        Ok(())
+                    })();
+                    if let Err(e) = tray_result {
+                        eprintln!("[SETUP] tray setup failed (non-fatal): {e}");
                     }
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let tauri::tray::TrayIconEvent::Click { .. } = event {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
-                })
-                .build(app)?;
+                });
+            }
+            println!("[SETUP] step: tray spawned, setup complete");
             
             Ok(())
         })
@@ -721,6 +760,9 @@ pub fn run() {
             // Proxy settings
             commands::get_proxy_settings,
             commands::set_proxy_settings,
+            // Agent personas
+            commands::get_personas,
+            commands::save_personas,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

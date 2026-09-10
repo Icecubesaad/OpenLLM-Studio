@@ -82,7 +82,32 @@ pub fn list_installed_models(root: &Path) -> Result<Vec<Model>, AppError> {
             continue;
         }
 
-        let manifest: LocalModelManifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        // Resilience: a single corrupt manifest.json must not wipe the whole
+        // model list. Skip the bad dir, log it, keep serving every healthy
+        // model. Previously `?` propagated the parse error and list_models()
+        // returned Err for ALL models - the picker went silently empty.
+        let manifest_bytes = match std::fs::read(&manifest_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!(
+                    "[model_store] skipping '{}': cannot read manifest: {}",
+                    entry.path().display(),
+                    e
+                );
+                continue;
+            }
+        };
+        let manifest: LocalModelManifest = match serde_json::from_slice(&manifest_bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!(
+                    "[model_store] skipping '{}': corrupt manifest: {}",
+                    entry.path().display(),
+                    e
+                );
+                continue;
+            }
+        };
         models.push(Model {
             name: manifest.name,
             size: manifest.size,

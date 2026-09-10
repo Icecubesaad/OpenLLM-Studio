@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Notes</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: #f3f4f6;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 40px 16px;
+    }
+    .container {
+      width: 100%;
+      max-width: 520px;
+      background: #ffffff;
+      border-radius: 12px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+      padding: 28px;
+    }
+    h1 {
+      font-size: 1.5rem;
+      color: #111827;
+      margin-bottom: 20px;
+    }
+    form {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    input[type="text"] {
+      flex: 1;
+      padding: 10px 12px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 1rem;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: #2563eb; }
+    button {
+      padding: 10px 18px;
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    ul { list-style: none; }
+    li {
+      padding: 12px 14px;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      color: #374151;
+      background: #f9fafb;
+    }
+    .empty { color: #6b7280; text-align: center; padding: 16px; }
+    .error { color: #dc2626; margin-top: 12px; display: none; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>Task Notes</h1>
+    <form id="note-form">
+      <input type="text" id="note-input" placeholder="Write a note…" autocomplete="off" />
+      <button type="submit">Add Note</button>
+    </form>
+    <p id="error" class="error"></p>
+    <ul id="notes-list"></ul>
+  </main>
+
+  <script>
+    const listEl = document.getElementById('notes-list');
+    const form = document.getElementById('note-form');
+    const input = document.getElementById('note-input');
+    const errorEl = document.getElementById('error');
+
+    async function fetchNotes() {
+      const res = await fetch('/api/notes');
+      if (!res.ok) throw new Error(`Failed to load notes (${res.status})`);
+      return res.json();
+    }
+
+    function renderNotes(notes) {
+      listEl.innerHTML = '';
+      if (!Array.isArray(notes) || notes.length === 0) {
+        const li = document.createElement('li');
+        li.className = 'empty';
+        li.textContent = 'No notes yet.';
+        listEl.appendChild(li);
+        return;
+      }
+      for (const note of notes) {
+        const li = document.createElement('li');
+        li.textContent = note.text;
+        listEl.appendChild(li);
+      }
+    }
+
+    async function refresh() {
+      try {
+        renderNotes(await fetchNotes());
+        errorEl.style.display = 'none';
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.style.display = 'block';
+      }
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        const res = await fetch('/api/notes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        });
+        if (!res.ok) throw new Error(`Failed to add note (${res.status})`);
+        input.value = '';
+        await refresh();
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.style.display = 'block';
+      }
+    });
+
+    refresh();
+  </script>
+</body>
+</html>

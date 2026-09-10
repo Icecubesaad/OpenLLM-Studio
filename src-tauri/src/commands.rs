@@ -2888,6 +2888,47 @@ pub fn set_proxy_settings(
     Ok(())
 }
 
+// ── Agent Personas ──────────────────────────────────────────────────────────
+//
+// Custom-GPT-style presets stored as a JSON array under the
+// `agent_personas` key of the enterprise_config table (same key-value
+// mechanism as proxy_settings / team_host_persist). The frontend owns the
+// schema; Rust only round-trips the blob.
+
+/// Load the saved personas JSON (or `[]` when none exist yet).
+#[tauri::command]
+pub fn get_personas(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+) -> Result<String, String> {
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    let json: Result<String, _> = conn.query_row(
+        "SELECT value FROM enterprise_config WHERE key = 'agent_personas' ORDER BY applied_at DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    );
+    match json {
+        Ok(j) => Ok(j),
+        Err(_) => Ok(String::from("[]")),
+    }
+}
+
+/// Persist the full personas list as a JSON array.
+#[tauri::command]
+pub fn save_personas(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    personas: String,
+) -> Result<(), String> {
+    // Validate before storing so a malformed payload can never poison loads.
+    serde_json::from_str::<serde_json::Value>(&personas)
+        .map_err(|e| format!("Invalid personas JSON: {e}"))?;
+    let conn = rusqlite::Connection::open(db_path.as_path()).map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO enterprise_config (key, value, applied_at) VALUES ('agent_personas', ?1, ?2)",
+        rusqlite::params![personas, chrono::Utc::now().timestamp()],
+    ).map_err(|e| format!("DB error: {e}"))?;
+    Ok(())
+}
+
 // ── Database backup & restore (P2-2) ──
 //
 // Backups are consistent snapshots (SQLite online-backup API, safe under WAL)

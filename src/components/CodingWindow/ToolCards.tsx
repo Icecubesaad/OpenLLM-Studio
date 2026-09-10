@@ -7,6 +7,38 @@ function truncate(str: string, maxLen: number) {
   return str.slice(0, maxLen - 1) + '…';
 }
 
+/** A compact, factual summary for successful tool output shown in the timeline. */
+export function getToolResultSummary(toolName: string, resultContent?: string): string | null {
+  const result = resultContent?.trim();
+  if (!result || /^error\b/i.test(result)) return null;
+
+  if (toolName === 'glob') {
+    const matches = result.match(/^\[glob:\s*(.*?)\s+—\s*(\d+)\s+matches?\]/i);
+    if (matches) {
+      const count = Number(matches[2]);
+      return `${count} ${count === 1 ? 'file' : 'files'} match "${matches[1]}"`;
+    }
+    const noMatches = result.match(/^\[glob:\s*(.*?)\]\s*No matches\.?$/i);
+    if (noMatches) return `No files match "${noMatches[1]}"`;
+  }
+
+  const firstLine = result.split('\n').find((line) => line.trim().length > 0)?.trim();
+  if (!firstLine) return null;
+
+  // Executor results lead with a factual bracket header such as
+  // `[grep: "foo" — 12 matches across 3 files]`. Stripping the bracket outright
+  // discarded the only counts the card had, leaving a bare action label.
+  const bracketOnly = firstLine.match(/^\[([^\]]+)\]$/);
+  if (bracketOnly) {
+    // Drop the tool-name prefix; the card header already names the action.
+    const facts = bracketOnly[1].replace(/^[a-z_]+:\s*/i, '').trim();
+    return facts ? truncate(facts, 110) : null;
+  }
+
+  const withoutHeader = firstLine.replace(/^\[[^\]]+\]\s*/, '').trim();
+  return truncate(withoutHeader || firstLine, 110);
+}
+
 /** Inline spinner SVG for tool call cards */
 export function Spinner({ className = '' }: { className?: string }) {
   return (
@@ -172,7 +204,7 @@ export function SubagentToolCard({
         className={cn(
           'border rounded-lg px-2.5 py-2 cursor-pointer transition-colors',
           isInProgress
-            ? 'border-amber-500/30 bg-amber-500/[0.03] hover:bg-amber-500/[0.06]'
+            ? 'border-[rgba(193,95,60,0.30)] bg-[rgba(193,95,60,0.03)] hover:bg-[rgba(193,95,60,0.06)]'
             : isFailed
             ? 'border-red-500/20 bg-red-500/[0.02] hover:bg-red-500/[0.05]'
             : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)]',
@@ -181,13 +213,13 @@ export function SubagentToolCard({
       >
         {/* Header row */}
         <div className="flex items-center gap-1.5 text-[13px]">
-          <svg className="w-3.5 h-3.5 flex-shrink-0 text-amber-400/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3.5 h-3.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
           <span className={cn(
             'font-medium',
-            isInProgress ? 'text-amber-400/90' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
+            isInProgress ? 'text-[#D38A70]' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
           )}>
             {isBatch
               ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
@@ -195,13 +227,13 @@ export function SubagentToolCard({
           </span>
           {/* Status indicator */}
           {isInProgress && (
-            <span className="flex items-center gap-1 text-[12px] text-amber-400/70">
+            <span className="flex items-center gap-1 text-[12px] text-[#D38A70]">
               <Spinner className="w-3 h-3" />
               {runningCount > 0 ? `running ${runningCount}…` : 'starting…'}
             </span>
           )}
           {isDone && !isFailed && (
-            <svg className="w-3.5 h-3.5 text-[#3fb950] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5 text-[#b8b3aa] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           )}
@@ -225,7 +257,7 @@ export function SubagentToolCard({
                 <span className={cn(
                   'flex-shrink-0 px-1.5 py-0.5 rounded text-[11px] font-mono font-medium',
                   isInProgress
-                    ? 'bg-amber-500/15 text-amber-300/80'
+                    ? 'bg-[rgba(193,95,60,0.15)] text-[#D38A70]'
                     : isFailed
                     ? 'bg-red-500/10 text-red-400/70'
                     : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]',
@@ -313,8 +345,39 @@ export function UnifiedToolCard({
     memory_store: { active: 'Storing memory', past: 'Stored memory' },
     memory_recall: { active: 'Recalling memory', past: 'Recalled memory' },
     memory_forget: { active: 'Forgetting memory', past: 'Forgot memory' },
+    search_codebase: { active: 'Searching codebase', past: 'Searched codebase' },
+    find_symbol: { active: 'Finding symbol', past: 'Found symbol' },
+    get_callers: { active: 'Finding callers', past: 'Found callers' },
+    get_callees: { active: 'Finding callees', past: 'Found callees' },
+    get_implementations: { active: 'Finding implementations', past: 'Found implementations' },
+    blast_radius: { active: 'Checking blast radius', past: 'Checked blast radius' },
+    run_tests: { active: 'Running tests', past: 'Ran tests' },
+    lsp: { active: 'Querying language server', past: 'Queried language server' },
+    skill: { active: 'Loading skill', past: 'Loaded skill' },
+    todowrite: { active: 'Updating tasks', past: 'Updated tasks' },
+    start_process: { active: 'Starting process', past: 'Started process' },
+    read_process_output: { active: 'Reading process output', past: 'Read process output' },
+    kill_process: { active: 'Stopping process', past: 'Stopped process' },
+    list_processes: { active: 'Listing processes', past: 'Listed processes' },
+    monitor: { active: 'Monitoring', past: 'Monitored' },
+    git_status: { active: 'Checking git status', past: 'Checked git status' },
+    git_diff: { active: 'Reading git diff', past: 'Read git diff' },
+    git_commit: { active: 'Committing', past: 'Committed' },
+    git_branch: { active: 'Switching branch', past: 'Switched branch' },
+    create_checkpoint: { active: 'Creating checkpoint', past: 'Created checkpoint' },
+    undo_checkpoint: { active: 'Restoring checkpoint', past: 'Restored checkpoint' },
+    search_mcp_tools: { active: 'Searching MCP tools', past: 'Searched MCP tools' },
+    attempt_completion: { active: 'Completing', past: 'Completed' },
   };
-  const actionInfo = actionMap[toolName] || { active: 'Working', past: 'Done' };
+  // MCP tools are discovered at runtime, so derive a readable action from the
+  // `mcp_<server>_<tool>` naming convention rather than falling back to "Done".
+  const mcpAction = ((): { active: string; past: string } | null => {
+    if (!toolName.startsWith('mcp_')) return null;
+    const readable = toolName.slice(4).replace(/_/g, ' ').trim();
+    if (!readable) return null;
+    return { active: `Running ${readable}`, past: `Ran ${readable}` };
+  })();
+  const actionInfo = actionMap[toolName] || mcpAction || { active: 'Working', past: 'Done' };
 
   // Extract path/filename from args (handles both parsed and raw streaming args)
   const rawArgs = (args.__raw as string | undefined) || '';
@@ -381,6 +444,10 @@ export function UnifiedToolCard({
   const query =
     (typeof args.query === 'string' ? args.query : '') ||
     extractFromRaw('query') ||
+    '';
+  const pattern =
+    (typeof args.pattern === 'string' ? args.pattern : '') ||
+    extractFromRaw('pattern') ||
     '';
   const webUrl =
     (typeof args.url === 'string' ? args.url : '') ||
@@ -540,8 +607,14 @@ export function UnifiedToolCard({
       return isInProgress ? 'Forgetting…' : 'Forgot memory';
     }
     if (toolName === 'search_code' || toolName === 'grep') {
-      if (!query) return isInProgress ? 'Searching…' : 'Searched codebase';
-      return `${isInProgress ? 'Searching' : 'Searched'} "${truncate(query, 30)}"`;
+      const search = query || pattern;
+      if (!search) return isInProgress ? 'Searching…' : 'Searched codebase';
+      return `${isInProgress ? 'Searching' : 'Searched'} "${truncate(search, 30)}"`;
+    }
+    if (toolName === 'glob') {
+      if (!pattern) return isInProgress ? 'Finding files…' : 'Found files';
+      const summary = isDone ? getToolResultSummary(toolName, resultContent) : null;
+      return summary ?? `${isInProgress ? 'Finding files matching' : 'Searched for'} "${truncate(pattern, 36)}"`;
     }
     if (toolName === 'run_command') {
       if (!commandReady) return isInProgress ? 'Running…' : 'Ran a command';
@@ -584,6 +657,10 @@ export function UnifiedToolCard({
   };
 
   const label = buildLabel();
+  const resultSummary = getToolResultSummary(toolName, resultContent);
+  const resultPreview = resultContent
+    ? truncate(resultContent.trim(), 1_200)
+    : '';
   const fileText = pathReady
     ? `${fileName}${reviewCount && reviewCount > 1 ? ` (${reviewCount} edits)` : ''}`
     : '';
@@ -606,8 +683,8 @@ export function UnifiedToolCard({
     <span className="flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ml-0.5 font-mono text-[12px]">
       {lineBadge.split(' ').map((part, i) => {
         let colorClass = 'text-[#8a8a8a]';
-        if (part.startsWith('+')) colorClass = 'text-[#3fb950]';
-        if (part.startsWith('-')) colorClass = 'text-[#f85149]';
+        if (part.startsWith('+')) colorClass = 'text-[#b8b3aa] font-medium';
+        if (part.startsWith('-')) colorClass = 'text-[#E07070] font-medium';
         return (
           <span key={i} className={colorClass}>
             {part}
@@ -623,7 +700,7 @@ export function UnifiedToolCard({
         className={cn(
           'flex items-center gap-1.5 text-[13px] cursor-pointer w-full max-w-full transition-colors',
           isInProgress
-            ? 'text-amber-400/90 animate-pulse'
+            ? 'text-[#D38A70] animate-pulse'
             : 'text-[#8a8a8a] hover:text-[#a09d96]',
         )}
         onClick={() => setExpanded(!expanded)}
@@ -710,9 +787,9 @@ export function UnifiedToolCard({
         </svg>
 
         {/* Always pulse when in-flight; spinner when we have no line progress yet */}
-        {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-amber-400 ml-0.5 flex-shrink-0" />}
+        {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-[#D38A70] ml-0.5 flex-shrink-0" />}
         {isInProgress && lineBadge && (
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D38A70] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
         )}
         {isFailed && (
           <svg className="w-3 h-3 text-red-400 ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -721,8 +798,9 @@ export function UnifiedToolCard({
         )}
       </div>
 
-      {expanded && (pathReady || commandReady || query || webUrl || lineBadge || toolName.startsWith('memory_')) && (
-        <div className="flex items-center gap-1.5 text-[13px] mt-1 flex-wrap">
+      {expanded && (pathReady || commandReady || query || pattern || webUrl || lineBadge || resultSummary || toolName.startsWith('memory_')) && (
+        <div className="mt-1 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[13px] flex-wrap">
           <span className="text-[#8a8a8a]">{displayAction}</span>
 
           {toolName === 'webfetch' && webUrl ? (
@@ -767,6 +845,13 @@ export function UnifiedToolCard({
             <span className="text-[12px] text-[#8a8a8a] whitespace-nowrap flex-shrink-0">
               L{readStart}-L{readEnd}
             </span>
+          )}
+
+          </div>
+          {resultPreview && (
+            <pre className="max-h-44 overflow-auto rounded-md border border-[rgba(250,249,245,0.06)] bg-[#0e0e0d] px-2.5 py-2 text-[11px] leading-relaxed text-[#b8b3aa] font-mono whitespace-pre-wrap break-words">
+              {resultPreview}
+            </pre>
           )}
         </div>
       )}
@@ -910,10 +995,10 @@ export function CommandRunCard({
           : 'starting'
         : 'running';
   const statusClass = isFailed
-    ? 'text-red-400 bg-red-400/10'
+    ? 'text-[#E07070] bg-[rgba(224,112,112,0.1)]'
     : isDone
-      ? 'text-emerald-400/90 bg-emerald-400/10'
-      : 'text-amber-400/90 bg-amber-400/10';
+      ? 'text-[#7AC090] bg-[rgba(122,192,144,0.1)]'
+      : 'text-[#D38A70] bg-[rgba(193,95,60,0.12)]';
 
   return (
     <div
@@ -959,7 +1044,7 @@ export function CommandRunCard({
         >
           {statusLabel}
         </span>
-        {isInProgress && <Spinner className="w-3 h-3 text-amber-400 flex-shrink-0" />}
+        {isInProgress && <Spinner className="w-3 h-3 text-[#C15F3C] flex-shrink-0" />}
         <button
           type="button"
           onClick={handleCopyCmd}

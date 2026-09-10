@@ -3,14 +3,18 @@ import { useState, useEffect, useMemo } from 'react';
 export interface CloudModelInfo {
   id: string;
   name: string;
-  provider: 'openrouter' | 'openai' | 'claude';
+  provider: 'openrouter' | 'openai' | 'claude' | 'ninerouter';
 }
+
+/** Local OpenAI-compatible proxy (9router). Override via env at build time. */
+export const NINEROUTER_BASE_URL = 'http://localhost:20128/v1';
 
 export interface CategorizedModels {
   local: string[];
   openrouter: CloudModelInfo[];
   openai: CloudModelInfo[];
   claude: CloudModelInfo[];
+  ninerouter: CloudModelInfo[];
 }
 
 export function useCloudModels(
@@ -22,6 +26,7 @@ export function useCloudModels(
   const [openRouterModels, setOpenRouterModels] = useState<CloudModelInfo[]>([]);
   const [openAiModels, setOpenAiModels] = useState<CloudModelInfo[]>([]);
   const [claudeModels, setClaudeModels] = useState<CloudModelInfo[]>([]);
+  const [nineRouterModels, setNineRouterModels] = useState<CloudModelInfo[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -33,6 +38,10 @@ export function useCloudModels(
       const promises: Promise<void>[] = [
         fetchOpenRouterModels().then((models) => {
           if (!cancelled) setOpenRouterModels(models);
+        }),
+        // 9router is a local proxy — always probe it, no key required.
+        fetchNineRouterModels().then((models) => {
+          if (!cancelled) setNineRouterModels(models);
         }),
       ];
 
@@ -74,14 +83,31 @@ export function useCloudModels(
       openrouter: openRouterModels,
       openai: openAiModels,
       claude: claudeModels,
+      ninerouter: nineRouterModels,
     }),
-    [localModelsKey, openRouterModels, openAiModels, claudeModels]
+    [localModelsKey, openRouterModels, openAiModels, claudeModels, nineRouterModels]
   );
 
   return {
     models,
     loading,
   };
+}
+
+async function fetchNineRouterModels(): Promise<CloudModelInfo[]> {
+  try {
+    const res = await fetch(`${NINEROUTER_BASE_URL}/models`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.data || []).map((m: { id: string; name?: string }) => ({
+      id: m.id,
+      name: m.name || m.id,
+      provider: 'ninerouter' as const,
+    }));
+  } catch {
+    // Proxy offline — the section just stays empty.
+    return [];
+  }
 }
 
 async function fetchOpenRouterModels(): Promise<CloudModelInfo[]> {

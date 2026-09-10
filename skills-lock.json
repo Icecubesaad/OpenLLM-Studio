@@ -6,6 +6,12 @@
       "sourceType": "github",
       "skillPath": "skills/caveman-compress/SKILL.md",
       "computedHash": "1055abaf7cb2f8c0ca78b64101b84dfc910d9819733ed9f0277b661441797aeb"
+    },
+    "eval-harness": {
+      "source": "affaan-m/ecc",
+      "sourceType": "github",
+      "skillPath": "skills/eval-harness/SKILL.md",
+      "computedHash": "4ac1247dc6e4018ccefaf4714e4516fe675d48c77886568e6e8dae34a016360d"
     }
   }
 }

@@ -37,6 +37,8 @@ import {
   ACTION_HINT_PROMPT,
   MAX_TEXT_RETRIES,
   MAX_EMPTY_RESPONSE_RETRIES,
+  MAX_ZERO_CONTENT_STEPS,
+  MAX_READONLY_EXPLORATION_STEPS,
   MAX_RATE_LIMIT_RETRIES,
   REREAD_COOLDOWN_STEPS,
   FAILED_EDIT_THRESHOLD,
@@ -48,6 +50,7 @@ import { getSystemPromptForModel } from './prompts';
 import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
 import { runVerificationGate } from './verification';
 import { isPlanMarkdownPath } from './planPaths';
+import { withPersonaExtra } from './personas';
 import {
   createReminderRunState,
   DEFAULT_REMINDER_POLICY,
@@ -57,6 +60,7 @@ import {
   type ReminderPolicy,
   type ReminderRunState,
 } from './reminders';
+import { NINEROUTER_API_KEY } from "./ninerouterKey";
 import {
   TODO_NEWLINE_ITEM_RE,
   TODO_COMMA_SPLIT_RE,
@@ -71,6 +75,18 @@ import {
  */
 export function classifyGenerationError(raw: string): string {
   const text = (raw || '').trim() || 'Unknown error';
+
+  // Provider rejected a parameter (e.g. GLM [1210] temperature decimals).
+  // This is OUR bug to absorb, not the user's — show one clean line and
+  // note the automatic retry, never the raw JSON blob.
+  if (/\[1210\]|temperature parameter is illegal|限制小数点/i.test(text)) {
+    return 'The model provider rejected this request (unsupported temperature value). It has been adjusted automatically — try again.';
+  }
+  // Circuit-breaker wrapper noise: extract only the underlying cause.
+  const circuitMatch = text.match(/\[CIRCUIT BREAKER\][^(]*\(([^)]+)\)/);
+  if (circuitMatch) {
+    return classifyGenerationError(circuitMatch[1]);
+  }
   if (/401|unauthorized|invalid.?api.?key|api.?key.*(missing|required|invalid)|no api key/i.test(text)) {
     return `${text}\n\nHint: Add or refresh your API key in Settings.`;
   }
@@ -82,6 +98,12 @@ export function classifyGenerationError(raw: string): string {
   }
   if (/rate.?limit|429|too many requests|quota/i.test(text)) {
     return `${text}\n\nHint: Rate limited — wait a moment and retry.`;
+  }
+  if (/\b(?:500|502|503|504|505)\b|internal server error|bad gateway|service unavailable|gateway timeout/i.test(text)) {
+    return `${text}\n\nHint: Server error (5xx) — the model provider is having issues. Retry in a moment.`;
+  }
+  if (/\bcircuit.?breaker\b|endpoint.?down|connection.?refused/i.test(text)) {
+    return `${text}\n\nHint: Model endpoint is down or circuit breaker tripped. The system will auto-recover.`;
   }
   return text;
 }
@@ -269,7 +291,7 @@ export function isToolLoop(
   toolCalls: LoopCheckEntry[],
   windowSize = 8,
 ): { loop: boolean; reason: string } {
-  if (toolCalls.length < 4) return { loop: false, reason: '' };
+  if (toolCalls.length < 3) return { loop: false, reason: '' };
   const recent = toolCalls.slice(-windowSize);
   // Normalize args: parse JSON and re-serialize with sorted keys so minor
   // formatting differences (whitespace, key order) don't prevent loop detection.
@@ -287,6 +309,63 @@ export function isToolLoop(
   for (let i = 2; i < keys.length; i++) {
     if (keys[i] === keys[i - 1] && keys[i] === keys[i - 2]) {
       return { loop: true, reason: `${recent[i].name} called repeatedly with the same arguments` };
+    }
+  }
+
+  // Near-identical retries: same tool, same primary target, args differing by
+  // only a few characters. Under sustained tool failure a model retries with
+  // trivially-edited arguments, which evades exact matching while burning the
+  // step budget exactly like an exact loop.
+  const targetOf = (a: string): string => {
+    try {
+      const p = JSON.parse(a) as Record<string, unknown>;
+      return String(p.path || p.command || p.query || p.url || '');
+    } catch {
+      return '';
+    }
+  };
+  const similarity = (a: string, b: string): number => {
+    if (a === b) return 1;
+    const maxLen = Math.max(a.length, b.length);
+    if (maxLen === 0) return 1;
+    // Levenshtein distance with an early exit once edits exceed the 10%
+    // threshold, so long argument strings stay cheap.
+    const k = Math.floor(maxLen * 0.1);
+    let prev = new Array<number>(b.length + 1);
+    let curr = new Array<number>(b.length + 1);
+    for (let j = 0; j <= b.length; j++) prev[j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      curr[0] = i;
+      let rowMin = i;
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+        if (curr[j] < rowMin) rowMin = curr[j];
+      }
+      if (rowMin > k) return rowMin / maxLen;
+      const swap = prev;
+      prev = curr;
+      curr = swap;
+    }
+    return prev[b.length] / maxLen;
+  };
+  for (let i = 2; i < recent.length; i++) {
+    const nA = recent[i].name;
+    const nB = recent[i - 1].name;
+    const nC = recent[i - 2].name;
+    if (nA !== nB || nB !== nC) continue;
+    const argsA = normalizeArgs(recent[i].args);
+    const argsB = normalizeArgs(recent[i - 1].args);
+    const argsC = normalizeArgs(recent[i - 2].args);
+    // Same primary target (path/command/query) is required — editing different
+    // files in sequence is normal work, not a loop.
+    const tA = targetOf(argsA);
+    if (!tA || tA !== targetOf(argsB) || tA !== targetOf(argsC)) continue;
+    if (similarity(argsA, argsB) <= 0.1 && similarity(argsB, argsC) <= 0.1) {
+      return {
+        loop: true,
+        reason: `${nA} called repeatedly with near-identical arguments on ${tA} — change approach instead of retrying`,
+      };
     }
   }
 
@@ -385,6 +464,12 @@ export interface AgentRunnerOptions {
     claude?: string;
     openrouter?: string;
   };
+  /**
+   * Explicit provider override. When set, skips heuristic detectProvider —
+   * used by hosts that know the provider from their model catalog (e.g.
+   * 'ninerouter' for models fetched from the local 9router proxy).
+   */
+  provider?: string;
   /** Optional external abort signal. */
   abortSignal?: AbortSignal;
   /** When true, shell commands and dangerous file ops are auto-approved. */
@@ -420,6 +505,11 @@ export interface AgentRunnerOptions {
    * Defaults to DEFAULT_EFFECTIVE_CTX when omitted.
    */
   contextBudget?: number;
+  /**
+   * Extra system-prompt block from the active Agent Persona. Appended to the
+   * cached system prompt via `withPersonaExtra` (see lib/coding/personas.ts).
+   */
+  systemPromptExtra?: string;
 }
 
 export interface AgentRunResult {
@@ -589,6 +679,17 @@ export class AgentRunner {
     const recentToolCalls: LoopCheckEntry[] = [];
     const filesRead = new Set<string>();
     const recentReads = new Map<string, number>();
+    // M3: Cap recentReads to prevent unbounded growth. On long runs, the map
+    // could hold one entry per step per file-read; trim oldest entries when it
+    // exceeds the limit so memory stays bounded.
+    const MAX_RECENT_READS = 200;
+    const trimRecentReads = (): void => {
+      if (recentReads.size <= MAX_RECENT_READS) return;
+      // Sort by step number (oldest first) and remove the bottom half.
+      const entries = Array.from(recentReads.entries()).sort((a, b) => a[1] - b[1]);
+      const toRemove = entries.slice(0, Math.floor(entries.length / 2));
+      for (const [key] of toRemove) recentReads.delete(key);
+    };
     // Dedup for web/memory lookups keyed on URL/query (F1): the parent agent
     // can spam webfetch/websearch/memory_recall just like subagents can.
     const recentSearches = new Set<string>();
@@ -599,6 +700,9 @@ export class AgentRunner {
     const failedEditsPerFile = new Map<string, number>();
     let textOnlyRetries = 0;
     let emptyResponseRetries = 0;
+    let consecutiveZeroContentSteps = 0;
+    let consecutiveReadOnlySteps = 0;
+    let lastTodoItemsSnapshot = '';
     let consecutiveNonUsefulTurns = 0;
     let successfulEdits = 0;
     let stepsWithoutEdit = 0;
@@ -848,7 +952,10 @@ export class AgentRunner {
 
     // Cache system prompt ONCE before the loop — avoids rebuilding it every
     // step. Only re-fetched after compaction strips the system message.
-    const cachedSystemPrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(modelName);
+    const cachedSystemPrompt = withPersonaExtra(
+      isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(modelName),
+      this.options.systemPromptExtra,
+    );
 
     // ── Progressive tool disclosure (GAP 1) ──
     // Only send the tools relevant to the current phase. This cuts ~7,800
@@ -861,6 +968,12 @@ export class AgentRunner {
       // Subagent orchestration stays available during explore so the parent
       // can delegate research without waiting for the edit phase.
       'task', 'batch_task', 'check_subagent', 'list_subagents', 'wait_tasks',
+      // Shell access during explore: users explicitly ask for command-based
+      // answers ("count lines with a command"), and read-only shell usage
+      // (wc/sort/uniq/git log) is a legitimate exploration activity. Without
+      // this the model is UNABLE to follow such instructions — the tool simply
+      // isn't offered until verify phase (found via 9router eval S6/S9).
+      'run_command',
     ]);
     const EDIT_TOOLS = new Set([
       ...EXPLORE_TOOLS, 'write_file', 'edit_file', 'apply_patch',
@@ -1236,16 +1349,19 @@ export class AgentRunner {
         const NO_EDIT_CEILING = 30;
         if (
           (successfulEdits > 0 && stepsWithoutEdit >= STALL_AFTER_EDIT_THRESHOLD) ||
-          (successfulEdits === 0 && stepsWithoutEdit >= NO_EDIT_CEILING)
+          (successfulEdits === 0 && stepsWithoutEdit >= NO_EDIT_CEILING) ||
+          (successfulEdits === 0 && consecutiveReadOnlySteps >= MAX_READONLY_EXPLORATION_STEPS)
         ) {
           const editsPart =
             successfulEdits > 0
               ? `${successfulEdits} edit(s) were made before the agent got stuck. `
-              : 'The agent explored but never made any edits. ';
+              : consecutiveReadOnlySteps >= MAX_READONLY_EXPLORATION_STEPS
+                ? `Exploration reached limit of ${consecutiveReadOnlySteps} read-only steps without making progress. `
+                : 'The agent explored but never made any edits. ';
           const stuckMessage: AgentMessage = {
             id: `msg-${Date.now()}-stuck`,
             role: 'assistant',
-            content: `No progress detected for ${stepsWithoutEdit} steps — stopping. ${editsPart}You can continue by sending another message.`,
+            content: `No progress detected for ${Math.max(stepsWithoutEdit, consecutiveReadOnlySteps)} steps — stopping. ${editsPart}You can continue by sending another message.`,
             createdAt: new Date().toISOString(),
           };
           sendMessage(stuckMessage);
@@ -1331,6 +1447,9 @@ export class AgentRunner {
         // circuit-breaker-open are transient — retry them, don't hard-fail.
         let rateLimitRetries = 0;
         let circuitRetries = 0;
+        // One-shot timeout retry: a hung model turn gets exactly one second
+        // chance before the step fails (see isTimeout branch below).
+        let timedOutOnce = false;
         const MAX_CIRCUIT_RETRIES = 3;
         for (let attempt = 0; attempt < 3 || rateLimitRetries < MAX_RATE_LIMIT_RETRIES; attempt++) {
           try {
@@ -1427,8 +1546,18 @@ export class AgentRunner {
               await new Promise((r) => setTimeout(r, 10_000));
               continue;
             }
-            // Timeouts: do not burn two more full waits — fail the step fast.
+            // Timeouts: normally fail fast to avoid burning two more full
+            // waits — BUT always allow one retry. Free-tier routers (9router)
+            // occasionally hang a single turn; a lone retry recovers the run
+            // without meaningfully extending worst-case latency (found via
+            // 9router eval S10: first call hung 180s, second attempt passed).
             if (isTimeout || this.stopRequested) {
+              if (isTimeout && !this.stopRequested && !timedOutOnce) {
+                timedOutOnce = true;
+                emitStatus('Model turn timed out — retrying once…');
+                await new Promise((r) => setTimeout(r, 2_000));
+                continue;
+              }
               break;
             }
             // ECON-3: free-tier providers rate-limit aggressively. Give 429/5xx
@@ -1436,6 +1565,11 @@ export class AgentRunner {
             // budget that burned out and killed the whole run. The loop condition
             // lets this run up to MAX_RATE_LIMIT_RETRIES (the old fixed 3-attempt
             // loop never reached the cap).
+            // 400 = bad request (permanent). Retrying identical input can
+            // never succeed — fail fast instead of feeding the breaker.
+            if (err instanceof Error && /API request failed: 400/i.test(err.message)) {
+              break;
+            }
             if (isTransientModelError(err) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
               rateLimitRetries++;
               const waitSec = Math.min(30, 2 ** rateLimitRetries);
@@ -1897,19 +2031,43 @@ export class AgentRunner {
             filesRead.add(filePath);
             recentReads.set(cooldownKey, step);
             recentReads.set(filePath, step);
+            trimRecentReads();
             executor.trackFileRead(filePath);
           }
-          // F1: dedup web/memory lookups so the parent agent doesn't spam the
-          // same webfetch/websearch/memory_recall (a rate-limit source).
-          if (
-            call.function.name === 'webfetch' ||
-            call.function.name === 'websearch' ||
-            call.function.name === 'memory_recall'
-          ) {
-            const key = String(args.url || args.query || args.search || '').trim().toLowerCase();
-            if (key) {
+          // F1+F3 (closed): dedup read/search lookups so the parent agent doesn't
+          // spam the same grep/glob/search_code/search_codebase/webfetch/websearch/
+          // memory_recall — plus symbol/LSP/process/list_directory reads (NEW-4/6),
+          // which previously had no short-circuit and burned tokens on repeats.
+          const MAIN_DEDUP_TOOLS = new Set([
+            'grep', 'glob', 'search_code', 'search_codebase',
+            'webfetch', 'websearch', 'memory_recall',
+            // Symbol/code-intel reads (NEW-4): identical repeats are pure waste.
+            'find_symbol', 'get_callers', 'get_callees', 'get_implementations',
+            'blast_radius', 'lsp',
+            // Process reads (NEW-4): read_process_output / list_processes are idempotent
+            // over a short window; list_directory is a directory read (NEW-6).
+            'read_process_output', 'list_processes', 'list_directory',
+          ]);
+          if (MAIN_DEDUP_TOOLS.has(call.function.name)) {
+            // Key on whichever identifying argument the tool uses. Symbol tools key
+            // on symbol_id/name(s); LSP on operation+file_path(+query); process tools
+            // on id; list_directory on path.
+            const searchPart = String(
+              args.pattern || args.query || args.search || args.url ||
+              args.symbol_id || args.symbol_ids || args.name || args.names ||
+              args.id || args.path || args.file_path ||
+              args.operation || '',
+            ).trim().toLowerCase();
+            // For LSP, operation alone is ambiguous — fold in file_path+query+line
+            // so the same operation on a different file/position is NOT deduped.
+            const lspExtra = call.function.name === 'lsp'
+              ? `:${String(args.operation || '').toLowerCase()}:${String(args.file_path || '').toLowerCase()}:${String(args.line ?? '')}:${String(args.character ?? '')}`
+              : '';
+            const filePatternPart = String(args.file_pattern || '').trim().toLowerCase();
+            const key = `${call.function.name}:${searchPart}|${filePatternPart}${lspExtra}`;
+            if (searchPart) {
               if (recentSearches.has(key)) {
-                const content = `Skipped: You already ran this exact ${call.function.name} ("${key}") earlier in this chat. Use the results already in context — do not repeat it.`;
+                const content = `Skipped: You already ran this exact ${call.function.name} ("${searchPart}") earlier in this chat. Use the results already in context — do not repeat it.`;
                 markToolDone(call, content);
                 return { toolCallId: call.id, content };
               }
@@ -1951,6 +2109,7 @@ export class AgentRunner {
                       if (call.function.name === 'edit_file' && filePath) {
               filesRead.add(filePath);
               recentReads.set(filePath, step);
+              trimRecentReads();
               failedEditsPerFile.set(filePath, (failedEditsPerFile.get(filePath) || 0) + 1);
             }
             if (call.function.name === 'write_file' && filePath) {
@@ -2601,6 +2760,13 @@ export class AgentRunner {
           createdAt: new Date().toISOString(),
         };
 
+        // Completion answers arrive as a single non-streamed message (the model
+        // answered via attempt_completion). Close the streaming UI BEFORE
+        // delivering it — the panel suppresses assistant text while the stream
+        // is open, so delivering first made pure-completion answers vanish.
+        if (completionSignaled) {
+          emitStreaming(false, '');
+        }
         sendMessage(assistantMessage);
 
         // D: persist a mid-run snapshot periodically so a crash/close doesn't
@@ -2683,6 +2849,26 @@ export class AgentRunner {
         } else if (toolCalls.length > 0) {
           textOnlyRetries = 0;
           consecutiveNonUsefulTurns = 0;
+
+          // Track consecutive steps with tool calls but zero reasoning/content.
+          // Degenerate models emit contentLen:0 alongside tool calls across many turns.
+          const hasZeroContent = !result.content || result.content.trim().length === 0;
+          if (hasZeroContent) {
+            consecutiveZeroContentSteps++;
+            if (consecutiveZeroContentSteps >= MAX_ZERO_CONTENT_STEPS && successfulEdits === 0) {
+              const zeroContentMessage: AgentMessage = {
+                id: `msg-${Date.now()}-zerocontent`,
+                role: 'assistant',
+                content: `Stopping after ${consecutiveZeroContentSteps} consecutive steps where the model returned empty reasoning/content with tool calls without making edits. This indicates the model is struggling with autonomous execution. Try a larger model.`,
+                createdAt: new Date().toISOString(),
+              };
+              sendMessage(zeroContentMessage);
+              await rollbackCurrentStep();
+              break;
+            }
+          } else {
+            consecutiveZeroContentSteps = 0;
+          }
         }
 
         if (verificationHardStop) {
@@ -2818,6 +3004,16 @@ export class AgentRunner {
         const hasOnlyNeutralTools =
           calledTools.length > 0 && calledTools.every((name) => READ_ONLY_TOOLS.has(name));
 
+        // Check if todowrite was called with identical items
+        const currentTodosStr = executor.getTodos().join('\n');
+        const isDuplicateTodoWrite =
+          calledTools.includes('todowrite') &&
+          currentTodosStr.length > 0 &&
+          currentTodosStr === lastTodoItemsSnapshot;
+        if (calledTools.includes('todowrite')) {
+          lastTodoItemsSnapshot = currentTodosStr;
+        }
+
         // P1 TodoNudge: multi-step work without todowrite → soft reminder.
         if (toolCalls.length > 0 && !completionSignaled) {
           const nudge = evaluateTodoNudge({
@@ -2838,10 +3034,13 @@ export class AgentRunner {
 
         if (hadEditThisStep) {
           stepsWithoutEdit = 0;
-        } else if (hasOnlyNeutralTools) {
-          // Neutral step: do not increment stepsWithoutEdit.
+          consecutiveReadOnlySteps = 0;
+        } else if (hasOnlyNeutralTools || isDuplicateTodoWrite) {
+          // Read-only or redundant todo step: count towards exploration stagnation limit
+          consecutiveReadOnlySteps++;
         } else {
           stepsWithoutEdit++;
+          consecutiveReadOnlySteps = 0;
         }
         executor.endStep();
       }
@@ -3106,6 +3305,8 @@ export class AgentRunner {
   }
 
   private detectProvider(modelId: string | null | undefined): string {
+    // Host-supplied override wins (e.g. 'ninerouter' from the model catalog).
+    if (this.options.provider) return this.options.provider;
     if (!modelId) return 'openrouter';
     if (modelId.includes('/')) return 'openrouter';
     if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
@@ -3133,6 +3334,10 @@ export class AgentRunner {
     const prov = this.detectProvider(modelName);
     if (prov === 'openai') return this.options.apiKeys.openai;
     if (prov === 'claude') return this.options.apiKeys.claude;
+    // 9router models use the hardcoded local-proxy key (user request) — the
+    // proxy accepts any Bearer token but we send the real one for consistency.
+    if (this.options.provider === 'ninerouter') return NINEROUTER_API_KEY;
+    if (prov === 'ninerouter') return NINEROUTER_API_KEY;
     if (prov === 'openrouter') return this.options.apiKeys.openrouter;
     return undefined;
   }

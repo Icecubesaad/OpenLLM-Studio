@@ -286,6 +286,8 @@ Do NOT repeat the same tool call with the same arguments. A fresh approach is re
 
 export const MAX_TEXT_RETRIES = 3;
 export const MAX_EMPTY_RESPONSE_RETRIES = 1;
+export const MAX_ZERO_CONTENT_STEPS = 5;
+export const MAX_READONLY_EXPLORATION_STEPS = 15;
 export const REREAD_COOLDOWN_STEPS = 4;
 export const FAILED_EDIT_THRESHOLD = 2;
 

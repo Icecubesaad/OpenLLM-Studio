@@ -29,9 +29,8 @@ import type { PendingEdit } from './types';
 import { calculateLineDiffStats, normalizeLineEndings } from './diffStats';
 import { applyOutputLimit } from './agentConstants';
 import {
-  TODO_NEWLINE_ITEM_RE,
-  TODO_COMMA_SPLIT_RE,
   isTodoDone,
+  normalizeTodoItems,
   stripTodoMarker,
 } from './todoMarkers';
 import { getOutputCapForModel } from './modelTiers';
@@ -120,6 +119,10 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   attempt_completion: 'read-only',
   todowrite: 'read-only',
   memory_recall: 'read-only',
+  // LSP only queries the language server (definitions, references, hover,
+  // symbols). Classifying it as a write made a read-only IDE lookup prompt
+  // for approval, including in plan mode where it is offered as read-only.
+  lsp: 'read-only',
 
   // workspace-write
   write_file: 'workspace-write',
@@ -129,10 +132,11 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
   create_directory: 'workspace-write',
   rename_path: 'workspace-write',
   memory_store: 'workspace-write',
-  lsp: 'workspace-write',
   git_branch: 'workspace-write',
   create_checkpoint: 'workspace-write',
   undo_checkpoint: 'workspace-write',
+  // A commit only mutates the local repository — it does not reach the network.
+  git_commit: 'workspace-write',
 
   // destructive
   delete_path: 'destructive',
@@ -150,7 +154,6 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
     websearch: 'network',
     task: 'network',
     batch_task: 'network',
-    git_commit: 'network',
 
     // read-only (subagent status checks — pure in-memory reads, no network/writes)
     check_subagent: 'read-only',
@@ -244,6 +247,10 @@ export class ToolExecutor {
   /** Path → last "virtual step" when read; used for cross-turn re-read cooldown. */
   private sessionReadSteps: Map<string, number> = new Map();
   private sessionStepCounter = 0;
+  /** Maximum number of file reads remembered per session. Entries beyond this
+   *  are evicted oldest-first (LRU). 2000 is generous: it covers a deep
+   *  multi-file investigation while keeping the seed/snapshot bounded. */
+  static readonly MAX_RECENT_FILE_READS = 2000;
 
   /** Custom agents loaded from `.openllm/agents/*.md`. Used to resolve agent
    *  names in the `task` tool beyond the built-in definitions. */
@@ -312,8 +319,16 @@ export class ToolExecutor {
 
   trackFileRead(path: string): void {
     if (!this.recentFileReads) this.recentFileReads = new Set();
+    this.recentFileReads.delete(path);
     this.recentFileReads.add(path);
     this.sessionStepCounter += 1;
+    if (this.recentFileReads.size > ToolExecutor.MAX_RECENT_FILE_READS) {
+      const oldest = this.recentFileReads.values().next().value as string | undefined;
+      if (oldest !== undefined) {
+        this.recentFileReads.delete(oldest);
+        this.sessionReadSteps.delete(oldest.replace(/[\\]/g, '/'));
+      }
+    }
     this.sessionReadSteps.set(path.replace(/\\/g, '/'), this.sessionStepCounter);
   }
 
@@ -1016,26 +1031,11 @@ export class ToolExecutor {
         );
 
       case 'todowrite': {
-        const rawItems = (args.items as string) || '';
-        // Models send items in two formats:
-        // 1. Newline-separated: "[x] task one\n[ ] task two" (most common from large models)
-        // 2. Comma-separated: "[x] task one, [ ] task two" (as shown in the tool description)
-        // We detect which format was used and split accordingly.
-        //
-        // The marker class MUST include the in-progress markers the tool
-        // description tells the model to use ([•], and the [-]/[.]/[~]
-        // variants models emit). Matching only [ ] and [x] meant a list whose
-        // 2nd..Nth lines were all in-progress failed newline detection and the
-        // whole multi-line checklist collapsed into a single garbled todo.
-        const hasNewlineSeparation = TODO_NEWLINE_ITEM_RE.test(rawItems);
-        let items: string[];
-        if (hasNewlineSeparation) {
-          // Split by newlines, keeping each line as a todo item
-          items = rawItems.split('\n').map((s) => s.trim()).filter(Boolean);
-        } else {
-          // Comma-separated: split on commas that precede a checkbox marker
-          // This avoids breaking items like "Identify frontend files (HTML, CSS, JS)"
-          items = rawItems.split(TODO_COMMA_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
+        const items = normalizeTodoItems(args.items);
+        if (items.length === 0) {
+          return {
+            result: 'Error: todowrite requires at least one task with text. Send newline-separated checklist items or a JSON array of task strings/objects with an item field.',
+          };
         }
         // Todos are in-memory and chat/session-scoped (this ToolExecutor instance).
         // Do not persist to workspace files — that made todos global across chats.
@@ -1262,23 +1262,36 @@ export class ToolExecutor {
                 };
               }
 
-              // Synchronous mode (background:false): block until the subagent completes
-              const subResult = await runSubagent({
-                agentName,
-                description,
-                workspaceRoot: this.workspaceRoot,
-                modelName: subagentConfig.model || this.modelName,
-                modelOverride: args.model as string | undefined,
-                apiKey: this.apiKey,
-                signal: this.abortSignal ?? undefined,
-                sessionId: this.sessionId,
-                contextSeed: effectiveContextSeed || undefined,
-                depth: this.depth + 1,
-                resumeFrom: args.resume_from as string | undefined,
-                permissions: this.permissions,
-                planMode: this.planModeActive,
-                autoApprove: this.autoApprove,
-              });
+              // Synchronous mode (background:false): block until the subagent completes.
+              // M5 (fixed): the background path catches via .catch and the batch path
+              // via Promise.allSettled, but the sync path awaited runSubagent
+              // directly — a rejection propagated into the parent tool loop and
+              // aborted the whole step. Guard it so a failed subagent surfaces as a
+              // recoverable result string, not a thrown exception.
+              let subResult;
+              try {
+                subResult = await runSubagent({
+                  agentName,
+                  description,
+                  workspaceRoot: this.workspaceRoot,
+                  modelName: subagentConfig.model || this.modelName,
+                  modelOverride: args.model as string | undefined,
+                  apiKey: this.apiKey,
+                  signal: this.abortSignal ?? undefined,
+                  sessionId: this.sessionId,
+                  contextSeed: effectiveContextSeed || undefined,
+                  depth: this.depth + 1,
+                  resumeFrom: args.resume_from as string | undefined,
+                  permissions: this.permissions,
+                  planMode: this.planModeActive,
+                  autoApprove: this.autoApprove,
+                });
+              } catch (subErr) {
+                const errMsg = subErr instanceof Error ? subErr.message : String(subErr);
+                return {
+                  result: `[Task: ${agentName}] Error: subagent failed unexpectedly: ${errMsg}`,
+                };
+              }
               const status = subResult.completed ? 'completed' : `stopped after ${subResult.stepsUsed} steps`;
 
               // Include files the subagent read so the parent doesn't re-read them
@@ -1554,7 +1567,7 @@ export class ToolExecutor {
         const paramsNote = Object.keys(parameters).length > 0
           ? `\n\nParameters:\n${JSON.stringify(parameters, null, 2)}`
           : '';
-        return { result: `[skill: ${skill.id}]\nName: ${skill.name}\nDescription: ${skill.description}\n\n${skill.content}${paramsNote}` };
+        return { result: `[skill: ${skill.id}]\nName: ${skill.name}\nDescription: ${skill.description}\n\nFollow these instructions yourself using the other tools:\n\n${skill.content}${paramsNote}` };
       }
 
       case 'git_status': {
@@ -1860,10 +1873,24 @@ export class ToolExecutor {
     }
   }
 
+  /** Check if a workspace path points to an internal OpenLLM runtime file or cache. */
+  private isInternalPath(p: string): boolean {
+    const normalized = p.replace(/\\/g, '/').replace(/^\.\//, '');
+    return (
+      normalized.startsWith('.openllm/replays') ||
+      normalized.startsWith('.openllm/session-snapshot') ||
+      normalized.startsWith('.openllm/db') ||
+      normalized.startsWith('.openllm/cache') ||
+      normalized === '.openllm' ||
+      normalized === '.openllm/'
+    );
+  }
+
   private async globTool(pattern: string, limit?: number): Promise<{ result: string }> {
     if (!pattern.trim()) return { result: 'Error: glob requires a pattern (e.g. "src/**/*.ts").' };
     try {
-      const matches = await codingTauri.globSearch(this.workspaceRoot, pattern, limit);
+      const allMatches = await codingTauri.globSearch(this.workspaceRoot, pattern, limit);
+      const matches = allMatches.filter((m) => !this.isInternalPath(m.path));
       if (matches.length === 0) return { result: `[glob: ${pattern}] No matches.` };
       const lines = matches.map((m) => `${m.is_dir ? 'D' : 'F'} ${m.path}${m.is_dir ? '' : ` (${m.size}b)`}`);
       return { result: `[glob: ${pattern} — ${matches.length} matches]\n${lines.join('\n')}` };
@@ -1879,7 +1906,8 @@ export class ToolExecutor {
   ): Promise<{ result: string }> {
     if (!pattern.trim()) return { result: 'Error: grep requires a pattern.' };
     try {
-      const matches = await codingTauri.grepSearch(this.workspaceRoot, pattern, filePattern, caseInsensitive);
+      const allMatches = await codingTauri.grepSearch(this.workspaceRoot, pattern, filePattern, caseInsensitive);
+      const matches = allMatches.filter((m) => !this.isInternalPath(m.path));
       if (matches.length === 0) return { result: `[grep: ${pattern}] No matches.` };
       const byFile = new Map<string, typeof matches>();
       for (const m of matches) {
@@ -1951,6 +1979,18 @@ export class ToolExecutor {
     offset?: number,
     limit?: number
   ): Promise<{ result: string }> {
+    const normalizedPath = path.replace(/\\/g, '/');
+    if (
+      normalizedPath.includes('.openllm/replays') ||
+      normalizedPath.includes('.openllm/session-snapshot') ||
+      normalizedPath.includes('.openllm/db') ||
+      normalizedPath.includes('.openllm/cache')
+    ) {
+      return {
+        result: `Error: "${this.relativizePath(path)}" is an internal runtime file and cannot be read. Focus on workspace source code and documentation instead.`,
+      };
+    }
+
     const ext = path.split('.').pop()?.toLowerCase();
     if (ext && ToolExecutor.BINARY_EXTENSIONS.has(`.${ext}`)) {
       return { result: `[read_file: ${this.relativizePath(path)}] Binary file — cannot display` };
@@ -2018,7 +2058,10 @@ export class ToolExecutor {
   private async listDirectory(path: string): Promise<{ result: string }> {
     try {
       const nodes = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot);
+      const rel = this.relativizePath(path);
+      const isRoot = !rel || rel === '.' || rel === '';
       const formatted = nodes
+        .filter((n) => !(isRoot && (n.name === '.openllm' || n.name === '.git')))
         .map((n) => `${n.type === 'directory' ? '📁' : '📄'} ${n.name}`)
         .join('\n');
       return { result: formatted || 'Empty directory' };
@@ -2040,14 +2083,10 @@ export class ToolExecutor {
       // small models that frequently get leading whitespace wrong.
       const matched = await this.findSearchMatch(original, search);
       if (!matched) {
-        // Include the FULL file content so the model can pick the exact search
-        // string. Small models (3B) cannot self-correct from "nearby lines"
-        // alone — they need to see the whole file to copy the exact text.
+        // F6: Instead of dumping the full file into context (which wastes
+        // tokens on large files), show a window around the closest match.
+        // For small files (<100 lines), the full content is still helpful.
         const lines = original.split('\n');
-        const numberedContent = lines
-          .map((line, i) => `${i + 1}: ${line}`)
-          .join('\n');
-        // Also find the closest match for context
         const searchLines = search.split('\n');
         let bestLine = -1;
         let bestScore = 0;
@@ -2059,14 +2098,26 @@ export class ToolExecutor {
           }
           if (score > bestScore) { bestScore = score; bestLine = i; }
         }
-        let closestHint = '';
-        if (bestLine >= 0) {
-          const contextStart = Math.max(0, bestLine - 2);
-          const contextEnd = Math.min(lines.length, bestLine + searchLines.length + 2);
-          closestHint = `\n\nClosest match is around line ${bestLine + 1}:\n${lines.slice(contextStart, contextEnd).map((line, i) => `${contextStart + i + 1}: ${line}`).join('\n')}`;
+        let fileSnippet: string;
+        if (lines.length <= 100) {
+          // Small file: show full content with line numbers.
+          fileSnippet = lines.map((line, i) => `${i + 1}: ${line}`).join('\n');
+        } else {
+          // Large file: show a window around the closest match to save tokens.
+          const windowSize = 30;
+          const center = bestLine >= 0 ? bestLine : Math.floor(lines.length / 2);
+          const contextStart = Math.max(0, center - windowSize);
+          const contextEnd = Math.min(lines.length, center + searchLines.length + windowSize);
+          fileSnippet = lines.slice(contextStart, contextEnd).map((line, i) => `${contextStart + i + 1}: ${line}`).join('\n');
+          if (contextStart > 0) {
+            fileSnippet = `... (${contextStart} lines above)\n${fileSnippet}`;
+          }
+          if (contextEnd < lines.length) {
+            fileSnippet += `\n... (${lines.length - contextEnd} lines below)`;
+          }
         }
         return {
-          result: `Error: Search string not found in ${this.relativizePath(path)}. Here is the FULL file content — copy the exact text you want to search for:\n\n${numberedContent}${closestHint}\n\nNow try edit_file again with the exact text from the file above.`,
+          result: `Error: Search string not found in ${this.relativizePath(path)} (${lines.length} lines). Here is the relevant file content — copy the exact text you want to search for:\n\n${fileSnippet}\n\nNow try edit_file again with the exact text from the file above.`,
         };
       }
 
@@ -2616,40 +2667,79 @@ export class ToolExecutor {
     if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return { result: 'Error: webfetch requires a valid URL starting with http:// or https://' };
     }
-    try {
-      const result = await Promise.race([
-        codingTauri.webFetch(url, maxChars),
-        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000)),
-      ]);
-      return { result };
-    } catch (err: any) {
-      if (err?.message === 'TIMEOUT') {
-        return { result: 'Error: webfetch timed out after 15 seconds. The URL may be unreachable. Proceed without this data.' };
+    // F7: retry transient failures (5xx, timeout, network) up to 2 times
+    // with exponential backoff before giving up.
+    const MAX_WEBFETCH_RETRIES = 2;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt <= MAX_WEBFETCH_RETRIES; attempt++) {
+      try {
+        const result = await Promise.race([
+          codingTauri.webFetch(url, maxChars),
+          new Promise<string>((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000)),
+        ]);
+        return { result };
+      } catch (err: any) {
+        lastErr = err;
+        const isRetryable = err?.message === 'TIMEOUT'
+          || /5\d{2}|ECONNRESET|ETIMEDOUT|fetch failed|network/i.test(String(err));
+        if (!isRetryable || attempt >= MAX_WEBFETCH_RETRIES) {
+          break;
+        }
+        const waitMs = 1000 * Math.pow(2, attempt) + Math.floor(Math.random() * 500);
+        await new Promise((r) => setTimeout(r, waitMs));
       }
-      return { result: `Error fetching URL: ${err}` };
     }
+    if (lastErr instanceof Error && lastErr.message === 'TIMEOUT') {
+      return { result: 'Error: webfetch timed out after 15 seconds (retried). The URL may be unreachable. Proceed without this data.' };
+    }
+    return { result: `Error fetching URL: ${lastErr}` };
   }
 
   private async webSearchTool(query: string, count?: number, provider?: string): Promise<{ result: string }> {
     if (!query || query.trim().length === 0) {
       return { result: 'Error: websearch requires a non-empty query' };
     }
-    try {
-      const results = await codingTauri.webSearch(query, count, provider);
-      if (results.length === 0) {
-        return { result: `[websearch: "${query}"] No results found.` };
+    // F7 (fixed): mirror webFetchTool's retry+timeout. websearch previously
+    // had no retry and no timeout — the same bug class as the old F7 for
+    // webfetch. Transient failures (5xx, timeout, network) retry up to 2 times
+    // with exponential backoff; the whole call is bounded by a 15s timeout.
+    const MAX_WEBSEARCH_RETRIES = 2;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt <= MAX_WEBSEARCH_RETRIES; attempt++) {
+      try {
+        const results = await Promise.race([
+          codingTauri.webSearch(query, count, provider),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000)),
+        ]);
+        if (results.length === 0) {
+          return { result: `[websearch: "${query}"] No results found.` };
+        }
+        const formatted = results.map(
+          (r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet}`
+        ).join('\n\n');
+        return { result: `[websearch: "${query}" — ${results.length} results]\n${formatted}` };
+      } catch (err: any) {
+        lastErr = err;
+        const isRetryable = err?.message === 'TIMEOUT'
+          || /5\d{2}|ECONNRESET|ETIMEDOUT|fetch failed|network/i.test(String(err));
+        if (!isRetryable || attempt >= MAX_WEBSEARCH_RETRIES) {
+          break;
+        }
+        const waitMs = 1000 * Math.pow(2, attempt) + Math.floor(Math.random() * 500);
+        await new Promise((r) => setTimeout(r, waitMs));
       }
-      const formatted = results.map(
-        (r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}\n   ${r.snippet}`
-      ).join('\n\n');
-      return { result: `[websearch: "${query}" — ${results.length} results]\n${formatted}` };
-    } catch (err) {
-      return { result: `Error searching web: ${err}` };
     }
+    if (lastErr instanceof Error && lastErr.message === 'TIMEOUT') {
+      return { result: 'Error: websearch timed out after 15 seconds (retried). The provider may be unreachable. Proceed without this data.' };
+    }
+    return { result: `Error searching web: ${lastErr}` };
   }
 
   /** Call an MCP-discovered tool. Namespace format: mcp_<server>__<tool> */
-  private async callMcpTool(namespacedName: string, args: Record<string, unknown>): Promise<{ result: string }> {
+  private async callMcpTool(
+    namespacedName: string,
+    args: Record<string, unknown>,
+  ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     // Parse server name and tool name from mcp_<server>__<tool>
     // Uses double underscore to allow underscores in server names
     const rest = namespacedName.slice('mcp_'.length);
@@ -2661,13 +2751,23 @@ export class ToolExecutor {
     const toolName = rest.slice(sepIdx + 2);
 
     // search_mcp_tools is a read-only meta-tool and never requires permission.
-    if (toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
+    // An in-memory 'allow' means this call is the approved replay of a request
+    // the user already confirmed, so the durable prompt check must be skipped —
+    // otherwise approving an MCP tool would immediately ask again.
+    const alreadyApproved = this.getToolPermission(namespacedName) === 'allow';
+    if (!alreadyApproved && toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
       const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
       if (perm === 'denied') {
-        return { result: `User denied permission for MCP tool '${serverName}/${toolName}'.` };
+        return { result: `Error: Permission denied for MCP tool '${serverName}/${toolName}'. Allow it in .openllm/permissions.json to use it.` };
       }
       if (perm === 'prompt') {
-        return { result: `MCP tool '${serverName}/${toolName}' requires user approval. Prompt the user and retry.` };
+        // Raise a real approval request instead of returning prose the model
+        // cannot act on. The runner replays this tool once the user allows it.
+        return {
+          result: `MCP tool requires user approval: ${serverName}/${toolName}`,
+          needsApproval: true,
+          command: `__TOOL__${namespacedName}`,
+        };
       }
     }
 

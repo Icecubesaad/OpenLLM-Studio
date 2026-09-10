@@ -37,12 +37,12 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
     if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('/*')) {
       cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#6c6a64]';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
-      cls = tone === 'added' ? 'text-[#bbf7d0]' : tone === 'removed' ? 'text-[#fecaca]' : 'text-[#c4b5fd]';
+      cls = tone === 'added' ? 'text-[#A8D8B8]' : tone === 'removed' ? 'text-[#F0AFAF]' : 'text-[#B8A9C9]';
     } else if (/^\d/.test(tok)) {
-      cls = tone === 'added' ? 'text-[#a7f3d0]' : tone === 'removed' ? 'text-[#fbcfe8]' : 'text-[#fcd34d]';
+      cls = tone === 'added' ? 'text-[#C2E5CE]' : tone === 'removed' ? 'text-[#F5C8C8]' : 'text-[#D8B98A]';
     } else if (/^[a-z]/.test(tok)) {
       // keyword
-      cls = tone === 'added' ? 'text-[#4ade80]' : tone === 'removed' ? 'text-[#f87171]' : 'text-[#7dd3fc]';
+      cls = tone === 'added' ? 'text-[#8FCFA4]' : tone === 'removed' ? 'text-[#E88A8A]' : 'text-[#8FA8C4]';
     }
     parts.push({ text: tok, className: cls });
     last = m.index + tok.length;
@@ -348,9 +348,9 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                 key={idx}
                 className={`flex border-b border-[rgba(250,249,245,0.04)] ${
                   isAdded
-                    ? 'bg-[rgba(34,197,94,0.12)] border-l-2 border-l-[#4ade80]'
+                    ? 'bg-[rgba(122,192,144,0.1)] border-l-2 border-l-[#7AC090]'
                     : isRemoved
-                    ? 'bg-[rgba(239,68,68,0.12)] border-l-2 border-l-[#f87171]'
+                    ? 'bg-[rgba(224,112,112,0.1)] border-l-2 border-l-[#E07070]'
                     : 'border-l-2 border-l-transparent'
                 }`}
                 data-diff-row={row.type}
@@ -363,7 +363,7 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                 </span>
                 <span
                   className={`flex-shrink-0 w-4 text-center py-0.5 select-none ${
-                    isAdded ? 'text-[#4ade80]' : isRemoved ? 'text-[#f87171]' : 'text-transparent'
+                    isAdded ? 'text-[#7AC090]' : isRemoved ? 'text-[#E07070]' : 'text-transparent'
                   }`}
                 >
                   {isAdded ? '+' : isRemoved ? '−' : ' '}

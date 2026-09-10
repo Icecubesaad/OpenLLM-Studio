@@ -1,0 +1,56 @@
+{
+  "graph": {
+    "entities": {
+      "project": [
+        {
+          "id": "mt3xf7z8-oxltcu",
+          "entity": "project",
+          "relation": "uses_language",
+          "observation": "TypeScript/JavaScript",
+          "tags": [
+            "tech-stack",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:17:13.892Z"
+        },
+        {
+          "id": "mt3xf7zm-0qhllk",
+          "entity": "project",
+          "relation": "named",
+          "observation": "qa-ws",
+          "tags": [
+            "identity",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:17:13.906Z"
+        }
+      ],
+      "workspace": [
+        {
+          "id": "mt3xf80c-eaubiu",
+          "entity": "workspace",
+          "relation": "located_at",
+          "observation": "C:\\Users\\saadq\\OneDrive\\Documents\\code\\startups\\OPENLLM\\.qa-ws-s2",
+          "tags": [
+            "environment",
+            "seed"
+          ],
+          "timestamp": "2026-08-22T05:17:13.932Z"
+        }
+      ],
+      "search": [
+        {
+          "id": "mt3xgqit-hntobv",
+          "entity": "search",
+          "relation": "found_for_calculator",
+          "observation": "[grep: \"calculator\" — 2 matches across 2 files]\n\n.openllm/worktrees/wt-mt3xf815/docs/B2B_PRODUCTION_AUDIT_AND_SHIP_PLAN.md:\n  L483: Provide a simple calculator in docs:\r\n\n.openllm/worktrees/wt-mt3xf815/docs/LLAMACPP_OPTIMIZATION_PLAN.md:\n  L55: 4. Change `OptimizationCalculator::calculate()` default",
+          "tags": [
+            "discovery"
+          ],
+          "timestamp": "2026-08-22T05:18:24.581Z"
+        }
+      ]
+    }
+  },
+  "profile": {}
+}

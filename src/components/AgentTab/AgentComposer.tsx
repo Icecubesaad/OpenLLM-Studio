@@ -16,9 +16,10 @@ import { listen } from '@tauri-apps/api/event';
 import { getContextBudget } from '../../lib/coding/contextBudget';
 import { useAppStore } from '../../store/appStore';
 import { globSearch, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
-import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
+import { readAttachmentFile, readImageAttachment, isImageFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import { ContextDial, formatTokens } from './ContextDial';
 import { loadAgentSkills, type Skill } from '../../lib/coding/skills';
+import type { AgentPersona } from '../../lib/coding/personas';
 import { FAST_SKILL_PATTERNS } from '../../lib/coding/agentPrepCache';
 import { mcpListServers, type McpServerStatus } from '../../lib/coding/tauri';
 
@@ -55,12 +56,19 @@ interface AgentComposerProps {
    * instead of summing the full visible transcript.
    */
   modelContextUsed?: number | null;
+  /** Available agent personas (GPT-style presets). */
+  personas?: AgentPersona[];
+  /** Currently active persona id, or null when none. */
+  activePersonaId?: string | null;
+  /** Select/deselect a persona. */
+  onPersonaChange?: (personaId: string | null) => void;
+  /** Open the manage-personas dialog. */
+  onManagePersonas?: () => void;
 }
 
 const SLASH_COMMANDS: Array<{ id: string; label: string }> = [
   { id: '/mcp', label: 'MCP servers' },
   { id: '/skills', label: 'Skills' },
-  { id: '/compact', label: 'Compact context' },
   { id: '/plan', label: 'Plan mode' },
   { id: '/build', label: 'Build mode' },
   { id: '/auto', label: 'Auto mode' },
@@ -96,9 +104,14 @@ export function AgentComposer({
   hasMessages,
   messages,
   modelContextUsed = null,
+  personas,
+  activePersonaId = null,
+  onPersonaChange,
+  onManagePersonas,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [personaDropdownOpen, setPersonaDropdownOpen] = useState(false);
   const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
   const [branches, setBranches] = useState<string[]>([]);
@@ -106,6 +119,7 @@ export function AgentComposer({
   const [branchError, setBranchError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const personaDropdownRef = useRef<HTMLDivElement>(null);
   const modeDropdownRef = useRef<HTMLDivElement>(null);
   const branchDropdownRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -187,7 +201,8 @@ export function AgentComposer({
     setAttaching(true);
     setAttachError(null);
     try {
-      const att = await readAttachmentFile(file);
+      // Images bypass the Rust document parser — they become base64 data URLs.
+      const att = isImageFile(file) ? await readImageAttachment(file) : await readAttachmentFile(file);
       setAttachment(att);
       // Surface a soft warning when the backend returned an unreadable-note
       // instead of real content, so the user knows what the model will see.
@@ -259,6 +274,17 @@ export function AgentComposer({
   }, [modelDropdownOpen]);
 
   useEffect(() => {
+    if (!personaDropdownOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (personaDropdownRef.current && !personaDropdownRef.current.contains(e.target as Node)) {
+        setPersonaDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [personaDropdownOpen]);
+
+  useEffect(() => {
     if (!modeDropdownOpen) return;
     const handleClick = (e: MouseEvent) => {
       if (modeDropdownRef.current && !modeDropdownRef.current.contains(e.target as Node)) {
@@ -320,12 +346,17 @@ export function AgentComposer({
     }
   }, [workspaceRoot, onBranchChange]);
 
+  const activePersona = useMemo(
+    () => (personas ?? []).find((p) => p.id === activePersonaId) ?? null,
+    [personas, activePersonaId],
+  );
+
   const selectedModelDisplayName = (() => {
     if (!selectedModel) return DEFAULT_MODEL;
     if (selectedModel === DEFAULT_MODEL) return DEFAULT_MODEL;
     if (categorizedModels.local.includes(selectedModel)) return selectedModel;
-    for (const provider of ['openrouter', 'openai', 'claude'] as const) {
-      const found = categorizedModels[provider].find((m) => m.id === selectedModel);
+    for (const provider of ['openrouter', 'openai', 'claude', 'ninerouter'] as const) {
+      const found = (categorizedModels[provider] ?? []).find((m) => m.id === selectedModel);
       if (found) return found.name || selectedModel;
     }
     return selectedModel || DEFAULT_MODEL;
@@ -599,6 +630,19 @@ export function AgentComposer({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
+    }
+    // Codex parity: Esc stops a running agent (only when no picker is open —
+    // those consume Esc above). Mirrors AgentChatPanel's own textarea behavior.
+    if (
+      e.key === 'Escape' &&
+      isRunning &&
+      slashQuery === null &&
+      skillQuery === null &&
+      mcpQuery === null &&
+      mentionQuery === null
+    ) {
+      e.preventDefault();
+      onStop?.();
     }
   };
 
@@ -958,29 +1002,22 @@ export function AgentComposer({
                 ))}
               </ul>
             )}
-            {hasMessages && !isRunning && (
-              <div className="absolute right-2 bottom-2">
-                <button
-                  onClick={handleSend}
-                  disabled={(!text.trim() && !attachment) || disabled || isRunning}
-                  title="Send message"
-                  aria-label="Send message"
-                  className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
-                >
-                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
-                  </svg>
-                </button>
-              </div>
-            )}
 
             {(attachment || attachError) && (
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {attachment && (
                   <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[rgba(193,95,60,0.10)] text-[#e8e4dc] text-[11px] border border-[rgba(193,95,60,0.25)]">
+                    {attachment.dataUrl ? (
+                      <img
+                        src={attachment.dataUrl}
+                        alt={attachment.name}
+                        className="w-5 h-5 rounded object-cover flex-shrink-0 border border-[rgba(250,249,245,0.10)]"
+                      />
+                    ) : (
                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
                     </svg>
+                    )}
                     {attachment.name}
                     <button
                       type="button"
@@ -1002,61 +1039,104 @@ export function AgentComposer({
             )}
           </div>
 
-          {/* Controls row — Codex-style bottom bar */}
+          {/* Controls row — Sleek design with all real integrations */}
           <div className={`flex items-center justify-between px-3 py-2 ${
             variant === 'inline' ? '' : 'border-t border-[rgba(250,249,245,0.04)]'
           }`}>
               {/* Left controls */}
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={ATTACHMENT_ACCEPT}
+                  onChange={handleAttach}
+                  className="hidden"
+                  tabIndex={-1}
+                />
+                {/* Plus / attach button */}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={attaching}
+                  className="w-7 h-7 flex items-center justify-center rounded-lg text-[#8a8880] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                  title={attaching ? 'Reading file…' : 'Attach file'}
+                  aria-label={attaching ? 'Reading file' : 'Attach file'}
+                >
+                  {attaching ? (
+                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                    </svg>
+                  ) : (
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                    </svg>
+                  )}
+                </button>
+
+                {/* Terminal toggle button */}
                 {onToggleTerminal && (
                   <button
                     type="button"
                     onClick={onToggleTerminal}
-                    className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                    className={`flex items-center justify-center w-7 h-7 rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                       showTerminal
-                        ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.08)]'
-                        : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
+                        ? 'text-[#faf9f5] bg-[rgba(250,249,245,0.1)]'
+                        : 'text-[#8a8880] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.06)]'
                     }`}
                     title={showTerminal ? 'Hide terminal' : 'Show terminal'}
+                    aria-label="Toggle terminal"
                   >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
                     </svg>
                   </button>
                 )}
+
+                {/* Access-mode selector */}
                 <div className="relative" ref={modeDropdownRef}>
                   <button
                     type="button"
                     onClick={() => setModeDropdownOpen((o) => !o)}
-                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#dedbd2] bg-[rgba(250,249,245,0.04)] hover:bg-[rgba(250,249,245,0.08)] border border-[rgba(250,249,245,0.06)] rounded-full transition-all duration-150"
+                    aria-label="Agent access mode"
                     aria-expanded={modeDropdownOpen}
                     aria-haspopup="listbox"
                   >
-                    <span className="capitalize">{agentMode}</span>
-                    <svg className={`w-3 h-3 transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    <svg className="w-3 h-3 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                    <span>{agentMode === 'auto' ? 'Autonomous' : agentMode === 'build' ? 'Full access' : 'Plan only'}</span>
+                    <svg className={`w-2.5 h-2.5 text-[#6c6a64] transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
                   {modeDropdownOpen && (
-                    <div className="absolute left-0 bottom-full mb-1.5 w-40 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                    <div
+                      className="absolute left-0 bottom-full mb-1.5 w-44 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-xl py-1 z-20"
+                      role="listbox"
+                      aria-label="Agent access modes"
+                    >
                       {[
-                        { label: 'Plan', value: 'plan' as const, desc: 'Generate a step-by-step plan' },
-                        { label: 'Build', value: 'build' as const, desc: 'Execute tasks with approval' },
-                        { label: 'Auto', value: 'auto' as const, desc: 'Run autonomously' },
+                        { label: 'Full access', value: 'build' as const, desc: 'Execute tool actions directly' },
+                        { label: 'Plan only', value: 'plan' as const, desc: 'Generate plan without running changes' },
+                        { label: 'Autonomous', value: 'auto' as const, desc: 'Auto-pilot tasks to completion' },
                       ].map(({ label, value, desc }) => (
                         <button
                           key={value}
                           type="button"
+                          role="option"
+                          aria-selected={agentMode === value}
                           onClick={() => {
                             onModeChange(value);
                             setModeDropdownOpen(false);
                           }}
-                          className={`w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                          className={`w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors ${
                             agentMode === value ? 'bg-[rgba(193,95,60,0.08)]' : ''
                           }`}
                         >
-                          <div className={`text-[12px] ${agentMode === value ? 'text-[#C15F3C]' : 'text-[#e8e4dc]'}`}>{label}</div>
-                          <div className="text-[10px] text-[#4a4844] mt-0.5">{desc}</div>
+                          <div className={`text-[12px] ${agentMode === value ? 'text-[#C15F3C] font-medium' : 'text-[#e8e4dc]'}`}>{label}</div>
+                          <div className="text-[10px] text-[#6c6a64] mt-0.5">{desc}</div>
                         </button>
                       ))}
                     </div>
@@ -1065,25 +1145,125 @@ export function AgentComposer({
               </div>
 
               {/* Right controls */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
+                {/* Persona selector (custom-GPT-style presets) */}
+                {onPersonaChange && (
+                  <div className="relative" ref={personaDropdownRef}>
+                    <button
+                      type="button"
+                      onClick={() => setPersonaDropdownOpen((open) => !open)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-full transition-colors border ${
+                        activePersona
+                          ? 'text-[#e8e4dc] bg-[rgba(193,95,60,0.12)] border-[rgba(193,95,60,0.35)]'
+                          : 'text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] border-[rgba(250,249,245,0.05)]'
+                      }`}
+                      aria-expanded={personaDropdownOpen}
+                      aria-haspopup="listbox"
+                      title={activePersona ? `Persona: ${activePersona.name}` : 'Agent persona'}
+                    >
+                      {activePersona ? (
+                        <>
+                          <span>{activePersona.emoji}</span>
+                          <span className="truncate max-w-[110px]">{activePersona.name}</span>
+                        </>
+                      ) : (
+                        <>
+                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                          </svg>
+                          <span>Persona</span>
+                        </>
+                      )}
+                      <svg className={`w-2.5 h-2.5 text-[#6c6a64] transition-transform duration-150 ${personaDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    {personaDropdownOpen && (
+                      <div className="absolute right-0 bottom-full mb-1.5 w-60 max-h-72 overflow-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-xl py-1 z-20" role="listbox" aria-label="Agent personas">
+                        {/* No-persona option */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPersonaChange(null);
+                            setPersonaDropdownOpen(false);
+                          }}
+                          className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                            !activePersonaId
+                              ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
+                              : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                          }`}
+                          role="option"
+                          aria-selected={!activePersonaId}
+                        >
+                          None (default behavior)
+                        </button>
+                        {(personas ?? []).map((persona) => (
+                          <button
+                            key={persona.id}
+                            type="button"
+                            onClick={() => {
+                              onPersonaChange(persona.id);
+                              setPersonaDropdownOpen(false);
+                            }}
+                            className={`w-full text-left px-2 py-1.5 rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
+                              persona.id === activePersonaId
+                                ? 'bg-[rgba(193,95,60,0.12)]'
+                                : 'hover:bg-[rgba(250,249,245,0.04)]'
+                            }`}
+                            role="option"
+                            aria-selected={persona.id === activePersonaId}
+                          >
+                            <span className="block text-[11px] text-[#e8e4dc] truncate">
+                              {persona.emoji} {persona.name}
+                            </span>
+                            {persona.description && (
+                              <span className="block text-[10px] text-[#6c6a64] truncate">{persona.description}</span>
+                            )}
+                          </button>
+                        ))}
+                        {onManagePersonas && (
+                          <div className="border-t border-[rgba(250,249,245,0.08)] mt-1 pt-1 px-1.5 pb-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPersonaDropdownOpen(false);
+                                onManagePersonas();
+                              }}
+                              className="w-full text-left px-2 py-1.5 text-[11px] text-[#C15F3C] hover:bg-[rgba(193,95,60,0.10)] rounded-lg transition-colors"
+                            >
+                              ⚙ Manage personas…
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Model dropdown */}
                 <div className="relative" ref={modelDropdownRef}>
                   <button
                     type="button"
                     onClick={() => setModelDropdownOpen((open) => !open)}
-                    className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] rounded-full transition-colors border border-[rgba(250,249,245,0.05)]"
                     aria-expanded={modelDropdownOpen}
                     aria-haspopup="listbox"
                   >
-                    <span className="truncate max-w-[120px]">{selectedModelDisplayName}</span>
-                    <svg className={`w-3 h-3 text-[#4a4844] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#7AC090]" />
+                    <span className="truncate max-w-[140px] font-mono text-[11px]">{selectedModelDisplayName}</span>
+                    <svg className={`w-2.5 h-2.5 text-[#6c6a64] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
                   {modelDropdownOpen && (
-                    <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                    <div
+                      className="absolute right-0 bottom-full mb-1.5 w-60 max-h-72 overflow-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-xl py-1 z-20"
+                      role="listbox"
+                      aria-label="Models"
+                    >
                       {categorizedModels.local.length > 0 && (
                         <div className="px-1.5 py-1">
-                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">Local</div>
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#6c6a64]">Local</div>
                           {categorizedModels.local.map((model) => (
                             <button
                               key={model}
@@ -1105,13 +1285,13 @@ export function AgentComposer({
                           ))}
                         </div>
                       )}
-                      {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
-                        categorizedModels[provider].length > 0 ? (
+                      {(['ninerouter', 'openrouter', 'openai', 'claude'] as const).map((provider) =>
+                        (categorizedModels[provider]?.length ?? 0) > 0 ? (
                           <div key={provider} className="px-1.5 py-1">
-                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">
-                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
+                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#6c6a64]">
+                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : '9Router'}
                             </div>
-                            {categorizedModels[provider].map((model) => (
+                            {(categorizedModels[provider] ?? []).map((model) => (
                               <button
                                 key={model.id}
                                 type="button"
@@ -1137,70 +1317,38 @@ export function AgentComposer({
                   )}
                 </div>
 
-                {/* Live context-usage dial — ≈ tokens (chars÷4 + injected prefix). */}
-                <div className="flex items-center gap-1.5 pl-0.5" title={`Context: ≈${usedTokens.toLocaleString()} / ${budget.toLocaleString()} tokens (chars÷4 + ~2.5k system/tools/rules/skills/memory)`}>
-                  <ContextDial used={usedTokens} budget={budget} size={26} />
-                  <span className="text-[10px] font-mono text-[#4a4844] hidden sm:inline">
+                {/* Live context-usage dial */}
+                <div className="flex items-center gap-1.5 pl-0.5" title={`Context: ≈${usedTokens.toLocaleString()} / ${budget.toLocaleString()} tokens`}>
+                  <ContextDial used={usedTokens} budget={budget} size={24} />
+                  <span className="text-[10px] font-mono text-[#6c6a64] hidden sm:inline">
                     ≈{formatTokens(usedTokens)}/{formatTokens(budget)}
                   </span>
                 </div>
 
-                {/* Attach file — paperclip opens the OS file picker and feeds
-                    the parsed document into the next message (matching the
-                    chat screen's attachment flow). */}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={ATTACHMENT_ACCEPT}
-                  onChange={handleAttach}
-                  className="hidden"
-                  tabIndex={-1}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={attaching}
-                  className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${attaching ? 'opacity-40 pointer-events-none' : 'text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)]'}`}
-                  title={attaching ? 'Reading file…' : 'Attach file'}
-                  aria-label={attaching ? 'Reading file' : 'Attach file'}
-                >
-                  {attaching ? (
-                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-                    </svg>
-                  ) : (
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
-                    </svg>
-                  )}
-                </button>
-
+                {/* Circular Send / Stop button */}
                 {isRunning ? (
                   <button
                     onClick={onStop}
-                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] shadow-[0_0_12px_rgba(193,95,60,0.25)]"
+                    className="w-7 h-7 flex items-center justify-center rounded-full bg-[#E07070] text-white hover:bg-[#c95353] transition-colors shadow-sm"
                     title="Stop agent"
                     aria-label="Stop agent"
                   >
-                    <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
-                      <rect x="6" y="6" width="12" height="12" rx="2" />
+                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                      <rect x="6" y="6" width="12" height="12" rx="1.5" />
                     </svg>
                   </button>
                 ) : (
-                  !hasMessages && (
-                    <button
-                      onClick={handleSend}
-                      disabled={(!text.trim() && !attachment) || disabled || isRunning}
-                      title="Send message"
-                      aria-label="Send message"
-                      className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
-                      </svg>
-                    </button>
-                  )
+                  <button
+                    onClick={handleSend}
+                    disabled={(!text.trim() && !attachment) || disabled || isRunning}
+                    title="Send message"
+                    aria-label="Send message"
+                    className="w-7 h-7 flex items-center justify-center rounded-full bg-[#f0ede6] text-[#111110] hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-all shadow-sm font-bold"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18" />
+                    </svg>
+                  </button>
                 )}
               </div>
             </div>

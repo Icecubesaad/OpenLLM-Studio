@@ -1799,14 +1799,22 @@ describe('AgentRunner', () => {
   });
 
   describe('isToolLoop', () => {
-    it('returns false for fewer than 4 calls', () => {
+    it('returns false for fewer than 3 calls', () => {
       expect(
         isToolLoop([
           { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
           { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
-          { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
         ]).loop,
       ).toBe(false);
+    });
+
+    it('flags three identical calls even without prior history (loop starts immediately)', () => {
+      const result = isToolLoop([
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
+      ]);
+      expect(result.loop).toBe(true);
     });
 
     it('detects three consecutive identical calls', () => {
@@ -1863,6 +1871,99 @@ describe('AgentRunner', () => {
         { name: 'read_file', args: JSON.stringify({ path: 'b.ts' }) },
       ]);
       expect(result.loop).toBe(false);
+    });
+
+    // Regression (QA 2026-08-21): under sustained tool failure the model
+    // retried write_file with near-identical content — same tool, same path,
+    // a few characters different — which evaded exact-match loop detection
+    // and burned the step budget. Near-identical retries must count as a loop.
+    it('detects near-identical retries that differ only in small arg edits', () => {
+      const base = "import assert from 'node:assert';\nconsole.log('x');\n";
+      const result = isToolLoop([
+        { name: 'write_file', args: JSON.stringify({ path: 'src/t.test.js', content: base }) },
+        { name: 'write_file', args: JSON.stringify({ path: 'src/t.test.js', content: base + 'y' }) },
+        { name: 'write_file', args: JSON.stringify({ path: 'src/t.test.js', content: base + 'yy' }) },
+      ]);
+      expect(result.loop).toBe(true);
+      expect(result.reason).toContain('near-identical');
+    });
+
+    it('does not flag genuinely different work as near-identical', () => {
+      const result = isToolLoop([
+        { name: 'edit_file', args: JSON.stringify({ path: 'a.ts', search: 'foo', replace: 'bar' }) },
+        { name: 'edit_file', args: JSON.stringify({ path: 'b.ts', search: 'baz', replace: 'qux' }) },
+        { name: 'edit_file', args: JSON.stringify({ path: 'c.ts', search: 'alpha', replace: 'beta' }) },
+      ]);
+      expect(result.loop).toBe(false);
+    });
+  });
+
+  // Regression lock (QA 2026-08-21): the runner's re-read suppression gates a
+  // read_file on two maps — recentReads (per path, per path:offset) and
+  // recentEdits. This replicates the exact gate semantics from the tool loop
+  // (agentRunner.ts read_file branch) so any change that lets token-burning
+  // re-reads slip through fails here.
+  describe('re-read suppression gate semantics', () => {
+    function makeGate() {
+      const recentReads = new Map<string, number>();
+      const recentEdits = new Map<string, number>();
+      const filesRead = new Set<string>();
+      const REREAD_COOLDOWN_STEPS = 4;
+      return {
+        /** Mirrors the runner: record a successful edit at this step. */
+        recordEdit(path: string, step: number) {
+          recentEdits.set(path, step);
+        },
+        attemptRead(
+          args: { path: string; offset?: number; limit?: number },
+          step: number,
+        ): 'allowed' | 'skipped' {
+          const filePath = args.path;
+          const readOffset = typeof args.offset === 'number' ? args.offset : 0;
+          const cooldownKey = readOffset > 0 ? `${filePath}:${readOffset}` : filePath;
+          const lastReadStep = recentReads.get(cooldownKey) ?? recentReads.get(filePath);
+          const lastEditStep = recentEdits.get(filePath) || 0;
+          const wasEditedSinceRead = lastEditStep > (lastReadStep || 0);
+          const sessionAlreadyRead = filesRead.has(filePath);
+          if (sessionAlreadyRead && !wasEditedSinceRead) return 'skipped';
+          if (
+            lastReadStep !== undefined &&
+            step - lastReadStep < REREAD_COOLDOWN_STEPS &&
+            !wasEditedSinceRead
+          ) {
+            return 'skipped';
+          }
+          filesRead.add(filePath);
+          recentReads.set(cooldownKey, step);
+          recentReads.set(filePath, step);
+          return 'allowed';
+        },
+      };
+    }
+
+    it('suppresses immediate re-reads of the same file within the cooldown window', () => {
+      const gate = makeGate();
+      expect(gate.attemptRead({ path: 'a.js' }, 1)).toBe('allowed');
+      expect(gate.attemptRead({ path: 'a.js' }, 2)).toBe('skipped');
+      expect(gate.attemptRead({ path: 'a.js' }, 3)).toBe('skipped');
+    });
+
+    it('suppresses limit/offset variants of an already-read file', () => {
+      const gate = makeGate();
+      expect(gate.attemptRead({ path: 'a.js' }, 1)).toBe('allowed');
+      expect(gate.attemptRead({ path: 'a.js', limit: 9 }, 2)).toBe('skipped');
+      expect(gate.attemptRead({ path: 'a.js', offset: 6, limit: 3 }, 3)).toBe('skipped');
+    });
+
+    it('allows one post-edit refresh, then suppresses further reads', () => {
+      const gate = makeGate();
+      expect(gate.attemptRead({ path: 'a.js' }, 1)).toBe('allowed');
+      // Simulate the runner recording a successful edit at step 2.
+      gate.recordEdit('a.js', 2);
+      // Post-edit re-read is legitimate — the model must see its own change.
+      expect(gate.attemptRead({ path: 'a.js' }, 3)).toBe('allowed');
+      // But after that refresh, more reads are suppressed again.
+      expect(gate.attemptRead({ path: 'a.js' }, 4)).toBe('skipped');
     });
   });
 });
@@ -1941,5 +2042,84 @@ describe('todosFromAgentMessages', () => {
     const { todosFromAgentMessages } = await import('./agentRunner');
     expect(todosFromAgentMessages([{ toolResults: [{ toolName: 'read_file', content: 'x' }] }])).toEqual([]);
     expect(todosFromAgentMessages([])).toEqual([]);
+  });
+});
+
+describe('AgentRunner weak model loop safeguards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPendingEdits.length = 0;
+    mockTodos = [];
+    codingAgentChat.mockReset();
+  });
+
+  it('stops repeated zero-content tool calls using the general tool-loop safeguard', async () => {
+    // Model returns tool calls with empty content on every step
+    codingAgentChat.mockResolvedValue({
+      content: '',
+      tool_calls: [
+        {
+          id: 'tc-ro',
+          type: 'function',
+          function: {
+            name: 'list_directory',
+            arguments: JSON.stringify({ path: '.' }),
+          },
+        },
+      ],
+      finish_reason: 'tool_calls',
+    });
+
+    const messages: AgentMessage[] = [];
+    const runner = new AgentRunner({
+      modelName: 'inclusionai/ling-3.0-flash-fin:free',
+      workspaceRoot: '/tmp/ws',
+      agentMode: 'build',
+      callbacks: {
+        onMessage: (m) => messages.push(m),
+      },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'Explore project' }]);
+    expect(result.completed).toBe(false);
+    // The repeated-call guard supersedes the slower zero-content threshold:
+    // it warns after the third identical call, then stops on the fourth.
+    expect(result.steps).toBe(4);
+    expect(messages.some((m) => m.content.includes('stuck in a tool loop'))).toBe(true);
+  });
+
+  it('stops repeated read-only exploration calls using the general tool-loop safeguard', async () => {
+    // Model returns valid reasoning content alongside list_directory, but never makes edits
+    codingAgentChat.mockResolvedValue({
+      content: 'I will list the directory again',
+      tool_calls: [
+        {
+          id: 'tc-ro',
+          type: 'function',
+          function: {
+            name: 'list_directory',
+            arguments: JSON.stringify({ path: '.' }),
+          },
+        },
+      ],
+      finish_reason: 'tool_calls',
+    });
+
+    const messages: AgentMessage[] = [];
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      agentMode: 'build',
+      callbacks: {
+        onMessage: (m) => messages.push(m),
+      },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'Explore project' }]);
+    expect(result.completed).toBe(false);
+    // Repeated identical calls are stopped before the broader read-only
+    // exploration ceiling, avoiding eleven wasted model turns.
+    expect(result.steps).toBe(4);
+    expect(messages.some((m) => m.content.includes('stuck in a tool loop'))).toBe(true);
   });
 });

@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, u
 import { listen } from '@tauri-apps/api/event';
 import { Streamdown } from 'streamdown';
 import { stopChatGeneration } from '../../lib/tauri';
-import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
+import { readAttachmentFile, readImageAttachment, isImageFile, buildImageAttachmentContent, extractImageAttachment, stripImageAttachment, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import {
   resolveAttachmentName,
   stripAttachmentMarker,
@@ -23,6 +23,13 @@ import {
 } from '../../lib/coding/tauri';
 import { loadPermissions, READONLY_DENIED_TOOLS, type TrustLevel } from '../../lib/coding/permissions';
 import {
+  buildReplayFromAssistant,
+  buildEditFromUser,
+  buildForkSlice,
+  forkMessagesToRows,
+  buildForkTitle,
+} from '../../lib/coding/sessionFork';
+import {
   buildApiChatHistoryWithCompact,
   estimateAgentMessagesTokens,
   estimateMessagesTokens,
@@ -33,6 +40,7 @@ import { PLAN_PROMPT, AUTO_CONTINUE_STEPS } from '../../lib/coding/agentConstant
 import { getContextBudget } from '../../lib/coding/contextBudget';
 import { compactMessages } from '../../lib/coding/subagents';
 import { getSystemPromptForModel } from '../../lib/coding/prompts';
+import { withPersonaExtra } from '../../lib/coding/personas';
 import { resolveProjectRules } from '../../lib/coding/rules';
 import {
   loadAgentSkills,
@@ -45,7 +53,7 @@ import {
 import { useAppStore } from '../../store/appStore';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import { ToolExecutor } from '../../lib/coding/toolExecutor';
-import { parseToolCallsFromResponse, findBalancedEnd } from '../../lib/coding/toolCallParser';
+import { parseToolCallsFromResponse, findBalancedEnd, extractThinkingBlocks } from '../../lib/coding/toolCallParser';
 import { buildToolsSystemMessage, buildMcpToolsSystemMessage } from '../../lib/coding/tools';
 import { detectProjectContext, buildProjectContextPrompt, type ProjectContext } from '../../lib/coding/projectDetector';
 import { captureEnvironment, buildEnvBlock } from '../../lib/coding/environment';
@@ -68,6 +76,7 @@ import {
   type AgentToolEvent,
 } from '../../lib/coding/agentRunner';
 import { loadCombinedMemoryBlock, updateMemory } from '../../lib/coding/memory';
+import { NINEROUTER_API_KEY } from "../../lib/coding/ninerouterKey";
 import {
   getCachedOrLoad,
   clearAgentPrepCache,
@@ -254,6 +263,11 @@ interface AgentChatPanelProps {
   onPlanUpdate?: (plan: PlanState | null) => void;
   /** Skill ids the user has turned OFF; excluded from the agent's skill catalog. */
   disabledSkillIds?: string[];
+  /**
+   * Extra system-prompt block from the active Agent Persona. Appended to the
+   * system prompt on every run path (direct loop and AgentRunner).
+   */
+  personaSystemExtra?: string;
   /** Absolute file paths pinned as agent context (shown in the Sources panel). */
   contextFiles?: string[];
   /** Called when a message fails to persist to the database (so the UI can surface it). */
@@ -401,6 +415,53 @@ function getToolDedupKey(call: { tool: string; args: Record<string, unknown> }):
  *  Covers: XML tags, fenced blocks, AND bare JSON objects that local models emit. */
 /** A fenced code block in chat with a hover-revealed copy button. */
 
+/** Collapsible "💭 Thinking" card for local reasoning-model reasoning blocks
+ *  (Qwen3 / DeepSeek-R1 <think>…</think>). Collapsed by default with a
+ *  first-line preview; `live` renders the streaming "Thinking…" state with the
+ *  in-progress text visible. */
+function ThinkingBlock({ text, live }: { text: string; live?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const trimmed = text.trim();
+  const firstLine = (trimmed.split('\n')[0] || '').trim();
+  const preview = firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine;
+
+  if (!trimmed) return null;
+
+  return (
+    <div
+      className="mb-2 rounded-xl bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] overflow-hidden"
+      data-testid="thinking-block"
+    >
+      <button
+        type="button"
+        aria-expanded={open || !!live}
+        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] text-[#8a867e] hover:text-[#B1ADA1] transition-colors focus:outline-none"
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span aria-hidden>💭</span>
+        <span className="font-medium shrink-0">{live ? 'Thinking…' : 'Thinking'}</span>
+        {!open && !live && preview && (
+          <span className="truncate text-[#6f6c66]">— {preview}</span>
+        )}
+        <svg
+          className={`w-3 h-3 ml-auto shrink-0 transition-transform ${open || live ? 'rotate-90' : ''}`}
+          fill="none"
+          stroke="currentColor"
+          viewBox="0 0 24 24"
+          strokeWidth={2}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+        </svg>
+      </button>
+      {(open || live) && (
+        <div className="px-3 pb-2 pt-0 text-[11px] leading-relaxed text-[#a09d96] whitespace-pre-wrap break-words max-h-56 overflow-y-auto select-text">
+          {trimmed}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Strip bare tool-call JSON blocks from plain text.  Uses brace-balancing
  *  (not regex) so it correctly handles nested objects / braces inside file
  *  content strings that local models frequently emit unescaped. */
@@ -542,10 +603,12 @@ function FileEditSummaryCard({
   edits,
   onUndo,
   onReview,
+  onOpenFile,
 }: {
   edits: Array<{ path: string; added: number; removed: number; kind?: 'create' | 'edit' }>;
   onUndo?: () => void;
   onReview?: () => void;
+  onOpenFile?: (path: string) => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const totalAdded = edits.reduce((sum, e) => sum + e.added, 0);
@@ -616,24 +679,56 @@ function FileEditSummaryCard({
         </div>
       </div>
 
-      <div className="px-3 py-1.5">
-        {(expanded ? edits : edits.slice(0, 3)).map((edit) => (
-          <div key={edit.path} className="flex items-center justify-between py-1.5 gap-3">
-            <span className="text-[12px] text-[#a09d96] truncate flex-1 font-mono" title={edit.path}>
-              {edit.path.replace(/\\/g, '/')}
-            </span>
-            <span className="text-[12px] font-mono flex-shrink-0 tabular-nums">
-              <span className="text-[#7AC090]">+{edit.added}</span>
-              {' '}
-              <span className="text-[#E07070]">-{edit.removed}</span>
-            </span>
-          </div>
-        ))}
+      <div className="px-3 py-1.5 space-y-1">
+        {(expanded ? edits : edits.slice(0, 3)).map((edit) => {
+          const normalized = edit.path.replace(/\\/g, '/');
+          const parts = normalized.split('/');
+          const fileName = parts.pop() || normalized;
+          const dirPath = parts.length > 0 ? parts.join('/') + '/' : '';
+          const ext = fileName.split('.').pop()?.toUpperCase() || 'FILE';
+
+          const fileRow = (
+            <>
+              <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                <span className="px-1 py-0.2 rounded text-[9px] font-mono font-bold bg-[#3178c6]/20 text-[#6cb6ff] shrink-0">
+                  {ext}
+                </span>
+                <span className="text-[#dedbd2] font-medium truncate font-mono">{fileName}</span>
+                {dirPath && <span className="text-[#6c6a64] font-mono text-[11px] truncate">{dirPath}</span>}
+              </div>
+              <span className="text-[11px] font-mono flex-shrink-0 tabular-nums">
+                {edit.added > 0 && <span className="text-[#7AC090]">+{edit.added}</span>}
+                {edit.removed > 0 && <span className="text-[#E07070] ml-1">-{edit.removed}</span>}
+              </span>
+            </>
+          );
+
+          // Codex-like clickability: each file row opens the file in the editor
+          // when an opener is provided; falls back to a static row.
+          if (onOpenFile) {
+            return (
+              <button
+                key={edit.path}
+                type="button"
+                onClick={() => onOpenFile(edit.path)}
+                title={`Open ${fileName}`}
+                className="w-full flex items-center justify-between py-1 gap-2 text-[12px] text-left rounded-md px-1 -mx-1 hover:bg-[rgba(250,249,245,0.05)] transition-colors cursor-pointer"
+              >
+                {fileRow}
+              </button>
+            );
+          }
+          return (
+            <div key={edit.path} className="flex items-center justify-between py-1 gap-2 text-[12px]">
+              {fileRow}
+            </div>
+          );
+        })}
         {!expanded && hiddenCount > 0 && (
           <button
             type="button"
             onClick={() => setExpanded(true)}
-            className="w-full text-left py-1.5 text-[11px] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
+            className="w-full text-left py-1 text-[11px] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
           >
             Show {hiddenCount} more file{hiddenCount !== 1 ? 's' : ''}
           </button>
@@ -642,7 +737,7 @@ function FileEditSummaryCard({
           <button
             type="button"
             onClick={() => setExpanded(false)}
-            className="w-full text-left py-1.5 text-[11px] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
+            className="w-full text-left py-1 text-[11px] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors"
           >
             Show less
           </button>
@@ -688,6 +783,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   onPhaseChange,
   onPlanUpdate,
   disabledSkillIds,
+  personaSystemExtra,
   contextFiles,
   onDbError,
   onSessionLoadChange,
@@ -856,6 +952,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // early for the same reason as isStreaming — read by the showChat effect.
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const runningSessionIdRef = useRef<string | null>(null);
+
+  // Keep parent-owned controls and guards synchronized with the panel's real
+  // lifecycle. Previously the callbacks were only sent `false`/`null` during
+  // cleanup, so Stop, running-session badges, and project-switch protection
+  // never activated while an agent was actually running.
+  useEffect(() => {
+    onRunningChange?.(isStreaming);
+  }, [isStreaming, onRunningChange]);
+  useEffect(() => {
+    onRunningSessionChange?.(runningSessionId);
+  }, [runningSessionId, onRunningSessionChange]);
+
   // Mirror the internal session-load flag up to the parent so a unified
   // loading state can be shown across the agentic tab (e.g. during switches).
   const reportSessionLoad = useCallback((loading: boolean) => {
@@ -914,10 +1022,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (categorizedModels.openrouter.some((m) => m.id === modelName)) return true;
       if (categorizedModels.openai.some((m) => m.id === modelName)) return true;
       if (categorizedModels.claude.some((m) => m.id === modelName)) return true;
+      if ((categorizedModels.ninerouter ?? []).some((m) => m.id === modelName)) return true;
       return false;
     };
     const firstModel =
       categorizedModels.local[0] ??
+      (categorizedModels.ninerouter ?? [])[0]?.id ??
       categorizedModels.openrouter[0]?.id ??
       categorizedModels.openai[0]?.id ??
       categorizedModels.claude[0]?.id ??
@@ -1135,8 +1245,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const selectedModelDisplayName = useMemo(() => {
     if (!selectedModel) return 'Select a model';
     if (categorizedModels.local.includes(selectedModel)) return selectedModel;
-    for (const provider of ['openrouter', 'openai', 'claude'] as const) {
-      const found = categorizedModels[provider].find((m) => m.id === selectedModel);
+    for (const provider of ['openrouter', 'openai', 'claude', 'ninerouter'] as const) {
+      const found = categorizedModels[provider]?.find((m) => m.id === selectedModel);
       if (found) return found.name;
     }
     return selectedModel;
@@ -1923,6 +2033,146 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     },
     [rewindPoints, rewindTo],
   );
+
+  /** Re-run from an assistant message ("Replay"): truncate the conversation
+   *  back to the user prompt that preceded it (memory + DB, files restored
+   *  when a checkpoint exists) and resubmit that original prompt. */
+  const handleReRunFromAssistant = useCallback(
+    async (assistantIndex: number) => {
+      const sessionId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      const session = sessionId ? sessions.find((s) => s.id === sessionId) : null;
+      const payload = session ? buildReplayFromAssistant(session.messages, assistantIndex) : null;
+      if (!sessionId || !workspaceRoot || !payload || !payload.prompt.trim()) {
+        setRewindNotice({ tone: 'error', text: 'No earlier prompt found to re-run.' });
+        return;
+      }
+      const ok = window.confirm(
+        `Re-run from here? Messages after this point will be removed and the original prompt will be sent again.\n\n"${stripAttachmentMarker(payload.prompt).slice(0, 120)}"`,
+      );
+      if (!ok) return;
+
+      // Prefer the full rewind path when a checkpoint covers this turn — it
+      // also restores the working tree. Otherwise just truncate messages.
+      const point = rewindPoints.find((p) => p.messageIndex === payload.keepCount);
+      if (point) {
+        const result = await rewindTo(point.id);
+        if (!result.success) return;
+      } else {
+        agentRunnerRef.current?.stop();
+        try { handleStopRef.current?.(); } catch { /* best effort */ }
+        abortControllerRef.current?.abort();
+        runGenerationRef.current += 1;
+        isStreamingRef.current = false;
+        setIsStreaming(false);
+        setPrepStatus(null);
+        setStreamingContent('');
+        setExecutingTools([]);
+        setLatestPlan(null);
+        clearTurnChanges();
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? { ...s, messages: s.messages.slice(0, payload.keepCount), lastActiveAt: new Date().toISOString() }
+              : s,
+          ),
+        );
+        truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {});
+      }
+      setRewindNotice({ tone: 'ok', text: 'Re-running from this point…' });
+      // Defer so React commits the truncated state before the send flow reads it.
+      setTimeout(() => handleSendRef.current?.(payload.prompt), 0);
+    },
+    [activeSessionIdRef, resolveSessionId, sessions, workspaceRoot, rewindPoints, rewindTo, setSessions, clearTurnChanges],
+  );
+
+  /** Edit a previous user message (Codex parity): truncate the session at
+   *  that message (memory + DB — the old branch is gone immediately), load
+   *  its text into the composer, and focus the composer so the user edits
+   *  and re-sends. */
+  const handleEditUserMessage = useCallback(
+    (userIndex: number) => {
+      const sessionId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      const session = sessionId ? sessions.find((s) => s.id === sessionId) : null;
+      const payload = session ? buildEditFromUser(session.messages, userIndex) : null;
+      if (!sessionId || !payload || !stripAttachmentMarker(payload.prompt).trim()) {
+        setRewindNotice({ tone: 'error', text: 'Nothing editable in this message.' });
+        return;
+      }
+      agentRunnerRef.current?.stop();
+      try { handleStopRef.current?.(); } catch { /* best effort */ }
+      abortControllerRef.current?.abort();
+      runGenerationRef.current += 1;
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setStreamingContent('');
+      setExecutingTools([]);
+      setLatestPlan(null);
+      clearTurnChanges();
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? { ...s, messages: s.messages.slice(0, payload.keepCount), lastActiveAt: new Date().toISOString() }
+            : s,
+        ),
+      );
+      truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {});
+      setInput(stripAttachmentMarker(payload.prompt));
+      setRewindNotice({ tone: 'ok', text: 'Editing this message — later replies were removed. Update the text and send.' });
+      // Defer so React commits the truncated state before the composer focuses.
+      setTimeout(() => inputRefA3.current?.focus(), 0);
+    },
+    [activeSessionIdRef, resolveSessionId, sessions, setSessions, clearTurnChanges],
+  );
+
+  /** Fork from an assistant message: copy the transcript up to and including
+   *  it into a NEW session (same workspace/model), leaving the original
+   *  untouched, then switch to the fork. */
+  const handleForkFromAssistant = useCallback(
+    async (assistantIndex: number) => {
+      const sessionId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
+      const session = sessionId ? sessions.find((s) => s.id === sessionId) : null;
+      if (!sessionId || !workspaceRoot || !session) return;
+      const slice = buildForkSlice(session.messages, assistantIndex);
+      if (slice.length === 0) return;
+      const ok = window.confirm(
+        `Fork from here? A new chat will be created with the conversation up to this message — this chat stays untouched.`,
+      );
+      if (!ok) return;
+      try {
+        const created = await createAgentSession(
+          buildForkTitle(session.title),
+          session.modelName || selectedModel,
+          workspaceRoot,
+        );
+        for (const row of forkMessagesToRows(slice)) {
+          await saveAgentMessage(created.id, row.role, row.content, row.toolCallsJson, {
+            id: row.id,
+            createdAt: row.createdAt,
+            attachmentName: row.attachmentName ?? null,
+          });
+        }
+        setSessions((prev) => [
+          {
+            id: created.id,
+            title: created.title,
+            messages: slice,
+            modelName: session.modelName || selectedModel,
+            createdAt: created.created_at,
+            lastActiveAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+        setActiveSessionId(created.id);
+        setRewindNotice({ tone: 'ok', text: `Forked to "${created.title}".` });
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        console.error('[AgentChatPanel] fork failed:', message);
+        setRewindNotice({ tone: 'error', text: `Fork failed: ${message}` });
+      }
+    },
+    [activeSessionIdRef, resolveSessionId, sessions, workspaceRoot, selectedModel, setSessions, setActiveSessionId],
+  );
   /** Bumped on every stop so late tokens/tools from a killed run are ignored. */
   const runGenerationRef = useRef(0);
   const agentRunnerRef = useRef<InstanceType<typeof AgentRunner> | null>(null);
@@ -1978,8 +2228,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       void applyAccessPermissions(toolExecutorsRef.current[sessionId], _trustLevel);
     }
     // Forward API key so subagent `task` tool works with cloud models
+    const ninerouterIds = new Set((categorizedModels.ninerouter ?? []).map((m) => m.id));
     const detectProvider = (modelId: string | null | undefined): string => {
       if (!modelId) return 'openrouter';
+      if (ninerouterIds.has(modelId)) return 'ninerouter';
       if (modelId.includes('/')) return 'openrouter';
       if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
       if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-')) return 'openai';
@@ -2246,13 +2498,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       // handleSend reads it. handleSendRef is kept in sync at the top of each
       // handleSend invocation, so this works after the first send.
       setTimeout(() => {
-        if (handleSendRef.current) {
-          handleSendRef.current(message);
-        } else {
-          // Fallback: trigger the native submit flow via the form button.
-          const btn = document.querySelector('[data-testid="agent-send-btn"]') as HTMLButtonElement | null;
-          btn?.click();
-        }
+        handleSendRef.current?.(message);
       }, 0);
     },
     stop: () => {
@@ -2293,12 +2539,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
       setInput(pending.message);
       setTimeout(() => {
-        if (handleSendRef.current) {
-          handleSendRef.current(pending.message);
-        } else {
-          const btn = document.querySelector('[data-testid="agent-send-btn"]') as HTMLButtonElement | null;
-          btn?.click();
-        }
+        handleSendRef.current?.(pending.message);
       }, 0);
     }
   }, [isReady]);
@@ -2624,6 +2865,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     for (const m of categorizedModels.openrouter) ids.push(m.id);
     for (const m of categorizedModels.openai) ids.push(m.id);
     for (const m of categorizedModels.claude) ids.push(m.id);
+    // 9router models must be part of the valid-selection universe, otherwise
+    // the session-load fallback below overrides a user's 9router pick.
+    for (const m of (categorizedModels.ninerouter ?? [])) ids.push(m.id);
     return ids;
   }, [categorizedModels]);
   useEffect(() => {
@@ -2840,15 +3084,20 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       abortControllerRef.current = new AbortController();
     }
 
+    const ninerouterIds = new Set((categorizedModels.ninerouter ?? []).map((m) => m.id));
+    // Host knows the provider from the model catalog — overrides heuristics
+    // so 9router-catalog models route to the local proxy, not openrouter.ai.
+    const runnerProvider = ninerouterIds.has(selectedModel) ? 'ninerouter' : undefined;
     const runner = new AgentRunner({
       modelName: selectedModel,
       workspaceRoot,
       agentMode,
       sessionId,
+      provider: runnerProvider,
       apiKeys: {
         openai: openAiApiKey || undefined,
         claude: claudeApiKey || undefined,
-        openrouter: openRouterApiKey || undefined,
+        openrouter: openRouterApiKey || NINEROUTER_API_KEY,
       },
       abortSignal: abortControllerRef.current.signal,
       // L1: allow long-horizon runs to auto-continue past the per-segment
@@ -2858,6 +3107,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       autoApproveCommands: sessionAutoApproveCommands || approvalMode === 'auto' || agentMode === 'auto',
       contextBudget,
       executor,
+      systemPromptExtra: personaSystemExtra,
       callbacks: {
         onMessage: (message) => {
           if (runGenerationRef.current !== generation) return;
@@ -3334,7 +3584,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setAttaching(true);
     setAttachError(null);
     try {
-      const att = await readAttachmentFile(file);
+      // Images bypass the Rust document parser — they become base64 data URLs.
+      const att = isImageFile(file) ? await readImageAttachment(file) : await readAttachmentFile(file);
       setAttachment(att);
       pendingAttachmentRef.current = att;
       if (att.text.startsWith('[Attachment "') && att.text.includes('cannot extract text')) {
@@ -3570,10 +3821,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // message is appended — rewinding restores the conversation to this point.
     const rewindMessageIndex = localMessages.length;
 
+    const isImageAttach = effectiveAttachment?.kind === 'image' && !!effectiveAttachment.dataUrl;
     const userMessage: AgentMessage = {
       id: `msg-${Date.now()}`,
       role: 'user',
-      content: effectiveAttachment ? `[Attached: ${effectiveAttachment.name}]\n\n${messageToSend}` : messageToSend,
+      content: isImageAttach
+        ? // Marker + HTML-comment data URL persist through the DB content column;
+          // both are stripped for display and before model-facing API history.
+          buildImageAttachmentContent(
+            effectiveAttachment.name,
+            effectiveAttachment.dataUrl!,
+            messageToSend,
+          )
+        : effectiveAttachment
+          ? `[Attached: ${effectiveAttachment.name}]\n\n${messageToSend}`
+          : messageToSend,
       attachmentName: effectiveAttachment?.name,
       createdAt: new Date().toISOString(),
     };
@@ -3596,12 +3858,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // in context. The user bubble keeps the `[Attached: NAME]` marker.
     let attachedSystemBlock: string | null = null;
     if (effectiveAttachment) {
+      if (isImageAttach) {
+        // Never ship a multi-MB base64 blob into model context. Tell the model
+        // an image exists; local GGUF models can't see images regardless.
+        attachedSystemBlock =
+          `The user attached an image named "${effectiveAttachment.name}". ` +
+          `The image itself is not included in this context (vision models only) — ` +
+          `acknowledge the attachment and respond to the user's message.`;
+      } else {
       const body = effectiveAttachment.text;
       // Notes from the parser already explain unreadable formats; don't wrap
       // them as if they were full file contents.
       attachedSystemBlock = body.startsWith('[Attachment "')
         ? `The user attached a file named "${effectiveAttachment.name}".\n${body}`
         : `The user has attached a file: "${effectiveAttachment.name}". Here is its full content:\n\n\`\`\`\n${body}\n\`\`\``;
+      }
       setAttachment(null);
       pendingAttachmentRef.current = null;
     }
@@ -3671,7 +3942,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           sessionId: newId,
           firstMessage: currentInput,
           modelName: selectedModel,
-          apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || undefined },
+          apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || NINEROUTER_API_KEY },
           applyTitle: (id, title) => setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s)),
         });
         // In controlled mode AgentTab persists via onSessionsChange; still
@@ -3712,7 +3983,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           sessionId: targetSessionId,
           firstMessage: currentInput,
           modelName: selectedModel,
-          apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || undefined },
+          apiKeys: { openai: openAiApiKey || undefined, claude: claudeApiKey || undefined, openrouter: openRouterApiKey || NINEROUTER_API_KEY },
           applyTitle: (id, title) => setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s)),
         });
       }
@@ -4041,7 +4312,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // the frontend text-recovery parsers instead. Large models keep the
     // original separate-system-message behaviour completely unchanged.
     const isPlanMode = agentMode === 'plan';
-    const basePrompt = isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(selectedModel);
+    const basePrompt = withPersonaExtra(
+      isPlanMode ? PLAN_PROMPT : getSystemPromptForModel(selectedModel),
+      personaSystemExtra,
+    );
 
     // Rebuild prior turns with full tool structure so multi-turn follow-ups
     // keep tool results (not just cleaned assistant text). If the user ran
@@ -4673,7 +4947,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           // jitter as every bubble replays the rise-in animation at once.
           const isSettled = settledIdsRef.current[activeResolvedId]?.has(msg.id);
           const attachmentLabel = resolveAttachmentName(msg);
-          const userBody = stripAttachmentMarker(msg.content) || (attachmentLabel ? '' : msg.content);
+          // Image attachments: pull the persisted data URL out of the content
+          // markers so the transcript can render the actual image.
+          const attachedImage = msg.role === 'user' ? extractImageAttachment(msg.content) : {};
+          const attachedImageDataUrl = attachedImage.dataUrl;
+          const userBody = stripImageAttachment(stripAttachmentMarker(msg.content)) || (attachmentLabel ? '' : msg.content);
           return (
           <div key={msg.id} data-testid={msg.role === 'user' ? TEST_IDS.messageUser : TEST_IDS.messageAssistant} className={isSettled ? '' : 'animate-rise-in'}>
             {msg.role === 'user' ? (
@@ -4701,8 +4979,43 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     </button>
                   );
                 })()}
-                <div className="flex flex-col items-end max-w-[85%]">
-                  {attachmentLabel && (
+                <button
+                      type="button"
+                      aria-label="Edit and re-run this message"
+                      title="Edit this message — later replies are removed and you can send a corrected version"
+                      className="p-1 rounded-md text-[#8a867e] hover:text-[#E8A090] hover:bg-[rgba(193,95,60,0.10)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      onClick={() => handleEditUserMessage(index)}
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                      </svg>
+                    </button>
+                    <div className="flex flex-col items-end max-w-[85%]">
+                  {attachedImageDataUrl ? (
+                    <>
+                      <img
+                        src={attachedImageDataUrl}
+                        alt={attachmentLabel || 'Attached image'}
+                        className="mb-1.5 max-w-sm rounded-xl border border-[rgba(250,249,245,0.10)] shadow-md cursor-zoom-in"
+                        onClick={() => {
+                          // Full-size preview in a new inspector-style window/tab.
+                          const w = window.open();
+                          if (w) {
+                            w.document.write(
+                              `<title>${attachmentLabel || 'Image'}</title><body style="margin:0;background:#1a1a18;display:flex;align-items:center;justify-content:center;min-height:100vh"><img src="${attachedImageDataUrl}" style="max-width:100%;max-height:100vh" /></body>`,
+                            );
+                            w.document.close();
+                          }
+                        }}
+                      />
+                      <span
+                        className="mb-1.5 px-2 py-0.5 rounded-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.08)] text-[10px] text-[#8a8a85]"
+                        title="Local GGUF models cannot see images — only vision models receive image content"
+                      >
+                        🖼 image attached (vision models only)
+                      </span>
+                    </>
+                  ) : attachmentLabel && (
                     <div className="mb-1.5">
                       <AttachmentCard name={attachmentLabel} />
                     </div>
@@ -4720,9 +5033,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               </div>
             ) : (
               <div className="group relative">
-                {msg.content && (
+                {msg.content && (() => {
+                  // Reasoning blocks stay INSIDE msg.content on save; strip
+                  // only at render time so history keeps the model's reasoning.
+                  const { thinking, cleaned } = extractThinkingBlocks(msg.content);
+                  return (
                   <div className="text-[#e8e4dc] text-[13px] leading-relaxed select-text">
-                    <MarkdownContent content={stripToolCallsFromText(msg.content)} />
+                    {thinking && <ThinkingBlock text={thinking} />}
+                    {cleaned && (
+                    <MarkdownContent content={stripToolCallsFromText(cleaned)} />
+                    )}
                     {msg.content.startsWith('Error:') && !isStreaming && (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <span className="text-[11px] text-[#E07070]/90">
@@ -4762,7 +5082,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
                 {msg.toolResults && msg.toolResults.length > 0 && (
                   <div className="space-y-1 mt-1">
                     {msg.toolResults.map((tr) =>
@@ -4802,13 +5123,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                             onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
                           />
                         )
-                      ) : tr.toolName === 'generate_plan' || tr.toolName === 'update_plan' ? (
-                        <PlanMarkdownCard
-                          key={tr.toolCallId}
-                          content={tr.content}
-                          status={livePlanState?.status === 'completed' && agentMode === 'plan' ? 'active' : livePlanState?.status}
-                          onClick={() => onOpenInspectorView?.({ type: 'plan' })}
-                        />
                       ) : tr.toolName === 'write_file' &&
                         isPlanMarkdownPath(String(tr.args?.path || '')) ? (
                         <PlanMarkdownCard
@@ -4927,10 +5241,37 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       onUndo={() => {
                         void revertMessageFiles(msg);
                       }}
+                      onOpenFile={(path) => {
+                        if (onFileSelect) {
+                          onFileSelect(path);
+                        } else {
+                          onOpenInspectorView?.({ type: 'file', path });
+                        }
+                      }}
                     />
                   );
                 })()}
-                <div className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5">
+                  <button
+                    className="p-1 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
+                    title="Re-run from here — truncates after this reply and resends the original prompt"
+                    aria-label="Re-run from here"
+                    onClick={() => void handleReRunFromAssistant(index)}
+                  >
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                  </button>
+                  <button
+                    className="p-1 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
+                    title="Fork from here — copies the conversation up to this reply into a new chat"
+                    aria-label="Fork from here"
+                    onClick={() => void handleForkFromAssistant(index)}
+                  >
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                  </button>
                   <button
                     className="p-1 rounded hover:bg-[rgba(250,249,245,0.06)] text-[#8a8a8a] hover:text-[#faf9f5] transition-colors focus:outline-none"
                     title="Copy"
@@ -4953,11 +5294,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         {/* Live stream — one loader max while waiting; prose once tokens arrive. */}
         {showLiveRunUi && isStreaming && (
           <div className="space-y-1" data-testid="agent-streaming">
-            {streamingContent ? (
-              <div className="text-[#e8e4dc] text-[13px] leading-relaxed select-text">
-                <MarkdownContent content={stripToolCallsFromText(streamingContent)} />
-              </div>
-            ) : executingTools.length === 0 ? (
+            {streamingContent ? (() => {
+              // Live reasoning: an unclosed <think> during streaming shows as
+              // a "Thinking…" card; closed blocks render as normal cards.
+              const { thinking, cleaned, liveThinking } = extractThinkingBlocks(streamingContent);
+              const live = liveThinking ?? (thinking && !cleaned ? '' : null);
+              return (
+                <div className="text-[#e8e4dc] text-[13px] leading-relaxed select-text">
+                  {thinking && !live && <ThinkingBlock text={thinking} />}
+                  {live !== null && <ThinkingBlock text={live} live />}
+                  {cleaned && (
+                    <MarkdownContent content={stripToolCallsFromText(cleaned)} />
+                  )}
+                </div>
+              );
+            })() : executingTools.length === 0 ? (
               <div data-testid={TEST_IDS.thinkingIndicator}>
                 <WaitingIndicator
                   label={
@@ -5210,6 +5561,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             <div className="mb-2 relative group inline-block px-1">
               <div className="bg-[#1f1e1b] rounded-lg p-2 pr-8 flex items-center gap-3 max-w-[280px] border border-[rgba(250,249,245,0.06)]">
                 {(() => {
+                  // Image attachments show a real thumbnail; documents keep
+                  // the extension badge.
+                  if (attachment.dataUrl) {
+                    return (
+                      <img
+                        src={attachment.dataUrl}
+                        alt={attachment.name}
+                        className="w-9 h-9 rounded-md object-cover flex-shrink-0 border border-[rgba(250,249,245,0.10)]"
+                      />
+                    );
+                  }
                   const ext = attachment.name.split('.').pop()?.toLowerCase() ?? '';
                   const label = ext.toUpperCase().slice(0, 4) || 'FILE';
                   return (
@@ -5343,6 +5705,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       handleSend();
+                    }
+                    // Codex parity: Esc stops a running agent (only when no
+                    // picker is open — those consume Esc above).
+                    if (e.key === 'Escape' && showLiveRunUi && slashQuery === null && mentionQuery === null && skillQuery === null) {
+                      e.preventDefault();
+                      void handleStop();
                     }
                   }}
                   placeholder={allModelIds.length === 0 ? 'No models available' : showLiveRunUi ? 'Queue a message (agent is working)...' : 'Ask the agent... (@ files/folders/symbols, Shift+Enter for new line)'}
@@ -5514,13 +5882,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                           ))}
                         </div>
                       )}
-                      {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
-                        categorizedModels[provider].length > 0 ? (
+                      {(['ninerouter', 'openrouter', 'openai', 'claude'] as const).map((provider) =>
+                        (categorizedModels[provider]?.length ?? 0) > 0 ? (
                           <div key={provider} className="px-1.5 py-1">
                             <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">
-                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
+                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : '9Router'}
                             </div>
-                            {categorizedModels[provider].map((model) => (
+                            {(categorizedModels[provider] ?? []).map((model) => (
                               <button
                                 key={model.id}
                                 type="button"

@@ -422,7 +422,11 @@ impl RuntimeManager {
         // Clear stale metrics before this generation
         *self.last_metrics.lock().await = None;
         // Build the request body, conditionally including tools.
-        let temperature = options.and_then(|o| o.temperature).unwrap_or(0.7);
+        // GLM-style providers (e.g. the Console backend behind 9router) reject
+        // temperatures with more than 2 decimal places ([1210]). Quantize to 2
+        // decimals at this single choke point so every provider path is safe.
+        let raw_temperature = options.and_then(|o| o.temperature).unwrap_or(0.7);
+        let temperature = (raw_temperature * 100.0).round() / 100.0;
         let mut body = serde_json::json!({
             "model": model_name,
             "messages": messages,
@@ -496,7 +500,7 @@ ws ::= [ \t\n]*"#
             request_builder = request_builder.header("X-Title", "OpenLLM Studio");
         }
 
-        let response = request_builder.send().await?;
+        let mut response = request_builder.send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -516,10 +520,50 @@ ws ::= [ \t\n]*"#
                 });
             }
 
-            return Err(AppError::RuntimeError(format!(
-                "API request failed: {} {}",
-                status, body_text
-            )));
+            // GLM-style backends ([1210] "temperature parameter is illegal")
+            // reject requests whose temperature has >2 decimal places (and
+            // occasionally the field outright). Retry ONCE without it — their
+            // default is fine. Any other failure returns immediately.
+            let has_temperature = body
+                .as_object()
+                .map(|o| o.contains_key("temperature"))
+                .unwrap_or(false);
+            let is_temperature_rejection =
+                status.as_u16() == 400 && body_text.contains("temperature") && has_temperature;
+            if !is_temperature_rejection {
+                return Err(AppError::RuntimeError(format!(
+                    "API request failed: {} {}",
+                    status, body_text
+                )));
+            }
+
+            eprintln!(
+                "[RuntimeManager] 400 rejected temperature — retrying once without the field"
+            );
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("temperature");
+            }
+            let mut retry_builder = self
+                .client
+                .post(format!("{}/v1/chat/completions", base_url))
+                .json(&body);
+            if let Some(key) = api_key {
+                retry_builder = retry_builder
+                    .header("Authorization", format!("Bearer {}", key))
+                    .header("HTTP-Referer", "https://openllm.studio")
+                    .header("X-Title", "OpenLLM Studio");
+            }
+            let retry_response = retry_builder.send().await?;
+            if !retry_response.status().is_success() {
+                let r_status = retry_response.status();
+                let r_text = retry_response.text().await.unwrap_or_default();
+                return Err(AppError::RuntimeError(format!(
+                    "API request failed: {} {}",
+                    r_status, r_text
+                )));
+            }
+            // Success: consume the retried response via the normal SSE loop.
+            response = retry_response;
         }
 
         let mut full_response = String::new();
@@ -779,14 +823,65 @@ ws ::= [ \t\n]*"#
             *active_cancel = Some(cancel_token.clone());
         }
 
+        // OpenAI-compatible proxies (e.g. local routers) can override the
+        // endpoint via env: set OPENLLM_OPENROUTER_BASE_URL to the host root
+        // WITHOUT /v1 (e.g. http://localhost:20128) — "/v1/chat/completions"
+        // is appended here, matching the default openrouter.ai/api behavior.
+        let base_url = std::env::var("OPENLLM_OPENROUTER_BASE_URL")
+            .unwrap_or_else(|_| "https://openrouter.ai/api".to_string());
+
         self.stream_openai_compatible(
-            "https://openrouter.ai/api",
+            &base_url,
             Some(api_key),
             model_name,
             messages,
             options,
             tools,
             false, // force_grammar — not used for OpenRouter
+            false, // is_local
+            &cancel_token,
+            on_token,
+            on_tool_delta,
+        )
+        .await
+    }
+
+    /// Stream a chat completion from the 9router local proxy
+    /// (OpenAI-compatible, default http://localhost:20128/v1).
+    pub async fn stream_ninerouter_chat_completion(
+        &self,
+        model_name: &str,
+        api_key: &str,
+        messages: &[ChatMessage],
+        options: Option<&ChatOptions>,
+        tools: Option<&serde_json::Value>,
+        on_token: impl FnMut(String) -> Result<(), AppError>,
+        on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
+    ) -> Result<crate::models::ChatCompletionResult, AppError> {
+        let cancel_token = CancellationToken::new();
+        {
+            let mut active_cancel = self.active_chat_cancel.lock().await;
+            *active_cancel = Some(cancel_token.clone());
+        }
+
+        // stream_openai_compatible appends "/v1/chat/completions", so accept
+        // either form of the override and normalize: strip a trailing "/v1".
+        let raw_base = std::env::var("OPENLLM_NINEROUTER_BASE_URL")
+            .unwrap_or_else(|_| "http://localhost:20128/v1".to_string());
+        let base_url = raw_base
+            .trim_end_matches('/')
+            .strip_suffix("/v1")
+            .map(|s| s.to_string())
+            .unwrap_or(raw_base);
+
+        self.stream_openai_compatible(
+            &base_url,
+            Some(api_key),
+            model_name,
+            messages,
+            options,
+            tools,
+            false, // force_grammar — not used for 9router
             false, // is_local
             &cancel_token,
             on_token,
@@ -1202,43 +1297,62 @@ ws ::= [ \t\n]*"#
             // 3. ngram-mod (always-on baseline: ~16MB, shared pool, zero VRAM)
             let (eagle3_path, has_mtp) = resolve_spec_config(&model_path, &self.model_root);
 
-            // Always enable ngram-mod as the baseline (works on every model).
-            command
-                .arg("--spec-type")
-                .arg("ngram-mod")
-                .arg("--spec-draft-n-max")
-                .arg("64");
-
-            if let Some(draft_path) = eagle3_path {
+            // llama-server's --spec-type takes ONE comma-separated list; a second
+            // --spec-type occurrence REPLACES the first. Emit a single flag with
+            // the chosen strategy. Upstream (#23184) also confirms combined
+            // strategies do NOT pipeline — they run independently — so we pick
+            // the single best strategy instead of stacking ngram-mod underneath.
+            let (spec_types, extra_args): (&str, Vec<&str>) = if eagle3_path.is_some() {
                 // EAGLE-3: highest acceptance rate for supported models.
-                command
-                    .arg("--spec-type")
-                    .arg("draft-eagle3")
-                    .arg("-md")
-                    .arg(&draft_path);
                 eprintln!(
-                    "[RuntimeManager] Speculative decoding: ngram-mod + EAGLE-3 draft: {}",
-                    draft_path.display()
+                    "[RuntimeManager] Speculative decoding: EAGLE-3 draft: {}",
+                    eagle3_path.as_ref().unwrap().display()
                 );
+                ("draft-eagle3", vec!["-md"])
             } else if has_mtp {
                 // MTP: use the model's built-in prediction heads.
                 // Conserve VRAM: n-max 1 + q4_0 draft KV (discussion #23751:
                 // n-max 2 dropped context from 137k→14k on Qwen3.6-27B Q4).
-                command
-                    .arg("--spec-type")
-                    .arg("draft-mtp")
-                    .arg("--spec-draft-n-max")
-                    .arg("1")
-                    .arg("--spec-draft-type-k")
-                    .arg("q4_0")
-                    .arg("--spec-draft-type-v")
-                    .arg("q4_0");
-                eprintln!(
-                    "[RuntimeManager] Speculative decoding: ngram-mod + MTP (q4_0 draft KV)"
-                );
+                eprintln!("[RuntimeManager] Speculative decoding: MTP (q4_0 draft KV)");
+                (
+                    "draft-mtp",
+                    vec![
+                        "--spec-draft-type-k",
+                        "q4_0",
+                        "--spec-draft-type-v",
+                        "q4_0",
+                    ],
+                )
             } else {
+                // ngram-mod baseline: ~16MB, works on every model, best on
+                // repetitive/code output. n-max 64 matches upstream's
+                // long-server recommendations.
+                eprintln!("[RuntimeManager] Speculative decoding: ngram-mod (baseline)");
+                ("ngram-mod", vec![])
+            };
+
+            command.arg("--spec-type").arg(spec_types);
+            if spec_types == "ngram-mod" {
+                command.arg("--spec-draft-n-max").arg("64");
+            } else if spec_types == "draft-mtp" {
+                command.arg("--spec-draft-n-max").arg("1");
+            }
+            if let Some(draft_path) = eagle3_path {
+                command.arg("-md").arg(&draft_path);
+            }
+            for a in extra_args {
+                command.arg(a);
+            }
+
+            // Spec decoding requires single-batch mode in llama-server: with
+            // --parallel > 1 it is SILENTLY IGNORED (glukhov.org spec-decoding
+            // guide; llama.cpp discussions). If subagent concurrency slots were
+            // requested, concurrency wins — spec decoding would be a no-op
+            // anyway, so skip it rather than spawn a misleading config.
+            if parallel_slots > 1 {
                 eprintln!(
-                    "[RuntimeManager] Speculative decoding: ngram-mod (baseline)"
+                    "[RuntimeManager] Speculative decoding disabled: --parallel={} active (llama-server requires --parallel 1 for spec decoding)",
+                    parallel_slots
                 );
             }
         }

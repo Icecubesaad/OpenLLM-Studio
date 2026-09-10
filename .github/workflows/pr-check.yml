@@ -54,3 +54,10 @@ jobs:
 
       - name: Frontend build (TS typecheck gate)
         run: npm run build
+
+      - name: Unit tests (vitest, no file parallelism)
+        # Windows vitest workers crash under default parallelism on this repo
+        # (see openllm-studio-verification skill); --no-file-parallelism is the
+        # stable form on every OS here.
+        if: matrix.platform == 'ubuntu-22.04'
+        run: npx vitest run --no-file-parallelism
