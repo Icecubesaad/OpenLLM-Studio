@@ -30,6 +30,7 @@ import {
   saveSkillsConfig,
 } from '../../lib/coding/skillsConfig';
 import { clearAgentPrepCache } from '../../lib/coding/agentPrepCache';
+import { clearHybridIndex } from '../../lib/coding/hybridIndex';
 import { isPinableContextFilePath } from '../CodingWindow/ToolCards';
 import { resetAgentWorkspaceState } from '../../lib/coding/agentWorkspaceReset';
 import {
@@ -193,6 +194,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
       setContextFiles([]);
       return;
     }
+    // The shared search index is keyed by workspace root; drop the previous
+    // workspace's chunks so the first search reindexes instead of serving
+    // stale cross-project results (the per-call internal skip handles the
+    // steady state).
+    clearHybridIndex();
     const key = normalizeRoot(workspaceRoot) ?? workspaceRoot;
     const map = loadProjectContextMap();
     // Prefer exact key; fall back to any same-root variant (legacy casing).

@@ -73,6 +73,7 @@ export class HybridIndex {
   private codeGraph?: CodeGraph;
   private gitScores = new Map<string, GitFileScore>();
   private indexed = false;
+  private indexedRoot = '';
 
   constructor(baseIndex?: CodebaseIndex) {
     this.baseIndex = baseIndex ?? new CodebaseIndex();
@@ -83,6 +84,11 @@ export class HybridIndex {
   }
 
   async indexWorkspace(workspaceRoot: string, opts?: HybridIndexOptions): Promise<void> {
+    // Skip the full reindex when this workspace is already indexed — the old
+    // caller cleared the singleton on EVERY search_codebase call, so large
+    // repos paid a full index + CodeGraph rebuild + unbounded `git log
+    // --numstat` per call. Reindex only on workspace change or explicit clear.
+    if (this.indexed && this.indexedRoot === workspaceRoot) return;
     this.options = opts || {};
     await this.baseIndex.indexWorkspace(workspaceRoot, opts);
 
@@ -96,6 +102,7 @@ export class HybridIndex {
     }
 
     this.indexed = true;
+    this.indexedRoot = workspaceRoot;
   }
 
   clear(): void {
@@ -103,12 +110,13 @@ export class HybridIndex {
     this.gitScores.clear();
     this.codeGraph = undefined;
     this.indexed = false;
+    this.indexedRoot = '';
   }
 
   private async buildGitScores(workspaceRoot: string): Promise<void> {
     this.gitScores.clear();
     try {
-      // Recency: files touched in the last 30 commits get a boost.
+      // Recency: files touched in the last 90 days get a boost.
       const recentOutput = await runGitCommand(workspaceRoot, [
         'log', '--since=90 days ago', '--name-only', '--pretty=format:',
       ]);
@@ -118,9 +126,10 @@ export class HybridIndex {
         recencyCount.set(f, (recencyCount.get(f) || 0) + 1);
       }
 
-      // Churn: files with high change frequency over all history.
+      // Churn: bounded to the last 500 commits — the old unbounded
+      // `git log --numstat` over ALL history dominated indexing on large repos.
       const churnOutput = await runGitCommand(workspaceRoot, [
-        'log', '--numstat', '--pretty=format:',
+        'log', '--max-count=500', '--numstat', '--pretty=format:',
       ]);
       const churnCount = new Map<string, number>();
       for (const line of churnOutput.split('\n')) {

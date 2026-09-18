@@ -26,6 +26,50 @@ import { AgentRunner, type AgentRunnerCallbacks, type AgentRunResult } from './a
 import type { AgentMode } from './tools';
 import type { AgentToolEvent } from './agentRunner';
 
+/** Minimal JSON Schema check: required keys + property types. Returns an
+ *  error string when the summary fails, null when it passes. Only the
+ *  subset evals/CI actually use (object/required/properties/type) is
+ *  supported — anything else is ignored, never silently passed. */
+export function validateAgainstSchema(
+  summary: string | undefined,
+  schema: Record<string, unknown>,
+): string | null {
+  if (summary == null || summary.trim().length === 0) return 'summary is empty';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(summary);
+  } catch {
+    return 'summary is not valid JSON';
+  }
+  const type = (schema as { type?: unknown }).type;
+  if (type === 'object' && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
+    return 'summary is not a JSON object';
+  }
+  const required = (schema as { required?: unknown }).required;
+  if (Array.isArray(required)) {
+    const obj = parsed as Record<string, unknown>;
+    for (const key of required) {
+      if (typeof key !== 'string' || obj[key] === undefined) {
+        return `missing required key "${String(key)}"`;
+      }
+    }
+  }
+  const properties = (schema as { properties?: unknown }).properties;
+  if (properties && typeof properties === 'object' && parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    for (const [key, def] of Object.entries(properties as Record<string, unknown>)) {
+      const expected = (def as { type?: unknown } | null)?.type;
+      const value = obj[key];
+      if (value === undefined || expected == null) continue;
+      const actual = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
+      if (actual !== expected) {
+        return `key "${key}" should be ${String(expected)} but is ${actual}`;
+      }
+    }
+  }
+  return null;
+}
+
 // ── JSONL event types ──
 
 export type CliEvent =
@@ -57,7 +101,10 @@ export interface RunOptions {
   json?: boolean;
   /** Maximum agent steps. */
   maxSteps?: number;
-  /** JSON Schema for structured output (future: constrains final answer). */
+  /** JSON Schema the final summary must satisfy. When provided, the summary
+   *  is parsed as JSON and minimally validated (required keys, property
+   *  types). A run whose summary fails validation reports completed:false
+   *  with a schema error — the schema is enforced, not decorative. */
   outputSchema?: Record<string, unknown>;
   /** Callback for JSONL events. */
   onEvent?: (event: CliEvent) => void;
@@ -172,6 +219,14 @@ export class AgentCli {
       totalCompletionTokens,
       editedFiles: Array.from(editedFiles),
     };
+
+    if (cliResult.completed && runOptions.outputSchema) {
+      const schemaError = validateAgainstSchema(cliResult.summary, runOptions.outputSchema);
+      if (schemaError) {
+        cliResult.completed = false;
+        cliResult.summary = `Error: final summary failed outputSchema validation: ${schemaError}`;
+      }
+    }
 
     emit({
       type: 'result',

@@ -1258,8 +1258,13 @@ export async function getToolsForModel(
   let allTools: { function: { name: string } }[] = base;
   try {
     const mcpTools = await fetchMcpToolsList();
+    // Expose every discovered MCP tool to the model. Mutating-lookalike
+    // filtering used to silently hide tools whose names matched a verb list
+    // while letting non-matching mutating tools run approval-free via
+    // callMcpTool's old name-substring gate. Approval is enforced per call in
+    // callMcpTool (explicit stored permission, default prompt), so hiding is
+    // both a bypass and a capability lie — disclose everything, gate everything.
     const mcpFormatted = mcpTools
-      .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
       .map(mcpToolToOpenAI) as { function: { name: string } }[];
     allTools = [...base, ...mcpFormatted];
   } catch {
@@ -1271,13 +1276,6 @@ export async function getToolsForModel(
   }
 
   return filterToolsByModel(allTools, selectedModel);
-}
-
-function isLikelyMutating(t: { tool_name: string; description?: string }): boolean {
-  const n = t.tool_name.toLowerCase();
-  const d = (t.description || '').toLowerCase();
-  return /create|delete|update|write|send|post|put|patch|remove|add|set_|modify|mutate|run_|exec|call|invoke/.test(n)
-    || /create|delete|update|write|send|post|put|patch|remove|mutate/.test(d);
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { expandMentions } from './mentions';
+import { expandMentions, resolveMentions, MAX_MENTION_TOTAL_CHARS } from './mentions';
 import { listWorkspaceFiles, searchCode } from './tauri';
 
 vi.mock('./tauri', () => ({
@@ -38,5 +38,19 @@ describe('expandMentions', () => {
     expect(mockedListWorkspaceFiles).toHaveBeenCalledWith('src', '/ws');
     expect(mockedSearchCode).toHaveBeenCalledWith('foo', '/ws');
     expect(result).toBe('check (folder src: src/a.ts) and (symbol foo: src/a.ts:1)');
+  });
+});
+
+describe('resolveMentions budget', () => {
+  it('truncates injected file blocks to the total budget', async () => {
+    const big = 'x'.repeat(6000);
+    const result = await resolveMentions('@src/a.ts @src/b.ts @src/c.ts @src/d.ts @src/e.ts', {
+      workspaceRoot: '/ws',
+      readFile: async () => big,
+      globSearch: async () => [],
+      searchCode: async () => [],
+    });
+    expect(result).toContain('truncated to the');
+    expect(result.length).toBeLessThan(big.length * 5);
   });
 });

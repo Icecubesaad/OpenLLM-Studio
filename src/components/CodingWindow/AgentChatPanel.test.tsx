@@ -598,6 +598,23 @@ describe('AgentChatPanel build-mode command approval flow', () => {
       expect(screen.queryByTestId('approval-dialog')).not.toBeInTheDocument();
     });
   });
+
+  it('asks approval by default (no approvalMode prop) in build mode', async () => {
+    const user = userEvent.setup();
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run the tests');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    // Default must be ask, not auto-approve: the dialog appears unprompted.
+    const approvalDialog = await screen.findByTestId('approval-dialog');
+    expect(approvalDialog).toBeInTheDocument();
+  });
 });
 
 describe('AgentChatPanel per-message rewind', () => {

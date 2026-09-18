@@ -227,7 +227,7 @@ export function McpServerForm({
     } finally {
       setBusy(false);
     }
-  }, [onDelete]);
+  }, [onDelete, editingName]);
 
   return (
     <div

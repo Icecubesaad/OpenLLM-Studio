@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { EventEmitter } from 'events';
 import {
   detectTestFramework,
   buildTestCommand,
@@ -17,12 +16,6 @@ vi.mock('./tauri', () => ({
 vi.mock('./terminal', () => ({
   terminalRunCommand: vi.fn(),
 }));
-
-vi.mock('child_process', () => ({
-  spawn: vi.fn(),
-}));
-
-import { spawn } from 'child_process';
 
 function mockPackageJson(pkg: Record<string, unknown>) {
   vi.mocked(readWorkspaceFile).mockImplementation(async (path: string) => {
@@ -103,7 +96,7 @@ describe('buildTestCommand', () => {
     ['vitest', undefined, 'npx vitest run'],
     ['vitest', 'src/lib', 'npx vitest run src/lib'],
     ['jest', 'utils', 'npx jest utils'],
-    ['mocha', 'test/*.js', 'npx mocha test/*.js'],
+    ['mocha', 'test/*.js', "npx mocha 'test/*.js'"],
     ['playwright', 'e2e/login', 'npx playwright test e2e/login'],
     ['cargo', 'auth', 'cargo test auth'],
     ['cargo', undefined, 'cargo test'],
@@ -111,6 +104,18 @@ describe('buildTestCommand', () => {
     ['unknown', undefined, 'npm test'],
   ])('builds command for %s with filter %s', async (framework, filter, expected) => {
     expect(await buildTestCommand(framework, filter)).toBe(expected);
+  });
+
+  it('quotes filter metacharacters so they cannot inject commands', async () => {
+    expect(await buildTestCommand('jest', 'a; rm -rf ~')).toBe("npx jest 'a; rm -rf ~'");
+    expect(await buildTestCommand('vitest', '$(whoami)')).toBe("npx vitest run '$(whoami)'");
+  });
+
+  it('rejects escaping subdirs and keeps safe ones', async () => {
+    expect(await buildTestCommand('jest', undefined, '../outside')).toBe('npx jest');
+    expect(await buildTestCommand('jest', undefined, '/abs')).toBe('npx jest');
+    expect(await buildTestCommand('jest', undefined, 'a; rm -rf ~')).toBe('npx jest');
+    expect(await buildTestCommand('jest', undefined, 'server')).toBe('cd server && npx jest');
   });
 });
 
@@ -159,7 +164,6 @@ describe('parseTestSummary', () => {
 describe('runTests', () => {
   beforeEach(() => {
     vi.mocked(terminalRunCommand).mockReset();
-    vi.mocked(spawn).mockReset();
   });
 
   it('runs detected command through terminalRunCommand', async () => {
@@ -184,34 +188,16 @@ describe('runTests', () => {
     expect(terminalRunCommand).toHaveBeenCalledWith('npx vitest run src/lib/coding', '/repo', 120);
   });
 
-  it('falls back to child_process.spawn when terminalRunCommand fails', async () => {
+  it('surfaces a transport error when terminalRunCommand fails (no shell fallback)', async () => {
     mockPackageJson({ devDependencies: { jest: '^29.0.0' } });
     vi.mocked(terminalRunCommand).mockRejectedValue(new Error('tauri unavailable'));
-
-    const stdoutEmitter = new EventEmitter();
-    const stderrEmitter = new EventEmitter();
-    const child = {
-      stdout: stdoutEmitter,
-      stderr: stderrEmitter,
-      kill: vi.fn(),
-      on: vi.fn((event: string, handler: (code?: number) => void) => {
-        if (event === 'close') {
-          setTimeout(() => {
-            stdoutEmitter.emit('data', Buffer.from('Tests: 3 passed, 1 failed, 0 skipped'));
-            stderrEmitter.emit('data', Buffer.from('some warning'));
-            handler(1);
-          }, 5);
-        }
-      }),
-    };
-    vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
 
     const result = await runTests('/repo', { timeoutSecs: 30 });
 
     expect(result.framework).toBe('jest');
     expect(result.exitCode).toBe(1);
-    expect(result.passed).toBe(3);
-    expect(result.failed).toBe(1);
-    expect(spawn).toHaveBeenCalledWith('npx jest', [], { cwd: '/repo', shell: true });
+    expect(result.passed).toBe(0);
+    expect(result.stderr).toContain('tauri unavailable');
+    expect(result.summary).toContain('Test runner unavailable');
   });
 });

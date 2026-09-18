@@ -317,6 +317,8 @@ describe('ToolExecutor step lifecycle', () => {
     readWorkspaceFile.mockResolvedValue('original content');
     listWorkspaceFiles.mockRejectedValue(new Error('not a dir'));
     executor = new ToolExecutor(workspaceRoot);
+    // Default is deny-until-loaded (B4); these tests exercise the write path.
+    executor.setPermissions({ write_file: 'allow', edit_file: 'allow' });
   });
 
   it('beginStep clears current step edit tracking and optionally sets step number', async () => {
@@ -381,9 +383,16 @@ describe('ToolExecutor MCP permission gate', () => {
     executor = new ToolExecutor(workspaceRoot);
   });
 
-  it('allows non-mutating MCP tools without checking permissions', async () => {
+  it('prompts for non-mutating MCP tools without an explicit allow (no name bypass)', async () => {
     const out = await executor.executeTool('mcp_server__read_file', { path: 'foo.txt' });
-    expect(loadPermissions).not.toHaveBeenCalled();
+    expect(loadPermissions).toHaveBeenCalled();
+    expect(mcpCallTool).not.toHaveBeenCalled();
+    expect(out.needsApproval).toBe(true);
+  });
+
+  it('runs non-mutating MCP tools with an explicit allow', async () => {
+    loadPermissions.mockResolvedValue({ 'mcp_server__read_file': 'allow' });
+    const out = await executor.executeTool('mcp_server__read_file', { path: 'foo.txt' });
     expect(mcpCallTool).toHaveBeenCalledWith('server', 'read_file', { path: 'foo.txt' });
     expect(out.result).toBe('done');
   });

@@ -50,12 +50,10 @@ export function useConversations(dbPath: string) {
   const handleCreateConversation = useCallback(async (modelName: string, title?: string): Promise<Conversation> => {
     const conversationTitle = title || generateDefaultTitle(modelName);
     try {
-      const newConv = await errorRecovery.withRetry(
-        () => createConversation(dbPath, modelName, conversationTitle),
-        (attempt, error) => {
-          console.log(`Retry attempt ${attempt} for createConversation:`, error.message);
-        }
-      );
+      // No withRetry here: the Rust handler mints a fresh UUID per call, so a
+      // retry after a successful-but-unacked insert would create a duplicate
+      // conversation row. Reads/updates/deletes below keep their retries.
+      const newConv = await createConversation(dbPath, modelName, conversationTitle);
       await refreshConversations();
       return newConv;
     } catch (err) {

@@ -21,6 +21,8 @@
  */
 
 import { AgentCli, type CliResult } from './agentCli';
+import { terminalRunCommand } from './terminal';
+import { readWorkspaceFile } from './tauri';
 
 export interface EvalTask {
   id: string;
@@ -110,6 +112,7 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
 export class EvalHarness {
   private cli: AgentCli;
   private tasks: EvalTask[];
+  private workspaceRoot: string;
 
   constructor(options: {
     workspaceRoot: string;
@@ -123,6 +126,7 @@ export class EvalHarness {
       apiKeys: options.apiKeys,
       autoApprove: true, // Eval runs in a controlled environment
     });
+    this.workspaceRoot = options.workspaceRoot;
     this.tasks = options.tasks || DEFAULT_EVAL_TASKS;
   }
 
@@ -137,16 +141,49 @@ export class EvalHarness {
 
       const wallTimeMs = Date.now() - start;
 
+      // A run that "completes" without producing the expected files or
+      // passing the verification command is a failure — the old
+      // `passed = result.completed` made the gate vacuous.
+      let passed = result.completed;
+      let error: string | undefined = result.completed ? undefined : result.summary;
+      if (passed && task.expectedFiles?.length) {
+        const missing: string[] = [];
+        for (const file of task.expectedFiles) {
+          try {
+            await readWorkspaceFile(file, this.workspaceRoot);
+          } catch {
+            missing.push(file);
+          }
+        }
+        if (missing.length > 0) {
+          passed = false;
+          error = `Missing expected file(s): ${missing.join(', ')}`;
+        }
+      }
+      if (passed && task.verifyCommand) {
+        try {
+          const output = await terminalRunCommand(task.verifyCommand, this.workspaceRoot, 180);
+          if (output.exit_code !== 0) {
+            passed = false;
+            const detail = (output.stderr || output.stdout || `exit ${output.exit_code}`).slice(0, 500);
+            error = `verifyCommand failed (${task.verifyCommand}): ${detail}`;
+          }
+        } catch (err) {
+          passed = false;
+          error = `verifyCommand errored (${task.verifyCommand}): ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+
       return {
         taskId: task.id,
         taskName: task.name,
-        passed: result.completed,
+        passed,
         steps: result.steps,
         totalPromptTokens: result.totalPromptTokens,
         totalCompletionTokens: result.totalCompletionTokens,
         wallTimeMs,
         editedFiles: result.editedFiles,
-        error: result.completed ? undefined : result.summary,
+        error,
       };
     } catch (err) {
       return {

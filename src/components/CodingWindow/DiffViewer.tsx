@@ -134,12 +134,19 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
     return computePrefixSuffixDiff(oldLines, newLines);
   }
 
-  const dp: number[][] = [Array(n + 1).fill(0), Array(n + 1).fill(0)];
+  // Full LCS table. The old 2-row DP + backtrack against dp[(i-1)%2] read
+  // stale rows (only the last two survived the forward pass), producing wrong
+  // hunks on non-trivial diffs whenever the backtrack walked above those two
+  // rows. m*n is capped at 4M cells (~32MB); larger inputs use the
+  // prefix/suffix fallback.
+  if (m * n > 4_000_000) {
+    return computePrefixSuffixDiff(oldLines, newLines);
+  }
+  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
 
   for (let i = 1; i <= m; i++) {
-    const curr = dp[i % 2];
-    const prev = dp[(i - 1) % 2];
-    curr[0] = 0;
+    const curr = dp[i];
+    const prev = dp[i - 1];
     for (let j = 1; j <= n; j++) {
       if (oldLines[i - 1] === newLines[j - 1]) {
         curr[j] = prev[j - 1] + 1;
@@ -162,7 +169,7 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
       j--;
       oldNum--;
       newNum--;
-    } else if (j > 0 && (i === 0 || dp[(i - 1) % 2][j] <= dp[i % 2][j - 1])) {
+    } else if (j > 0 && (i === 0 || dp[i - 1][j] <= dp[i][j - 1])) {
       result.unshift({ type: 'added', newLine: newNum, content: newLines[j - 1] });
       j--;
       newNum--;

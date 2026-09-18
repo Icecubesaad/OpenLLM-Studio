@@ -66,6 +66,9 @@ vi.mock('../../lib/coding/tauri', () => ({
   deleteAgentSession: vi.fn().mockResolvedValue(undefined),
   deleteProject: (...args: unknown[]) => deleteProject(...args),
   deleteWorkspacePath: vi.fn().mockResolvedValue(undefined),
+  listWorkspaceFiles: vi.fn().mockResolvedValue([
+    { name: 'memory.json', path: '.openllm/memory.json', type: 'file' },
+  ]),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
   globSearch: vi.fn().mockResolvedValue([]),
@@ -293,7 +296,9 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
     });
     const deletedPaths = deletePath.mock.calls.map((c) => c[0]);
     expect(deletedPaths).toContain('plan.md');
-    expect(deletedPaths).toContain('.openllm');
+    // Scoped reset deletes allowlisted entries, never the whole directory.
+    expect(deletedPaths).toContain('.openllm/memory.json');
+    expect(deletedPaths).not.toContain('.openllm');
 
     confirmSpy.mockRestore();
   });

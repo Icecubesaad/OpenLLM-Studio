@@ -1733,14 +1733,22 @@ export class AgentRunner {
               count: parsedTextCalls.length,
               names: parsedTextCalls.map((c) => c.tool),
             });
-            toolCalls = parsedTextCalls.map((call, index) => ({
-              id: `text-tool-${Date.now()}-${index}`,
-              type: 'function',
-              function: {
-                name: call.tool,
-                arguments: JSON.stringify(call.args),
-              },
-            }));
+            toolCalls = parsedTextCalls.map((call, index) => {
+              const args = { ...call.args };
+              // Recovered prose→write_file guesses must not ride the normal
+              // write allow path — force them through approval below.
+              if (call.recovered && call.tool === 'write_file') {
+                args.__recoveredWrite = true;
+              }
+              return {
+                id: `text-tool-${Date.now()}-${index}`,
+                type: 'function',
+                function: {
+                  name: call.tool,
+                  arguments: JSON.stringify(args),
+                },
+              };
+            });
           }
 
           if (toolCalls.length === 0) {
@@ -2218,6 +2226,20 @@ export class AgentRunner {
 
           let { result: toolResult, pendingEdit, needsApproval, command: cmd } =
             await executor.executeToolWithLimits(call.function.name, args);
+
+          // B6: prose-recovered write_file guesses bypassed the approval gate
+          // whenever writes were allowed. Force them through approval exactly
+          // like a needsApproval tool — the user sees the path + content
+          // before anything lands on disk.
+          if (
+            call.function.name === 'write_file' &&
+            (args as Record<string, unknown>).__recoveredWrite === true &&
+            !needsApproval
+          ) {
+            needsApproval = true;
+            cmd = `__TOOL__write_file`;
+            toolResult = `Recovered write_file requires user approval: ${String((args as Record<string, unknown>).path ?? 'file')}`;
+          }
 
           toolResult = applyOutputLimit(toolResult, getOutputCapForModel(modelName));
 

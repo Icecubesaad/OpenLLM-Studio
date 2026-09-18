@@ -25,6 +25,7 @@ function App() {
   const setInstalledModels = useAppStore((s) => s.setInstalledModels);
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
+  const [dbPathError, setDbPathError] = useState<string | null>(null);
 
   useEffect(() => {
     const getDbPath = async () => {
@@ -35,8 +36,11 @@ function App() {
         console.log('[App] Database path:', path);
         setDbPath(path);
       } catch (err) {
+        // No silent split-brain fallback: a relative './openllm_studio.db' would
+        // fork chat history away from the real app-data DB. Stay on the loading
+        // screen with the error instead of opening a phantom database.
         console.error('Failed to resolve database path:', err);
-        setDbPath('./openllm_studio.db');
+        setDbPathError(err instanceof Error ? err.message : String(err));
       }
     };
     
@@ -135,6 +139,11 @@ function App() {
           <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
           <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
+          {dbPathError && (
+            <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+              Could not resolve the database path: {dbPathError}
+            </p>
+          )}
         </div>
       </div>
     );

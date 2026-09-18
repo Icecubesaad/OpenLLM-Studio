@@ -723,11 +723,19 @@ pub async fn coding_agent_chat(
         }
     };
 
+    // F-risk: num_predict scales with the context window so small local
+    // models are not asked for 16k-token completions that OOM or crawl.
+    let ctx_for_predict = if is_ninerouter || is_openrouter || is_openai || is_claude {
+        cloud_context_window(&model_name)
+    } else {
+        db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(20480)
+    };
+    let num_predict = (ctx_for_predict / 8).clamp(2048, 16384);
     let options = if is_ninerouter || is_openrouter || is_openai || is_claude {
         crate::models::ChatOptions {
             temperature: Some(0.1),
             num_ctx: Some(cloud_context_window(&model_name)),
-            num_predict: Some(16384),
+            num_predict: Some(num_predict),
             ..Default::default()
         }
     } else {
@@ -738,7 +746,7 @@ pub async fn coding_agent_chat(
             == "gpu_intensive";
         crate::models::ChatOptions {
             temperature: Some(0.1),
-            num_predict: Some(16384),
+            num_predict: Some(num_predict),
             num_ctx: Some(db_settings.as_ref().map(|s| s.num_ctx).unwrap_or(20480)),
             num_gpu: Some(db_settings.as_ref().map(|s| s.num_gpu).unwrap_or(-1)),
             num_batch: Some(if is_gpu_intensive {
@@ -1267,6 +1275,11 @@ pub(crate) fn open_db_connection(db_path: &std::path::Path) -> Result<Connection
         .map_err(|e| format!("DB error: {}", e))?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))
         .map_err(|e| format!("DB busy_timeout error: {}", e))?;
+    // F1: SQLite disables foreign keys per connection by default, which made
+    // ON DELETE CASCADE on messages/agent_messages inert at runtime — deletes
+    // left orphan rows. Enforce FKs on every opened connection.
+    conn.execute("PRAGMA foreign_keys = ON", [])
+        .map_err(|e| format!("DB foreign_keys error: {}", e))?;
     Ok(conn)
 }
 

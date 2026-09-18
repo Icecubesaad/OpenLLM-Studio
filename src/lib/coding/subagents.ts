@@ -3,7 +3,7 @@ import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
 import { getAgent, SUBAGENT_RESTRICTED_TOOLS, SUBAGENT_REQUIRED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
 import type { AgentDefinition } from './agents';
-import { applyOutputLimit, COMPLETION_PATTERNS, MAX_RATE_LIMIT_RETRIES } from './agentConstants';
+import { applyOutputLimit, COMPLETION_PATTERNS, MAX_RATE_LIMIT_RETRIES, MODEL_TURN_TIMEOUT_MS } from './agentConstants';
 import { isTransientModelError } from './resilience';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
@@ -839,9 +839,13 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       if (wtPath) {
         effectiveWorkspaceRoot = wtPath;
         worktreeId = wtPath;
+      } else {
+        // Surface shared-workspace fallback so parallel engineers don't
+        // silently clobber the same files. Parents/prompts assume isolation.
+        console.warn(`[subagents] Worktree isolation requested for "${agentName}" but acquisition returned null — running on shared workspace.`);
       }
-    } catch {
-      // Worktree acquisition failure is non-fatal — fall back to shared workspace
+    } catch (err) {
+      console.warn(`[subagents] Worktree acquisition failed for "${agentName}" — running on shared workspace: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1108,9 +1112,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const subagentStreamId = `${mutexSessionId}__${activityId}`;
       response = await callWithMutex(async () => {
         if (apiKey) {
-          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId);
+          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
         }
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId);
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
       }, mutexSessionId);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -1442,11 +1446,12 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       break;
     }
 
-    // Guard against empty responses
+    // Guard against empty responses — an empty turn is a model failure,
+    // not a completed task. Never report completed:true for it.
     if (!content && toolCalls.length === 0) {
       await executor.rollbackStep();
-      lastResult = '(empty response)';
-      completed = true;
+      lastResult = '(stopped: empty model response)';
+      completed = false;
       break;
     }
 
@@ -1478,6 +1483,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         const merge = await brain.mergeWorktreeBack(worktreeId);
         if (merge.merged && merge.filesChanged.length > 0) {
           activityEntry.resultPreview = `${activityEntry.resultPreview || ''}\n[merged ${merge.filesChanged.length} file(s) back into workspace]`.slice(0, 500);
+        } else if (!merge.merged && merge.reason.startsWith('conflict:')) {
+          const file = merge.reason.slice('conflict:'.length);
+          activityEntry.resultPreview = `${activityEntry.resultPreview || ''}\n[worktree NOT merged: "${file}" changed in the main workspace — resolve manually]`.slice(0, 500);
         }
         brain.releaseWorktree(worktreeId);
       } catch {
@@ -1574,19 +1582,16 @@ export async function runBatchSubagents(
     }));
   }
 
-  // Check session capacity
+  // Check session capacity. Over-capacity tasks fail loudly with an error —
+  // never a bare '__PENDING__' sentinel parents could mistake for real output.
   const sessionId = tasks[0]?.sessionId ?? 'default';
   const available = getMaxSubagentsPerSession() - getSessionSubagentCount(sessionId);
   if (available < tasks.length) {
-    return tasks.map((_, i) => i < available ? {
-      result: '__PENDING__',
+    return tasks.map(() => ({
+      result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session). Complete remaining work directly.`,
       stepsUsed: 0,
       completed: false,
-    } : {
-      result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session).`,
-      stepsUsed: 0,
-      completed: false,
-    });
+    }));
   }
 
   // Dispatch all in parallel — each with its own derived session ID so they

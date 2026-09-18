@@ -727,6 +727,9 @@ pub async fn delete_conversation(
 ) -> Result<(), String> {
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open database: {}", e))?;
+    // FKs are per-connection in SQLite: without this, ON DELETE CASCADE on
+    // messages is inert and deletes orphan rows.
+    let _ = conn.execute("PRAGMA foreign_keys = ON", []);
 
     db::delete_conversation(&conn, &conversation_id)
         .map_err(|e| e.to_string())

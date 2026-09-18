@@ -105,6 +105,9 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
 
   const handleForget = useCallback(
     async (id: string) => {
+      const fact = facts.find((f) => f.id === id);
+      const label = fact ? `"${fact.entity} ${fact.relation} ${fact.observation}"`.slice(0, 120) : 'this memory';
+      if (!window.confirm(`Forget ${label}? This cannot be undone.`)) return;
       setForgettingId(id);
       try {
         await getMemoryStore(workspaceRoot).forgetById(id);
@@ -115,7 +118,7 @@ export function MemoryPanel({ workspaceRoot }: MemoryPanelProps) {
         setForgettingId(null);
       }
     },
-    [workspaceRoot],
+    [workspaceRoot, facts],
   );
 
   const filteredFacts = useMemo(() => {

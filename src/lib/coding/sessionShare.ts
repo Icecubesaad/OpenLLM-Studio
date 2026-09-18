@@ -4,12 +4,11 @@
  * Share links: publish a read-only session transcript to a self-hosted link.
  * For B2B: share to the team host, never the public internet.
  *
- * Named sessions: user-friendly names instead of UUIDs.
- * Resume: continue a previous session from where it left off.
- * Fork: branch a session into a new conversation with the same history.
+ * NOTE: there are no Rust handlers for these commands — the module is wired
+ * to nothing in the live UI (verified: zero importers). Every function below
+ * throws an explicit "not implemented" error instead of an opaque invoke
+ * failure, and the module must stay unimported until a backend lands.
  */
-
-import { invoke } from '@tauri-apps/api/core';
 
 // ── Session metadata ──
 
@@ -48,28 +47,24 @@ export interface ShareLink {
  * are NOT included (read-only snapshot, like opencode share).
  */
 export async function createShareLink(
-  sessionId: string,
-  options?: { expiresAt?: string; teamHost?: string },
+  _sessionId: string,
+  _options?: { expiresAt?: string; teamHost?: string },
 ): Promise<ShareLink> {
-  return await invoke<ShareLink>('create_share_link', {
-    sessionId,
-    expiresAt: options?.expiresAt ?? null,
-    teamHost: options?.teamHost ?? null,
-  });
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 /**
  * Revoke a share link (makes it inaccessible).
  */
-export async function revokeShareLink(token: string): Promise<void> {
-  await invoke('revoke_share_link', { token });
+export async function revokeShareLink(_token: string): Promise<void> {
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 /**
  * List all share links for a session.
  */
-export async function listShareLinks(sessionId: string): Promise<ShareLink[]> {
-  return await invoke<ShareLink[]>('list_share_links', { sessionId });
+export async function listShareLinks(_sessionId: string): Promise<ShareLink[]> {
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 // ── Named sessions ──
@@ -77,15 +72,15 @@ export async function listShareLinks(sessionId: string): Promise<ShareLink[]> {
 /**
  * Rename a session (user-friendly name for the sidebar).
  */
-export async function renameSession(sessionId: string, name: string): Promise<void> {
-  await invoke('rename_session', { sessionId, name });
+export async function renameSession(_sessionId: string, _name: string): Promise<void> {
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 /**
  * Search sessions by name, title, or tags.
  */
-export async function searchSessions(query: string): Promise<SessionMeta[]> {
-  return await invoke<SessionMeta[]>('search_sessions', { query });
+export async function searchSessions(_query: string): Promise<SessionMeta[]> {
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 // ── Resume / Fork ──
@@ -95,9 +90,9 @@ export async function searchSessions(query: string): Promise<SessionMeta[]> {
  * and returns it so the agent can continue from where it left off.
  */
 export async function resumeSession(
-  sessionId: string,
+  _sessionId: string,
 ): Promise<{ messages: Array<{ role: string; content: string }>; meta: SessionMeta }> {
-  return await invoke('resume_session', { sessionId });
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 /**
@@ -106,14 +101,10 @@ export async function resumeSession(
  * `forkedFrom` reference to the original.
  */
 export async function forkSession(
-  sessionId: string,
-  options?: { name?: string; atMessageIndex?: number },
+  _sessionId: string,
+  _options?: { name?: string; atMessageIndex?: number },
 ): Promise<SessionMeta> {
-  return await invoke<SessionMeta>('fork_session', {
-    sessionId,
-    name: options?.name ?? null,
-    atMessageIndex: options?.atMessageIndex ?? null,
-  });
+  throw new Error('sessionShare is not implemented: no backend handler');
 }
 
 // ── Session tags ──
@@ -121,6 +112,6 @@ export async function forkSession(
 /**
  * Add tags to a session for filtering/search.
  */
-export async function tagSession(sessionId: string, tags: string[]): Promise<void> {
-  await invoke('tag_session', { sessionId, tags });
+export async function tagSession(_sessionId: string, _tags: string[]): Promise<void> {
+  throw new Error('sessionShare is not implemented: no backend handler');
 }

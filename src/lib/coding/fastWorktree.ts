@@ -209,13 +209,23 @@ export class FastWorktreeManager {
     }
   }
 
-  /** Remove a worktree entirely. */
-  async removeWorktree(worktreeId: string): Promise<boolean> {
+  /** Remove a worktree entirely. Never force-deletes a branch with unmerged
+   *  work: branches are removed with `-d` (refuses unmerged) after confirming
+   *  the worktree diff is empty. Callers that must discard work pass
+   *  `{ force: true }` explicitly. */
+  async removeWorktree(worktreeId: string, opts?: { force?: boolean }): Promise<boolean> {
     const wt = this.resolveWorktree(worktreeId);
     if (!wt) return false;
 
-    await terminalRunCommand(`git worktree remove --force "${wt.path}" 2>&1`, this.repoRoot);
-    await terminalRunCommand(`git branch -D "${wt.branch}" 2>&1`, this.repoRoot);
+    const status = await terminalRunCommand(
+      `git -C "${wt.path}" status --porcelain 2>&1`,
+      this.repoRoot,
+    );
+    const dirty = (status.stdout || '').trim().length > 0;
+    if (dirty && !opts?.force) return false;
+
+    await terminalRunCommand(`git worktree remove${opts?.force ? ' --force' : ''} "${wt.path}" 2>&1`, this.repoRoot);
+    await terminalRunCommand(`git branch -d "${wt.branch}" 2>&1`, this.repoRoot);
 
     wt.status = 'removed';
     // NEW-7 (fixed): the public API accepts id OR path (resolveWorktree matches
@@ -313,12 +323,25 @@ export class FastWorktreeManager {
       return { merged: true, filesChanged: [], reason: 'no-changes' };
     }
 
+    // Conflict detection: refuse to overwrite files the main workspace
+    // changed since the worktree was created — blind copy would clobber them.
+    const mainStatus = await terminalRunCommand(
+      `git -C "${this.repoRoot}" status --porcelain 2>&1`,
+      this.repoRoot,
+    );
+    const mainDirty = new Set(
+      (mainStatus.stdout || '').trim().split('\n').filter(Boolean).map((l) => l.slice(3).trim()),
+    );
     const filesChanged: string[] = [];
     for (const line of lines) {
       // Format: "XY path" (XY = 2-char status, or "??" for untracked).
       const code = line.slice(0, 2);
       const rel = line.slice(3).trim();
-      if (!rel) continue;
+      // Path-escape guard: the status path must stay inside the worktree.
+      if (!rel || rel.includes('..')) continue;
+      if (mainDirty.has(rel)) {
+        return { merged: false, filesChanged, reason: `conflict:${rel}` };
+      }
       const src = `${wt.path}/${rel}`;
       const dst = `${this.repoRoot}/${rel}`;
       if (code.includes('D')) {

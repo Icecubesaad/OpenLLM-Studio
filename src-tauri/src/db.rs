@@ -105,6 +105,13 @@ pub fn update_conversation(
 }
 
 pub fn delete_conversation(conn: &Connection, conversation_id: &str) -> Result<(), AppError> {
+    // Explicit child cleanup alongside ON DELETE CASCADE: connections that
+    // predate the PRAGMA foreign_keys=ON fix (or any path opening the DB
+    // without it) must not accumulate orphan message rows.
+    conn.execute(
+        "DELETE FROM messages WHERE conversation_id = ?1",
+        rusqlite::params![conversation_id],
+    )?;
     conn.execute(
         "DELETE FROM conversations WHERE id = ?1",
         rusqlite::params![conversation_id],

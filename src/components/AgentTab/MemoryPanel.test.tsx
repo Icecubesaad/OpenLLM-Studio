@@ -220,13 +220,19 @@ describe('MemoryPanel', () => {
         expect(screen.getByText('vite with the tauri plugin')).toBeInTheDocument();
       });
 
-      act(() => {
-        screen.getByRole('button', { name: /forget: build uses/i }).click();
-      });
+      // jsdom has no window.confirm — stub the destructive confirm gate.
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        act(() => {
+          screen.getByRole('button', { name: /forget: build uses/i }).click();
+        });
 
-      await waitFor(() => {
-        expect(forgetById).toHaveBeenCalledWith('f1');
-      });
+        await waitFor(() => {
+          expect(forgetById).toHaveBeenCalledWith('f1');
+        });
+      } finally {
+        confirmSpy.mockRestore();
+      }
     });
 
     it('reloads when the agent emits a memory change mid-run', async () => {

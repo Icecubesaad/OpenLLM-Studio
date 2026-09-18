@@ -33,6 +33,9 @@ export interface MentionSuggestionOptions {
 const DEFAULT_MAX_FILE_SIZE = 6000;
 const DEFAULT_MAX_FOLDER_FILES = 20;
 const DEFAULT_SUGGESTION_LIMIT = 8;
+/** Hard cap on total injected mention bytes. Without it a message with many
+ *  @-mentions could inject unbounded file content into the prompt. */
+export const MAX_MENTION_TOTAL_CHARS = 24_000;
 
 /** Detect a trailing "@token" in the text before the caret. */
 export function detectMentionTrigger(text: string, caret: number): string | null {
@@ -275,7 +278,19 @@ export async function resolveMentions(
   }
   if (fileBlocks.length > 0) {
     parts.push('');
-    parts.push(fileBlocks.join('\n\n'));
+    // Enforce the total injection budget: keep whole blocks while they fit,
+    // then mark the cut so the model knows context was truncated.
+    const kept: string[] = [];
+    let used = 0;
+    for (const block of fileBlocks) {
+      if (used + block.length > MAX_MENTION_TOTAL_CHARS) break;
+      kept.push(block);
+      used += block.length;
+    }
+    parts.push(kept.join('\n\n'));
+    if (kept.length < fileBlocks.length) {
+      parts.push(`\n... (${fileBlocks.length - kept.length} mention(s) truncated to the ${MAX_MENTION_TOTAL_CHARS}-char budget)`);
+    }
   }
   parts.push('</attached_files>');
   return parts.join('\n');

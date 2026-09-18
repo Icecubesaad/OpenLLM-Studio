@@ -810,9 +810,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const activeFilePath = propActiveFilePath ?? storeActiveFile;
   const activeSelection = propActiveSelection ?? storeSelection;
 
-  // Approval dropdown removed — default to auto-approve (full tool access).
-  // Plan mode still forces read-only via agentMode below.
-  const approvalMode: 'ask' | 'auto' | 'readonly' = approvalModeProp ?? 'auto';
+  // Ask-by-default: every risky tool (writes, terminal, deletes, MCP) raises
+  // an approval card unless the caller explicitly passes approvalMode='auto'
+  // or the user picks Autonomous agent mode. Plan mode still forces read-only.
+  const approvalMode: 'ask' | 'auto' | 'readonly' = approvalModeProp ?? 'ask';
 
   const TEST_IDS = {
     container: 'agent-chat-panel',
@@ -2154,6 +2155,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (!sessionId || !payload || !stripAttachmentMarker(payload.prompt).trim()) {
         setRewindNotice({ tone: 'error', text: 'Nothing editable in this message.' });
         return;
+      }
+      const droppedCount = session ? session.messages.length - payload.keepCount : 0;
+      if (droppedCount > 0) {
+        const ok = window.confirm(
+          `Edit this message? The ${droppedCount} later message${droppedCount === 1 ? '' : 's'} will be permanently removed from this chat and the database.`,
+        );
+        if (!ok) return;
       }
       agentRunnerRef.current?.stop();
       try { handleStopRef.current?.(); } catch { /* best effort */ }
@@ -5685,10 +5693,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
       {/* Input — hidden in minimal mode so AgentComposer owns input. */}
       <div className={`px-3 py-3 bg-[#111110] border-t border-[rgba(250,249,245,0.04)] shrink-0 ${minimal ? 'hidden' : ''}`} hidden={minimal}>
-        {/* N6 token counter + session spend badge */}
+        {/* N6 token counter + session spend badge (spend only for metered cloud models) */}
         <SessionTokenBadge
           session={sessions.find((s) => s.id === resolveSessionId(activeSessionId))}
           contextTokens={estimateAgentMessagesTokens(activeMessages)}
+          metered={!categorizedModels.local.includes(selectedModel)}
         />
         <ContextStatusBar
           messages={activeMessages}

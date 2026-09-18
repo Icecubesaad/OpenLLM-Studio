@@ -42,8 +42,7 @@ import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
-import { clearSearchCodebase } from './codebaseIndex';
-import { getHybridIndex, clearHybridIndex } from './hybridIndex';
+import { getHybridIndex } from './hybridIndex';
 import { runTests } from './testRunner';
 import { searchMcpTools } from './tools';
 import { createCheckpoint, undoCheckpoint } from './checkpoint';
@@ -166,17 +165,10 @@ export function getToolRiskClass(toolName: string): ToolRiskClass {
   return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
 }
 
-/** Mutating MCP tool name patterns. Case-insensitive substring match. */
-const MCP_MUTATING_PATTERNS = [
-  'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
-  'insert', 'drop', 'commit', 'push', 'deploy',
-];
-
-/** Returns true when the MCP tool name looks mutating based on simple verbs. */
-function isMutatingMcpTool(toolName: string): boolean {
-  const lower = toolName.toLowerCase();
-  return MCP_MUTATING_PATTERNS.some((pattern) => lower.includes(pattern));
-}
+/** Every MCP tool needs an explicit permission decision: durable storage is
+ *  the source of truth and the fallback default is prompt. Name-substring
+ *  classification was a bypass — a tool whose name dodged the verb list
+ *  executed with zero approval. */
 
 /** Load the effective MCP tool permission from durable storage.
  *  Falls back through namespaced key, server key, then tool name key. */
@@ -376,7 +368,7 @@ export class ToolExecutor {
   async killOwnedProcesses(runId?: string): Promise<number> {
     const target = runId ?? this.currentRunId;
     if (!target) return 0;
-    return await terminalKillOwnedProcesses(target);
+    return await terminalKillOwnedProcesses(target, this.workspaceRoot);
   }
 
   getSessionId(): string {
@@ -2344,9 +2336,10 @@ export class ToolExecutor {
       return { result: 'Error: search_codebase requires a non-empty query.' };
     }
     try {
-      // Clear any stale index when the workspace changes so the singleton stays fresh.
-      clearSearchCodebase();
-      clearHybridIndex();
+      // The shared hybrid index is keyed by workspace root and skips
+      // redundant reindexes internally. Do NOT clear it per call — that
+      // forced a full reindex + CodeGraph rebuild + git scan on every
+      // search_codebase invocation.
       const hybrid = getHybridIndex();
       await hybrid.indexWorkspace(this.workspaceRoot, {
         apiKey: this.apiKey ?? undefined,
@@ -2755,7 +2748,7 @@ export class ToolExecutor {
     // the user already confirmed, so the durable prompt check must be skipped —
     // otherwise approving an MCP tool would immediately ask again.
     const alreadyApproved = this.getToolPermission(namespacedName) === 'allow';
-    if (!alreadyApproved && toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
+    if (!alreadyApproved && toolName !== 'search_mcp_tools') {
       const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
       if (perm === 'denied') {
         return { result: `Error: Permission denied for MCP tool '${serverName}/${toolName}'. Allow it in .openllm/permissions.json to use it.` };
@@ -3580,7 +3573,7 @@ export class ToolExecutor {
       return { result: 'Error: kill_process requires "id" argument.' };
     }
     try {
-      await terminalKillProcess(id);
+      await terminalKillProcess(id, this.workspaceRoot);
       this.monitors.delete(id);
       return { result: `Process ${id} killed.` };
     } catch (err) {
