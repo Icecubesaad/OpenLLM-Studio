@@ -45,6 +45,11 @@ interface AgentInspectorProps {
   onClearCommandBadge?: () => void;
   onOpenGitDiff?: (path: string) => void;
   gitRefreshKey?: number;
+  /** Called after a successful branch checkout from the inspector cards or the
+   *  Git panel so the parent can sync its branch pill + bump gitRefreshKey.
+   *  Without this the composer's branch pill goes stale after an inspector
+   *  checkout (parent notify was missing). */
+  onBranchChange?: (branch: string) => void;
   /** Controlled set of skill ids the user has turned OFF. */
   disabledSkillIds?: string[];
   /** Called when the user toggles a skill (only when disabledSkillIds is provided). */
@@ -125,8 +130,10 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
       planRefreshKey,
       plan,
       commandHistory,
+      onClearCommandBadge,
       onOpenGitDiff,
       gitRefreshKey,
+      onBranchChange,
       disabledSkillIds: disabledSkillIdsProp,
       onDisabledSkillsChange,
       activeSessionId,
@@ -326,6 +333,12 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           handleOpenDoc(controlledView.path, controlledView.content);
           return;
         }
+        // Opening the command view is the badge's acknowledgement — the count
+        // is per-session and already reset on session switch upstream, so the
+        // badge must not survive the user actually reading the output.
+        if (controlledView.type === 'command') {
+          onClearCommandBadge?.();
+        }
         if (controlledView.type === 'environment') {
           // If explicitly set to environment, switch to cards
           setInspectorMode('cards');
@@ -333,7 +346,18 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
           setInspectorMode('detail');
         }
       }
-    }, [controlledView, handleOpenDoc]);
+    }, [controlledView, handleOpenDoc, onClearCommandBadge]);
+
+    // Doc tabs may carry cached file content (via openDoc path+content). A git
+    // event (commit/checkout/pull/push) can change what's on disk, so drop the
+    // cached bodies and let DocumentViewer re-read from the workspace.
+    useEffect(() => {
+      if (gitRefreshKey === undefined) return;
+      setDocTabs((prev) => {
+        if (prev.every((t) => t.content === undefined)) return prev;
+        return prev.map((t) => ({ ...t, content: undefined }));
+      });
+    }, [gitRefreshKey]);
 
     useEffect(() => {
       if (internalNavRef.current) {
@@ -594,6 +618,8 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                   plan={plan}
                   contextFiles={contextFiles}
                   mcpRefreshKey={mcpRefreshKey}
+                  gitRefreshKey={gitRefreshKey}
+                  onBranchChange={onBranchChange}
                   onViewChange={handleViewChange}
                 />
               </div>
@@ -693,7 +719,7 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
 
                 {view.type === 'git' && (
                   <div className="h-full p-2 overflow-y-auto">
-                    <GitStatusCard workspaceRoot={workspaceRoot} onOpenDiff={handleOpenGitDiff} gitRefreshKey={gitRefreshKey} />
+                    <GitStatusCard workspaceRoot={workspaceRoot} onOpenDiff={handleOpenGitDiff} gitRefreshKey={gitRefreshKey} onBranchChange={onBranchChange} />
                   </div>
                 )}
 
@@ -760,6 +786,8 @@ function AgentInspectorCards({
   contextFiles,
   reviewItems = [],
   mcpRefreshKey,
+  gitRefreshKey,
+  onBranchChange,
   onViewChange,
 }: {
   workspaceRoot: string;
@@ -769,6 +797,8 @@ function AgentInspectorCards({
   plan?: PlanState | null;
   contextFiles?: string[];
   mcpRefreshKey?: number;
+  gitRefreshKey?: number;
+  onBranchChange?: (branch: string) => void;
   onViewChange: (view: InspectorView) => void;
 }) {
   const [branches, setBranches] = useState<string[]>([]);
@@ -804,7 +834,7 @@ function AgentInspectorCards({
     return () => {
       cancelled = true;
     };
-  }, [workspaceRoot, pendingEdits, reviewItems]);
+  }, [workspaceRoot, pendingEdits, reviewItems, gitRefreshKey]);
 
   const itemsToCount = reviewItems.length > 0 ? reviewItems : pendingEdits;
   const editsAdded = itemsToCount.reduce((sum, e) => sum + (e.addedLines || 0), 0);
@@ -832,7 +862,7 @@ function AgentInspectorCards({
     return () => {
       cancelled = true;
     };
-  }, [workspaceRoot, branchNameProp]);
+  }, [workspaceRoot, branchNameProp, gitRefreshKey]);
 
   // Load MCP status
   useEffect(() => {
@@ -938,6 +968,9 @@ function AgentInspectorCards({
                         // the repo was never actually on (e.g. dirty tree).
                         await runGitCommand(workspaceRoot, ['checkout', b]);
                         setCurrentBranch(b);
+                        // Notify the parent so the composer's branch pill syncs
+                        // and gitRefreshKey bumps (stale-pill fix).
+                        onBranchChange?.(b);
                       } catch (err) {
                         setBranchError(
                           `Could not switch to ${b}: ${err instanceof Error ? err.message : String(err)}`,

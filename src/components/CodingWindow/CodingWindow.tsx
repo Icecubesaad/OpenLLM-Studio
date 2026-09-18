@@ -24,9 +24,12 @@ function computeDefaultAgentWidth(): number {
 
 interface CodingWindowProps {
   categorizedModels: CategorizedModels;
+  /** True while the model catalog is still loading — passed to AgentTab so it
+   *  doesn't flash "no models" before the first fetch resolves. */
+  modelsLoading?: boolean;
 }
 
-export function CodingWindow({ categorizedModels }: CodingWindowProps) {
+export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowProps) {
   const workspaceRoot = useAppStore((s) => s.workspaceRoot);
   const activeMainTab = useAppStore((s) => s.activeMainTab);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
@@ -581,7 +584,7 @@ export function CodingWindow({ categorizedModels }: CodingWindowProps) {
         style={{ display: activeMainTab === 'agent' ? 'flex' : 'none' }}
       >
         <AgentErrorBoundary>
-          <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} />
+          <AgentTab workspaceRoot={workspaceRoot} categorizedModels={categorizedModels} modelsLoading={modelsLoading} />
         </AgentErrorBoundary>
       </div>
       <div

@@ -73,12 +73,17 @@ function App() {
     const handleNavigateToSettings = () => {
       setCurrentPage('settings');
     };
+    const handleNavigateToLibrary = () => {
+      setCurrentPage('library');
+    };
 
     window.addEventListener('navigate-to-chat', handleNavigateToChat);
     window.addEventListener('navigate-to-settings', handleNavigateToSettings);
+    window.addEventListener('navigate-to-library', handleNavigateToLibrary);
     return () => {
       window.removeEventListener('navigate-to-chat', handleNavigateToChat);
       window.removeEventListener('navigate-to-settings', handleNavigateToSettings);
+      window.removeEventListener('navigate-to-library', handleNavigateToLibrary);
     };
   }, []);
 

@@ -3,7 +3,7 @@
     "entities": {
       "project": [
         {
-          "id": "mt3xq8dq-l0sbgc",
+          "id": "mu45h8sd-j16blk",
           "entity": "project",
           "relation": "uses_language",
           "observation": "TypeScript/JavaScript",
@@ -11,10 +11,10 @@
             "tech-stack",
             "seed"
           ],
-          "timestamp": "2026-08-22T05:25:47.630Z"
+          "timestamp": "2026-09-16T13:42:27.518Z"
         },
         {
-          "id": "mt3xq8e0-r7zozq",
+          "id": "mu45h8vy-xcfvc8",
           "entity": "project",
           "relation": "named",
           "observation": "qa-ws",
@@ -22,12 +22,12 @@
             "identity",
             "seed"
           ],
-          "timestamp": "2026-08-22T05:25:47.641Z"
+          "timestamp": "2026-09-16T13:42:27.647Z"
         }
       ],
       "workspace": [
         {
-          "id": "mt3xq8el-j813bz",
+          "id": "mu45h8w3-fs3rmv",
           "entity": "workspace",
           "relation": "located_at",
           "observation": "C:\\Users\\saadq\\OneDrive\\Documents\\code\\startups\\OPENLLM\\.qa-ws-s5",
@@ -35,19 +35,7 @@
             "environment",
             "seed"
           ],
-          "timestamp": "2026-08-22T05:25:47.661Z"
-        }
-      ],
-      "search": [
-        {
-          "id": "mt3xqy9r-qaolsu",
-          "entity": "search",
-          "relation": "found_for_claculator",
-          "observation": "[grep: \"claculator\" — 1 matches across 1 files]\n\nREADME.md:\n  L1: # claculator",
-          "tags": [
-            "discovery"
-          ],
-          "timestamp": "2026-08-22T05:26:21.183Z"
+          "timestamp": "2026-09-16T13:42:27.651Z"
         }
       ]
     }

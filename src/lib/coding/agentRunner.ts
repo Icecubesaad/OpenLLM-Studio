@@ -18,7 +18,7 @@ import { getToolsForModel, adaptToolsForModel, type AgentMode } from './tools';
 import { AgentPhase } from './agentState';
 import { packAgentContextDelta, type WmSnapshot } from './contextPacker';
 import { runPreToolUseHooks, runPostToolBatchHooks, runStopHooks } from './hooks';
-import { inferModelTier, getOutputCapForModel, getToolAllowlist } from './modelTiers';
+import { inferModelTier, getOutputCapForModel, getToolAllowlist, isNinerouterModel } from './modelTiers';
 import { shouldCompact, stagedCompact, type CompactionState } from './subagents';
 import {
   fullReplaceCompact,
@@ -81,6 +81,11 @@ export function classifyGenerationError(raw: string): string {
   // note the automatic retry, never the raw JSON blob.
   if (/\[1210\]|temperature parameter is illegal|限制小数点/i.test(text)) {
     return 'The model provider rejected this request (unsupported temperature value). It has been adjusted automatically — try again.';
+  }
+  // 9router auth: "Invalid API key" on a proxy-routed model means the Bearer
+  // token is wrong/missing — the proxy key rides in Settings → OpenRouter key.
+  if (/invalid.?api.?key/i.test(text)) {
+    return `${text}\n\nHint: The 9router proxy rejected the API key. Paste your 9router key into Settings → Integrations → OpenRouter → API Key, then retry. (Any model under the 9router catalog uses that key as its Bearer token.)`;
   }
   // Circuit-breaker wrapper noise: extract only the underlying cause.
   const circuitMatch = text.match(/\[CIRCUIT BREAKER\][^(]*\(([^)]+)\)/);
@@ -458,7 +463,10 @@ export interface AgentRunnerOptions {
   modelName: string;
   workspaceRoot: string;
   agentMode?: AgentMode;
-  /** API keys indexed by provider. */
+  /** API keys indexed by provider. The 9router local proxy has no dedicated
+   *  slot — its Bearer token rides in `openrouter` (Settings → OpenRouter key).
+   *  Kept flat so every caller (panel, subagents, title agent, QA) stays in
+   *  sync without a parallel key chain. */
   apiKeys?: {
     openai?: string;
     claude?: string;
@@ -522,6 +530,52 @@ export interface AgentRunResult {
   /** Pending edits remaining at the end of the run. */
   pendingEdits: PendingEdit[];
 }
+
+/**
+ * Resolve the chat provider for a model id.
+ * Host override wins. 9router prefixes (oc/, cl/, b-prod/) beat the
+ * slash → openrouter heuristic so a catalog miss still hits the local proxy.
+ */
+export function detectAgentProvider(
+  modelId: string | null | undefined,
+  override?: string,
+): string {
+  if (override) return override;
+  if (!modelId) return 'openrouter';
+  if (isNinerouterModel(modelId)) return 'ninerouter';
+  if (modelId.includes('/')) return 'openrouter';
+  if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
+  if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-'))
+    return 'openai';
+  return 'openrouter';
+}
+
+/** Read/search/plan/subagent tools. Used in recovery mode and as the explore subset. */
+export const AGENT_EXPLORE_TOOLS = new Set([
+  'read_file', 'list_directory', 'glob', 'grep', 'search_code',
+  'search_codebase', 'find_symbol', 'get_callers', 'get_callees',
+  'get_implementations', 'blast_radius', 'lsp', 'todowrite',
+  'attempt_completion', 'skill', 'webfetch', 'websearch',
+  'task', 'batch_task', 'check_subagent', 'list_subagents', 'wait_tasks',
+  'run_command',
+  'git_status', 'git_diff', 'search_mcp_tools', 'memory_recall',
+]);
+
+/** Explore + writes, memory, git writes, checkpoints. */
+export const AGENT_EDIT_TOOLS = new Set([
+  ...AGENT_EXPLORE_TOOLS, 'write_file', 'edit_file', 'apply_patch',
+  'batch_patch', 'create_directory', 'delete_path', 'rename_path',
+  'memory_store', 'memory_forget',
+  'git_commit', 'git_branch', 'create_checkpoint', 'undo_checkpoint',
+]);
+
+/** Edit + terminal/process tools. */
+export const AGENT_VERIFY_TOOLS = new Set([
+  ...AGENT_EDIT_TOOLS, 'run_command', 'run_tests', 'start_process',
+  'read_process_output', 'kill_process', 'list_processes', 'monitor',
+]);
+
+export const AGENT_ALWAYS_TOOLS = new Set(['attempt_completion', 'todowrite']);
 
 export class AgentRunner {
   private options: AgentRunnerOptions & {
@@ -616,9 +670,15 @@ export class AgentRunner {
         executor.setAutoApprove(!!this.options.autoApproveCommands);
 
         // ── AgentBrain: the living nervous system (Grok parity) ──
-                // Initializes config, plugins, hooks, memory, code graph, worktree pool.
+                // Initializes config, plugins, hooks, memory, graph, worktree pool.
+                // Timed: a hung plugin/memory/worktree init here used to pin the
+                // UI on "Thinking…" with zero log lines between run start and the
+                // first model call — the exact gap in every stuck report.
+                const brainInitStart = Date.now();
+                logFlow('run', 'brain init start', { sessionId: this.options.sessionId });
                 const brain = getAgentBrain(workspaceRoot, modelName, this.options.sessionId);
                 await brain.onSessionStart();
+                logFlow('run', 'brain init ok', { tookMs: Date.now() - brainInitStart });
                 const crashHandler = brain.crashHandler;
 
                 // D: mid-run resume — after a crash/close, restore the todo list
@@ -957,43 +1017,27 @@ export class AgentRunner {
       this.options.systemPromptExtra,
     );
 
-    // ── Progressive tool disclosure (GAP 1) ──
-    // Only send the tools relevant to the current phase. This cuts ~7,800
-    // tokens of unused schemas per step (44 tools → 14-27 depending on phase).
-    const EXPLORE_TOOLS = new Set([
-      'read_file', 'list_directory', 'glob', 'grep', 'search_code',
-      'search_codebase', 'find_symbol', 'get_callers', 'get_callees',
-      'get_implementations', 'blast_radius', 'lsp', 'todowrite',
-      'attempt_completion', 'skill', 'webfetch', 'websearch',
-      // Subagent orchestration stays available during explore so the parent
-      // can delegate research without waiting for the edit phase.
-      'task', 'batch_task', 'check_subagent', 'list_subagents', 'wait_tasks',
-      // Shell access during explore: users explicitly ask for command-based
-      // answers ("count lines with a command"), and read-only shell usage
-      // (wc/sort/uniq/git log) is a legitimate exploration activity. Without
-      // this the model is UNABLE to follow such instructions — the tool simply
-      // isn't offered until verify phase (found via 9router eval S6/S9).
-      'run_command',
-    ]);
-    const EDIT_TOOLS = new Set([
-      ...EXPLORE_TOOLS, 'write_file', 'edit_file', 'apply_patch',
-      'batch_patch', 'create_directory', 'delete_path', 'rename_path',
-      'memory_store', 'memory_recall', 'memory_forget',
-    ]);
-    const VERIFY_TOOLS = new Set([
-      ...EDIT_TOOLS, 'run_command', 'run_tests', 'start_process',
-      'read_process_output', 'kill_process', 'list_processes', 'monitor',
-    ]);
-    // Tools always available regardless of phase (completion + planning).
-    const ALWAYS_TOOLS = new Set(['attempt_completion', 'todowrite']);
+    // Progressive tool disclosure: only send tools relevant to the current
+    // phase (sets live at module scope so tests can lock the union).
+    const EXPLORE_TOOLS = AGENT_EXPLORE_TOOLS;
+    const EDIT_TOOLS = AGENT_EDIT_TOOLS;
+    const VERIFY_TOOLS = AGENT_VERIFY_TOOLS;
+    const ALWAYS_TOOLS = AGENT_ALWAYS_TOOLS;
 
     try {
           let allTools: unknown[] = [];
           try {
+            const toolSetupStart = Date.now();
+            logFlow('tool', 'tool setup start', { model: modelName, agentMode });
             allTools = await getToolsForModel(modelName, agentMode, executor.getCustomAgents());
             // GAP #20: Adapt tool schemas to the model's capability.
             // Small local models (≤7B) get stripped schemas; cloud models keep full JSON.
             allTools = adaptToolsForModel(allTools as never, modelName) as unknown[];
+            logFlow('tool', 'tool setup ok', {
+              count: (allTools as unknown[]).length,
+              tier: inferModelTier(modelName),
+              tookMs: Date.now() - toolSetupStart,
+            });
           } catch (err) {
         if (this.stopRequested) {
           // Fall through to outer finally (clears isRunning).
@@ -1016,13 +1060,10 @@ export class AgentRunner {
                   return EXPLORE_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
                 });
               }
-              // First 3 steps: explore-only (read + search + plan + subagents).
-              if (stepNum <= 3 && phase === AgentPhase.explore) {
-          return allTools.filter((t) => {
-            const name = (t as ToolDef).function?.name ?? '';
-            return EXPLORE_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
-          });
-        }
+              // Writes are available from step 1. Forcing explore-only for the
+              // first 3 steps added three extra model turns before any
+              // write_file/edit_file — the "takes forever, no output" feel on
+              // simple coding tasks. Verify-phase still adds terminal tools.
         // Verify phase: add terminal tools.
         if (phase === AgentPhase.verify) {
           return allTools.filter((t) => {
@@ -1030,7 +1071,7 @@ export class AgentRunner {
             return VERIFY_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
           });
         }
-        // Edit phase (default after step 3): read + write tools.
+        // Default: read + write tools from step 1.
         return allTools.filter((t) => {
           const name = (t as ToolDef).function?.name ?? '';
           return EDIT_TOOLS.has(name) || ALWAYS_TOOLS.has(name);
@@ -1042,8 +1083,14 @@ export class AgentRunner {
       // Auto-inject long-term memory into the conversation so the agent
       // has relevant context without needing to manually call memory_recall.
       // This is injected once at the start of the run, not per-step.
+      // Timed: a hung SQLite read here used to stall before the first log.
       try {
+              const memoryStart = Date.now();
               const memoryBlock = await executor.getMemoryForContext();
+              logFlow('run', 'memory inject', {
+                chars: memoryBlock?.length ?? 0,
+                tookMs: Date.now() - memoryStart,
+              });
               if (memoryBlock) {
                 chatMessages.push({
                   role: 'system',
@@ -1161,6 +1208,7 @@ export class AgentRunner {
               content: `Reached maximum step limit (${maxSteps}). Stopping to prevent infinite loops. You can continue by sending another message.`,
               createdAt: new Date().toISOString(),
             };
+            emitStreaming(false, '');
             sendMessage(capMessage);
             await rollbackCurrentStep();
             break;
@@ -1364,6 +1412,7 @@ export class AgentRunner {
             content: `No progress detected for ${Math.max(stepsWithoutEdit, consecutiveReadOnlySteps)} steps — stopping. ${editsPart}You can continue by sending another message.`,
             createdAt: new Date().toISOString(),
           };
+          emitStreaming(false, '');
           sendMessage(stuckMessage);
           await rollbackCurrentStep();
           break;
@@ -1411,7 +1460,11 @@ export class AgentRunner {
                         // Brain context goes FIRST in working memory (primacy effect — models
                         // attend more to the beginning of a block than the middle/end).
                         const lastUserMsg = [...chatMessages].reverse().find((m) => m.role === 'user');
+                        const brainStart = Date.now();
                         const brainInjection = await brain.beforeModelCall(step, lastUserMsg?.content ?? '');
+                        if (Date.now() - brainStart > 1000) {
+                          logFlow('run', 'brain beforeModelCall slow', { step, tookMs: Date.now() - brainStart });
+                        }
                         const brainBlock = brainInjection.text ? `[BRAIN CONTEXT]\n${brainInjection.text}\n\n` : '';
                         const wmContent = `[WORKING MEMORY]\n[SYSTEM: Step budget — ${stepsRemaining} of ${maxSteps} steps remaining.]\n${brainBlock}${contextPack.text}`;
         // Find the existing [WORKING MEMORY] block anywhere in the conversation
@@ -1450,15 +1503,31 @@ export class AgentRunner {
         // One-shot timeout retry: a hung model turn gets exactly one second
         // chance before the step fails (see isTimeout branch below).
         let timedOutOnce = false;
+        // Shared across try (start/ok) and catch (error) so every attempt logs
+        // wall time even when the call throws — declared per-step, set per-attempt.
+        let modelCallStart = Date.now();
         const MAX_CIRCUIT_RETRIES = 3;
         for (let attempt = 0; attempt < 3 || rateLimitRetries < MAX_RATE_LIMIT_RETRIES; attempt++) {
           try {
+            modelCallStart = Date.now();
             const apiKey = this.selectApiKey(modelName);
             if (this.stopRequested) break;
             const signal = this.options.abortSignal;
             const prov = this.detectProvider(modelName);
             const provParam =
               modelName.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
+            const toolPayload = getToolsForPhase(currentPhase, step);
+            // Keys are secrets — log presence + shape, never the value.
+            logFlow('model', 'model call setup', {
+              step,
+              model: modelName,
+              provider: prov,
+              providerParam: provParam ?? null,
+              keyPresent: Boolean(apiKey),
+              keyLen: apiKey?.length ?? 0,
+              tools: (toolPayload as unknown[]).length,
+              timeoutMs: MODEL_TURN_TIMEOUT_MS,
+            });
 
             // Stream tokens live (cloud + local) if the host wired a listener.
             // The backend emits `agent-token` events; we accumulate and surface
@@ -1499,8 +1568,12 @@ export class AgentRunner {
               model: modelName,
               attempt: attempt + 1,
               contentLen: result?.content?.length ?? 0,
+              contentHead: (result?.content ?? '').slice(0, 160),
               toolCalls: result?.tool_calls?.length ?? 0,
+              toolNames: (result?.tool_calls ?? []).map((t) => t?.function?.name ?? '?'),
               finish: result?.finish_reason ?? '',
+              streamedLen: streamed.length,
+              tookMs: Date.now() - modelCallStart,
             });
             emitStatus(null);
             // Prefer the authoritative final content; fall back to streamed text.
@@ -1525,6 +1598,21 @@ export class AgentRunner {
             agentLog(`Step ${step} | Content: ${result?.content?.slice(0, 500)}`).catch(() => {});
             break;
           } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            const errName = err instanceof Error ? err.name : typeof err;
+            // Every model failure gets one tagged line with step/attempt/timing
+            // so a stuck-Thinking run shows WHERE it died, not just that it did.
+            logFlow('model', 'model call error', {
+              step,
+              model: modelName,
+              attempt: attempt + 1,
+              name: errName,
+              error: errMsg.slice(0, 500),
+              tookMs: Date.now() - modelCallStart,
+              transient: isTransientModelError(err),
+              rateLimitRetries,
+              circuitRetries,
+            });
             if (err instanceof DOMException && err.name === 'AbortError') break;
             // Also treat generic abort messages as stop (some polyfills differ).
             if (
@@ -1631,9 +1719,20 @@ export class AgentRunner {
         }
 
         let toolCalls: ToolCallResult[] = result.tool_calls;
+        logFlow('tool', 'tool dispatch', {
+          step,
+          native: result.tool_calls.length,
+          finish: result.finish_reason ?? null,
+          contentEmpty: !result.content?.trim(),
+        });
         if (toolCalls.length === 0) {
           const parsedTextCalls = parseToolCallsFromResponse(result.content);
           if (parsedTextCalls.length > 0) {
+            logFlow('tool', 'text-recovery parsed calls', {
+              step,
+              count: parsedTextCalls.length,
+              names: parsedTextCalls.map((c) => c.tool),
+            });
             toolCalls = parsedTextCalls.map((call, index) => ({
               id: `text-tool-${Date.now()}-${index}`,
               type: 'function',
@@ -1646,6 +1745,13 @@ export class AgentRunner {
 
           if (toolCalls.length === 0) {
             toolCalls = this.lastResortExtract(result.content);
+            if (toolCalls.length > 0) {
+              logFlow('tool', 'last-resort extracted calls', {
+                step,
+                count: toolCalls.length,
+                names: toolCalls.map((c) => c.function?.name ?? '?'),
+              });
+            }
           }
         }
 
@@ -1656,6 +1762,17 @@ export class AgentRunner {
             name: tc.function.name.replace(/<\|[^>]*\|>[^<]*/g, '').trim(),
           },
         }));
+        if (toolCalls.length > 0) {
+          // One line per step with the exact calls + arg preview — the line
+          // that answers "what is the agent doing right now".
+          logFlow('tool', 'executing tools', {
+            step,
+            calls: toolCalls.map((c) => ({
+              name: c.function.name,
+              args: c.function.arguments.slice(0, 200),
+            })),
+          });
+        }
 
         const hasUnclosedJsonBlock =
           result.content.includes('```json') &&
@@ -2300,6 +2417,15 @@ export class AgentRunner {
           agentLog(`Step ${step} | ${call.function.name} result → ${resultPreview}${toolResult.length > 200 ? '...' : ''}`).catch(
             () => {},
           );
+          // Tagged tool-result line — pairs with 'executing tools' above so a
+          // grep of [flow:tool] shows call → result for every step.
+          logFlow('tool', 'tool result', {
+            step,
+            name: call.function.name,
+            ok: !toolFailed,
+            len: toolResult.length,
+            preview: toolResult.slice(0, 200),
+          });
           if (!toolFailed && !toolResult.startsWith('Skipped:')) {
             this.advancePlanForTool(call.function.name, args);
           }
@@ -2760,11 +2886,12 @@ export class AgentRunner {
           createdAt: new Date().toISOString(),
         };
 
-        // Completion answers arrive as a single non-streamed message (the model
-        // answered via attempt_completion). Close the streaming UI BEFORE
-        // delivering it — the panel suppresses assistant text while the stream
-        // is open, so delivering first made pure-completion answers vanish.
-        if (completionSignaled) {
+        // Close the streaming UI BEFORE delivering any text-only assistant
+        // message. The panel drops assistant text while isStreamingRef is true
+        // (treats it as the live bubble). Tool-result messages persist anyway
+        // because they carry toolResults. Text-only / completion / empty-path
+        // replies vanished if we delivered first.
+        if (completionSignaled || !groupedToolResultItems.length) {
           emitStreaming(false, '');
         }
         sendMessage(assistantMessage);
@@ -2862,6 +2989,7 @@ export class AgentRunner {
                 content: `Stopping after ${consecutiveZeroContentSteps} consecutive steps where the model returned empty reasoning/content with tool calls without making edits. This indicates the model is struggling with autonomous execution. Try a larger model.`,
                 createdAt: new Date().toISOString(),
               };
+              emitStreaming(false, '');
               sendMessage(zeroContentMessage);
               await rollbackCurrentStep();
               break;
@@ -2912,6 +3040,7 @@ export class AgentRunner {
                 : `The model returned empty responses after ${emptyResponseRetries} retries. You can continue by sending another message.`,
             createdAt: new Date().toISOString(),
           };
+          emitStreaming(false, '');
           sendMessage(emptyMessage);
           if (successfulEdits > 0) {
             const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
@@ -3305,14 +3434,7 @@ export class AgentRunner {
   }
 
   private detectProvider(modelId: string | null | undefined): string {
-    // Host-supplied override wins (e.g. 'ninerouter' from the model catalog).
-    if (this.options.provider) return this.options.provider;
-    if (!modelId) return 'openrouter';
-    if (modelId.includes('/')) return 'openrouter';
-    if (modelId.startsWith('claude') || modelId.startsWith('anthropic/')) return 'claude';
-    if (modelId.startsWith('gpt-') || modelId.startsWith('o1-') || modelId.startsWith('o3-'))
-      return 'openai';
-    return 'openrouter';
+    return detectAgentProvider(modelId, this.options.provider);
   }
 
   /**
@@ -3334,10 +3456,12 @@ export class AgentRunner {
     const prov = this.detectProvider(modelName);
     if (prov === 'openai') return this.options.apiKeys.openai;
     if (prov === 'claude') return this.options.apiKeys.claude;
-    // 9router models use the hardcoded local-proxy key (user request) — the
-    // proxy accepts any Bearer token but we send the real one for consistency.
-    if (this.options.provider === 'ninerouter') return NINEROUTER_API_KEY;
-    if (prov === 'ninerouter') return NINEROUTER_API_KEY;
+    // 9router local proxy: the user's own key rides in the openrouter slot
+    // (Settings → OpenRouter API key doubles as the 9router Bearer token).
+    // NINEROUTER_API_KEY is only the build-time fallback for keyless setups;
+    // the Rust side falls back to "ninerouter-local" when nothing is supplied.
+    if (this.options.provider === 'ninerouter') return this.options.apiKeys.openrouter ?? NINEROUTER_API_KEY;
+    if (prov === 'ninerouter') return this.options.apiKeys.openrouter ?? NINEROUTER_API_KEY;
     if (prov === 'openrouter') return this.options.apiKeys.openrouter;
     return undefined;
   }

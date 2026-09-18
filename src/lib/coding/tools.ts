@@ -1374,6 +1374,12 @@ export function getToolFormatStyle(modelName: string | null | undefined): ToolFo
   if (!modelName) return 'json';
   const id = modelName.toLowerCase();
 
+  // 9router proxy models (oc/*, cl/*, b-prod/*) are frontier cloud models —
+  // always full JSON, regardless of :free/-lite suffixes.
+  if (id.includes('oc/') || id.includes('cl/') || id.includes('b-prod/')) {
+    return 'json';
+  }
+
   // Cloud models handle full JSON schemas well
   if (id.includes('claude') || id.includes('gpt') || id.includes('o1') || id.includes('o3') || id.includes('gemini')) {
     return 'json';

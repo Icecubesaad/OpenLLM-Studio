@@ -8,6 +8,10 @@ interface GitStatusCardProps {
   workspaceRoot: string;
   onOpenDiff?: (path: string, oldPath?: string) => void;
   gitRefreshKey?: number;
+  /** Called after a successful checkout/create so the parent can sync its
+   *  branch pill + bump gitRefreshKey. Without this the composer's pill goes
+   *  stale after an inspector checkout. */
+  onBranchChange?: (branch: string) => void;
 }
 
 interface StatusEntry {
@@ -18,7 +22,7 @@ interface StatusEntry {
   color: string;
 }
 
-export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitStatusCardProps) {
+export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey, onBranchChange }: GitStatusCardProps) {
   const addToast = useAppStore((s) => s.addToast);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -193,13 +197,14 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
     try {
       await runGitCommand(workspaceRoot, ['checkout', branchName]);
       addToast(`Switched to ${branchName}`, 'success');
+      onBranchChange?.(branchName);
       await refreshStatus();
       setBranchMenuOpen(false);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       addToast(`Checkout failed: ${errorMessage}`, 'error');
     }
-  }, [refreshStatus, workspaceRoot, addToast]);
+  }, [refreshStatus, workspaceRoot, addToast, onBranchChange]);
 
   const handleCreateBranch = useCallback(async () => {
     const name = newBranchName.trim();
@@ -214,6 +219,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
     try {
       await createBranch(workspaceRoot, name);
       addToast(`Created and switched to ${name}`, 'success');
+      onBranchChange?.(name);
       setNewBranchName('');
       setBranchMenuOpen(false);
       await refreshStatus();
@@ -223,7 +229,7 @@ export function GitStatusCard({ workspaceRoot, onOpenDiff, gitRefreshKey }: GitS
     } finally {
       setCreateBranchLoading(false);
     }
-  }, [newBranchName, createBranchLoading, refreshStatus, workspaceRoot, addToast]);
+  }, [newBranchName, createBranchLoading, refreshStatus, workspaceRoot, addToast, onBranchChange]);
 
   const startBranchCreation = useCallback(() => {
     setNewBranchName('');

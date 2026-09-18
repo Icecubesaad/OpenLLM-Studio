@@ -50,8 +50,15 @@ export function ModelManagementSection() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
           </div>
-          <p className="text-sm text-[#a09d96]">No models installed</p>
-          <p className="text-xs text-[#6c6a64] mt-1">Use the Model Library to download models</p>
+          <p className="text-sm text-[#a09d96]">Nothing here yet — your models will show up after your first download</p>
+          <p className="text-xs text-[#6c6a64] mt-1 mb-4">Head to Models → Search, or run the Model Wizard to get set up</p>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
+            className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+          >
+            Browse models
+          </button>
         </div>
       ) : (
         <div className="space-y-2">

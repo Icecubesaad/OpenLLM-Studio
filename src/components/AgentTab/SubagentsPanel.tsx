@@ -129,6 +129,9 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
 
 export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
   const [activities, setActivities] = useState<SubagentActivity[]>(() => listSubagentActivities(sessionId ?? undefined));
+  // Re-render every second while any card is live so the elapsed clock ticks.
+  // Static `formatElapsed` output otherwise freezes at the mount-time value.
+  const [, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     // Activities come from a synchronous in-memory store, so there is no load
@@ -136,6 +139,16 @@ export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
     setActivities(listSubagentActivities(sessionId ?? undefined));
     return subscribeSubagentActivity(() => setActivities(listSubagentActivities(sessionId ?? undefined)));
   }, [sessionId]);
+
+  const hasLive = activities.some(
+    (activity) => activity.status === 'running' || activity.status === 'starting',
+  );
+
+  useEffect(() => {
+    if (!hasLive) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasLive]);
 
   const grouped = useMemo(() => {
     const byBatch = new Map<string | undefined, SubagentActivity[]>();

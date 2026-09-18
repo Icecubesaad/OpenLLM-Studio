@@ -1,8 +1,11 @@
 /** Agent workflow phases.
  *
- * Phases are now purely cosmetic UI labels. The model is a free agent: it may
- * call any tool at any step and decides on its own when to explore, edit,
- * verify, or finish. No tool is gated by phase.
+ * `isToolAllowed` / `canTransitionTo` are not a state machine — they always
+ * allow. The live gate is AgentRunner.getToolsForPhase:
+ *   - recovery mode (after stuck detection) is read-only for N steps
+ *   - verify phase adds terminal/process tools
+ *   - otherwise the edit set is offered from step 1 (writes included)
+ * Phase labels in the UI follow inferred tool activity.
  */
 export enum AgentPhase {
   explore = 'explore',

@@ -66,6 +66,7 @@ type LoadStep = 'server' | 'workspace';
 
 export function LandingPage({ onNavigate }: LandingPageProps) {
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
+  const addToast = useAppStore((s) => s.addToast);
   const setInstalledModels = useAppStore((s) => s.setInstalledModels);
   const setOllamaConnected = useAppStore((s) => s.setOllamaConnected);
   const setOllamaVersion = useAppStore((s) => s.setOllamaVersion);
@@ -181,8 +182,9 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
       }
     } catch (err) {
       console.error('Failed to open directory:', err);
+      addToast('Could not open that folder — try again or pick a different one.', 'error');
     }
-  }, [setWorkspaceRoot, onNavigate]);
+  }, [setWorkspaceRoot, onNavigate, addToast]);
 
   const handleSelectProject = useCallback((path: string) => {
     addRecentProject(path);
@@ -371,8 +373,23 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <h1 className="font-display text-3xl text-[#e8e4dc] tracking-display mb-1">
               OpenLLM Studio
             </h1>
-            <p className="text-xs text-[#6c6a64] font-mono">Select a project to begin</p>
+            <p className="text-xs text-[#6c6a64] font-mono">
+              {recentProjects.length > 0 ? 'Pick up where you left off, or start fresh' : 'Your private AI workspace — everything runs on your machine'}
+            </p>
           </div>
+
+          {/* Resume the last workspace with one click — avoids the dead-end of
+              scanning recents when the user just wants to keep working. */}
+          {recentProjects.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleSelectProject(recentProjects[0])}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs font-medium text-white bg-[#C15F3C] hover:bg-[#A84E2F] transition-all"
+              title={recentProjects[0]}
+            >
+              Continue in {formatPath(recentProjects[0])}
+            </button>
+          )}
 
           <div className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.07)] rounded-xl p-4 space-y-2">
             <h2 className="text-[10px] font-semibold uppercase tracking-widest text-[#6c6a64] mb-3">
@@ -380,9 +397,10 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             </h2>
 
             {recentProjects.length === 0 && (
-              <p className="text-xs text-[#555] text-center py-6">
-                No projects yet — open a folder to get started
-              </p>
+              <div className="text-center py-6">
+                <p className="text-xs text-[#a09d96] mb-1">No projects yet — open a folder and the agent works inside it</p>
+                <p className="text-[11px] text-[#555]">Your code stays on your machine. Nothing uploads anywhere.</p>
+              </div>
             )}
 
             {recentProjects.map((path) => (
@@ -431,6 +449,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
               onClick={() => onNavigate('chat')}
               data-testid="chat-without-project"
               className="hover:text-[#B1ADA1] transition-colors"
+              title="Try the chat with a cloud model or local model — no folder needed"
             >
               Chat without a project
             </button>
@@ -438,8 +457,9 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
             <button
               onClick={() => onNavigate('library')}
               className="hover:text-[#B1ADA1] transition-colors"
+              title="New here? Grab a free model first — it takes about a minute"
             >
-              Browse Models
+              Get your first model
             </button>
           </div>
         </div>

@@ -187,7 +187,10 @@ impl RuntimeManager {
             model_root,
             runtime_root,
             db_path,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             state: Arc::new(Mutex::new(None)),
             active_chat_cancel: Arc::new(Mutex::new(None)),
             runtime_lock: Arc::new(Mutex::new(())),
@@ -415,6 +418,7 @@ impl RuntimeManager {
         tools: Option<&serde_json::Value>,
         force_grammar: bool,
         is_local: bool,
+        omit_max_tokens: bool,
         cancel_token: &CancellationToken,
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
         mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
@@ -433,7 +437,17 @@ impl RuntimeManager {
             "stream": true,
             "temperature": temperature,
         });
-        if let Some(max_tokens) = options.and_then(|o| o.num_predict) {
+        // 9router muse-spark quirk (live QA Sep 2026): ANY explicit max_tokens
+        // starves the completion — max_tokens=20 yields zero content, and even
+        // max_tokens=131072 degrades a sentence to a fragment. Omitting the
+        // field entirely returns full replies. This MUST stay scoped to the
+        // 9router caller — OpenAI/OpenRouter without max_tokens generate until
+        // STALL_TIMEOUT (180s), which looks like "no output on any cloud model".
+        if omit_max_tokens {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("max_tokens");
+            }
+        } else if let Some(max_tokens) = options.and_then(|o| o.num_predict) {
             if max_tokens > 0 {
                 body["max_tokens"] = serde_json::json!(max_tokens);
             }
@@ -567,6 +581,10 @@ ws ::= [ \t\n]*"#
         }
 
         let mut full_response = String::new();
+        // Reasoning-only models (muse-spark via 9router, deepseek-r1 style)
+        // put their thinking in `delta.reasoning_content` / `message.reasoning`
+        // while `content` stays empty. Capture it so the agent loop sees text.
+        let mut reasoning_response = String::new();
         let mut pending = String::new();
         let mut finish_reason: Option<String> = None;
         let mut stream = response.bytes_stream();
@@ -671,6 +689,22 @@ ws ::= [ \t\n]*"#
                             full_response.push_str(&token);
                             on_token(token)?;
                         }
+                        // Reasoning-only deltas: some proxy models stream
+                        // `reasoning_content` (or `reasoning`) instead of
+                        // `content`. Surface as tokens so the UI shows liveness,
+                        // and keep a copy for the content fallback below.
+                        if let Some(reasoning) = delta.reasoning_content {
+                            if !reasoning.is_empty() {
+                                reasoning_response.push_str(&reasoning);
+                                on_token(reasoning)?;
+                            }
+                        }
+                        if let Some(reasoning) = delta.reasoning {
+                            if !reasoning.is_empty() {
+                                reasoning_response.push_str(&reasoning);
+                                on_token(reasoning)?;
+                            }
+                        }
 
                         // Handle tool call chunks — accumulate by index and emit live deltas
                         if let Some(tc_chunks) = delta.tool_calls {
@@ -747,8 +781,16 @@ ws ::= [ \t\n]*"#
             let m = self.last_metrics.lock().await;
             m.clone()
         };
+        // Content fallback: if the model only emitted reasoning (no content,
+        // no tool calls), promote the reasoning text so the agent loop and UI
+        // see a real reply instead of an "empty response".
+        let content = if full_response.trim().is_empty() && !reasoning_response.trim().is_empty() {
+            reasoning_response
+        } else {
+            full_response
+        };
         Ok(crate::models::ChatCompletionResult {
-            content: full_response,
+            content,
             tool_calls,
             finish_reason,
             metrics,
@@ -798,6 +840,7 @@ ws ::= [ \t\n]*"#
             tools,
             force_grammar,
             true,  // is_local
+            false, // omit_max_tokens
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -839,6 +882,7 @@ ws ::= [ \t\n]*"#
             tools,
             false, // force_grammar — not used for OpenRouter
             false, // is_local
+            false, // omit_max_tokens — OpenRouter needs a bound or it streams until stall
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -883,6 +927,7 @@ ws ::= [ \t\n]*"#
             tools,
             false, // force_grammar — not used for 9router
             false, // is_local
+            true,  // omit_max_tokens — muse-spark / 9router starve on any max_tokens
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -916,6 +961,7 @@ ws ::= [ \t\n]*"#
             tools,
             false,
             false,
+            false, // omit_max_tokens — OpenAI requires a bound
             &cancel_token,
             on_token,
             on_tool_delta,
@@ -945,19 +991,32 @@ ws ::= [ \t\n]*"#
         // Anthropic Messages API does not accept role: "system" inside the
         // messages array. Extract any system message into the top-level
         // "system" field and filter it from the conversation history.
-        let mut system_prompt: Option<String> = None;
+        // Concatenate every system message. The agent loop injects several
+        // (main prompt, memory, orchestrator nudge, working memory) as
+        // separate role:system entries — keeping only the last one dropped
+        // the real instructions and left Claude with a working-memory stub.
+        let mut system_chunks: Vec<String> = Vec::new();
         let filtered_messages: Vec<serde_json::Value> = messages
             .iter()
             .filter_map(|m| {
                 let v = serde_json::to_value(m).ok()?;
                 if v.get("role").and_then(|r| r.as_str()) == Some("system") {
-                    system_prompt = v.get("content").and_then(|c| c.as_str()).map(|s| s.to_string());
+                    if let Some(text) = v.get("content").and_then(|c| c.as_str()) {
+                        if !text.is_empty() {
+                            system_chunks.push(text.to_string());
+                        }
+                    }
                     None
                 } else {
                     Some(v)
                 }
             })
             .collect();
+        let system_prompt: Option<String> = if system_chunks.is_empty() {
+            None
+        } else {
+            Some(system_chunks.join("\n\n"))
+        };
 
         let mut body = serde_json::json!({
             "model": model_name,
@@ -1792,6 +1851,10 @@ struct OpenAiStreamChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAiStreamDelta {
     content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<ToolCallChunk>>,
 }

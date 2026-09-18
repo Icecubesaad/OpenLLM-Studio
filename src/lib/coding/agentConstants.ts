@@ -285,7 +285,7 @@ export const STUCK_RECOVERY_PROMPT = `[SYSTEM: You appear to be stuck — the sa
 Do NOT repeat the same tool call with the same arguments. A fresh approach is required.]`;
 
 export const MAX_TEXT_RETRIES = 3;
-export const MAX_EMPTY_RESPONSE_RETRIES = 1;
+export const MAX_EMPTY_RESPONSE_RETRIES = 3;
 export const MAX_ZERO_CONTENT_STEPS = 5;
 export const MAX_READONLY_EXPLORATION_STEPS = 15;
 export const REREAD_COOLDOWN_STEPS = 4;

@@ -469,6 +469,46 @@ export function clearSubagentActivities(sessionId?: string): void {
   getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
 }
 
+/** Re-tag activities when a draft `temp-*` session is promoted to its DB id.
+ *  Without this the Subagents panel (filtered by the new id) loses the run's
+ *  earlier cards. Returns the number of activities moved. */
+export function remapSubagentActivities(fromSessionId: string, toSessionId: string): number {
+  if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return 0;
+  let moved = 0;
+  for (const activity of subagentActivities.values()) {
+    if (activity.sessionId === fromSessionId) {
+      activity.sessionId = toSessionId;
+      moved++;
+    }
+  }
+  const count = sessionSubagentCounts.get(fromSessionId);
+  if (count !== undefined) {
+    sessionSubagentCounts.delete(fromSessionId);
+    sessionSubagentCounts.set(toSessionId, (sessionSubagentCounts.get(toSessionId) ?? 0) + count);
+  }
+  if (moved > 0) {
+    getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
+  }
+  return moved;
+}
+
+/** Drop only finished activities, keeping live/background runs intact.
+ *  Prefer this over clearSubagentActivities() on workspace switch: a blanket
+ *  clear wipes cards for runs still going in the background. */
+export function evictFinishedSubagentActivities(): number {
+  let removed = 0;
+  for (const [id, activity] of subagentActivities) {
+    if (activity.status === 'completed' || activity.status === 'failed') {
+      subagentActivities.delete(id);
+      removed++;
+    }
+  }
+  if (removed > 0) {
+    getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
+  }
+  return removed;
+}
+
 /** Build a rich context seed from structured parent context. */
 function buildRichContextSeed(parentContext: ParentContext, contextSeed?: string): string | undefined {
   const parts: string[] = [];

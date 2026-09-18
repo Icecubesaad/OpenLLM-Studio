@@ -40,14 +40,18 @@ import {
 } from '../../lib/coding/projectLocalState';
 import { addRecentProject } from '../../lib/coding/workspace';
 import {
-  clearSubagentActivities,
   cleanupBackgroundSubagents,
+  evictFinishedSubagentActivities,
+  remapSubagentActivities,
   subscribeSubagentCommandActivity,
 } from '../../lib/coding/subagents';
 
 interface AgentTabProps {
   workspaceRoot: string | null;
   categorizedModels: CategorizedModels;
+  /** True while the model catalog is still loading — suppresses the
+   *  "no models" empty state until the first fetch resolves. */
+  modelsLoading?: boolean;
 }
 
 /** Stable id for command-history entries (crypto.randomUUID may be missing on older WebView2). */
@@ -114,7 +118,7 @@ function dedupeProjects(projects: Project[]): Project[] {
   return result;
 }
 
-export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }: AgentTabProps) {
+export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, modelsLoading }: AgentTabProps) {
   const workspaceRoot = normalizeRoot(rawWorkspaceRoot);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
@@ -153,7 +157,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   }, [terminalHeight]);
   const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
   const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
+  // Hook form (not getState) so the zustand mock in tests — which only
+  // implements the hook — keeps working.
+  const clearAgentTurnChanges = useAppStore((s) => s.clearAgentTurnChanges);
   const [isRunning, setIsRunning] = useState(false);
+  /** Queued follow-up count from the panel — shown in the composer queue hint. */
+  const [queuedCount, setQueuedCount] = useState(0);
   /** PM-09: which session (if any) has a backgrounded agent run. */
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [inspectorView, setInspectorView] = useState<InspectorView>({ type: 'environment' });
@@ -331,8 +340,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     setCommandBadgeCount(0);
     setChatLoadError(null);
     setPendingEdits([]);
-    useAppStore.getState().clearAgentTurnChanges();
-  }, [workspaceRoot, setPendingEdits]);
+    clearAgentTurnChanges();
+  }, [workspaceRoot, setPendingEdits, clearAgentTurnChanges]);
 
   /** Called after a successful `git checkout` from the composer branch
    *  dropdown. Updates the pill AND refreshes the Git view so the right
@@ -391,12 +400,15 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
 
   // If the persisted model selection is not actually available (no API key,
   // model uninstalled, etc.), fall back to the first available model so the
-  // composer is never stuck with an invalid selection.
+  // composer is never stuck with an invalid selection. Gated on the catalog
+  // finishing its first load — otherwise an empty mid-fetch list triggers a
+  // snap to '' and the composer flashes "no models" on every cold start.
   useEffect(() => {
+    if (modelsLoading) return;
     if (hasModels && !allModelIds.includes(selectedModel)) {
       setSelectedModel(allModelIds[0]);
     }
-  }, [hasModels, allModelIds, selectedModel]);
+  }, [modelsLoading, hasModels, allModelIds, selectedModel]);
 
 
   const agentPanelRef = useRef<AgentChatPanelHandle>(null);
@@ -668,12 +680,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
           () => {
             // Silent failure here means toggles silently revert on next
             // launch — surface it instead of swallowing.
-            useAppStore.getState().addToast('Failed to save skill settings — changes may not persist.', 'error');
+            addToast('Failed to save skill settings — changes may not persist.', 'error');
           },
         );
       }
     },
-    [workspaceRoot],
+    [workspaceRoot, addToast],
   );
 
   const handleNewProject = useCallback(async () => {
@@ -879,7 +891,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     // PM-03: pending edits are global store state — clear on project switch so
     // project A's diffs never surface while viewing project B.
     setPendingEdits([]);
-    useAppStore.getState().clearAgentTurnChanges();
+    clearAgentTurnChanges();
     const loadedCtx = (loadProjectContextMap()[normalizeRoot(root) ?? ''] ?? []).filter(
       (p) => typeof p === 'string' && isPinableContextFilePath(p),
     );
@@ -929,7 +941,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     // conversation's tasks never flash in the inspector.
     setLivePlan(null);
     setModelContextUsed(null);
-    useAppStore.getState().clearAgentTurnChanges();
+    clearAgentTurnChanges();
     setActiveSessionId(id ?? '');
     // Selecting a real history chat should leave the welcome hero.
     // Keep the conversation chrome if a generation is still running (user may
@@ -1220,9 +1232,14 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     agentPanelRef.current?.stop?.();
   }, []);
 
+  const handlePanelSessionChange = useCallback((id: string | null) => {
+    setActiveSessionId(id ?? '');
+  }, [setActiveSessionId]);
+
   const turnChanges = useAppStore((s) => s.agentTurnChanges);
   const clearTurnChanges = useAppStore((s) => s.clearAgentTurnChanges);
   const recordTurnChanges = useAppStore((s) => s.recordAgentTurnChanges);
+  const setAgentTurnChanges = useAppStore((s) => s.setAgentTurnChanges);
   const handleAcceptEdit = useCallback(async (id: string) => {
     // Prefer live pending path; also mark turn-log entry as kept.
     await agentPanelRef.current?.acceptEdit(id);
@@ -1248,10 +1265,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       } catch { /* best effort if already rejected via executor */ }
     }
     // Remove from turn log
-    useAppStore.getState().setAgentTurnChanges((prev) => prev.filter((e) => e.id !== id && e.path !== edit?.path));
+    setAgentTurnChanges((prev) => prev.filter((e) => e.id !== id && e.path !== edit?.path));
     setPendingEdits((prev) => prev.filter((e) => e.id !== id));
     setInspectorView((prev) => (prev.type === 'diff' && 'editId' in prev && prev.editId === id ? { type: 'review' } : prev));
-  }, [turnChanges, pendingEdits, workspaceRoot, setPendingEdits]);
+  }, [turnChanges, pendingEdits, workspaceRoot, setPendingEdits, setAgentTurnChanges]);
 
   const handleUndoAll = useCallback(async () => {
     await agentPanelRef.current?.rejectAllEdits();
@@ -1310,14 +1327,13 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
     setCommandBadgeCount(0);
   }, [activeSessionId]);
 
-  // Subagent registry hygiene. `clearSubagentActivities` and
-  // `cleanupBackgroundSubagents` were both exported but never called, so the
-  // module-level maps grew for the lifetime of the process and the Subagents
-  // panel kept rendering cards from projects the user had already left.
-  // Drop everything when the project changes, and reap finished background
-  // handles on an interval while the tab is mounted.
+  // Subagent registry hygiene. The module-level activity map used to grow for
+  // the lifetime of the process and the Subagents panel kept rendering cards
+  // from projects the user had already left. Evict only FINISHED cards on
+  // project switch — a blanket clear would kill cards for runs still going in
+  // the background — and reap finished background handles on an interval.
   useEffect(() => {
-    clearSubagentActivities();
+    evictFinishedSubagentActivities();
     cleanupBackgroundSubagents(0);
   }, [workspaceRoot]);
 
@@ -1363,8 +1379,22 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
   // Receive session mutations from AgentChatPanel (or the global store).
   // AgentChatPanel now handles its own DB persistence natively, so we only
   // need to sync the React state and update the cross-project cache here.
+  const prevSessionIdsRef = useRef<Set<string>>(new Set());
   const handleSessionsChange = useCallback((nextSessions: ChatSession[]) => {
     // Always accept full nextSessions including messages.
+    // Detect temp→real promotion: the temp draft id vanishes while a new real
+    // id appears. Re-tag subagent activities so the Subagents panel (filtered
+    // by the new id) keeps the run's earlier cards instead of orphaning them.
+    const prevIds = prevSessionIdsRef.current;
+    if (prevIds.size > 0) {
+      const nextIds = new Set(nextSessions.map((s) => s.id));
+      const goneTemp = [...prevIds].filter((id) => id.startsWith('temp-') && !nextIds.has(id));
+      const newReal = nextSessions.map((s) => s.id).filter((id) => !id.startsWith('temp-') && !prevIds.has(id));
+      if (goneTemp.length > 0 && newReal.length > 0) {
+        for (const from of goneTemp) remapSubagentActivities(from, newReal[newReal.length - 1]);
+      }
+    }
+    prevSessionIdsRef.current = new Set(nextSessions.map((s) => s.id));
     setSessions(nextSessions);
     
     if (workspaceRoot) {
@@ -1523,7 +1553,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       onRunningChange={setIsRunning}
       onRunningSessionChange={setRunningSessionId}
       activeSessionId={activeSessionId}
-      onActiveSessionChange={handleSelectSession}
+      onActiveSessionChange={handlePanelSessionChange}
       sessions={sessions}
       onSessionsChange={handleSessionsChange}
       contextFiles={contextFiles}
@@ -1540,6 +1570,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
       personaSystemExtra={personaSystemExtra}
       onOpenInspectorView={openInspector}
       onModelContextUsageChange={setModelContextUsed}
+      onQueuedChange={setQueuedCount}
     />
   );
 
@@ -1749,6 +1780,32 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         </p>
                       )}
 
+                      {/* No-model guidance — CTA banner above the (disabled)
+                          composer, which stays mounted so its props/handlers
+                          (branch pill, model dropdown) keep working. */}
+                      {!hasModels && !modelsLoading && (
+                        <div className="flex flex-col items-center gap-4 py-6 px-6 mb-4 rounded-2xl border border-[rgba(250,249,245,0.08)] bg-[rgba(20,20,19,0.6)]">
+                          <p className="text-center text-[13px] text-[#a09d96] leading-relaxed max-w-[420px]">
+                            You need a model before the agent can work — pick a free one from the library or connect an API key in Settings.
+                          </p>
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
+                              className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-[13px] font-medium transition-colors"
+                            >
+                              Browse models
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
+                              className="px-5 py-2.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-[13px] font-medium transition-colors"
+                            >
+                              Add API key
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       {/* Composer */}
                       <AgentComposer
                         agentMode={agentMode}
@@ -1758,8 +1815,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         isRunning={isRunning}
                         disabled={!hasModels || !agentReady}
                         placeholder={
-                          !hasModels
-                            ? 'No models available — add an API key or install a local model'
+                          modelsLoading || (!hasModels && !agentReady)
+                            ? 'Getting your models ready…'
+                            : !hasModels
+                            ? 'No models yet — open the Model Library to add one'
                             : !agentReady
                             ? 'Loading agent…'
                             : '+ Start with a goal'
@@ -1781,6 +1840,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                         activePersonaId={activePersonaId}
                         onPersonaChange={handlePersonaChange}
                         onManagePersonas={() => setPersonasDialogOpen(true)}
+                        queuedCount={queuedCount}
                       />
                     </div>
                   </div>
@@ -1796,8 +1856,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   isRunning={isRunning}
                   disabled={!hasModels || !agentReady}
                   placeholder={
-                    !hasModels
-                      ? 'No models available — add an API key or install a local model'
+                    isRunning
+                      ? 'Keep typing to queue follow-up…'
+                      : modelsLoading || (!hasModels && !agentReady)
+                      ? 'Getting your models ready…'
+                      : !hasModels
+                      ? 'No models yet — open the Model Library to add one'
                       : !agentReady
                       ? 'Loading agent…'
                       : 'Ask for follow-up changes'
@@ -1818,6 +1882,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels }:
                   activePersonaId={activePersonaId}
                   onPersonaChange={handlePersonaChange}
                   onManagePersonas={() => setPersonasDialogOpen(true)}
+                  queuedCount={queuedCount}
                 />
               )}
             </div>
