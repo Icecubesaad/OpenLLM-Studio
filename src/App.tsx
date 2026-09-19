@@ -8,6 +8,7 @@ import { UpgradeModal } from './components/UpgradeModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
+import { invoke } from './lib/tauriInvoke';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
@@ -26,12 +27,11 @@ function App() {
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
   const [dbPathError, setDbPathError] = useState<string | null>(null);
+  const [dbPathRetry, setDbPathRetry] = useState(0);
 
   useEffect(() => {
     const getDbPath = async () => {
       try {
-        // Use the Tauri command to get the correct database path
-        const { invoke } = await import('@tauri-apps/api/core');
         const path = await invoke<string>('get_db_path');
         console.log('[App] Database path:', path);
         setDbPath(path);
@@ -45,7 +45,7 @@ function App() {
     };
     
     getDbPath();
-  }, []);
+  }, [dbPathRetry]);
 
   // Load optimization settings (incl. num_ctx) at app start so the agent
   // context dial / budget use Settings → Context Length everywhere — not only
@@ -132,6 +132,12 @@ function App() {
     listModels().then(setInstalledModels).catch(() => {});
   }, [setInstalledModels]);
 
+  // Keep a corrupted/future route from rendering a blank shell. The landing
+  // surface is the safe entry point when no known page matches.
+  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings'] as Page[]).includes(currentPage)
+    ? currentPage
+    : 'landing';
+
   if (!dbPath) {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
@@ -140,9 +146,22 @@ function App() {
           <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
           {dbPathError && (
-            <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
-              Could not resolve the database path: {dbPathError}
-            </p>
+            <>
+              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+                Could not resolve the database path: {dbPathError}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDbPath('');
+                  setDbPathError(null);
+                  setDbPathRetry((attempt) => attempt + 1);
+                }}
+                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+              >
+                Retry database connection
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -154,23 +173,23 @@ function App() {
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
-      {currentPage === 'landing' ? (
+      {safePage === 'landing' ? (
         <ErrorBoundary label="Landing" compact>
           <LandingPage onNavigate={setCurrentPage} />
         </ErrorBoundary>
       ) : (
         <div className="flex h-full overflow-hidden">
-          <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
           
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {currentPage === 'library' && (
+            {safePage === 'library' && (
               <ErrorBoundary label="Models" compact>
                 <Suspense fallback={<PageLoader />}>
                   <ModelLibraryPage />
                 </Suspense>
               </ErrorBoundary>
             )}
-            {currentPage === 'chat' ? (
+            {safePage === 'chat' ? (
               <ErrorBoundary label="Chat" compact>
                 <Suspense fallback={<PageLoader />}>
                   <ChatPage dbPath={dbPath} />
@@ -188,12 +207,12 @@ function App() {
               </div>
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
-            <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full min-h-0 flex flex-col overflow-hidden">
+            <div style={{ display: safePage === 'coding' ? '' : 'none' }} className="h-full min-h-0 flex flex-col overflow-hidden">
               <ErrorBoundary label="Code" compact>
                 <CodingPage />
               </ErrorBoundary>
             </div>
-            {currentPage === 'settings' && (
+            {safePage === 'settings' && (
               <ErrorBoundary label="Settings" compact>
                 <Suspense fallback={<PageLoader />}>
                   <SettingsPage />

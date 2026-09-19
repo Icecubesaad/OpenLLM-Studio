@@ -294,6 +294,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
 
       async run(initialMessages: unknown[]): Promise<{ completed: boolean; steps: number; pendingEdits: PendingEdit[]; summary?: string }> {
         capturedRuns.push(initialMessages);
+        const runNumber = capturedRuns.length;
         const { callbacks, executor } = this.options;
 
         callbacks?.onPhase?.('explore');
@@ -323,7 +324,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
         if (approved && executor) {
           const output = await executor.runApprovedCommand('npm test');
           const toolMessage: AgentMessage = {
-            id: 'msg-tool-1',
+            id: `msg-tool-${runNumber}`,
             role: 'tool',
             content: String(output),
             createdAt: new Date().toISOString(),
@@ -332,7 +333,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
           callbacks?.onMessage?.(toolMessage);
         } else {
           const toolMessage: AgentMessage = {
-            id: 'msg-tool-1',
+            id: `msg-tool-${runNumber}`,
             role: 'tool',
             content: 'Command skipped by user',
             createdAt: new Date().toISOString(),
@@ -344,7 +345,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
         callbacks?.onStreaming?.(false, '');
 
         const assistantMessage: AgentMessage = {
-          id: 'msg-assistant-1',
+          id: `msg-assistant-${runNumber}`,
           role: 'assistant',
           content: 'Done after command',
           createdAt: new Date().toISOString(),
@@ -357,7 +358,10 @@ vi.mock('../../lib/coding/agentRunner', async () => {
   };
 });
 
-function renderPanel(props: Partial<Parameters<typeof AgentChatPanel>[0]> = {}) {
+function renderPanel(
+  props: Partial<Parameters<typeof AgentChatPanel>[0]> = {},
+  ref?: React.Ref<AgentChatPanelHandle>,
+) {
   const defaultProps = {
     workspaceRoot: '/workspace',
     categorizedModels,
@@ -368,7 +372,7 @@ function renderPanel(props: Partial<Parameters<typeof AgentChatPanel>[0]> = {}) 
     onFileSelect: vi.fn(),
     onFileExplorerRefresh: vi.fn(),
   };
-  return render(<AgentChatPanel {...defaultProps} {...props} />);
+  return render(<AgentChatPanel ref={ref} {...defaultProps} {...props} />);
 }
 
 describe('AgentChatPanel controlled sessions', () => {
@@ -614,6 +618,78 @@ describe('AgentChatPanel build-mode command approval flow', () => {
     // Default must be ask, not auto-approve: the dialog appears unprompted.
     const approvalDialog = await screen.findByTestId('approval-dialog');
     expect(approvalDialog).toBeInTheDocument();
+  });
+
+  it('keeps auto-approve session state for later turns in the same session', async () => {
+    const user = userEvent.setup();
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+      approvalMode: 'ask',
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run the first command');
+    await user.click(screen.getByTestId('agent-send-btn'));
+    await screen.findByTestId('approval-dialog');
+    await user.click(screen.getAllByRole('button', { name: /Auto-approve session/i })[0]);
+    await screen.findByText(/Done after command/i);
+
+    await user.type(input, 'run the second command');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    await waitFor(() => {
+      expect(mockToolExecutor.runApprovedCommand).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId('approval-dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('AgentChatPanel checkpoint lifecycle guards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+    mockRewind.listeners.length = 0;
+    mockRewind.rewindToPoint.mockReset();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockRewind.listeners.length = 0;
+  });
+
+  it('does not checkpoint or rewind while a run owns the workspace', async () => {
+    const user = userEvent.setup();
+    const panelRef = React.createRef<AgentChatPanelHandle>();
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+      approvalMode: 'ask',
+    }, panelRef);
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run while guarding history');
+    await user.click(screen.getByTestId('agent-send-btn'));
+    await screen.findByTestId('approval-dialog');
+
+    let checkpointCreated: boolean | undefined;
+    let rewindResult: { success: boolean; error?: string } | undefined;
+    await act(async () => {
+      checkpointCreated = await panelRef.current?.createCheckpointNow();
+      rewindResult = await panelRef.current?.rewindTo('rw-1');
+    });
+    expect(checkpointCreated).toBe(false);
+    expect(rewindResult).toEqual({
+      success: false,
+      error: 'Stop the active agent before rewinding or creating a checkpoint.',
+    });
+    expect(mockRewind.rewindToPoint).not.toHaveBeenCalled();
+
+    await user.click(screen.getAllByRole('button', { name: /Skip/i })[0]);
   });
 });
 
@@ -865,7 +941,7 @@ describe('AgentChatPanel implicit skill invocation', () => {
     // The skill declares an MCP dependency â€” the server must be auto-started
     // so its tools are available for the turn.
     await waitFor(() => {
-      expect(mockCodingTauri.mcpStartServer).toHaveBeenCalledWith('filesystem');
+      expect(mockCodingTauri.mcpStartServer).toHaveBeenCalledWith('filesystem', '/workspace');
     });
 
     // Let the simulated run finish so teardown is clean.

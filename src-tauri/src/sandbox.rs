@@ -104,7 +104,19 @@ static SANDBOX: OnceLock<RwLock<SandboxState>> = OnceLock::new();
 struct SandboxState {
     config: SandboxConfig,
     applied: bool,
+    active: bool,
     profile_name: String,
+}
+
+/// A command rewritten to execute inside the active OS-level child sandbox.
+///
+/// The wrapper is intentionally represented as argv rather than a shell
+/// string. This keeps the containment boundary independent of command text and
+/// prevents quoting or redirection from escaping the wrapper.
+#[derive(Debug, Clone)]
+pub struct ChildSandboxCommand {
+    pub program: String,
+    pub args: Vec<String>,
 }
 
 impl Default for SandboxConfig {
@@ -224,16 +236,19 @@ impl SandboxManager {
         }
     }
 
-    /// Apply the sandbox. On Linux this sets up Landlock; on macOS generates
-    /// a Seatbelt profile; on Windows this is a no-op (best-effort).
+    /// Validate that the selected child enforcement mechanism is available.
+    ///
+    /// The desktop process itself stays outside the child sandbox because it
+    /// must serve the UI and model providers. Every agent-created child is
+    /// wrapped by `wrap_child_command` below.
     pub fn apply(&mut self) -> Result<(), String> {
         if self.config.profile == ProfileName::Off {
             return Ok(());
         }
 
-        #[cfg(target_os = "linux")]
-        {
-            self.apply_landlock()
+    #[cfg(target_os = "linux")]
+    {
+        self.apply_landlock()
         }
 
         #[cfg(target_os = "macos")]
@@ -243,17 +258,14 @@ impl SandboxManager {
 
         #[cfg(target_os = "windows")]
         {
-            // Windows: restricted token is best-effort. We log the intent
-            // but don't enforce at the kernel level (would require WinAPI
-            // CreateRestrictedToken + AppContainer SID).
-            tracing::info!("Sandbox: Windows restricted token mode (best-effort)");
-            Ok(())
+            return Err(
+                "Workspace child sandbox is not available on Windows in this build".to_string(),
+            );
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
-            tracing::warn!("Sandbox: unsupported platform, running without OS enforcement");
-            Ok(())
+            return Err("Workspace child sandbox is not supported on this platform".to_string());
         }
     }
 
@@ -265,9 +277,11 @@ impl SandboxManager {
     /// misleading first-workspace-wins failures in the command/file tools.
     pub fn install(self) -> Result<(), String> {
         let profile_name = format!("{:?}", self.config.profile);
+        let active = self.config.profile != ProfileName::Off;
         let state = SandboxState {
             config: self.config,
             applied: true,
+            active,
             profile_name,
         };
         if let Some(lock) = SANDBOX.get() {
@@ -302,24 +316,32 @@ impl SandboxManager {
         ];
 
         // Workspace read/write
-        let ws = self.config.workspace_root.display();
+        let ws = seatbelt_path_literal(&self.config.workspace_root);
         lines.push(format!("(allow file-read* (subpath \"{}\"))", ws));
-        if self.config.profile != ProfileName::Workspace || true {
-            lines.push(format!("(allow file-write* (subpath \"{}\"))", ws));
-        }
+        lines.push(format!("(allow file-write* (subpath \"{}\"))", ws));
 
         // Additional read paths
         for p in &self.config.allowed_read_paths {
-            lines.push(format!("(allow file-read* (subpath \"{}\"))", p.display()));
+            lines.push(format!(
+                "(allow file-read* (subpath \"{}\"))",
+                seatbelt_path_literal(p)
+            ));
         }
 
         // Additional write paths
         for p in &self.config.allowed_write_paths {
-            lines.push(format!("(allow file-write* (subpath \"{}\"))", p.display()));
+            lines.push(format!(
+                "(allow file-write* (subpath \"{}\"))",
+                seatbelt_path_literal(p)
+            ));
         }
 
-        // System paths (always readable)
-        for sys in &["/usr", "/bin", "/sbin", "/lib", "/etc", "/tmp", "/dev/null", "/dev/urandom"] {
+        // System libraries and only the small set of configuration/device
+        // files ordinary toolchains need. Do not expose host /etc or /tmp.
+        for sys in [
+            "/usr", "/bin", "/sbin", "/lib", "/dev/null", "/dev/urandom",
+            "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group",
+        ] {
             lines.push(format!("(allow file-read* (subpath \"{}\"))", sys));
         }
 
@@ -333,49 +355,130 @@ impl SandboxManager {
 
     /// Generate bubblewrap arguments for Linux namespace isolation.
     pub fn generate_bwrap_args(&self) -> Vec<String> {
+        self.generate_bwrap_args_for_cwd(&self.config.workspace_root)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn generate_bwrap_args_for_cwd(&self, cwd: &Path) -> Vec<String> {
         let mut args = vec![
-            "--unshare-all".to_string(),
             "--die-with-parent".to_string(),
+            "--unshare-user".to_string(),
+            "--unshare-pid".to_string(),
+            "--unshare-uts".to_string(),
+            "--unshare-ipc".to_string(),
+            "--new-session".to_string(),
         ];
 
-        // Workspace bind
+        // Keep the workspace as the only mutable host tree visible to a child.
+        // The namespace's /tmp is empty, so absolute paths and redirects
+        // outside the workspace cannot reach the host filesystem. We keep the
+        // workspace at its original absolute path so tools that receive an
+        // absolute workspace path continue to work.
+        push_dir_once(&mut args, Path::new("/tmp"));
+        args.extend([
+            "--tmpfs".to_string(),
+            "/sandbox-tmp".to_string(),
+        ]);
         let ws = self.config.workspace_root.display().to_string();
-        args.push("--bind".to_string());
-        args.push(ws.clone());
-        args.push(ws);
+        ensure_parent_dirs(&mut args, &self.config.workspace_root);
+        args.extend([
+            "--bind".to_string(),
+            ws.clone(),
+            ws,
+        ]);
 
-        // Read-only system paths
-        for sys in &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"] {
-            if Path::new(sys).exists() {
-                args.push("--ro-bind".to_string());
-                args.push(sys.to_string());
-                args.push(sys.to_string());
+        // Runtime libraries and tools are readable but never writable. Do not
+        // bind /home, /root, or the host /tmp wholesale.
+        for sys in ["/usr", "/usr/local"] {
+            push_ro_bind_if_exists(&mut args, Path::new(sys));
+        }
+        // Debian-like systems expose /bin, /lib and /sbin as symlinks into
+        // /usr. Binding those symlinks as host paths leaves their targets
+        // absent in bubblewrap's fresh root; recreate the safe aliases after
+        // mounting /usr instead.
+        for (source, target) in [
+            ("/usr/bin", "/bin"),
+            ("/usr/sbin", "/sbin"),
+            ("/usr/lib", "/lib"),
+            ("/usr/lib64", "/lib64"),
+        ] {
+            if Path::new(source).exists() {
+                args.extend([
+                    "--symlink".to_string(),
+                    source.to_string(),
+                    target.to_string(),
+                ]);
+            }
+        }
+        args.extend([
+            "--proc".to_string(),
+            "/proc".to_string(),
+            "--dev".to_string(),
+            "/dev".to_string(),
+        ]);
+
+        // A minimal /etc is enough for ordinary local tools without exposing
+        // host secrets such as /etc/shadow or arbitrary service credentials.
+        args.push("--dir".to_string());
+        args.push("/etc".to_string());
+        for file in [
+            "/etc/hosts",
+            "/etc/resolv.conf",
+            "/etc/nsswitch.conf",
+            "/etc/passwd",
+            "/etc/group",
+        ] {
+            push_ro_bind_if_exists(&mut args, Path::new(file));
+        }
+
+        // Toolchains are commonly installed in user-owned bin directories.
+        // Expose only the toolchain directories, not the user's home tree.
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            for relative in [
+                PathBuf::from(".cargo/bin"),
+                PathBuf::from(".rustup"),
+                PathBuf::from(".local/bin"),
+            ] {
+                let host = home.join(&relative);
+                if host.exists() {
+                    let target = Path::new("/").join(&home).join(relative);
+                    ensure_parent_dirs(&mut args, &target);
+                    push_ro_bind(&mut args, &host, &target, true);
+                }
             }
         }
 
-        // /tmp and /dev
-        args.push("--tmpfs".to_string());
-        args.push("/tmp".to_string());
-        args.push("--dev".to_string());
-        args.push("/dev".to_string());
-
-        // Additional paths
-        for p in &self.config.allowed_read_paths {
-            args.push("--ro-bind".to_string());
-            args.push(p.display().to_string());
-            args.push(p.display().to_string());
+        // Only paths already validated by sandbox_apply may be mounted here.
+        for path in &self.config.allowed_read_paths {
+            push_ro_bind_if_exists(&mut args, path);
         }
-        for p in &self.config.allowed_write_paths {
-            args.push("--bind".to_string());
-            args.push(p.display().to_string());
-            args.push(p.display().to_string());
+        for path in &self.config.allowed_write_paths {
+            push_bind_if_exists(&mut args, path);
         }
 
-        // Network
-        if self.config.network_enabled {
-            args.push("--share-net".to_string());
+        // ChildNetworkPolicy::Block is fail-closed. Bubblewrap may reject
+        // `--unshare-net` on restricted kernels; in that case the child does
+        // not start rather than silently inheriting the host network.
+        match self.config.child_network_policy {
+            ChildNetworkPolicy::Allow => args.push("--share-net".to_string()),
+            ChildNetworkPolicy::Block => args.push("--unshare-net".to_string()),
+            ChildNetworkPolicy::Allowlist(_) => {
+                // `wrap_child_command` rejects allowlists because this build
+                // has no DNS-aware network filter to enforce them.
+            }
         }
 
+        args.extend([
+            "--setenv".to_string(),
+            "HOME".to_string(),
+            "/sandbox-tmp".to_string(),
+            "--setenv".to_string(),
+            "PATH".to_string(),
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.cargo/bin".to_string(),
+            "--chdir".to_string(),
+            cwd.display().to_string(),
+        ]);
         args
     }
 
@@ -390,15 +493,17 @@ impl SandboxManager {
 
     #[cfg(target_os = "linux")]
     fn apply_landlock(&mut self) -> Result<(), String> {
-        // Landlock ABI v1+ (kernel 5.13+).
-        // We use the landlock crate if available, otherwise fall back to
-        // a raw syscall approach. For now, log intent and validate paths.
-        use std::fs;
-
         let ws = &self.config.workspace_root;
         if !ws.exists() {
             return Err(format!("Workspace root does not exist: {}", ws.display()));
         }
+
+        // The application itself must not claim that a policy is active when
+        // the child boundary cannot be enforced. Linux builds use bubblewrap
+        // for every shell/PTY/background child; direct spawning is never the
+        // fallback for the workspace profile.
+        which::which("bwrap")
+            .map_err(|_| "Workspace sandbox requires bubblewrap (bwrap)".to_string())?;
 
         // Validate all paths exist
         for p in &self.config.allowed_read_paths {
@@ -408,7 +513,7 @@ impl SandboxManager {
         }
 
         tracing::info!(
-            "Sandbox: Landlock enforcement applied for workspace {}",
+            "Sandbox: bubblewrap child enforcement applied for workspace {}",
             ws.display()
         );
         Ok(())
@@ -416,6 +521,8 @@ impl SandboxManager {
 
     #[cfg(target_os = "macos")]
     fn apply_seatbelt(&mut self) -> Result<(), String> {
+        which::which("sandbox-exec")
+            .map_err(|_| "Workspace sandbox requires sandbox-exec".to_string())?;
         let profile = self.generate_seatbelt_profile();
         let profile_path = std::env::temp_dir().join("openllm-sandbox.sb");
         std::fs::write(&profile_path, &profile)
@@ -426,6 +533,20 @@ impl SandboxManager {
         );
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn seatbelt_path_literal(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn seatbelt_path_literal(path: &Path) -> String {
+    path.to_string_lossy().to_string()
 }
 
 /// Return whether `path` is contained by `root` using the same normalization
@@ -443,7 +564,7 @@ pub fn is_sandbox_active() -> bool {
     SANDBOX
         .get()
         .and_then(|lock| lock.read().ok())
-        .map(|state| state.applied)
+        .map(|state| state.applied && state.active)
         .unwrap_or(false)
 }
 
@@ -452,7 +573,13 @@ pub fn active_profile() -> Option<String> {
     SANDBOX
         .get()
         .and_then(|lock| lock.read().ok())
-        .map(|state| state.profile_name.clone())
+        .map(|state| {
+            if state.active {
+                state.profile_name.clone()
+            } else {
+                "none".to_string()
+            }
+        })
 }
 
 /// Validate a path against the active sandbox. Returns Ok(()) if allowed.
@@ -460,6 +587,9 @@ pub fn validate_path(path: &Path, write: bool) -> Result<(), String> {
     match SANDBOX.get() {
         Some(lock) => {
             let state = lock.read().map_err(|e| e.to_string())?;
+            if !state.active {
+                return Err("Sandbox has no active workspace".to_string());
+            }
             let ws = &state.config.workspace_root;
             let in_workspace = path_is_within_scope(path, ws);
             let allowed = if write {
@@ -481,7 +611,142 @@ pub fn validate_path(path: &Path, write: bool) -> Result<(), String> {
                 ))
             }
         }
-        None => Ok(()), // No sandbox installed, allow everything
+        None => Err("Sandbox has not been installed for an active workspace".to_string()),
+    }
+}
+
+/// Wrap a child command in the active OS-level workspace sandbox.
+///
+/// The no-state branch exists only for isolated unit helpers that exercise the
+/// command runner without constructing a Tauri application. All public command
+/// entry points validate the workspace and install the sandbox first.
+pub fn wrap_child_command(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<ChildSandboxCommand, String> {
+    #[cfg(test)]
+    if SANDBOX.get().is_none() {
+        // Inner command helpers are exercised without a Tauri application in
+        // unit tests. Keep that harness seam explicit; production builds do
+        // not have this fallback.
+        return Ok(ChildSandboxCommand {
+            program: program.to_string(),
+            args: args.to_vec(),
+        });
+    }
+
+    let Some(lock) = SANDBOX.get() else {
+        return Err("Sandbox has not been installed for an active workspace".to_string());
+    };
+
+    let state = lock.read().map_err(|e| e.to_string())?;
+    if !state.active || !state.applied {
+        return Err("Sandbox has no active workspace".to_string());
+    }
+
+    let root = &state.config.workspace_root;
+    let cwd_str = cwd
+        .to_str()
+        .ok_or_else(|| "Sandbox cwd is not valid UTF-8".to_string())?;
+    let canonical_cwd = crate::policy::require_workspace_scope(cwd_str, root)?;
+    if !canonical_cwd.is_dir() {
+        return Err("Sandbox cwd is not an existing directory".to_string());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let bwrap = which::which("bwrap")
+            .map_err(|_| "Workspace sandbox requires bubblewrap (bwrap)".to_string())?;
+        if matches!(
+            state.config.child_network_policy,
+            ChildNetworkPolicy::Allowlist(_)
+        ) {
+            return Err("Child network allowlists are not supported by this sandbox".to_string());
+        }
+        let manager = SandboxManager::with_config(state.config.clone());
+        let mut wrapped = manager.generate_bwrap_args_for_cwd(&canonical_cwd);
+        wrapped.push("--".to_string());
+        wrapped.push(program.to_string());
+        wrapped.extend(args.iter().cloned());
+        return Ok(ChildSandboxCommand {
+            program: bwrap.to_string_lossy().into_owned(),
+            args: wrapped,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let sandbox_exec = which::which("sandbox-exec")
+            .map_err(|_| "Workspace sandbox requires sandbox-exec".to_string())?;
+        let manager = SandboxManager::with_config(state.config.clone());
+        let mut wrapped = vec![
+            "-p".to_string(),
+            manager.generate_seatbelt_profile(),
+            program.to_string(),
+        ];
+        wrapped.extend(args.iter().cloned());
+        return Ok(ChildSandboxCommand {
+            program: sandbox_exec.to_string_lossy().into_owned(),
+            args: wrapped,
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        return Err("Windows child filesystem sandbox is not available in this build".to_string());
+    }
+
+    #[allow(unreachable_code)]
+    Err("Child sandbox is not supported on this platform".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn push_ro_bind_if_exists(args: &mut Vec<String>, path: &Path) {
+    if path.exists() {
+        push_ro_bind(args, path, path, false);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn push_bind_if_exists(args: &mut Vec<String>, path: &Path) {
+    if path.exists() {
+        push_ro_bind(args, path, path, true);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn push_ro_bind(args: &mut Vec<String>, source: &Path, target: &Path, writable: bool) {
+    args.push(if writable { "--bind" } else { "--ro-bind" }.to_string());
+    args.push(source.display().to_string());
+    args.push(target.display().to_string());
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_parent_dirs(args: &mut Vec<String>, target: &Path) {
+    let mut missing = Vec::new();
+    let mut current = target.parent();
+    while let Some(path) = current {
+        if path == Path::new("/") {
+            break;
+        }
+        missing.push(path.to_path_buf());
+        current = path.parent();
+    }
+    for path in missing.into_iter().rev() {
+        push_dir_once(args, &path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn push_dir_once(args: &mut Vec<String>, path: &Path) {
+    let path = path.display().to_string();
+    let already_present = args
+        .windows(2)
+        .any(|window| window[0] == "--dir" && window[1] == path);
+    if !already_present {
+        args.push("--dir".to_string());
+        args.push(path);
     }
 }
 
@@ -489,8 +754,13 @@ pub fn validate_path(path: &Path, write: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub fn sandbox_status() -> serde_json::Value {
+    let active = SANDBOX
+        .get()
+        .and_then(|lock| lock.read().ok())
+        .map(|state| state.applied && state.active)
+        .unwrap_or(false);
     serde_json::json!({
-        "active": is_sandbox_active(),
+        "active": active,
         "profile": active_profile().unwrap_or_else(|| "none".to_string()),
     })
 }
@@ -500,6 +770,19 @@ pub fn sandbox_validate_path(path: String, write: bool) -> Result<(), String> {
     validate_path(Path::new(&path), write)
 }
 
+/// Disable application-level sandbox validation when the active workspace is closed.
+#[tauri::command]
+pub fn sandbox_clear() -> Result<(), String> {
+    let Some(lock) = SANDBOX.get() else {
+        return Ok(());
+    };
+    let mut state = lock.write().map_err(|e| e.to_string())?;
+    state.active = false;
+    state.applied = false;
+    state.profile_name = "none".to_string();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn sandbox_apply(
     workspace_root: String,
@@ -507,7 +790,11 @@ pub fn sandbox_apply(
     allowed_read: Vec<String>,
     allowed_write: Vec<String>,
     network_enabled: bool,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<serde_json::Value, String> {
+    // The sandbox pin must agree with the backend workspace pin. Otherwise a
+    // renderer can replace the process-wide guard with an arbitrary directory.
+    let pinned_root = workspace_state.require_workspace(&workspace_root)?;
     // Reconfigure the Rust-level workspace guard whenever the user switches
     // projects. `SandboxManager::install` atomically replaces this state, so
     // commands never retain the first workspace opened in the desktop process.
@@ -515,9 +802,7 @@ pub fn sandbox_apply(
     // canonicalized paths the file-op commands enforce. Without this a casing
     // difference (Linux/macOS) or a symlink/`..` in the picker path would
     // either bypass containment or fail-closed and deny all in-workspace ops.
-    let ws = PathBuf::from(&workspace_root)
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace root for sandbox: {}", e))?;
+    let ws = pinned_root;
     let profile_name = match profile.as_str() {
         "workspace" => ProfileName::Workspace,
         "devbox" => ProfileName::Devbox,
@@ -525,12 +810,24 @@ pub fn sandbox_apply(
         other => ProfileName::Custom(other.to_string()),
     };
 
+    let policy = crate::policy::Policy::new(&ws)?;
     let mut mgr = SandboxManager::new(profile_name, &ws);
+    // `network_enabled` is the explicit product setting for child tools too:
+    // local installs and configured MCP/LSP helpers need the same network
+    // choice as the active workspace. When it is false, child wrapping stays
+    // fail-closed rather than silently retaining the host network namespace.
+    mgr.config.child_network_policy = if network_enabled {
+        ChildNetworkPolicy::Allow
+    } else {
+        ChildNetworkPolicy::Block
+    };
     for p in allowed_read {
-        mgr.allow_read(PathBuf::from(p));
+        let canonical = policy.require_scope(&p)?;
+        mgr.allow_read(canonical);
     }
     for p in allowed_write {
-        mgr.allow_write(PathBuf::from(p));
+        let canonical = policy.require_scope(&p)?;
+        mgr.allow_write(canonical);
     }
     if network_enabled {
         mgr.enable_network(vec![]);
@@ -615,8 +912,10 @@ mod tests {
         let mgr = SandboxManager::new(ProfileName::Workspace, &ws);
         let args = mgr.generate_bwrap_args();
 
-        assert!(args.contains(&"--unshare-all".to_string()));
+        assert!(args.contains(&"--unshare-user".to_string()));
         assert!(args.contains(&"--die-with-parent".to_string()));
+        assert!(args.contains(&"--tmpfs".to_string()));
+        assert!(args.contains(&"/sandbox-tmp".to_string()));
         assert!(!args.contains(&"--share-net".to_string()));
     }
 }

@@ -1,7 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Streamdown } from 'streamdown';
-import { stopChatGeneration } from '../../lib/tauri';
 import { readAttachmentFile, readImageAttachment, isImageFile, buildImageAttachmentContent, extractImageAttachment, stripImageAttachment, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
 import {
   resolveAttachmentName,
@@ -97,7 +96,7 @@ import { runSubagent } from '../../lib/coding/subagents';
 import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
-import { ApprovalDialog, type ApprovalRequest } from './ApprovalDialog';
+import { ApprovalDialog, type ApprovalPreview, type ApprovalRequest } from './ApprovalDialog';
 import {
   createRewindPoint,
   listRewindPoints,
@@ -208,6 +207,8 @@ interface AgentChatPanelProps {
   onStreamingWrite?: (path: string, content: string) => void;
   /** Called when the write_file tool call finishes executing */
   onStreamingWriteDone?: () => void;
+  /** Called when a streamed write preview is denied, skipped, or stopped. */
+  onStreamingWriteCancelled?: () => void;
   /** Called when a tool writes or edits a file so the editor can refresh */
   onFileModified?: (path: string) => void;
   /** A4: workspace-relative path of the active editor file (auto-context). */
@@ -762,6 +763,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   onFileExplorerRefresh: onFileExplorerRefreshProp,
   onStreamingWrite,
   onStreamingWriteDone,
+  onStreamingWriteCancelled,
   onFileModified,
   pendingEdits,
   activeFilePath: propActiveFilePath,
@@ -799,6 +801,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // mounted once and still see fresh closures from the parent.
   const onRewindPointsChangeRef = useRef(onRewindPointsChange);
   onRewindPointsChangeRef.current = onRewindPointsChange;
+  const streamingWriteStateRef = useRef<{
+    active: boolean;
+    path: string;
+    rawContent: string;
+    inContentValue: boolean;
+  }>({ active: false, path: '', rawContent: '', inContentValue: false });
+  const resetStreamingWriteState = useCallback(() => {
+    streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
+  }, []);
   // Data-testid constants for E2E testing
   const storeActiveFile = useAppStore((s) => s.activeFile);
   const storeSelection = useAppStore((s) => s.editorSelection);
@@ -961,13 +972,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const runningSessionIdRef = useRef<string | null>(null);
 
-  // Keep parent-owned controls and guards synchronized with the panel's real
-  // lifecycle. Previously the callbacks were only sent `false`/`null` during
-  // cleanup, so Stop, running-session badges, and project-switch protection
-  // never activated while an agent was actually running.
-  useEffect(() => {
-    onRunningChange?.(isStreaming);
-  }, [isStreaming, onRunningChange]);
+  // Keep the sidebar's session-specific running indicator alive when the user
+  // views another chat. The selected chat's own live UI is gated separately.
   useEffect(() => {
     onRunningSessionChange?.(runningSessionId);
   }, [runningSessionId, onRunningSessionChange]);
@@ -982,14 +988,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // Keep the parent chat chrome visible when:
   // - this session has messages
   // - a run is active for this session (even if messages not yet hydrated)
-  // - any run is active and we're still on a real (non-temp) session
+  // - this selected session owns the active run
   // Never flip to "empty welcome" mid-load or mid-generation.
   useEffect(() => {
     const resolved = resolveSessionId(activeSessionId);
     const hasMsgs = activeMessages.length > 0;
-    const runActive = isStreaming || !!runningSessionId;
+    const runActive = isStreaming && !!runningSessionId && (
+      runningSessionId === resolved ||
+      runningSessionId === activeSessionId ||
+      resolveSessionId(runningSessionId) === resolved
+    );
     const realSession = Boolean(resolved) && !resolved.startsWith('temp-');
-    const showChat = hasMsgs || (runActive && (runningSessionId === resolved || realSession)) || (isLoadingSession && realSession);
+    const showChat = hasMsgs || runActive || (isLoadingSession && realSession);
     onHasMessagesChange?.(showChat);
   }, [
     activeMessages.length,
@@ -1320,7 +1330,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const planNameRef = useRef<string | null>(null);
   const [pendingPlanContent, setPendingPlanContent] = useState<string | null>(null);
   const [planSendPending, setPlanSendPending] = useState(false);
-  const [autoAcceptEdits, setAutoAcceptEdits] = useState(true);
   const [sessionAutoApproveCommands, setSessionAutoApproveCommands] = useState(false);
 
   // Sync plan mode, trust tier, and permissions whenever access/mode changes.
@@ -1393,6 +1402,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // switching back into a session we've already hydrated in memory (the
   // fetchedSessionIdsRef guard would otherwise skip the re-fetch).
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const forceRefreshSessionRef = useRef<string | null>(null);
 
   // When the shared store's session messages change (other tab wrote), invalidate
   // hydration cache so both editor + agentic panels re-sync from freshest source.
@@ -1450,10 +1460,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       logFlow('session', 'hydrate skipped — run active on this session', { sessionId: resolvedId });
       return;
     }
+    const forceRefresh = forceRefreshSessionRef.current === resolvedId;
+    if (forceRefresh) {
+      forceRefreshSessionRef.current = null;
+      // Never replace a live transcript while the agent owns this session.
+      if (isStreamingRef.current || sendInFlightRef.current) return;
+      setSessions((prev) => prev.map((item) =>
+        item.id === resolvedId ? { ...item, messages: [] } : item,
+      ));
+    }
     // Prefer the store's session messages when they already have content —
     // the other tab (editor vs agentic) may have written fresher history via
     // setAgentSessions, and re-fetching would only race with that update.
-    if (session && session.messages.length > 0) {
+    if (!forceRefresh && session && session.messages.length > 0) {
       // Already have messages in memory — ensure we land at the bottom of the
       // conversation (not the top). Double rAF so layout for code blocks /
       // images has settled and scrollHeight is accurate. Also report load
@@ -1873,7 +1892,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         cb({ type: 'command', command, output });
       } else if (t.name === 'write_file' || t.name === 'edit_file' || t.name === 'apply_patch' || t.name === 'batch_patch') {
         const path = typeof args.path === 'string' ? args.path : '';
-        if (path) cb({ type: 'edit', path });
+        if (path) {
+          const numberArg = (key: string): number => {
+            const value = args[key];
+            return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+          };
+          cb({
+            type: 'edit',
+            path,
+            added: numberArg('__diffAdded'),
+            removed: numberArg('__diffRemoved'),
+          });
+        }
       } else if (t.name === 'read_file' || t.name === 'search_code') {
         const rawPath = typeof args.path === 'string' ? args.path : (typeof args.file === 'string' ? args.file : '');
         if (rawPath) cb({ type: 'contextFile', path: rawPath });
@@ -1883,15 +1913,98 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
   // ─── Command approval queue ───
   const [pendingApproval, setPendingApproval] = useState<{ request: ApprovalRequest; toolCallId: string } | null>(null);
-  const approvalQueueRef = useRef<Array<{ resolve: (approved: boolean | 'skip') => void; request: ApprovalRequest; toolCallId: string }>>([]);
+  const approvalQueueRef = useRef<Array<{
+    resolve: (approved: boolean | 'skip') => void;
+    request: ApprovalRequest;
+    toolCallId: string;
+    generation: number;
+    sessionId: string;
+  }>>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // A run remains the owner of its lock, controller, approvals, and process
+  // capability until its promise settles. Stop may invalidate callbacks, but
+  // it must not release ownership early and let a second run overlap it.
+  const runOwnerRef = useRef<{
+    generation: number;
+    sessionId: string;
+    workspaceRoot: string;
+    controller: AbortController;
+    invalidated: boolean;
+  } | null>(null);
+  const activeGenerationRequestIdRef = useRef<string | null>(null);
   // Per-session prefix allowlist: when the user clicks "Allow prefix", all
   // future commands starting with that prefix are auto-approved.
   const sessionPrefixAllowlistRef = useRef<Set<string>>(new Set());
+  const approvalSessionKeyRef = useRef<string | null>(null);
+
+  // "Allow for session" lasts for the selected chat. Canonicalizing through
+  // resolveSessionId avoids clearing it when a draft is promoted to a DB row.
+  useEffect(() => {
+    const sessionKey = activeSessionId ? resolveSessionId(activeSessionId) : null;
+    const previousKey = approvalSessionKeyRef.current;
+    if (previousKey !== null && sessionKey !== previousKey) {
+      sessionPrefixAllowlistRef.current.clear();
+      setSessionAutoApproveCommands(false);
+      for (const entry of approvalQueueRef.current) entry.resolve('skip');
+      approvalQueueRef.current = [];
+      setPendingApproval(null);
+    }
+    approvalSessionKeyRef.current = sessionKey;
+  }, [activeSessionId, resolveSessionId]);
+
+  const buildApprovalPreview = useCallback((payload: ApprovalRequestPayload): ApprovalPreview | undefined => {
+    const args = payload.args;
+    const path = typeof args.path === 'string'
+      ? args.path
+      : typeof args.file === 'string'
+        ? args.file
+        : undefined;
+    const stringArg = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        if (typeof args[key] === 'string') return args[key] as string;
+      }
+      return undefined;
+    };
+
+    if (payload.toolName === 'write_file') {
+      return {
+        kind: 'content',
+        path,
+        content: stringArg('content') ?? '',
+      };
+    }
+    if (payload.toolName === 'edit_file') {
+      return {
+        kind: 'replacement',
+        path,
+        before: stringArg('search') ?? '',
+        after: stringArg('replace', 'replacement') ?? '',
+      };
+    }
+    if (payload.toolName === 'apply_patch' || payload.toolName === 'batch_patch') {
+      const patch = stringArg('patch', 'diff', 'content');
+      const patches = args.patches;
+      return {
+        kind: 'patch',
+        path,
+        patch: patch ?? (patches === undefined ? '' : JSON.stringify(patches, null, 2)),
+      };
+    }
+    return undefined;
+  }, []);
 
   // Enqueue an approval request from the runner and render the first one.
-  const enqueueApprovalRequest = useCallback((payload: ApprovalRequestPayload): Promise<boolean | 'skip'> => {
+  const enqueueApprovalRequest = useCallback((
+    payload: ApprovalRequestPayload,
+    generation = runGenerationRef.current,
+  ): Promise<boolean | 'skip'> => {
     return new Promise((resolve) => {
+      // A permission request can finish after Stop or after a newer run has
+      // taken over. Never create a promise the stopped runner can wait on.
+      if (stopRequestedRef.current || generation !== runGenerationRef.current) {
+        resolve('skip');
+        return;
+      }
       if (sessionAutoApproveCommands) {
         resolve(true);
         return;
@@ -1920,18 +2033,33 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             ? `Delete ${String(payload.args.path ?? 'path')}`
             : payload.command.startsWith('__RENAME__')
             ? `Rename ${String(payload.args.old_path ?? 'path')} → ${String(payload.args.new_path ?? 'path')}`
+            : ['write_file', 'edit_file', 'apply_patch', 'batch_patch', 'create_directory'].includes(payload.toolName)
+            ? `Approve ${payload.toolName.replace(/_/g, ' ')}`
             : `Run command: ${payload.command}`,
-        description: `The agent wants to execute ${payload.toolName}.`,
+        description:
+          ['write_file', 'edit_file', 'apply_patch', 'batch_patch', 'create_directory'].includes(payload.toolName)
+            ? `The proposed workspace change is staged for review. Nothing has been written yet. Path: ${String(payload.args.path ?? payload.args.file ?? payload.args.old_path ?? 'workspace')}.`
+            : `The agent wants to execute ${payload.toolName}.`,
         command: payload.command,
+        displayCommand: ['write_file', 'edit_file', 'apply_patch', 'batch_patch', 'create_directory'].includes(payload.toolName)
+          ? `${payload.toolName.replace(/_/g, ' ')} ${String(payload.args.path ?? payload.args.file ?? payload.args.old_path ?? 'workspace')}`
+          : undefined,
+        preview: buildApprovalPreview(payload),
       };
-      const entry = { resolve, request, toolCallId: payload.toolCallId };
+      const entry = {
+        resolve,
+        request,
+        toolCallId: payload.toolCallId,
+        generation,
+        sessionId: resolveSessionId(activeSessionIdRef.current),
+      };
       const wasEmpty = approvalQueueRef.current.length === 0;
       approvalQueueRef.current.push(entry);
       if (wasEmpty) {
         setPendingApproval({ request, toolCallId: payload.toolCallId });
       }
     });
-  }, [sessionAutoApproveCommands]);
+  }, [buildApprovalPreview, resolveSessionId, sessionAutoApproveCommands]);
 
   // Resolve the current approval and show the next queued request, if any.
   const resolveApproval = useCallback((resolution: 'allow' | 'allow-prefix' | 'allow-session' | 'deny' | 'skip') => {
@@ -1964,9 +2092,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       entry.resolve(true);
     }
 
+    if (resolution === 'skip' || resolution === 'deny') {
+      onStreamingWriteCancelled?.();
+      resetStreamingWriteState();
+    }
+
     const next = approvalQueueRef.current[0] ?? null;
     setPendingApproval(next ? { request: next.request, toolCallId: next.toolCallId } : null);
-  }, [setSessionAutoApproveCommands]);
+  }, [onStreamingWriteCancelled, resetStreamingWriteState, setSessionAutoApproveCommands]);
 
   // Ref to latest handleSend so Build from Plan can auto-submit
   const handleSendRef = useRef<(msg?: string) => Promise<void>>();
@@ -1979,6 +2112,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const createCheckpointNowRef = useRef<() => Promise<boolean>>(async () => false);
   const [rewindPoints, setRewindPoints] = useState<RewindPoint[]>([]);
   const [rewindNotice, setRewindNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const hasActiveWorkspaceRun = useCallback(() => {
+    const owner = runOwnerRef.current;
+    return Boolean(
+      owner &&
+      owner.workspaceRoot === workspaceRoot &&
+      !owner.invalidated &&
+      !owner.controller.signal.aborted &&
+      (sendInFlightRef.current || runLockRef.current || isStreamingRef.current),
+    );
+  }, [workspaceRoot]);
 
   // Keep the dropdown + inspector in sync with the store for the active session.
   useEffect(() => {
@@ -2007,14 +2151,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (!sessionId || !workspaceRoot) {
         return { success: false, error: 'No active session or workspace.' };
       }
-      // Halt any in-flight run so late events can't fight the rewind.
-      agentRunnerRef.current?.stop();
-      try { handleStopRef.current?.(); } catch { /* best effort */ }
-      abortControllerRef.current?.abort();
-      runGenerationRef.current += 1;
-      isStreamingRef.current = false;
-      setIsStreaming(false);
-      setPrepStatus(null);
+      if (hasActiveWorkspaceRun()) {
+        const error = 'Stop the active agent before rewinding or creating a checkpoint.';
+        setRewindNotice({ tone: 'error', text: error });
+        return { success: false, error };
+      }
 
       const result = await rewindToPoint(workspaceRoot, sessionId, pointId);
       if (!result.success || !result.point) {
@@ -2043,7 +2184,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       onEditsUpdate?.([]);
       return { success: true };
     },
-    [workspaceRoot, resolveSessionId, setSessions, clearTurnChanges, onFileExplorerRefreshProp, onEditsUpdate],
+    [workspaceRoot, resolveSessionId, setSessions, clearTurnChanges, onFileExplorerRefreshProp, onEditsUpdate, hasActiveWorkspaceRun],
   );
   rewindToRef.current = rewindTo;
 
@@ -2051,6 +2192,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const createCheckpointNow = useCallback(async (): Promise<boolean> => {
     const sessionId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
     if (!sessionId || !workspaceRoot) return false;
+    if (hasActiveWorkspaceRun()) {
+      setRewindNotice({ tone: 'error', text: 'Stop the active agent before creating a checkpoint.' });
+      return false;
+    }
     const active = sessions.find((s) => s.id === sessionId);
     const point = await createRewindPoint(
       workspaceRoot,
@@ -2064,7 +2209,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
     setRewindNotice({ tone: 'error', text: 'Checkpoint failed — requires a git workspace.' });
     return false;
-  }, [resolveSessionId, workspaceRoot, sessions]);
+  }, [resolveSessionId, workspaceRoot, sessions, hasActiveWorkspaceRun]);
   createCheckpointNowRef.current = createCheckpointNow;
 
   /** Rewind the active session to the turn that started at `messageIndex`.
@@ -2104,6 +2249,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         setRewindNotice({ tone: 'error', text: 'No earlier prompt found to re-run.' });
         return;
       }
+      if (hasActiveWorkspaceRun()) {
+        setRewindNotice({ tone: 'error', text: 'Stop the active agent before re-running from a message.' });
+        return;
+      }
       const ok = window.confirm(
         `Re-run from here? Messages after this point will be removed and the original prompt will be sent again.\n\n"${stripAttachmentMarker(payload.prompt).slice(0, 120)}"`,
       );
@@ -2140,7 +2289,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       // Defer so React commits the truncated state before the send flow reads it.
       setTimeout(() => handleSendRef.current?.(payload.prompt), 0);
     },
-    [activeSessionIdRef, resolveSessionId, sessions, workspaceRoot, rewindPoints, rewindTo, setSessions, clearTurnChanges],
+    [activeSessionIdRef, resolveSessionId, sessions, workspaceRoot, rewindPoints, rewindTo, setSessions, clearTurnChanges, hasActiveWorkspaceRun],
   );
 
   /** Edit a previous user message (Codex parity): truncate the session at
@@ -2156,6 +2305,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         setRewindNotice({ tone: 'error', text: 'Nothing editable in this message.' });
         return;
       }
+      if (hasActiveWorkspaceRun()) {
+        setRewindNotice({ tone: 'error', text: 'Stop the active agent before editing a message.' });
+        return;
+      }
       const droppedCount = session ? session.messages.length - payload.keepCount : 0;
       if (droppedCount > 0) {
         const ok = window.confirm(
@@ -2163,7 +2316,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         );
         if (!ok) return;
       }
-      agentRunnerRef.current?.stop();
+      if (typeof agentRunnerRef.current?.stop === 'function') {
+        agentRunnerRef.current.stop();
+      }
       try { handleStopRef.current?.(); } catch { /* best effort */ }
       abortControllerRef.current?.abort();
       runGenerationRef.current += 1;
@@ -2187,7 +2342,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       // Defer so React commits the truncated state before the composer focuses.
       setTimeout(() => inputRefA3.current?.focus(), 0);
     },
-    [activeSessionIdRef, resolveSessionId, sessions, setSessions, clearTurnChanges],
+    [activeSessionIdRef, resolveSessionId, sessions, setSessions, clearTurnChanges, hasActiveWorkspaceRun],
   );
 
   /** Fork from an assistant message: copy the transcript up to and including
@@ -2249,8 +2404,19 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // releases THIS mount's guards.)
   useEffect(() => {
     return () => {
-      sendInFlightRef.current = false;
-      runLockRef.current = null;
+      // Do not release an in-flight owner on unmount. The runner still owns
+      // its workspace lease and will release it from the settled promise.
+      // Invalidate UI callbacks while preserving the owner identity.
+      runGenerationRef.current += 1;
+      if (runOwnerRef.current) runOwnerRef.current.invalidated = true;
+      runOwnerRef.current?.controller.abort();
+      if (typeof agentRunnerRef.current?.stop === 'function') {
+        agentRunnerRef.current.stop();
+      }
+      if (activeGenerationRequestIdRef.current) {
+        void stopAgentGeneration(activeGenerationRequestIdRef.current).catch(() => {});
+      }
+      activeGenerationRequestIdRef.current = null;
     };
   }, []);
 
@@ -2327,6 +2493,36 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // Reset executors, compact overrides, prep caches, and plan/todo UI when the
   // workspace changes so a previous project's checklist never sticks.
   useEffect(() => {
+    const owner = runOwnerRef.current;
+    if (owner && owner.workspaceRoot !== workspaceRoot) {
+      owner.invalidated = true;
+      owner.controller.abort();
+      runGenerationRef.current += 1;
+      if (typeof agentRunnerRef.current?.stop === 'function') {
+        agentRunnerRef.current.stop();
+      }
+      if (activeGenerationRequestIdRef.current) {
+        void stopAgentGeneration(activeGenerationRequestIdRef.current).catch(() => {});
+      }
+      activeGenerationRequestIdRef.current = null;
+      for (const entry of approvalQueueRef.current) entry.resolve('skip');
+      approvalQueueRef.current = [];
+      runOwnerRef.current = null;
+      runLockRef.current = null;
+      sendInFlightRef.current = false;
+      stopRequestedRef.current = false;
+      isStreamingRef.current = false;
+      setIsStreaming(false);
+      setPrepStatus(null);
+      setStreamingContent('');
+      streamingContentRef.current = '';
+      earlyTokenBufferRef.current = '';
+      setExecutingTools([]);
+      setPendingApproval(null);
+      runningSessionIdRef.current = null;
+      setRunningSessionId(null);
+      onStreamingWriteCancelled?.();
+    }
     toolExecutorsRef.current = {};
     sessionCompactRef.current.clear();
     setCompactEpoch((n) => n + 1);
@@ -2344,10 +2540,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // session don't auto-approve commands in a new one.
     sessionPrefixAllowlistRef.current.clear();
     setSessionAutoApproveCommands(false);
-    // Clear pending approval dialogs from the previous session.
+    // Resolve, rather than drop, approval promises from the previous workspace
+    // so a runner waiting on one can finish its stop/teardown path.
+    for (const entry of approvalQueueRef.current) entry.resolve('skip');
     approvalQueueRef.current = [];
     setPendingApproval(null);
-  }, [workspaceRoot, onModelContextUsageChange, onPlanUpdate]);
+  }, [workspaceRoot, onModelContextUsageChange, onPlanUpdate, onStreamingWriteCancelled]);
 
   const toolExecutor = getToolExecutor(activeSessionId);
   // Ref so accept/reject-all (and imperative handle) never use a stale executor.
@@ -2621,7 +2819,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       // effect re-fetches the latest from the DB. If no session is active yet,
       // just bump the nonce (the effect no-ops until one is set).
       const resolvedId = activeSessionIdRef.current ? resolveSessionId(activeSessionIdRef.current) : null;
-      if (resolvedId) fetchedSessionIdsRef.current.delete(resolvedId);
+      if (resolvedId && !isStreamingRef.current && !sendInFlightRef.current) {
+        forceRefreshSessionRef.current = resolvedId;
+        fetchedSessionIdsRef.current.delete(resolvedId);
+        setSessionLoadError(null);
+        sessionLoadErrorRef.current = null;
+      }
       setRefreshNonce((n) => n + 1);
     },
     compactContext: async () => {
@@ -2648,16 +2851,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
   }, [isReady]);
 
-  // ─── Streaming write tracking ───
-  // As tokens arrive, we scan for a write_file tool call and extract the
-  // content field incrementally so the editor can show it live.
-  const streamingWriteStateRef = useRef<{
-    active: boolean;
-    path: string;
-    rawContent: string; // accumulated raw (JSON-escaped) content string
-    inContentValue: boolean; // true once we've passed `"content":"`
-  }>({ active: false, path: '', rawContent: '', inContentValue: false });
-
   // ─── Streaming tool-call detection for local text-based models ───
   // Local models that don't emit structured tool_calls via SSE still output
   // raw JSON like {"name":"write_file","arguments":{...}}. We detect these
@@ -2673,6 +2866,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     const setup = async () => {
       unlisten = await listen<{ content: string; seq?: number; stream_id?: string }>('agent-token', (event) => {
         const { content, seq, stream_id } = event.payload;
+        const owner = runOwnerRef.current;
+        const activeSession = resolveSessionId(activeSessionIdRef.current);
+        if (owner) {
+          if (
+            owner.workspaceRoot !== workspaceRoot ||
+            owner.invalidated ||
+            owner.controller.signal.aborted ||
+            resolveSessionId(owner.sessionId) !== activeSession
+          ) return;
+        } else if (sendInFlightRef.current || runningSessionIdRef.current) {
+          return;
+        }
         if (stream_id && stream_id !== activeSessionIdRef.current) return;
         if (!content) return;
         // Receiving any token proves the model is alive: clear the status pill
@@ -2821,7 +3026,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     };
     setup();
     return () => { if (unlisten) unlisten(); };
-  }, [onStreamingWrite]);
+  }, [onStreamingWrite, resolveSessionId, workspaceRoot]);
 
   // ─── Live tool-call delta listener ───
   // The runtime emits `chat-tool-delta` events as the model streams tool
@@ -2839,6 +3044,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         stream_id?: string;
       }>('chat-tool-delta', (event) => {
         const { index, id, name, arguments_delta, stream_id } = event.payload;
+        const owner = runOwnerRef.current;
+        const activeSession = resolveSessionId(activeSessionIdRef.current);
+        if (owner) {
+          if (
+            owner.workspaceRoot !== workspaceRoot ||
+            owner.invalidated ||
+            owner.controller.signal.aborted ||
+            resolveSessionId(owner.sessionId) !== activeSession
+          ) return;
+        } else if (sendInFlightRef.current || runningSessionIdRef.current) {
+          return;
+        }
         if (stream_id && stream_id !== activeSessionIdRef.current) return;
         if (!isStreamingRef.current) {
           isStreamingRef.current = true;
@@ -2910,7 +3127,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         streamPaintTimerRef.current = null;
       }
     };
-  }, [scheduleStreamingPaint, onStreamingWrite]);
+  }, [scheduleStreamingPaint, onStreamingWrite, resolveSessionId, workspaceRoot]);
 
   // Tracks whether the user has ever manually scrolled up. Prevents the
   // jump-to-latest button from showing at the start of a conversation when
@@ -3186,7 +3403,29 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     _currentMessages: AgentMessage[],
   ): Promise<void> => {
     const executor = getToolExecutor(sessionId);
-    const generation = ++runGenerationRef.current;
+    const claimedOwner = runOwnerRef.current;
+    const owner = claimedOwner &&
+      claimedOwner.workspaceRoot === workspaceRoot &&
+      (claimedOwner.sessionId === sessionId || resolveSessionId(claimedOwner.sessionId) === resolveSessionId(sessionId))
+      ? claimedOwner
+      : {
+          generation: ++runGenerationRef.current,
+          sessionId,
+          workspaceRoot,
+          controller: new AbortController(),
+          invalidated: false,
+        };
+    const generation = owner.generation;
+    const controller = owner.controller;
+    if (runOwnerRef.current !== owner) {
+      runOwnerRef.current = owner;
+    }
+    if (owner.invalidated || controller.signal.aborted || runGenerationRef.current !== generation) {
+      return;
+    }
+    owner.sessionId = sessionId;
+    abortControllerRef.current = controller;
+    streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
     runningSessionIdRef.current = sessionId;
     setRunningSessionId(sessionId);
     logFlow('run', 'runAgentLoop start', { sessionId, generation, model: selectedModel, agentMode });
@@ -3194,10 +3433,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // is not wiped when the next step starts streaming.
     const runProseChunks: string[] = [];
 
-    // Ensure this run has a dedicated abort controller (Stop must always work).
-    if (!abortControllerRef.current || abortControllerRef.current.signal.aborted) {
-      abortControllerRef.current = new AbortController();
-    }
+    // Bind the executor to this run's signal. The signal is never replaced
+    // while the run is draining, so foreground tools cannot outlive Stop.
+    executor.setAbortSignal(controller.signal);
 
     const ninerouterIds = new Set((categorizedModels.ninerouter ?? []).map((m) => m.id));
     // Host knows the provider from the model catalog — overrides heuristics
@@ -3218,7 +3456,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         claude: claudeApiKey || undefined,
         openrouter: ninerouterKey,
       },
-      abortSignal: abortControllerRef.current.signal,
+      abortSignal: controller.signal,
       // L1: allow long-horizon runs to auto-continue past the per-segment
       // ceiling (bounded by the Rust-side 300-step hard cap).
       autoContinueSteps: AUTO_CONTINUE_STEPS,
@@ -3484,8 +3722,25 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           if (runGenerationRef.current !== generation) return;
           onStreamingWriteDone?.();
         },
-        onNeedsApproval: enqueueApprovalRequest,
-        onStop: () => persistStoppedPartial(sessionId),
+        onNeedsApproval: (payload) => {
+          if (runGenerationRef.current !== generation || stopRequestedRef.current) {
+            return Promise.resolve<'skip'>('skip');
+          }
+          return enqueueApprovalRequest(payload, generation);
+        },
+        onStop: (reason) => {
+          if (reason === 'user_stop') persistStoppedPartial(sessionId);
+        },
+        onGenerationStart: (requestId) => {
+          if (runGenerationRef.current === generation) {
+            activeGenerationRequestIdRef.current = requestId;
+          }
+        },
+        onGenerationEnd: (requestId) => {
+          if (activeGenerationRequestIdRef.current === requestId) {
+            activeGenerationRequestIdRef.current = null;
+          }
+        },
       },
       listenAgentToken: (onToken) => {
         let cancelled = false;
@@ -3531,6 +3786,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       return;
     }
 
+    // A write preview may have been streamed before a tool was denied, skipped,
+    // or failed. It is never an editor buffer and must not survive the run.
+    onStreamingWriteCancelled?.();
+    streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
     const wasStopped = stopRequestedRef.current;
     flushStreamingPaint();
     setAgentStep(0);
@@ -3559,7 +3818,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     streamingContentRef.current = '';
     setStreamingContent('');
 
-  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onFileModified, sessionAutoApproveCommands, approvalMode, contextBudget, enqueueApprovalRequest, scheduleStreamingPaint, flushStreamingPaint, openAiApiKey, claudeApiKey, openRouterApiKey, workspaceRoot, recordTurnChanges]);
+  }, [selectedModel, agentMode, getToolExecutor, updateSessionMessages, onEditsUpdate, dbSaveMessage, onFileExplorerRefresh, persistStoppedPartial, onStreamingWriteDone, onStreamingWriteCancelled, onFileModified, sessionAutoApproveCommands, approvalMode, contextBudget, enqueueApprovalRequest, scheduleStreamingPaint, flushStreamingPaint, openAiApiKey, claudeApiKey, openRouterApiKey, workspaceRoot, recordTurnChanges, resolveSessionId]);
 
   // ─── A3: @-mention picker ───
   // Detect a trailing "@..." token in the input and fetch matching files,
@@ -3937,7 +4196,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       model: selectedModel || null,
       sessionId: activeSessionId || null,
     });
-    if (sendInFlightRef.current && !stopRequestedRef.current) {
+    // A stopped run still owns the workspace until its promise settles. Queue
+    // the next message instead of starting a second run against the same tree.
+    if (sendInFlightRef.current) {
       logFlow('send', 'queued while run active', { sessionId: activeSessionId });
       setQueuedMessages((prev) => {
         const text = messageToSend.trim();
@@ -3995,6 +4256,38 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
     let targetSessionId = resolveSessionId(activeSessionId);
     let localMessages = activeMessages;
+    // Own the whole send, including DB/session materialization and context
+    // preparation. The runner may be created much later, so ownership cannot
+    // begin inside runAgentLoop without leaving an un-cancellable prep window.
+    const generation = ++runGenerationRef.current;
+    const controller = new AbortController();
+    const owner = {
+      generation,
+      sessionId: targetSessionId,
+      workspaceRoot,
+      controller,
+      invalidated: false,
+    };
+    runOwnerRef.current = owner;
+    abortControllerRef.current = controller;
+    stopRequestedRef.current = false;
+    const isOwnerCurrent = () => (
+      runOwnerRef.current === owner &&
+      runGenerationRef.current === generation &&
+      !owner.invalidated &&
+      !controller.signal.aborted &&
+      !stopRequestedRef.current
+    );
+    const releaseUnstartedOwner = () => {
+      if (runOwnerRef.current !== owner) return;
+      runOwnerRef.current = null;
+      if (runLockRef.current === null) {
+        sendInFlightRef.current = false;
+      }
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = new AbortController();
+      }
+    };
     // Rewind checkpoint index: the message count BEFORE this turn's user
     // message is appended — rewinding restores the conversation to this point.
     const rewindMessageIndex = localMessages.length;
@@ -4039,9 +4332,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     isAtBottomRef.current = true;
     userScrollTimeRef.current = 0;
 
-    // Reset session auto-approve on a new user request
-    setSessionAutoApproveCommands(false);
-
     // Remember correction-like user messages for future context.
     const lowerInput = messageToSend.trim().toLowerCase();
     const correctionPrefixes = ['no', 'wrong', 'incorrect', 'fix', 'actually', "don't", 'do not'];
@@ -4071,6 +4361,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         logFlow('send', 'mentions DEGRADED — sending raw text', { error: msg });
         currentInput = messageToSend;
       }
+    }
+    if (!isOwnerCurrent()) {
+      releaseUnstartedOwner();
+      return;
     }
     if (pendingPlanContent) {
       currentInput = currentInput + `\n\n<approved_plan>\n${pendingPlanContent}\n</approved_plan>`;
@@ -4108,8 +4402,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
     setMentionQuery(null);
     setMentionResults([]);
-    stopRequestedRef.current = false;
-    abortControllerRef.current = new AbortController();
     // New user turn starts a fresh review log (previous turn was already applied/undoable).
     clearTurnChanges();
 
@@ -4131,11 +4423,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           15_000,
           'Creating chat session',
         );
+        if (!isOwnerCurrent()) {
+          releaseUnstartedOwner();
+          return;
+        }
         const newId = dbSession.id;
         logFlow('session', 'temp session materialized', { tempId: oldTempId, realId: newId });
 
         // Track mapping so any in-flight references to the temp ID still resolve
         sessionIdMapRef.current[oldTempId] = newId;
+        owner.sessionId = newId;
 
         // Do the ID swap and title in ONE state update. The user message was
         // already echoed optimistically above — do NOT append it again here,
@@ -4184,6 +4481,10 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         // save here so attachment_name is not dropped if the parent path lags.
         dbSaveMessage(newId, userMessage);
       } catch (err) {
+        if (!isOwnerCurrent()) {
+          releaseUnstartedOwner();
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         // Roll back the optimistic echo: the DB row was never created, so the
         // bubble must not linger on a temp id that will never materialize.
@@ -4198,6 +4499,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           // Restore the typed text so the user can retry after upgrading.
           setInput(draftToRestore);
           sendInFlightRef.current = false;
+          if (runOwnerRef.current === owner) runOwnerRef.current = null;
           isStreamingRef.current = false;
           setIsStreaming(false);
           setPrepStatus(null);
@@ -4208,6 +4510,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         // Restore the typed text so the user can retry without retyping.
         setInput(draftToRestore);
         sendInFlightRef.current = false;
+        if (runOwnerRef.current === owner) runOwnerRef.current = null;
         isStreamingRef.current = false;
         setIsStreaming(false);
         setPrepStatus(null);
@@ -4236,6 +4539,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         return { ...s, messages: [...s.messages, userMessage], lastActiveAt: new Date().toISOString() };
       }));
       dbSaveMessage(targetSessionId, userMessage);
+    }
+
+    if (!isOwnerCurrent()) {
+      releaseUnstartedOwner();
+      return;
     }
 
     // ─── Rewind checkpoint (Codex-style): snapshot the workspace at the start
@@ -4359,7 +4667,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         getCachedOrLoad('env', workspaceRoot, () => captureEnvironment(workspaceRoot)),
         null,
       ),
-      runLeg('mcp', buildMcpToolsSystemMessage(), ''),
+      runLeg('mcp', buildMcpToolsSystemMessage(workspaceRoot), ''),
       runLeg(
         'pinnedFiles',
         Promise.all(
@@ -4405,10 +4713,16 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       prepPack = await withTimeout(prepPromise, PREP_TIMEOUT_MS, 'Context preparation');
       clearPrepTicker();
     } catch (err) {
+      if (!isOwnerCurrent()) {
+        clearPrepTicker();
+        releaseUnstartedOwner();
+        return;
+      }
       // Surface + fully reset instead of hanging on "Preparing context…".
       clearPrepTicker();
       const prepErr = err instanceof Error ? err.message : String(err);
       logFlow('prep', 'PREP FAILED — aborting send', { sessionId: targetSessionId, error: prepErr, tookMs: Date.now() - prepStartedAt });
+      releaseUnstartedOwner();
       runLockRef.current = null;
       sendInFlightRef.current = false;
       stopRequestedRef.current = false;
@@ -4430,6 +4744,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       dbSaveMessage(targetSessionId, prepErrorMsg);
       return;
     }
+    if (!isOwnerCurrent()) {
+      clearPrepTicker();
+      releaseUnstartedOwner();
+      return;
+    }
     const [
       projectContext,
       projectMemory,
@@ -4444,6 +4763,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // User hit Stop during prep — do not start the agent loop.
     if (stopRequestedRef.current) {
       clearPrepTicker();
+      releaseUnstartedOwner();
       sendInFlightRef.current = false;
       isStreamingRef.current = false;
       setIsStreaming(false);
@@ -4555,7 +4875,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       if (matched) invokedSkills.push(matched);
     }
     for (const serverName of skillMcpServerDependencies(invokedSkills)) {
-      mcpStartServer(serverName).catch((err) => {
+      mcpStartServer(serverName, workspaceRoot).catch((err) => {
         logFlow('skill', 'failed to auto-start MCP dependency', {
           server: serverName,
           error: err instanceof Error ? err.message : String(err),
@@ -4599,7 +4919,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     ];
 
     // Re-check Stop after building messages (prep can take seconds).
-    if (stopRequestedRef.current) {
+    if (!isOwnerCurrent()) {
+      releaseUnstartedOwner();
       sendInFlightRef.current = false;
       isStreamingRef.current = false;
       setIsStreaming(false);
@@ -4621,6 +4942,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setAgentPhase(AgentPhase.explore);
     const sendToLoopStart = Date.now();
     const loopPromise = runAgentLoop(targetSessionId, chatMessages, localMessages);
+    const runGeneration = runGenerationRef.current;
+    const runOwner = runOwnerRef.current;
     runLockRef.current = loopPromise;
     // Timed + fully specified: model, provider-relevant key presence, sizes.
     // Never log the key value itself — presence + length only.
@@ -4653,22 +4976,32 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         // best effort — never throw out of the catch
       }
     } finally {
-      // ALWAYS clear run locks / streaming flags when the loop ends — normal
-      // finish, stop, error, or render crash. Leaving isStreaming true here
-      // permanently blocks the next send (messages get queued forever).
-      runLockRef.current = null;
-      sendInFlightRef.current = false;
-      if (startExec) startExec.setRunId(null);
-      stopRequestedRef.current = false;
-      isStreamingRef.current = false;
-      setIsStreaming(false);
-      setPrepStatus(null);
-      setAgentStep(0);
-      runningSessionIdRef.current = null;
-      setRunningSessionId(null);
-      onRunningChange?.(false);
-      onRunningSessionChange?.(null);
+      // Only the run that claimed these resources may release them. In
+      // particular, a stale rejected promise must not clear a newer run's
+      // lock, controller, running session, or process capability.
+      const ownsRun = runOwnerRef.current?.generation === runGeneration;
+      if (ownsRun) {
+        runOwnerRef.current = null;
+        if (runLockRef.current === loopPromise) runLockRef.current = null;
+        sendInFlightRef.current = false;
+        if (startExec) startExec.setRunId(null);
+        stopRequestedRef.current = false;
+        isStreamingRef.current = false;
+        setIsStreaming(false);
+        setPrepStatus(null);
+        setAgentStep(0);
+        runningSessionIdRef.current = null;
+        setRunningSessionId(null);
+        onRunningChange?.(false);
+        onRunningSessionChange?.(null);
+        // A fresh signal is created only after the old promise has settled.
+        abortControllerRef.current = new AbortController();
+      }
     }
+
+    // Stop/unmount invalidated this run. Do not inspect plans or otherwise
+    // perform post-run work after the old run has drained.
+    if (runOwner?.invalidated) return;
 
     // Plan mode: load the plan the agent wrote under .openllm/plans/.
     if (agentMode === 'plan') {
@@ -4737,6 +5070,8 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     runGenerationRef.current += 1;
     stopRequestedRef.current = true;
     isStreamingRef.current = false;
+    const owner = runOwnerRef.current;
+    if (owner) owner.invalidated = true;
 
     // 1) Stop the runner loop (between tools / next model turn).
     try {
@@ -4753,16 +5088,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // 2) Abort the in-flight codingAgentChat + any tools watching the signal.
     // Keep the aborted controller until the run fully drains — do NOT replace
     // it yet or mid-flight work can re-bind a fresh non-aborted signal.
-    const abortedController = abortControllerRef.current;
+    const abortedController = owner?.controller ?? abortControllerRef.current;
+    const generationRequestId = activeGenerationRequestIdRef.current;
     abortedController?.abort();
+    activeGenerationRequestIdRef.current = null;
+    onStreamingWriteCancelled?.();
     // P4: cancel the generation server-side too (llama-server / cloud stream)
     // so Stop doesn't just drop the frontend promise while Rust keeps burning
     // tokens. Best-effort — the stream may already have finished.
-    try {
-      void stopAgentGeneration();
-    } catch { /* ignore */ }
+    if (generationRequestId) {
+      void stopAgentGeneration(generationRequestId).catch(() => {});
+    }
     const stopSessionId =
       runningSessionIdRef.current || resolveSessionId(activeSessionId);
+    // Capture and persist the visible partial before the stop cleanup clears
+    // streamingContentRef. The runner callback may arrive after that cleanup.
+    if (stopSessionId) persistStoppedPartial(stopSessionId);
     if (stopSessionId) {
       const stopExec = toolExecutorsRef.current[stopSessionId];
       // Force executor to see aborted signal for any remaining tool starts.
@@ -4776,6 +5117,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     setPrepStatus(null);
     flushStreamingPaint();
     streamingContentRef.current = '';
+    streamingWriteStateRef.current = { active: false, path: '', rawContent: '', inContentValue: false };
     earlyTokenBufferRef.current = '';
     setStreamingContent('');
     streamSeqRef.current = 0;
@@ -4822,9 +5164,6 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setPendingApproval(null);
     }
 
-    // 6) Cancel local-model generation on the Rust side.
-    stopChatGeneration().catch(() => {});
-
     const lock = runLockRef.current;
     const settle = () => {
       if (stopSessionId) {
@@ -4841,6 +5180,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       }
       if (runLockRef.current === lock) {
         runLockRef.current = null;
+      }
+      if (runOwnerRef.current === owner) {
+        runOwnerRef.current = null;
       }
       sendInFlightRef.current = false;
       // Fresh controller only AFTER the old run has drained.
@@ -4872,29 +5214,9 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       settle();
     }
 
-    // Failsafe: free the lock even if the runner never settles (hung model call).
-    window.setTimeout(() => {
-      if (stopRequestedRef.current || !isStreamingRef.current) {
-        if (!lock || runLockRef.current === lock || runLockRef.current) {
-          runLockRef.current = null;
-        }
-        if (!abortControllerRef.current || abortControllerRef.current.signal.aborted) {
-          abortControllerRef.current = new AbortController();
-        }
-        isStreamingRef.current = false;
-        setIsStreaming(false);
-        setPrepStatus(null);
-        setAgentStep(0);
-        runningSessionIdRef.current = null;
-        setRunningSessionId(null);
-        onRunningChange?.(false);
-        onRunningSessionChange?.(null);
-      }
-    }, 1500);
-
     // Do NOT auto-flush the queue after stop — that felt like "generation
     // restarted". User can re-send explicitly.
-  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, flushStreamingPaint, resolveSessionId, onRunningChange, onRunningSessionChange]);
+  }, [activeSessionId, persistStoppedPartial, onEditsUpdate, onFileExplorerRefresh, flushStreamingPaint, resolveSessionId, onRunningChange, onRunningSessionChange, onStreamingWriteCancelled]);
 
   // Keep imperative stop() always bound to the latest handleStop.
   useEffect(() => {
@@ -5073,14 +5395,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     onRunningChange?.(showLiveRunUi);
   }, [showLiveRunUi, onRunningChange]);
 
-  // PM-09: surface which session is running so the sidebar can show a live dot.
-  useEffect(() => {
-    onRunningSessionChange?.(showLiveRunUi ? runningSessionId : null);
-  }, [showLiveRunUi, runningSessionId, onRunningSessionChange]);
-
   // Memoize tool filtering/dedup to avoid re-running the IIFE on every render
   const uniqueExecutingTools = useMemo(() => {
-    const realTools = executingTools.filter((t) => t.name !== 'tool' && t.name !== 'attempt_completion');
+    // Tool cards are transient run state. They must not appear in a newly
+    // selected session while the previous session continues in the background.
+    const realTools = (showLiveRunUi ? executingTools : []).filter(
+      (t) => t.name !== 'tool' && t.name !== 'attempt_completion',
+    );
     const seenKeys = new Set<string>();
     return realTools.filter((t) => {
       const key = getToolDedupKey({ tool: t.name, args: t.args });
@@ -5088,7 +5409,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       seenKeys.add(key);
       return true;
     });
-  }, [executingTools]);
+  }, [executingTools, showLiveRunUi]);
 
   return (
     <AgentErrorBoundary>
@@ -5116,7 +5437,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             onPinSession={(id, pinned) => {
               setSessions((prev) => prev.map((s) => s.id === id ? { ...s, pinned } : s));
             }}
-            isStreaming={isStreaming}
+            isStreaming={showLiveRunUi}
             streamingSessionIds={
               isStreaming && runningSessionId
                 ? new Set([runningSessionId])
@@ -5199,7 +5520,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               <p className="text-sm">Loading conversation…</p>
             </div>
           </div>
-        ) : activeMessages.length === 0 && !isStreaming ? (
+        ) : activeMessages.length === 0 && !showLiveRunUi ? (
           <div className="flex-1 flex flex-col items-center justify-center min-h-[200px] px-6">
             <h2 className="font-display text-[clamp(36px,5vw,52px)] text-center text-[#e8e4dc] leading-[0.95] tracking-[-0.035em] mb-3 select-none" style={{ fontWeight: 400 }}>
               OPENLLM
@@ -6074,22 +6395,14 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                 </div>
               </div>
 
-              {/* Right controls */}
+              {/* File mutations always use the explicit approval flow. */}
               <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => setAutoAcceptEdits(!autoAcceptEdits)}
-                  className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-all duration-300 ${
-                    autoAcceptEdits 
-                      ? 'text-[#C15F3C] bg-[rgba(193,95,60,0.08)]' 
-                      : 'text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)]'
-                  }`}
-                  title="Automatically apply file changes"
+                <span
+                  className="px-2 py-1 rounded-md text-[10px] font-medium text-[#a09d96]"
+                  title="File changes are shown for review before they are written"
                 >
-                  <div className={`relative w-5 h-3 rounded-full transition-colors duration-300 ${autoAcceptEdits ? 'bg-[#C15F3C]' : 'bg-[#383632]'}`}>
-                    <div className={`absolute left-[2px] top-[2px] w-2 h-2 rounded-full bg-white transition-transform duration-300 shadow-sm ${autoAcceptEdits ? 'translate-x-2' : 'translate-x-0'}`} />
-                  </div>
-                  Auto-apply
-                </button>
+                  Approval required
+                </span>
                 <div className="w-[1px] h-3 bg-[rgba(250,249,245,0.1)] mx-0.5" />
                 <input
                   ref={fileInputRef}

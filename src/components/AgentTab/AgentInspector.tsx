@@ -660,7 +660,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
 
                 {view.type === 'mcp' && (
                   <div className="h-full overflow-hidden">
-                    <McpPanel onOpenMcpPage={onOpenMcpPage} refreshKey={mcpRefreshKey} />
+                    <McpPanel
+                      onOpenMcpPage={onOpenMcpPage}
+                      refreshKey={mcpRefreshKey}
+                      workspaceRoot={workspaceRoot}
+                    />
                   </div>
                 )}
 
@@ -867,7 +871,8 @@ function AgentInspectorCards({
   // Load MCP status
   useEffect(() => {
     let cancelled = false;
-    mcpListServers()
+    if (!workspaceRoot) return () => { cancelled = true; };
+    mcpListServers(workspaceRoot)
       .then((servers) => {
         if (cancelled) return;
         const running = servers.filter((s) => s.running);
@@ -883,7 +888,7 @@ function AgentInspectorCards({
     return () => {
       cancelled = true;
     };
-  }, [mcpRefreshKey]);
+  }, [workspaceRoot, mcpRefreshKey]);
 
   const steps = plan?.steps ?? [];
   const completedSteps = steps.filter((s) => s.done);

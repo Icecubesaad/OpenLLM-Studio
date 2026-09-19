@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  approveSubagentWorktreeMerge,
+  discardSubagentWorktree,
   subscribeSubagentActivity,
   listSubagentActivities,
   type SubagentActivity,
+  type SubagentWorktreeReview,
   type SubagentToolCall,
 } from '../../lib/coding/subagents';
 import { cn } from '../../lib/utils';
@@ -56,14 +59,56 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
   );
 }
 
+function reviewMeta(review: SubagentWorktreeReview) {
+  switch (review.status) {
+    case 'pending':
+      return { label: 'Pending review', text: 'text-[#D38A70]', border: 'border-[rgba(193,95,60,0.25)]', background: 'bg-[rgba(193,95,60,0.05)]' };
+    case 'blocked':
+      return { label: 'Blocked', text: 'text-[#E07070]', border: 'border-[rgba(224,112,112,0.25)]', background: 'bg-[rgba(224,112,112,0.04)]' };
+    case 'merged':
+      return { label: 'Merged', text: 'text-[#7AC090]', border: 'border-[rgba(122,192,144,0.2)]', background: 'bg-[rgba(122,192,144,0.04)]' };
+    case 'discarded':
+      return { label: 'Discarded', text: 'text-ink-muted', border: 'border-[rgba(250,249,245,0.08)]', background: 'bg-[rgba(250,249,245,0.025)]' };
+  }
+}
+
 function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; onOpenFile?: (path: string) => void }) {
   const live = activity.status === 'running' || activity.status === 'starting';
   const [expanded, setExpanded] = useState(live);
+  const [reviewAction, setReviewAction] = useState<'merge' | 'discard' | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const meta = statusMeta(activity.status);
+  const review = activity.worktreeReview;
+  const reviewStyle = review ? reviewMeta(review) : null;
+  const reviewActionable = review?.status === 'pending' || review?.status === 'blocked';
 
   useEffect(() => {
     if (live) setExpanded(true);
   }, [live]);
+
+  const runReviewAction = async (action: 'merge' | 'discard') => {
+    if (!reviewActionable || reviewAction) return;
+    const fileCount = review?.filesChanged.length ?? 0;
+    if (!window.confirm(
+      action === 'merge'
+        ? `Merge ${fileCount} isolated file${fileCount === 1 ? '' : 's'} into the current workspace? Review the changed-file list first.`
+        : `Discard ${fileCount} isolated file${fileCount === 1 ? '' : 's'}? This cannot be undone.`,
+    )) return;
+
+    setReviewError(null);
+    setReviewAction(action);
+    try {
+      if (action === 'merge') {
+        await approveSubagentWorktreeMerge(activity.id);
+      } else {
+        await discardSubagentWorktree(activity.id);
+      }
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReviewAction(null);
+    }
+  };
 
   return (
     <article className={cn('rounded-card border overflow-hidden transition-colors min-w-0', meta.tint)}>
@@ -120,6 +165,68 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
               <p className={cn('text-[10px] uppercase tracking-wide mb-1', activity.status === 'failed' ? 'text-[#E07070]' : 'text-ink-faint')}>{activity.status === 'failed' ? 'Error' : 'Result'}</p>
               <p className={cn('text-[12px] whitespace-pre-wrap break-words line-clamp-6', activity.status === 'failed' ? 'text-[#E07070]' : 'text-ink-soft')}>{activity.resultPreview}</p>
             </div>
+          )}
+          {review && reviewStyle && (
+            <section
+              aria-label="Worktree review"
+              className={cn('rounded-cta border p-2 space-y-2', reviewStyle.border, reviewStyle.background)}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] text-ink-faint uppercase tracking-wide">Isolated worktree</p>
+                <span className={cn('text-[10px] font-medium', reviewStyle.text)}>{reviewStyle.label}</span>
+              </div>
+              {review.filesChanged.length > 0 ? (
+                <div className="space-y-1" aria-label="Changed files">
+                  <p className="text-[10px] text-ink-faint">Changed files</p>
+                  {review.filesChanged.slice(0, 12).map((path) => (
+                    onOpenFile ? (
+                      <button
+                        key={path}
+                        type="button"
+                        onClick={() => onOpenFile(path)}
+                        className="block w-full text-left text-[11px] text-ink-muted font-mono truncate rounded px-1 hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)]"
+                        title={`Open ${path}`}
+                      >
+                        {path}
+                      </button>
+                    ) : (
+                      <p key={path} className="text-[11px] text-ink-muted font-mono truncate" title={path}>{path}</p>
+                    )
+                  ))}
+                  {review.filesChanged.length > 12 && <p className="text-[10px] text-ink-faint">+{review.filesChanged.length - 12} more</p>}
+                </div>
+              ) : (
+                <p className="text-[11px] text-ink-muted">No safe file list is available; changes remain isolated.</p>
+              )}
+              {review.reason && review.status !== 'pending' && (
+                <p className={cn('text-[11px] break-words', review.status === 'blocked' ? 'text-[#E07070]' : 'text-ink-faint')}>
+                  {review.reason}
+                </p>
+              )}
+              {reviewActionable && (
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void runReviewAction('merge')}
+                    disabled={reviewAction !== null}
+                    aria-busy={reviewAction === 'merge'}
+                    className="rounded-cta border border-[rgba(122,192,144,0.35)] bg-[rgba(122,192,144,0.08)] px-2 py-1 text-[11px] text-[#9ad0aa] hover:bg-[rgba(122,192,144,0.14)] disabled:opacity-50"
+                  >
+                    {reviewAction === 'merge' ? 'Merging…' : 'Review & merge'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runReviewAction('discard')}
+                    disabled={reviewAction !== null}
+                    aria-busy={reviewAction === 'discard'}
+                    className="rounded-cta border border-[rgba(224,112,112,0.3)] px-2 py-1 text-[11px] text-[#E07070] hover:bg-[rgba(224,112,112,0.08)] disabled:opacity-50"
+                  >
+                    {reviewAction === 'discard' ? 'Discarding…' : 'Discard'}
+                  </button>
+                </div>
+              )}
+              {reviewError && <p className="text-[11px] text-[#E07070] break-words">{reviewError}</p>}
+            </section>
           )}
         </div>
       )}

@@ -13,6 +13,7 @@ import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { PendingEdit, ChatSession, CommandHistoryItem } from '../../lib/coding/types';
 import { AgentPhase, PHASE_LABELS } from '../../lib/coding/agentState';
 import type { PlanState } from '../../lib/coding/agentRunner';
+import { hasActiveAgentRun } from '../../lib/coding/agentRunner';
 import { listAgentSessions, listProjects, upsertProject, renameAgentSession, deleteAgentSession, deleteProject } from '../../lib/coding/tauri';
 import type { Project } from '../../lib/coding/tauri';
 import { McpPage } from '../CodingWindow/McpPage';
@@ -43,6 +44,7 @@ import { addRecentProject } from '../../lib/coding/workspace';
 import {
   cleanupBackgroundSubagents,
   evictFinishedSubagentActivities,
+  hasActiveSubagentForWorkspace,
   remapSubagentActivities,
   subscribeSubagentCommandActivity,
 } from '../../lib/coding/subagents';
@@ -120,7 +122,8 @@ function dedupeProjects(projects: Project[]): Project[] {
 }
 
 export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, modelsLoading }: AgentTabProps) {
-  const workspaceRoot = normalizeRoot(rawWorkspaceRoot);
+  const workspaceReady = useAppStore((s) => s.workspaceReady);
+  const workspaceRoot = workspaceReady ? normalizeRoot(rawWorkspaceRoot) : null;
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const addToast = useAppStore((s) => s.addToast);
@@ -633,8 +636,8 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   }, [workspaceRoot, sessions]);
 
   const handleOpenProject = useCallback(async () => {
-    if (isRunning) {
-      addToast('Stop the running agent before switching projects.', 'error');
+    if (isRunning || (workspaceRoot && hasActiveAgentRun(workspaceRoot)) || (workspaceRoot && hasActiveSubagentForWorkspace(workspaceRoot))) {
+      addToast('Stop all active agents and resolve queued approvals before switching projects.', 'error');
       return;
     }
     try {
@@ -654,7 +657,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     } catch (err) {
       console.error('[AgentTab] Failed to open directory:', err);
     }
-  }, [isRunning, addToast, setWorkspaceRoot, setContextFiles, setActiveMainTab]);
+  }, [isRunning, workspaceRoot, addToast, setWorkspaceRoot, setContextFiles, setActiveMainTab]);
 
   // Stable callback so the memoized SessionSidebar doesn't re-render on every
   // AgentTab render (an inline arrow here was breaking React.memo and forcing
@@ -880,8 +883,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
 
   const handleSelectProject = useCallback((root: string) => {
     const normalizedTarget = normalizeRoot(root) ?? root;
-    if (normalizedTarget !== workspaceRoot && isRunning) {
-      addToast('Stop the running agent before switching projects.', 'error');
+    if (
+      normalizedTarget !== workspaceRoot &&
+      (isRunning || (workspaceRoot && hasActiveAgentRun(workspaceRoot)) || (workspaceRoot && hasActiveSubagentForWorkspace(workspaceRoot)))
+    ) {
+      addToast('Stop all active agents and resolve queued approvals before switching projects.', 'error');
       return;
     }
     // Switching to a different project: show the loading state immediately and
@@ -932,8 +938,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     // If the chat belongs to a different project than the one currently open,
     // switch into that project first (preserving its pinned context + chat list).
     if (root && normalizeRoot(root) !== workspaceRoot) {
-      if (isRunning) {
-        addToast('Stop the running agent before switching projects.', 'error');
+      if (
+        isRunning ||
+        (workspaceRoot && hasActiveAgentRun(workspaceRoot)) ||
+        (workspaceRoot && hasActiveSubagentForWorkspace(workspaceRoot))
+      ) {
+        addToast('Stop all active agents and resolve queued approvals before switching projects.', 'error');
         return;
       }
       if (id) pendingSessionIdRef.current = id;
@@ -1057,12 +1067,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
 
   // Delete a project entirely: DB row + sessions, browser recent/pins/last-
   // workspace, and on-disk agent leftovers (plan.md / .openllm/). Source code
-  // is never deleted. Switch away from the open root before DB delete so the
-  // upsert-on-open effect cannot re-seed the same project.
+  // is never deleted. The visible workspace is switched only after reset and
+  // database deletion both succeed.
   const handleDeleteProject = useCallback(async (root: string) => {
-    // PM-04: cascade delete would wipe sessions the active run is still writing.
-    if (isRunning) {
-      addToast('Stop the running agent before deleting.', 'error');
+    // PM-04: cascade delete/reset would race foreground or background work.
+    if (isRunning || hasActiveAgentRun(root) || hasActiveSubagentForWorkspace(root)) {
+      addToast('Stop all active agents and subagents before deleting this project.', 'error');
       return;
     }
     const normalized = normalizeRoot(root) ?? root;
@@ -1094,41 +1104,30 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
       return;
     }
 
-    // Clear workspace FIRST when deleting the open project so the upsert-on-open
-    // effect cannot re-insert the row after deleteProject succeeds.
     const deletingOpen = normalizeRoot(workspaceRoot) === normalized;
     const remaining = projects.filter((p) => normalizeRoot(p.workspace_root) !== normalized);
 
-    if (deletingOpen) {
-      setLivePlan(null);
-      setContextFiles([]);
-      setPendingEdits([]);
-      setSessions([]);
-      setActiveSessionId('');
-      setHasActiveConversation(false);
-      if (remaining.length > 0) {
-        // Switch away before DB delete so we never upsert the dying root again.
-        const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
-        setWorkspaceRoot(nextRoot);
-      } else {
-        setWorkspaceRoot(null);
-      }
+    // Remove on-disk agent state before the database row. If any selected path
+    // cannot be deleted, abort without clearing or switching the UI.
+    const fsRoot = root || normalized;
+    const resetResult = await resetAgentWorkspaceState(fsRoot);
+    if (resetResult.failed.length > 0) {
+      addToast(`Delete project stopped: ${resetResult.failed[0].error}`, 'error');
+      return;
     }
 
     try {
       await deleteProject(normalized);
     } catch (err) {
-      addToast(`Delete project failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      addToast(
+        `Project files were reset, but database deletion failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
       return;
     }
 
-    // Best-effort wipe of on-disk agent leftovers so re-importing the same folder
-    // does not revive old plans/memory into the first new chat.
-    const fsRoot = root || normalized;
-    try {
-      await resetAgentWorkspaceState(fsRoot);
-    } catch {
-      /* non-fatal — DB + local state already cleared */
+    for (const session of (projectSessions.get(normalized) ?? sessions)) {
+      if (!session.id.startsWith('temp-')) clearRewindPoints(session.id);
     }
 
     setProjects(remaining);
@@ -1146,9 +1145,21 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     setLivePlan(null);
     clearAgentPrepCache(normalized);
 
-    if (deletingOpen && remaining.length > 0) {
-      const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
-      handleSelectProject(nextRoot);
+    // Only now is it safe to clear or switch the visible workspace. A failed
+    // reset or DB delete leaves the current project fully usable.
+    if (deletingOpen) {
+      setLivePlan(null);
+      setContextFiles([]);
+      setPendingEdits([]);
+      setSessions([]);
+      setActiveSessionId('');
+      setHasActiveConversation(false);
+      if (remaining.length > 0) {
+        const nextRoot = normalizeRoot(remaining[0].workspace_root) ?? remaining[0].workspace_root;
+        handleSelectProject(nextRoot);
+      } else {
+        setWorkspaceRoot(null);
+      }
     }
   }, [
     addToast,
@@ -1168,14 +1179,19 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   // Wipe on-disk agent artifacts (plan.md, .openllm/, …) + local pins/UI plan
   // state so reopening this folder feels fresh without removing the project.
   const handleResetAgentState = useCallback(async (root: string) => {
+    if (isRunning || hasActiveAgentRun(root) || hasActiveSubagentForWorkspace(root)) {
+      addToast('Stop all active agents and subagents before resetting agent state', 'error');
+      return;
+    }
     const normalized = normalizeRoot(root) ?? root;
     const projectName =
       normalized.replace(/\\/g, '/').split('/').filter(Boolean).pop() || normalized;
     const confirmed = window.confirm(
       `Reset agent state for "${projectName}"?\n\n` +
-        'This permanently deletes plan.md / TODO.md and the .openllm folder ' +
-        '(memory, skills, permissions) inside this project. Chat history is kept. ' +
-        'Source code is not touched.',
+        'This permanently deletes the known agent state files and allowlisted ' +
+        'entries under .openllm inside this project. Chat history is kept. ' +
+        'Source code and unknown .openllm files are not touched. If a delete ' +
+        'fails, the reset restores the files it already removed.',
     );
     if (!confirmed) return;
 
@@ -1183,28 +1199,30 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     const fsRoot = root || normalized;
     try {
       const result = await resetAgentWorkspaceState(fsRoot);
-      clearPinnedContextForProject(normalized);
-      clearAgentPrepCache(normalized);
-      if (normalizeRoot(workspaceRoot) === normalized) {
-        setContextFiles([]);
-        setLivePlan(null);
-        setPlanRefreshKey((k) => k + 1);
-        setPendingEdits([]);
-      }
       if (result.failed.length > 0) {
         addToast(
           `Agent state partially reset (${result.removed.length} removed; ${result.failed.length} failed)`,
           'error',
         );
-      } else if (result.removed.length === 0) {
-        addToast('No agent state files found — already clean', 'success');
       } else {
+        clearPinnedContextForProject(normalized);
+        clearAgentPrepCache(normalized);
+        if (normalizeRoot(workspaceRoot) === normalized) {
+          setContextFiles([]);
+          setLivePlan(null);
+          setPlanRefreshKey((k) => k + 1);
+          setPendingEdits([]);
+        }
+      }
+      if (result.failed.length === 0 && result.removed.length === 0) {
+        addToast('No agent state files found — already clean', 'success');
+      } else if (result.failed.length === 0) {
         addToast(`Agent state reset (${result.removed.length} item${result.removed.length === 1 ? '' : 's'} removed)`, 'success');
       }
     } catch (err) {
       addToast(`Reset agent state failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
-  }, [addToast, workspaceRoot, setContextFiles, setPendingEdits]);
+  }, [addToast, isRunning, workspaceRoot, setContextFiles, setPendingEdits]);
 
   const handleNewSessionInProject = useCallback((root: string) => {
     if (normalizeRoot(root) !== workspaceRoot) {
@@ -1468,6 +1486,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     }
     if (!workspaceRoot) return;
     agentPanelRef.current?.refresh();
+    void loadProjectsAndSessions();
     // Refresh the right sidebar inspector sections.
     setGitRefreshKey((k) => k + 1);
     setPlanRefreshKey((k) => k + 1);
@@ -1475,7 +1494,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     // Re-sync pending edits from the live tool executor.
     const edits = agentPanelRef.current?.getAllEdits?.();
     if (edits) setPendingEdits(edits);
-  }, [agentRefreshNonce, workspaceRoot]);
+  }, [agentRefreshNonce, workspaceRoot, loadProjectsAndSessions]);
 
   // Must run unconditionally (Rules of Hooks) — used only when a workspace is open,
   // but deleting the last project used to crash here by skipping this hook on the

@@ -267,31 +267,56 @@ export async function resolveMentions(
 
   if (fileBlocks.length === 0 && symbolLines.length === 0) return text;
 
-  const parts: string[] = [];
-  parts.push(text);
-  parts.push('');
-  parts.push('<attached_files>');
+  // Budget every injected item together. Symbol locations used to bypass the
+  // file-block cap, allowing many @symbol results to grow the prompt without
+  // bound. Keep complete sections where possible and count XML wrappers and
+  // separators as injected characters too.
+  const sections: string[] = [];
+  let omitted = 0;
+  let symbolSection = '';
   if (symbolLines.length > 0) {
-    parts.push('<symbols>');
-    parts.push(...symbolLines);
-    parts.push('</symbols>');
-  }
-  if (fileBlocks.length > 0) {
-    parts.push('');
-    // Enforce the total injection budget: keep whole blocks while they fit,
-    // then mark the cut so the model knows context was truncated.
-    const kept: string[] = [];
-    let used = 0;
-    for (const block of fileBlocks) {
-      if (used + block.length > MAX_MENTION_TOTAL_CHARS) break;
-      kept.push(block);
-      used += block.length;
+    const selectedSymbols: string[] = [];
+    for (const line of symbolLines) {
+      const candidate = `<symbols>\n${[...selectedSymbols, line].join('\n')}\n</symbols>`;
+      const withSeparator = sections.length > 0 ? `\n\n${candidate}` : candidate;
+      if (withSeparator.length <= MAX_MENTION_TOTAL_CHARS) {
+        selectedSymbols.push(line);
+      } else {
+        omitted += 1;
+      }
     }
-    parts.push(kept.join('\n\n'));
-    if (kept.length < fileBlocks.length) {
-      parts.push(`\n... (${fileBlocks.length - kept.length} mention(s) truncated to the ${MAX_MENTION_TOTAL_CHARS}-char budget)`);
+    if (selectedSymbols.length > 0) {
+      symbolSection = `<symbols>\n${selectedSymbols.join('\n')}\n</symbols>`;
+      sections.push(symbolSection);
     }
   }
+
+  for (const block of fileBlocks) {
+    const current = sections.join('\n\n');
+    const withSeparator = current ? `${current}\n\n${block}` : block;
+    if (withSeparator.length <= MAX_MENTION_TOTAL_CHARS) {
+      sections.push(block);
+    } else {
+      omitted += 1;
+    }
+  }
+
+  if (omitted > 0) {
+    let note = `... (${omitted} mention(s) truncated to the ${MAX_MENTION_TOTAL_CHARS}-char budget)`;
+    // The note is part of the injection budget. Drop whole trailing sections
+    // if necessary rather than silently exceeding the cap.
+    while (sections.length > 0 && `${sections.join('\n\n')}\n\n${note}`.length > MAX_MENTION_TOTAL_CHARS) {
+      sections.pop();
+    }
+    const content = sections.join('\n\n');
+    const separator = content ? '\n\n' : '';
+    const remaining = MAX_MENTION_TOTAL_CHARS - content.length - separator.length;
+    if (note.length > remaining) note = note.slice(0, Math.max(0, remaining));
+    sections.push(note);
+  }
+
+  const parts: string[] = [text, '', '<attached_files>'];
+  if (sections.length > 0) parts.push(sections.join('\n\n'));
   parts.push('</attached_files>');
   return parts.join('\n');
 }

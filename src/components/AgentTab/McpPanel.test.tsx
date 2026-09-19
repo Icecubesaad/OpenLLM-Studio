@@ -44,7 +44,7 @@ describe('McpPanel', () => {
       },
     ]);
 
-    render(<McpPanel />);
+    render(<McpPanel workspaceRoot="/workspace" />);
 
     await waitFor(() => {
       expect(screen.getByText('github')).toBeInTheDocument();
@@ -59,7 +59,7 @@ describe('McpPanel', () => {
 
   it('offers the MCP marketplace when no servers are configured', async () => {
     const open = vi.fn();
-    render(<McpPanel onOpenMcpPage={open} />);
+    render(<McpPanel workspaceRoot="/workspace" onOpenMcpPage={open} />);
 
     await waitFor(() => {
       expect(screen.getByText('No MCP servers configured')).toBeInTheDocument();
@@ -71,7 +71,7 @@ describe('McpPanel', () => {
 
   it('shows a retryable error when status loading fails', async () => {
     mcpListServers.mockRejectedValueOnce(new Error('MCP daemon unavailable'));
-    render(<McpPanel />);
+    render(<McpPanel workspaceRoot="/workspace" />);
 
     await waitFor(() => {
       expect(screen.getByText('MCP daemon unavailable')).toBeInTheDocument();

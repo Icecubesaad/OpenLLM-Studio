@@ -160,6 +160,22 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
     wait_tasks: 'read-only',
   };
 
+const FILE_MUTATION_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'batch_patch',
+  'create_directory',
+]);
+
+type ToolExecutionResult = {
+  result: string;
+  pendingEdit?: PendingEdit;
+  pendingEdits?: PendingEdit[];
+  needsApproval?: boolean;
+  command?: string;
+};
+
 /** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
 export function getToolRiskClass(toolName: string): ToolRiskClass {
   return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
@@ -179,10 +195,10 @@ async function checkPermission(
 ): Promise<'allowed' | 'denied' | 'prompt'> {
   const permissions = await codingTauri.loadPermissions(workspaceRoot);
   const namespacedTool = `mcp_${serverName}__${toolName}`;
-  const value =
-    permissions[namespacedTool] ??
-    permissions[`mcp_${serverName}`] ??
-    permissions[toolName];
+  // MCP permissions are intentionally exact-match. A server-wide or bare
+  // tool fallback lets permission granted for one integration authorize a
+  // different server with the same tool name.
+  const value = permissions[namespacedTool];
   if (value === 'allow') return 'allowed';
   if (value === 'deny') return 'denied';
   // 'ask' or any unknown value requires a prompt
@@ -223,8 +239,9 @@ export class ToolExecutor {
   /** Session ID for per-session mutex isolation of subagents. */
   private sessionId: string = 'default';
 
-  /** Agent run id that owns processes started by this executor. */
+  /** Backend-issued capability that authorizes this executor's processes. */
   private currentRunId: string | null = null;
+  private processCapability: string | null = null;
 
   /** Tracks files written in recent steps to detect and warn about
    *  compounding overwrites with unrelated content. Keyed by lowercased
@@ -359,16 +376,18 @@ export class ToolExecutor {
     this.sessionId = id;
   }
 
-  /** Set the agent run id that owns processes started by this executor. */
+  /** Set the agent run identity and discard a prior run's process capability. */
   setRunId(runId: string | null): void {
+    if (runId !== this.currentRunId) this.processCapability = null;
     this.currentRunId = runId;
   }
 
-  /** Kill all background processes owned by the given run id (defaults to currentRunId). */
-  async killOwnedProcesses(runId?: string): Promise<number> {
-    const target = runId ?? this.currentRunId;
-    if (!target) return 0;
-    return await terminalKillOwnedProcesses(target, this.workspaceRoot);
+  /** Kill all background processes authorized by this executor's capability. */
+  async killOwnedProcesses(_runId?: string): Promise<number> {
+    if (!this.processCapability) return 0;
+    const killed = await terminalKillOwnedProcesses(this.processCapability, this.workspaceRoot);
+    this.processCapability = null;
+    return killed;
   }
 
   getSessionId(): string {
@@ -832,8 +851,19 @@ export class ToolExecutor {
 
   async executeTool(
     toolName: string,
-    args: Record<string, unknown>
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    args: Record<string, unknown>,
+    options: {
+      applyMutations?: boolean;
+      approvedReplay?: boolean;
+      permissionOverride?: ToolPermissionValue;
+    } = {},
+  ): Promise<ToolExecutionResult> {
+    // Mutation tools are deliberately preview-only by default. The only
+    // caller that sets applyMutations is executeApprovedTool, after the
+    // approval boundary has been crossed.
+    const recoveredWrite = toolName === 'write_file' && args.__recoveredWrite === true;
+    const applyMutations = options.applyMutations === true &&
+      (!recoveredWrite || options.approvedReplay === true);
     // Resolve relative paths to absolute paths within the workspace
     const rawPath = args.path as string | undefined;
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
@@ -860,7 +890,8 @@ export class ToolExecutor {
           resolvedPath!,
           searchStr,
           replaceStr,
-          (args.description as string) || 'No description provided'
+          (args.description as string) || 'No description provided',
+          applyMutations,
         );
       }
 
@@ -929,7 +960,8 @@ export class ToolExecutor {
           writeTargetPath,
           writeContent,
           (args.description as string) || 'No description provided',
-          !!forceOverwrite
+          !!forceOverwrite,
+          applyMutations,
         );
       }
 
@@ -976,7 +1008,7 @@ export class ToolExecutor {
         return this.runCommand(args.command as string);
 
       case 'create_directory':
-        return this.createDirectory(resolvedPath!);
+        return this.createDirectory(resolvedPath!, applyMutations);
 
       case 'delete_path':
         return this.deletePath(resolvedPath!);
@@ -1020,6 +1052,7 @@ export class ToolExecutor {
           args.path as string,
           args.diff as string,
           (args.description as string) || 'No description provided',
+          applyMutations,
         );
 
       case 'todowrite': {
@@ -1094,7 +1127,19 @@ export class ToolExecutor {
           return { result: `[batch_patch] ATOMIC ROLLBACK — ${errors.length} patch(es) failed. No files were modified.\n${errors.join('\n')}` };
         }
 
-        // ALL patches succeeded — write everything
+        if (!applyMutations) {
+          const preview = snapshots
+            .map((snap) => {
+              const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
+              return `Proposed ${this.relativizePath(snap.path)}: +${added} -${removed} lines`;
+            })
+            .join('\n');
+          return {
+            result: `[batch_patch] ${snapshots.length} file(s) staged for approval. No files were modified.\n${preview}`,
+          };
+        }
+
+        // ALL patches succeeded — write everything only after approval.
         const results: string[] = [];
         const pendingEdits: PendingEdit[] = [];
         for (const snap of snapshots) {
@@ -1121,6 +1166,7 @@ export class ToolExecutor {
         return {
           result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
           pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
+          pendingEdits,
         };
       }
 
@@ -1578,8 +1624,7 @@ export class ToolExecutor {
       case 'git_commit': {
         const message = sanitizeCommitMessage(String(args.message || ''));
         if (!message) return { result: 'Error: commit requires a non-empty message' };
-        await codingTauri.runGitCommand(this.workspaceRoot, ['add', '-A']);
-        const commitOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['commit', '-m', message]);
+        const commitOutput = await codingTauri.gitCommitWorkspace(this.workspaceRoot, message);
         return { result: commitOutput || 'Committed changes.' };
       }
 
@@ -1646,14 +1691,14 @@ export class ToolExecutor {
           return { result: 'Error: search_mcp_tools requires a non-empty "query" argument.' };
         }
         const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.floor(args.limit) : 10;
-        const result = await searchMcpTools(query, limit);
+        const result = await searchMcpTools(query, limit, this.workspaceRoot);
         return { result };
       }
 
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
-          return this.callMcpTool(toolName, args);
+        return this.callMcpTool(toolName, args, options.permissionOverride);
         }
         return { result: `Unknown tool: ${toolName}` };
     }
@@ -1663,9 +1708,10 @@ export class ToolExecutor {
   async executeToolWithLimits(
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    internal: { approvedReplay?: boolean; permissionOverride?: ToolPermissionValue } = {},
+  ): Promise<ToolExecutionResult> {
     // Redact any secrets that may have leaked into tool results before they enter context/logs.
-    const redact = (r: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }) => ({
+    const redact = (r: ToolExecutionResult): ToolExecutionResult => ({
       ...r,
       result: redactSecrets(r.result),
     });
@@ -1676,17 +1722,26 @@ export class ToolExecutor {
     }
 
     // Check permission first
-    let perm = this.getToolPermission(toolName);
+    let perm = internal.permissionOverride ?? this.getToolPermission(toolName);
 
-    // In plan mode, writing plan docs under .openllm/plans/ should never prompt.
+    // Generic/truncated text recovery is a best-effort guess, not an explicit
+    // tool call. Even a workspace that normally allows writes must preview it
+    // and wait for the user approval. The approved replay opts back in below.
+    if (toolName === 'write_file' && args.__recoveredWrite === true && perm === 'allow' && !internal.approvedReplay) {
+      perm = 'ask';
+    }
+
+    // In plan mode, plan documents are still previews until the user approves
+    // the write. Non-plan mutations remain blocked entirely.
     if (
       this.planModeActive &&
+      !internal.approvedReplay &&
       (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
     ) {
       const targetPath = String(args.path || (args.file as string) || '');
       const rewritten = resolvePlanWritePath(targetPath) || targetPath;
       if (isOpenllmPlansPath(rewritten) || isPlanMarkdownPath(targetPath)) {
-        perm = 'allow';
+        perm = 'ask';
       } else if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch') {
         // Block non-plan mutations in plan mode even if permissions say allow.
         return redact({
@@ -1717,11 +1772,17 @@ export class ToolExecutor {
             command: typeof args.command === 'string' ? args.command : undefined,
             workspaceRoot: this.workspaceRoot,
           };
-          const fastPath = autoModeFastPath(classifierCtx);
+          // File and path mutations never use the classifier fast path. The
+          // classifier can auto-approve safe shell reads, but it is not a
+          // substitute for the explicit write preview shown to the user.
+          const fastPath = FILE_MUTATION_TOOLS.has(toolName) ||
+            toolName === 'delete_path' || toolName === 'rename_path'
+            ? null
+            : autoModeFastPath(classifierCtx);
           if (fastPath && fastPath.verdict === 'allow') {
             // Auto-approved by classifier — execute directly.
             const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-            const out = await this.executeApprovedTool(toolName, args, approval.command);
+            const out = await this.executeApprovedTool(toolName, args, approval.command, 'allow');
             return redact(this.postProcessToolOutput(out, toolName));
           }
           if (fastPath && fastPath.verdict === 'deny') {
@@ -1753,7 +1814,7 @@ export class ToolExecutor {
 
     // perm === 'allow': execute the risky tool directly.
     const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-    const out = await this.executeApprovedTool(toolName, args, approval.command);
+    const out = await this.executeApprovedTool(toolName, args, approval.command, perm);
     return redact(this.postProcessToolOutput(out, toolName));
   }
 
@@ -1764,23 +1825,23 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
     permission: ToolPermissionValue,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
-    const saved = this.permissions;
-    this.permissions = { ...saved, [toolName]: permission };
-    try {
-      return await this.executeToolWithLimits(toolName, args);
-    } finally {
-      this.permissions = saved;
-    }
+  ): Promise<ToolExecutionResult> {
+    return this.executeToolWithLimits(toolName, args, {
+      approvedReplay: permission === 'allow',
+      permissionOverride: permission,
+    });
   }
 
   /** Shared post-execution bookkeeping: edit tracking and output truncation. */
   private postProcessToolOutput(
-    out: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string },
+    out: ToolExecutionResult,
     toolName: string,
-  ): { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } {
+  ): ToolExecutionResult {
     if (out.pendingEdit) {
       this.currentStepEditIds.add(out.pendingEdit.id);
+    }
+    for (const edit of out.pendingEdits ?? []) {
+      this.currentStepEditIds.add(edit.id);
     }
     if (!out.needsApproval && !out.result.startsWith('__COMPLETION__')) {
       // Don't truncate edit_file errors — the model needs the full file content
@@ -1801,6 +1862,14 @@ export class ToolExecutor {
     args: Record<string, unknown>,
     _riskClass: ToolRiskClass,
   ): Promise<{ result: string; needsApproval: true; command: string }> {
+    if (FILE_MUTATION_TOOLS.has(toolName)) {
+      const preview = await this.executeTool(toolName, args);
+      return {
+        result: `${preview.result}\n\nReview the proposed change above. No files have been modified yet.`,
+        needsApproval: true,
+        command: `__TOOL__${toolName}`,
+      };
+    }
     switch (toolName) {
       case 'run_command': {
         const cmd = args.command as string;
@@ -1833,7 +1902,11 @@ export class ToolExecutor {
         };
       }
       default:
-        return { result: `${toolName} requires user approval`, needsApproval: true, command: `__TOOL__${toolName}` };
+        return {
+          result: `${toolName} requires user approval.\nArguments: ${JSON.stringify(args)}`,
+          needsApproval: true,
+          command: `__TOOL__${toolName}`,
+        };
     }
   }
 
@@ -1842,7 +1915,11 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
     command?: string,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    permissionOverride?: ToolPermissionValue,
+  ): Promise<ToolExecutionResult> {
+    if (FILE_MUTATION_TOOLS.has(toolName)) {
+      return this.executeTool(toolName, args, { applyMutations: true, approvedReplay: true });
+    }
     switch (toolName) {
       case 'run_command': {
         const cmd = args.command as string;
@@ -1861,7 +1938,7 @@ export class ToolExecutor {
         return { result: await this.runApprovedFileOperation(command) };
       }
       default:
-        return this.executeTool(toolName, args);
+        return this.executeTool(toolName, args, { permissionOverride });
     }
   }
 
@@ -2066,7 +2143,8 @@ export class ToolExecutor {
     path: string,
     search: string,
     replace: string,
-    description: string
+    description: string,
+    applyMutation = false,
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       const original = normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot));
@@ -2138,11 +2216,16 @@ export class ToolExecutor {
 
       const { added, removed } = calculateLineDiffStats(original, proposed);
 
-      // Apply immediately so subsequent model steps see the updated file state.
+      if (!applyMutation) {
+        return {
+          result: `Proposed update to ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines. No files were modified; explicit approval is required to apply this edit.\n\n===search===\n${search}\n===replace===\n${replace}`,
+        };
+      }
+
       await codingTauri.writeWorkspaceFile(path, proposed, this.workspaceRoot);
       this.fileRegistry.recordEdit(path, this.currentStepNumber);
 
-      // Track the edit as pending user review so it can still be reverted.
+      // Track the applied edit so it can still be reverted.
       const edit = this.upsertPendingEdit({
         id: `edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
@@ -2173,7 +2256,8 @@ export class ToolExecutor {
     path: string,
     content: string,
     description: string,
-    overwrite: boolean = true
+    overwrite: boolean = true,
+    applyMutation = false,
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       // Check if it's a directory
@@ -2185,10 +2269,10 @@ export class ToolExecutor {
         };
       }
 
-      // Auto-create parent directories
+      // Parent directories are created only by the approved replay.
       const normalizedPath = path.replace(/\\/g, '/');
       const pathParts = normalizedPath.split('/');
-      if (pathParts.length > 1) {
+      if (applyMutation && pathParts.length > 1) {
         const parentDir = pathParts.slice(0, -1).join('/');
         try {
           await codingTauri.createWorkspaceDirectory(parentDir, this.workspaceRoot);
@@ -2239,7 +2323,16 @@ export class ToolExecutor {
             `If this is intentional, call write_file again with overwrite=true.`,
         };
       }
-      // Record this write for future overwrite detection
+      if (!applyMutation) {
+        const relPath = this.relativizePath(path);
+        const { added, removed } = calculateLineDiffStats(original, normalizedContent);
+        const action = fileExists ? `Proposed update to ${relPath}` : `Proposed creation of ${relPath}`;
+        return {
+          result: `${action}.\nDescription: ${description}\nChanges: +${added} -${removed} lines, ${normalizedContent.length} characters. No files were modified; explicit approval is required to apply this write.`,
+        };
+      }
+
+      // Record this write for future overwrite detection after approval.
       this.recentlyWrittenFiles.set(pathKey, { content: normalizedContent, step: this.currentStepNumber });
 
       await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
@@ -2340,7 +2433,7 @@ export class ToolExecutor {
       // redundant reindexes internally. Do NOT clear it per call — that
       // forced a full reindex + CodeGraph rebuild + git scan on every
       // search_codebase invocation.
-      const hybrid = getHybridIndex();
+      const hybrid = getHybridIndex(this.workspaceRoot);
       await hybrid.indexWorkspace(this.workspaceRoot, {
         apiKey: this.apiKey ?? undefined,
         useGraphSignals: true,
@@ -2474,11 +2567,16 @@ export class ToolExecutor {
     }
   }
 
-  private async createDirectory(path: string): Promise<{ result: string }> {
+  private async createDirectory(path: string, applyMutation = false): Promise<{ result: string }> {
     try {
       const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
       const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
       const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
+      if (!applyMutation) {
+        return {
+          result: `Proposed directory creation: ${this.relativizePath(absolutePath)}. No files were modified; explicit approval is required.`,
+        };
+      }
       await codingTauri.createWorkspaceDirectory(absolutePath, this.workspaceRoot);
       return { result: `Directory created: ${this.relativizePath(absolutePath)}` };
     } catch (err) {
@@ -2732,6 +2830,7 @@ export class ToolExecutor {
   private async callMcpTool(
     namespacedName: string,
     args: Record<string, unknown>,
+    permissionOverride?: ToolPermissionValue,
   ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     // Parse server name and tool name from mcp_<server>__<tool>
     // Uses double underscore to allow underscores in server names
@@ -2747,7 +2846,7 @@ export class ToolExecutor {
     // An in-memory 'allow' means this call is the approved replay of a request
     // the user already confirmed, so the durable prompt check must be skipped —
     // otherwise approving an MCP tool would immediately ask again.
-    const alreadyApproved = this.getToolPermission(namespacedName) === 'allow';
+    const alreadyApproved = permissionOverride === 'allow' || this.getToolPermission(namespacedName) === 'allow';
     if (!alreadyApproved && toolName !== 'search_mcp_tools') {
       const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
       if (perm === 'denied') {
@@ -2770,7 +2869,7 @@ export class ToolExecutor {
           if (!brain.checkMcpLiveness(serverName)) {
             return { result: `Error: MCP server '${serverName}' is not responding (liveness check failed). Try again later or check the server.` };
           }
-          const result = await codingTauri.mcpCallTool(serverName, toolName, args);
+          const result = await codingTauri.mcpCallTool(serverName, toolName, args, this.workspaceRoot);
           return { result };
         } catch (err) {
           return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
@@ -2788,7 +2887,8 @@ export class ToolExecutor {
   private async applyPatch(
     path: string,
     diff: string,
-    description: string
+    description: string,
+    applyMutation = false,
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     const rawPath = this.resolvePath(path);
     let fileContent: string;
@@ -2805,33 +2905,30 @@ export class ToolExecutor {
     }
 
     let currentContent = fileContent;
-    const appliedHunks: { search: string; replace: string }[] = [];
     for (let i = 0; i < hunks.length; i++) {
       const { search, replace } = hunks[i];
       try {
-        const result = await codingTauri.applyDiff(search, replace, rawPath, this.workspaceRoot);
-        currentContent = result;
-        appliedHunks.push({ search, replace });
-      } catch (err) {
-        // Roll back all previously applied hunks
-        if (appliedHunks.length > 0) {
-          let rollback = fileContent;
-          for (const hunk of appliedHunks) {
-            try {
-              rollback = await codingTauri.applyDiff(hunk.replace, hunk.search, rawPath, this.workspaceRoot);
-            } catch {
-              // best-effort rollback
-            }
-          }
-          await codingTauri.writeWorkspaceFile(rawPath, rollback, this.workspaceRoot);
+        const matched = await this.findSearchMatch(currentContent, search);
+        if (!matched) {
+          throw new Error('Could not find matching code');
         }
+        currentContent = currentContent.slice(0, matched.start) +
+          this.reindentReplacement(replace, matched.indent) +
+          currentContent.slice(matched.end);
+      } catch (err) {
         return {
-          result: `Error applying hunk ${i + 1} of ${hunks.length} to ${this.relativizePath(rawPath)}: ${err}. All ${appliedHunks.length} successfully applied hunks have been rolled back. Try edit_file instead for individual changes.`,
+          result: `Error applying hunk ${i + 1} of ${hunks.length} to ${this.relativizePath(rawPath)}: ${err}. No files were modified. Try edit_file instead for individual changes.`,
         };
       }
     }
 
     const { added, removed } = calculateLineDiffStats(fileContent, currentContent);
+
+    if (!applyMutation) {
+      return {
+        result: `Proposed patch to ${this.relativizePath(rawPath)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''}). No files were modified; explicit approval is required to apply this patch.\n\n${diff}`,
+      };
+    }
 
     await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
     this.fileRegistry.recordEdit(rawPath, this.currentStepNumber);
@@ -3539,7 +3636,14 @@ export class ToolExecutor {
       return { result: 'Error: start_process requires "id" and "command" arguments.' };
     }
     try {
-      await terminalStartProcess(id, command, this.shellCwd || this.workspaceRoot, this.currentRunId ?? undefined);
+      const capability = await terminalStartProcess(
+        id,
+        command,
+        this.shellCwd || this.workspaceRoot,
+        this.workspaceRoot,
+        this.processCapability ?? undefined,
+      );
+      this.processCapability = capability;
       return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
     } catch (err) {
       return { result: `Error starting process: ${err}` };
@@ -3551,7 +3655,10 @@ export class ToolExecutor {
       return { result: 'Error: read_process_output requires "id" argument.' };
     }
     try {
-      const output = await terminalReadProcessOutput(id);
+      if (!this.processCapability) {
+        return { result: 'Error reading process output: no process capability is active.' };
+      }
+      const output = await terminalReadProcessOutput(id, this.workspaceRoot, this.processCapability);
       // Advance monitor surface cursor when the model explicitly reads.
       const mon = this.monitors.get(id);
       if (mon) {
@@ -3573,7 +3680,10 @@ export class ToolExecutor {
       return { result: 'Error: kill_process requires "id" argument.' };
     }
     try {
-      await terminalKillProcess(id, this.workspaceRoot);
+      if (!this.processCapability) {
+        return { result: 'Error killing process: no process capability is active.' };
+      }
+      await terminalKillProcess(id, this.workspaceRoot, this.processCapability);
       this.monitors.delete(id);
       return { result: `Process ${id} killed.` };
     } catch (err) {
@@ -3583,7 +3693,10 @@ export class ToolExecutor {
 
   private async listProcessesTool(): Promise<{ result: string }> {
     try {
-      const ids = await terminalListProcesses();
+      if (!this.processCapability) {
+        return { result: '[list_processes] No running background processes.' };
+      }
+      const ids = await terminalListProcesses(this.workspaceRoot, this.processCapability);
       if (ids.length === 0) {
         return { result: '[list_processes] No running background processes.' };
       }
@@ -3614,12 +3727,14 @@ export class ToolExecutor {
     this.monitorSeq += 1;
     const id = makeMonitorId(input.description, this.monitorSeq);
     try {
-      await terminalStartProcess(
+      const capability = await terminalStartProcess(
         id,
         input.command,
         this.shellCwd || this.workspaceRoot,
-        this.currentRunId ?? undefined,
+        this.workspaceRoot,
+        this.processCapability ?? undefined,
       );
+      this.processCapability = capability;
       const rec: MonitorRecord = {
         id,
         command: input.command,
@@ -3652,7 +3767,8 @@ export class ToolExecutor {
         continue;
       }
       try {
-        const output = await terminalReadProcessOutput(rec.id);
+        if (!this.processCapability) continue;
+        const output = await terminalReadProcessOutput(rec.id, this.workspaceRoot, this.processCapability);
         const extracted = extractMonitorEvents(output, rec.surfacedChars);
         rec.surfacedChars = extracted.newSurfaced;
         for (const ev of extracted.events) {

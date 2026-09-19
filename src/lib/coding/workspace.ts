@@ -1,12 +1,14 @@
 const STORAGE_KEY = 'openllm-recent-projects';
 const MAX_PROJECTS = 10;
 
-/** Normalize a workspace path for case-insensitive, slash-stable comparisons. */
+/** Normalize separators while only folding case for Windows-style roots. */
 export function normalizeWorkspacePath(path: string | null | undefined): string | null {
   if (path == null || typeof path !== 'string') return null;
   const trimmed = path.trim();
   if (!trimmed) return null;
-  return trimmed.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || null;
+  const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+  const windowsPath = /^[A-Za-z]:\//.test(normalized) || normalized.startsWith('//');
+  return (windowsPath ? normalized.toLowerCase() : normalized) || null;
 }
 
 function sameWorkspacePath(a: string, b: string): boolean {
@@ -35,8 +37,8 @@ export function addRecentProject(path: string): void {
 }
 
 /**
- * Remove a recent project. Matches case-insensitively so
- * `C:\Users\...` and `c:/users/...` both clear the same entry.
+ * Remove a recent project. Windows paths are matched case-insensitively;
+ * POSIX paths retain case because `/work/Foo` and `/work/foo` can differ.
  */
 export function removeRecentProject(path: string): void {
   const projects = getRecentProjects().filter((p) => !sameWorkspacePath(p, path));

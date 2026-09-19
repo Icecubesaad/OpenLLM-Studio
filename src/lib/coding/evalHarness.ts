@@ -23,6 +23,9 @@
 import { AgentCli, type CliResult } from './agentCli';
 import { terminalRunCommand } from './terminal';
 import { readWorkspaceFile } from './tauri';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join, relative, sep } from 'node:path';
 
 export interface EvalTask {
   id: string;
@@ -61,6 +64,49 @@ export interface EvalReport {
   avgWallTimeMs: number;
   totalTokens: number;
   results: EvalResult[];
+}
+
+export interface EvalWorkspace {
+  root: string;
+  cleanup: () => Promise<void>;
+}
+
+const EVAL_COPY_EXCLUSIONS = new Set(['.git', '.openllm']);
+
+/**
+ * Create a clean filesystem workspace for one task. Eval tasks must never
+ * share agent state, generated files, recovery snapshots, or tool output.
+ * Secrets are excluded from the copy as evals do not need them.
+ */
+export async function createIsolatedEvalWorkspace(sourceRoot: string, taskId: string): Promise<EvalWorkspace> {
+  const prefix = `openllm-eval-${taskId.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40)}-`;
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    await cp(sourceRoot, root, {
+      recursive: true,
+      force: true,
+      filter: (sourcePath) => {
+        const relativePath = relative(sourceRoot, sourcePath);
+        if (!relativePath) return true;
+        const parts = relativePath.split(sep);
+        if (parts.some((part) => EVAL_COPY_EXCLUSIONS.has(part))) return false;
+        return !/^\.env(?:\.|$)/i.test(basename(sourcePath));
+      },
+    });
+  } catch (error) {
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+
+  let cleaned = false;
+  return {
+    root,
+    cleanup: async () => {
+      if (cleaned) return;
+      cleaned = true;
+      await rm(root, { recursive: true, force: true });
+    },
+  };
 }
 
 // ── Default golden tasks ──
@@ -110,9 +156,10 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
 ];
 
 export class EvalHarness {
-  private cli: AgentCli;
   private tasks: EvalTask[];
   private workspaceRoot: string;
+  private modelName: string;
+  private apiKeys?: { openai?: string; claude?: string; openrouter?: string };
 
   constructor(options: {
     workspaceRoot: string;
@@ -120,21 +167,28 @@ export class EvalHarness {
     apiKeys?: { openai?: string; claude?: string; openrouter?: string };
     tasks?: EvalTask[];
   }) {
-    this.cli = new AgentCli({
-      workspaceRoot: options.workspaceRoot,
-      modelName: options.modelName,
-      apiKeys: options.apiKeys,
-      autoApprove: true, // Eval runs in a controlled environment
-    });
     this.workspaceRoot = options.workspaceRoot;
+    this.modelName = options.modelName;
+    this.apiKeys = options.apiKeys;
     this.tasks = options.tasks || DEFAULT_EVAL_TASKS;
   }
 
   /** Run a single eval task. */
   async runTask(task: EvalTask): Promise<EvalResult> {
     const start = Date.now();
+    let isolatedWorkspace: EvalWorkspace | undefined;
     try {
-      const result: CliResult = await this.cli.run(task.prompt, {
+      isolatedWorkspace = await createIsolatedEvalWorkspace(this.workspaceRoot, task.id);
+      // Construct a fresh CLI per task. AgentRunner, recovery state, process
+      // ownership, and tool output are all scoped to this clean root.
+      const cli = new AgentCli({
+        workspaceRoot: isolatedWorkspace.root,
+        modelName: this.modelName,
+        apiKeys: this.apiKeys,
+        autoApprove: true, // Eval runs in a controlled environment
+        sessionId: `eval-${task.id}-${Date.now().toString(36)}`,
+      });
+      const result: CliResult = await cli.run(task.prompt, {
         maxSteps: task.maxSteps || 20,
         json: false,
       });
@@ -150,7 +204,7 @@ export class EvalHarness {
         const missing: string[] = [];
         for (const file of task.expectedFiles) {
           try {
-            await readWorkspaceFile(file, this.workspaceRoot);
+            await readWorkspaceFile(file, isolatedWorkspace.root);
           } catch {
             missing.push(file);
           }
@@ -162,7 +216,7 @@ export class EvalHarness {
       }
       if (passed && task.verifyCommand) {
         try {
-          const output = await terminalRunCommand(task.verifyCommand, this.workspaceRoot, 180);
+          const output = await terminalRunCommand(task.verifyCommand, isolatedWorkspace.root, 180);
           if (output.exit_code !== 0) {
             passed = false;
             const detail = (output.stderr || output.stdout || `exit ${output.exit_code}`).slice(0, 500);
@@ -197,6 +251,8 @@ export class EvalHarness {
         editedFiles: [],
         error: err instanceof Error ? err.message : String(err),
       };
+    } finally {
+      if (isolatedWorkspace) await isolatedWorkspace.cleanup().catch(() => {});
     }
   }
 
@@ -218,7 +274,7 @@ export class EvalHarness {
     );
 
     return {
-      modelName: (this.cli as any).options?.modelName || 'unknown',
+      modelName: this.modelName || 'unknown',
       timestamp: new Date().toISOString(),
       totalTasks: results.length,
       passedTasks,

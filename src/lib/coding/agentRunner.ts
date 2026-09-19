@@ -12,6 +12,7 @@ import {
   agentLog,
   logFlow,
   type ChatCompletionResult,
+  readWorkspaceFile,
 } from './tauri';
 import { parseToolCallsFromResponse } from './toolCallParser';
 import { getToolsForModel, adaptToolsForModel, type AgentMode } from './tools';
@@ -26,7 +27,12 @@ import {
   compactToolResultForHistory,
 } from './compaction';
 import { intraCompact, interCompact, type CompactionMessage } from './compactionStrategies';
-import { getAgentBrain } from './agentBrain';
+import { getAgentBrain, invalidateAgentBrainCache } from './agentBrain';
+import {
+  acquireWorkspaceRunLease,
+  hasActiveWorkspaceRun,
+  WorkspaceLeaseBusyError,
+} from './workspaceLease';
 import { computeStuckScore } from './stuckDetection';
 import { SessionRecorder, CircuitBreakerOpenError, isTransientModelError } from './resilience';
 import type { PendingEdit, AgentMessage, ToolCallResult, ToolCall, ToolResultItem } from './types';
@@ -68,6 +74,47 @@ import {
   isTodoInProgress,
   stripTodoMarker,
 } from './todoMarkers';
+
+function createGenerationRequestId(sessionId: string | undefined, step: number, attempt: number): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `agent-${sessionId ?? 'anonymous'}-${step}-${attempt}-${random}`;
+}
+
+const activeAgentRuns = new Map<string, number>();
+
+function createAgentRunId(sessionId: string | undefined, workspaceRoot: string): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const workspace = normalizeRunWorkspace(workspaceRoot).replace(/[^a-zA-Z0-9._-]+/g, '-').slice(-48) || 'workspace';
+  return `agent-run-${sessionId ?? 'headless'}-${workspace}-${Date.now().toString(36)}-${random}`;
+}
+
+function normalizeRunWorkspace(root: string): string {
+  const normalized = root.trim().replace(/\\/g, '/');
+  const trimmed = normalized.replace(/\/+$/, '');
+  const stable = trimmed || (normalized.startsWith('/') ? '/' : normalized);
+  return /^[A-Za-z]:\//.test(stable) ? stable.toLowerCase() : stable;
+}
+
+function registerActiveAgentRun(workspaceRoot: string): string {
+  const key = normalizeRunWorkspace(workspaceRoot);
+  activeAgentRuns.set(key, (activeAgentRuns.get(key) ?? 0) + 1);
+  return key;
+}
+
+function unregisterActiveAgentRun(key: string): void {
+  const count = activeAgentRuns.get(key) ?? 0;
+  if (count <= 1) activeAgentRuns.delete(key);
+  else activeAgentRuns.set(key, count - 1);
+}
+
+/** True while a main agent loop is executing in the workspace. */
+export function hasActiveAgentRun(workspaceRoot: string): boolean {
+  return hasActiveWorkspaceRun(workspaceRoot) || (activeAgentRuns.get(normalizeRunWorkspace(workspaceRoot)) ?? 0) > 0;
+}
 
 /**
  * Classify a raw generation failure into a user-actionable error string.
@@ -225,7 +272,7 @@ export function todosFromAgentMessages(
  *  finishes before UI effects can observe transient state. */
 export type AgentToolEvent =
   | { type: 'command'; command: string; output: string; sessionId?: string }
-  | { type: 'edit'; path: string; editId?: string; sessionId?: string }
+  | { type: 'edit'; path: string; editId?: string; added: number; removed: number; sessionId?: string }
   | { type: 'contextFile'; path: string; sessionId?: string }
   | { type: 'file'; operation: 'create' | 'delete' | 'rename' | 'create_directory'; path: string; sessionId?: string }
   | { type: 'plan'; path: string; sessionId?: string }
@@ -449,14 +496,18 @@ export interface AgentRunnerCallbacks {
   onCommandStatus?: (elapsedSecs: number, toolCallId?: string) => void;
   /** Called when the runner detects that the agent is (or is no longer) stuck. */
   onStuck?: (stuck: boolean) => void;
-  /** The runner stopped (normally or on request). */
-  onStop?: () => void;
+  /** The runner stopped; identifies whether it completed or was interrupted. */
+  onStop?: (reason: 'completion' | 'user_stop' | 'max_steps') => void;
   /**
    * Lightweight status for the UI while waiting on prep / the model.
    * Keep labels user-facing (e.g. "Thinking…", "Preparing…") — never
    * expose internal "waiting for model" wording.
    */
   onStatus?: (status: string | null) => void;
+  /** Exact native cancellation key for the currently active model call. */
+  onGenerationStart?: (requestId: string) => void;
+  /** Clear the active native cancellation key after a model call settles. */
+  onGenerationEnd?: (requestId: string) => void;
 }
 
 export interface AgentRunnerOptions {
@@ -523,6 +574,8 @@ export interface AgentRunnerOptions {
 export interface AgentRunResult {
   /** True when the run terminated via attempt_completion. */
   completed: boolean;
+  /** Unique owner ID used for headless runs and background processes. */
+  runId: string;
   /** Final assistant-visible summary, if any. */
   summary?: string;
   /** Number of tool steps executed. */
@@ -587,6 +640,7 @@ export class AgentRunner {
   };
   private stopRequested = false;
   private isRunning = false;
+  private currentRunId: string | null = null;
   private currentPlan: PlanState | null = null;
 
   constructor(options: AgentRunnerOptions) {
@@ -617,6 +671,11 @@ export class AgentRunner {
     return this.isRunning;
   }
 
+  /** Run identifier used to scope background processes for this runner. */
+  get activeRunId(): string | null {
+    return this.currentRunId;
+  }
+
   /** Current plan state tracked by the runner. */
   getPlan(): PlanState | null {
     return this.currentPlan;
@@ -643,6 +702,9 @@ export class AgentRunner {
     this.stopRequested = false;
     this.isRunning = true;
 
+    const runId = createAgentRunId(this.options.sessionId, this.options.workspaceRoot);
+    this.currentRunId = runId;
+
     // Wire the external abort signal into the loop so a Stop button press
     // terminates generation promptly (not just between turns). Without this,
     // local-model turns keep streaming until the step completes because the
@@ -662,12 +724,131 @@ export class AgentRunner {
 
     const { modelName, workspaceRoot, agentMode, callbacks } = this.options;
     const isPlanMode = agentMode === 'plan';
+    const releaseWorkspaceRunLease = acquireWorkspaceRunLease(workspaceRoot);
+    if (!releaseWorkspaceRunLease) {
+      this.isRunning = false;
+      this.currentRunId = null;
+      if (onAbort && abortSignal) abortSignal.removeEventListener('abort', onAbort);
+      throw new WorkspaceLeaseBusyError(workspaceRoot);
+    }
+    const activeRunKey = registerActiveAgentRun(workspaceRoot);
+    let workspaceRunLeaseReleased = false;
+    let executor!: ToolExecutor;
+    let hasExecutor = false;
+    let brain!: ReturnType<typeof getAgentBrain>;
+    let hasBrain = false;
+    let sessionRecorder: SessionRecorder | undefined;
+    let finalized = false;
+    let step = 0;
+    let chatMessages: RunnerChatMessage[] = [...initialMessages];
+    let completionSignaled = false;
+    let completionSummary = '';
+    let verificationHardStop = false;
+    let pendingAsyncVerification: Promise<void> | null = null;
 
-    const executor = this.options.executor ?? new ToolExecutor(workspaceRoot, modelName);
-        executor.setPlanMode(isPlanMode);
-        // SEC: propagate auto-approve to subagents so they don't bypass approval
-        // gates the parent is subject to.
-        executor.setAutoApprove(!!this.options.autoApproveCommands);
+    const finalizeRun = async (): Promise<void> => {
+      if (finalized) return;
+      finalized = true;
+      try {
+        if (pendingAsyncVerification) {
+          await pendingAsyncVerification.catch(() => {});
+          pendingAsyncVerification = null;
+        }
+      } catch {
+        // Verification cleanup must not prevent process and lease teardown.
+      }
+      const outcome: 'completed' | 'failed' | 'interrupted' =
+        completionSignaled && !verificationHardStop
+          ? 'completed'
+          : this.stopRequested
+            ? 'interrupted'
+            : 'failed';
+
+      // Stop owned processes before persisting session state. Otherwise a
+      // monitor can continue writing output after recovery has been snapshotted.
+      try {
+        if (hasExecutor && typeof executor.killOwnedProcesses === 'function') {
+          await executor.killOwnedProcesses(runId);
+        }
+      } catch {
+        // Process cleanup is best-effort; never skip the remaining teardown.
+      }
+
+      try {
+        if (hasBrain) {
+          const todos = hasExecutor && typeof executor.getTodos === 'function' ? executor.getTodos() : [];
+          try {
+            await brain.onSessionEnd(
+              step,
+              chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+              outcome,
+              todos,
+            );
+          } finally {
+            // onSessionEnd writes the final snapshot first. Only a graceful
+            // completion is then allowed to remove recovery state, even when
+            // a mocked or future session-end hook reports an error.
+            if (outcome === 'completed') await brain.clearRecoverableSnapshot();
+          }
+        } else {
+          await invalidateAgentBrainCache(workspaceRoot);
+        }
+      } catch {
+        // Brain persistence is non-fatal, but it is still awaited before the
+        // lease is released so reset cannot observe half-finished teardown.
+      }
+
+      try {
+        await sessionRecorder?.end(outcome);
+      } catch {
+        // Replay persistence is best-effort.
+      }
+
+      this.isRunning = false;
+      this.currentRunId = null;
+      unregisterActiveAgentRun(activeRunKey);
+      if (!workspaceRunLeaseReleased) {
+        workspaceRunLeaseReleased = true;
+        releaseWorkspaceRunLease();
+      }
+      if (onAbort && abortSignal) abortSignal.removeEventListener('abort', onAbort);
+      try {
+        callbacks.onStop?.(
+          outcome === 'completed' ? 'completion' : outcome === 'interrupted' ? 'user_stop' : 'max_steps',
+        );
+      } catch {
+        // Consumer callbacks must not prevent lease release or recovery.
+      }
+      await runStopHooks({
+        reason: outcome === 'completed' ? 'completion' : outcome === 'interrupted' ? 'user_stop' : 'max_steps',
+        summary: completionSummary || undefined,
+        stepsUsed: step,
+        sessionId: this.options.sessionId,
+      }).catch(() => {});
+      this.stopRequested = false;
+    };
+
+    try {
+      sessionRecorder = new SessionRecorder(
+        this.options.sessionId || `session-${Date.now().toString(36)}`,
+        workspaceRoot,
+        modelName || 'unknown',
+      );
+      const initialPrompt = initialMessages.find((m) => m.role === 'user')?.content || '';
+      sessionRecorder.record({
+        step: 0,
+        type: 'user_message',
+        content: typeof initialPrompt === 'string' ? initialPrompt.slice(0, 500) : '',
+      });
+
+      executor = this.options.executor ?? new ToolExecutor(workspaceRoot, modelName);
+      hasExecutor = true;
+      executor.setRunId?.(runId);
+      executor.setSessionId?.(this.options.sessionId || 'default');
+      executor.setPlanMode(isPlanMode);
+      // SEC: propagate auto-approve to subagents so they don't bypass approval
+      // gates the parent is subject to.
+      executor.setAutoApprove(!!this.options.autoApproveCommands);
 
         // ── AgentBrain: the living nervous system (Grok parity) ──
                 // Initializes config, plugins, hooks, memory, graph, worktree pool.
@@ -676,7 +857,8 @@ export class AgentRunner {
                 // first model call — the exact gap in every stuck report.
                 const brainInitStart = Date.now();
                 logFlow('run', 'brain init start', { sessionId: this.options.sessionId });
-                const brain = getAgentBrain(workspaceRoot, modelName, this.options.sessionId);
+                brain = getAgentBrain(workspaceRoot, modelName, this.options.sessionId);
+                hasBrain = true;
                 await brain.onSessionStart();
                 logFlow('run', 'brain init ok', { tookMs: Date.now() - brainInitStart });
                 const crashHandler = brain.crashHandler;
@@ -694,21 +876,8 @@ export class AgentRunner {
                   }
                 }
 
-                // GAP #11: Session recorder — captures the full session for replay/learning
-                        const sessionRecorder = new SessionRecorder(
-                          this.options.sessionId || `session-${Date.now().toString(36)}`,
-                          workspaceRoot,
-                          modelName || 'unknown',
-                        );
-                        // Record the initial user prompt from the first user message
-                        const initialPrompt = initialMessages.find((m) => m.role === 'user')?.content || '';
-                        sessionRecorder.record({
-                                                  step: 0,
-                                                  type: 'user_message',
-                                                  content: typeof initialPrompt === 'string' ? initialPrompt.slice(0, 500) : '',
-                                                });
-                                                // GAP #15: Begin performance tracking for this session.
-                                                brain.performance.beginTask(isPlanMode ? 'plan' : 'code');
+                // GAP #15: Begin performance tracking for this session.
+                brain.performance.beginTask(isPlanMode ? 'plan' : 'code');
     // initialTodos are accepted for API compatibility; the headless runner
     // currently does not push them into the executor because ToolExecutor
     // manages todos via the todowrite tool. Consumers may pre-seed system
@@ -728,8 +897,6 @@ export class AgentRunner {
       callbacks.onMessage?.(message);
     };
 
-    let chatMessages: RunnerChatMessage[] = [...initialMessages];
-    let step = 0;
     const loopHistory: Array<{
       toolName: string;
       primaryArg: string;
@@ -767,11 +934,8 @@ export class AgentRunner {
     let successfulEdits = 0;
     let stepsWithoutEdit = 0;
     let saturationOverrideUsed = false;
-    let completionSignaled = false;
-    let completionSummary = '';
     // B2: set when verification keeps failing past the rejection cap. The run
     // must NOT declare completion with a red typecheck — stop as a failure.
-    let verificationHardStop = false;
     let stuckLastRecoveryStep = -100;
     // GAP #7: Recovery mode — when stuck, restrict to read-only tools for N steps
     // so the agent MUST follow the diagnosis plan before writing again.
@@ -918,7 +1082,13 @@ export class AgentRunner {
 
       if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch' || toolName === 'batch_patch') {
         if (path) {
-          emitToolEvent({ type: 'edit', path, editId: edit?.id });
+          emitToolEvent({
+            type: 'edit',
+            path,
+            editId: edit?.id,
+            added: edit?.addedLines ?? 0,
+            removed: edit?.removedLines ?? 0,
+          });
           if (isPlanMarkdownPath(path)) {
             const content = String(toolArgs.content || toolArgs.new_content || '');
             if (content) syncPlanFromDocument(path, content);
@@ -1029,7 +1199,7 @@ export class AgentRunner {
           try {
             const toolSetupStart = Date.now();
             logFlow('tool', 'tool setup start', { model: modelName, agentMode });
-            allTools = await getToolsForModel(modelName, agentMode, executor.getCustomAgents());
+            allTools = await getToolsForModel(modelName, agentMode, executor.getCustomAgents(), workspaceRoot);
             // GAP #20: Adapt tool schemas to the model's capability.
             // Small local models (≤7B) get stripped schemas; cloud models keep full JSON.
             allTools = adaptToolsForModel(allTools as never, modelName) as unknown[];
@@ -1041,12 +1211,12 @@ export class AgentRunner {
           } catch (err) {
         if (this.stopRequested) {
           // Fall through to outer finally (clears isRunning).
-          return { completed: false, steps: 0, pendingEdits: [] };
+          return { completed: false, runId, steps: 0, pendingEdits: [] };
         }
         throw err;
       }
       if (this.stopRequested) {
-        return { completed: false, steps: 0, pendingEdits: [] };
+        return { completed: false, runId, steps: 0, pendingEdits: [] };
       }
 
       const getToolsForPhase = (phase: AgentPhase, stepNum: number) => {
@@ -1548,19 +1718,23 @@ export class AgentRunner {
               messages: chatMessages.length,
               phase: currentPhase,
             });
+            const requestId = createGenerationRequestId(this.options.sessionId, step, attempt + 1);
+            callbacks.onGenerationStart?.(requestId);
             try {
-                          result = await brain.wrapLlmCall(() => codingAgentChat(
-                            modelName,
-                            chatMessages,
-                            getToolsForPhase(currentPhase, step),
-                            apiKey,
-                            provParam,
-                            grammarAlwaysOn,
-                            signal,
-                            this.options.sessionId,
-                            MODEL_TURN_TIMEOUT_MS,
-                          ));
+              result = await brain.wrapLlmCall(() => codingAgentChat(
+                modelName,
+                chatMessages,
+                getToolsForPhase(currentPhase, step),
+                apiKey,
+                provParam,
+                grammarAlwaysOn,
+                signal,
+                this.options.sessionId,
+                MODEL_TURN_TIMEOUT_MS,
+                requestId,
+              ));
             } finally {
+              callbacks.onGenerationEnd?.(requestId);
               unlisten?.();
             }
             logFlow('model', 'model call ok', {
@@ -1613,7 +1787,10 @@ export class AgentRunner {
               rateLimitRetries,
               circuitRetries,
             });
-            if (err instanceof DOMException && err.name === 'AbortError') break;
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              this.stopRequested = true;
+              break;
+            }
             // Also treat generic abort messages as stop (some polyfills differ).
             if (
               err instanceof Error &&
@@ -2006,6 +2183,7 @@ export class AgentRunner {
           toolCallId: string;
           content: string;
           pendingEdit?: PendingEdit;
+          pendingEdits?: PendingEdit[];
           needsRefresh?: boolean;
         }> => {
           if (this.stopRequested) {
@@ -2224,8 +2402,14 @@ export class AgentRunner {
             args = { ...args, overwrite: true };
           }
 
-          let { result: toolResult, pendingEdit, needsApproval, command: cmd } =
+          let { result: toolResult, pendingEdit, pendingEdits, needsApproval, command: cmd } =
             await executor.executeToolWithLimits(call.function.name, args);
+          const editsFromResult = (): PendingEdit[] =>
+            pendingEdits && pendingEdits.length > 0
+              ? pendingEdits
+              : pendingEdit
+                ? [pendingEdit]
+                : [];
 
           // B6: prose-recovered write_file guesses bypassed the approval gate
           // whenever writes were allowed. Force them through approval exactly
@@ -2255,47 +2439,36 @@ export class AgentRunner {
               filesRead.add(filePath);
               failedEditsPerFile.set(filePath, (failedEditsPerFile.get(filePath) || 0) + 1);
             }
-          } else {
-                      if (
-                        (call.function.name === 'edit_file' || call.function.name === 'write_file') &&
-                        filePath
-                      ) {
-                        recentEdits.set(filePath, step);
-                                                successfulEdits++;
-                                                brain.performance.recordEdit();
-                                                failedEditsPerFile.set(filePath, 0);
-                        callbacks.onFileModified?.(filePath);
-                        editedFilesThisRun.add(filePath);
-
-                        // ── GAP #19: Diff-based edit verification ──
-                        // After a successful edit, verify the change actually applied by
-                        // checking that the search string is gone (edit_file) or the file
-                        // exists (write_file). Catches silent no-ops.
-                        if (call.function.name === 'edit_file' && args.search) {
-                          try {
-                            const verifyResult = await executor.executeToolWithLimits('read_file', {
-                              path: filePath,
-                              offset: 0,
-                              limit: 500,
-                            });
-                            if (!verifyResult.result.includes(String(args.search))) {
-                              // Search string is gone — edit applied correctly
-                            } else if (verifyResult.result.includes(String(args.replace))) {
-                              // Replace string present — edit applied correctly
-                            } else {
-                              // Neither found — something unexpected happened
-                              toolResult += '\n[WARNING: Edit verification inconclusive — the search string is still present or the replacement was not found. Verify manually.]';
-                            }
-                          } catch {
-                            // Verification failure is non-fatal
-                          }
-                        }
-                      }
-                      if (call.function.name === 'apply_patch' || call.function.name === 'batch_patch') {
-                        const patchPath = String(args.path || args.file || '');
-                        if (patchPath) editedFilesThisRun.add(patchPath);
-                      }
-                    }
+          } else if (!needsApproval && pendingEdit) {
+            // Record only an edit that the executor actually applied. Approval
+            // previews are successful tool responses, but are not mutations.
+            const appliedPath = pendingEdit.path || filePath;
+            const isFileMutation =
+              call.function.name === 'edit_file' ||
+              call.function.name === 'write_file' ||
+              call.function.name === 'apply_patch' ||
+              call.function.name === 'batch_patch';
+            if (isFileMutation && appliedPath) {
+              // Verify edit_file only after an actual mutation was applied.
+              if (call.function.name === 'edit_file' && args.search) {
+                try {
+                  const verifyResult = await executor.executeToolWithLimits('read_file', {
+                    path: appliedPath,
+                    offset: 0,
+                    limit: 500,
+                  });
+                  if (
+                    verifyResult.result.includes(String(args.search)) &&
+                    !verifyResult.result.includes(String(args.replace))
+                  ) {
+                    toolResult += '\n[WARNING: Edit verification inconclusive — the search string is still present or the replacement was not found. Verify manually.]';
+                  }
+                } catch {
+                  // Verification failure is non-fatal.
+                }
+              }
+            }
+          }
 
           if (needsApproval && cmd) {
             let approved: boolean | 'skip';
@@ -2312,8 +2485,12 @@ export class AgentRunner {
             } else {
               approved = false;
             }
+            // Stop can race the approval promise. Do not execute a command or
+            // destructive file operation that was approved after the run ended.
+            if (approved === true && this.stopRequested) approved = 'skip';
             let resultContent: string;
             let approvedPendingEdit: PendingEdit | undefined;
+            let approvedPendingEdits: PendingEdit[] | undefined;
             if (approved === 'skip') {
               // User clicked "Skip" — skip THIS command only and continue.
               resultContent = `[SYSTEM: The user skipped this command. Do NOT retry it. Continue with the next task or call attempt_completion if the work is done.]`;
@@ -2327,6 +2504,7 @@ export class AgentRunner {
                 const approvedOut = await executor.executeToolWithPermission(approvedTool, args, 'allow');
                 resultContent = approvedOut.result;
                 approvedPendingEdit = approvedOut.pendingEdit;
+                approvedPendingEdits = approvedOut.pendingEdits;
               } else {
                               const maxTime =
                                 typeof args.max_time_secs === 'number' && Number.isFinite(args.max_time_secs)
@@ -2385,24 +2563,27 @@ export class AgentRunner {
                 ? 'Rename skipped by user'
                 : `Command skipped by user: ${cmd}`;
             }
-            if (approvedPendingEdit) {
-              newEdits.push(approvedPendingEdit);
-              pendingEditByToolCallId.set(call.id, approvedPendingEdit);
+            const appliedApprovedEdits = approvedPendingEdits && approvedPendingEdits.length > 0
+              ? approvedPendingEdits
+              : approvedPendingEdit
+                ? [approvedPendingEdit]
+                : [];
+            if (appliedApprovedEdits.length > 0) {
+              newEdits.push(...appliedApprovedEdits);
+              pendingEditByToolCallId.set(call.id, appliedApprovedEdits[0]);
               callbacks.onStreamingWriteDone?.();
-                            successfulEdits++;
-                            brain.performance.recordEdit();
+                            successfulEdits += appliedApprovedEdits.length;
+                            for (const _edit of appliedApprovedEdits) brain.performance.recordEdit();
                             hadEditThisStep = true;
                             stepsWithoutEdit = 0;
                             const approvedTool = cmd.startsWith('__TOOL__') ? cmd.slice('__TOOL__'.length) : call.function.name;
-              const approvedFilePath = String(args.path || '');
-              if (approvedFilePath && ['write_file', 'edit_file', 'apply_patch'].includes(approvedTool)) {
-                recentEdits.set(approvedFilePath, step);
-                failedEditsPerFile.set(approvedFilePath, 0);
-                callbacks.onFileModified?.(approvedFilePath);
-                editedFilesThisRun.add(approvedFilePath);
-              }
-              if ((approvedTool === 'apply_patch' || approvedTool === 'batch_patch') && approvedFilePath) {
-                editedFilesThisRun.add(approvedFilePath);
+              if (['write_file', 'edit_file', 'apply_patch', 'batch_patch'].includes(approvedTool)) {
+                for (const edit of appliedApprovedEdits) {
+                  recentEdits.set(edit.path, step);
+                  failedEditsPerFile.set(edit.path, 0);
+                  callbacks.onFileModified?.(edit.path);
+                  editedFilesThisRun.add(edit.path);
+                }
               }
             }
             if (cmd.startsWith('__TOOL__')) {
@@ -2413,19 +2594,34 @@ export class AgentRunner {
             } else {
               emitToolEventForCall(call.function.name, args, resultContent);
             }
-            markToolDone(call, resultContent, approvedPendingEdit);
-            return { toolCallId: call.id, content: resultContent, pendingEdit: approvedPendingEdit };
+            markToolDone(call, resultContent, appliedApprovedEdits[0]);
+            return {
+              toolCallId: call.id,
+              content: resultContent,
+              pendingEdit: appliedApprovedEdits[0],
+              pendingEdits: appliedApprovedEdits,
+            };
           }
 
-          if (pendingEdit) {
-            newEdits.push(pendingEdit);
-            pendingEditByToolCallId.set(call.id, pendingEdit);
+          const appliedEdits = editsFromResult();
+          if (appliedEdits.length > 0) {
+            newEdits.push(...appliedEdits);
+            pendingEditByToolCallId.set(call.id, appliedEdits[0]);
             callbacks.onStreamingWriteDone?.();
-                        successfulEdits++;
-                        brain.performance.recordEdit();
-                        hadEditThisStep = true;
-                        stepsWithoutEdit = 0;
-                      }
+            successfulEdits += appliedEdits.length;
+            for (const _edit of appliedEdits) brain.performance.recordEdit();
+            hadEditThisStep = true;
+            stepsWithoutEdit = 0;
+            for (const edit of appliedEdits) {
+              const appliedPath = edit.path || filePath;
+              if (appliedPath) {
+                recentEdits.set(appliedPath, step);
+                failedEditsPerFile.set(appliedPath, 0);
+                callbacks.onFileModified?.(appliedPath);
+                editedFilesThisRun.add(appliedPath);
+              }
+            }
+          }
 
           const needsRefresh = ['create_directory', 'write_file', 'edit_file'].includes(
             call.function.name,
@@ -2451,9 +2647,15 @@ export class AgentRunner {
           if (!toolFailed && !toolResult.startsWith('Skipped:')) {
             this.advancePlanForTool(call.function.name, args);
           }
-          emitToolEventForCall(call.function.name, args, toolResult, pendingEdit);
-          markToolDone(call, toolResult, pendingEdit);
-          return { toolCallId: call.id, content: toolResult, pendingEdit, needsRefresh };
+          emitToolEventForCall(call.function.name, args, toolResult, appliedEdits[0]);
+          markToolDone(call, toolResult, appliedEdits[0]);
+          return {
+            toolCallId: call.id,
+            content: toolResult,
+            pendingEdit: appliedEdits[0],
+            pendingEdits: appliedEdits,
+            needsRefresh,
+          };
         };
 
         if (parallelCalls.length > 0) {
@@ -2597,7 +2799,7 @@ export class AgentRunner {
             // tsc/cargo processes. The attempt_completion hard gate is the
             // backstop for whatever this best-effort check misses.
             pendingAsyncVerifyInFlight = true;
-            runVerificationGate({
+            pendingAsyncVerification = runVerificationGate({
               workspaceRoot,
               paths: Array.from(editedFilesThisRun),
               timeoutSecs: 20,
@@ -2625,6 +2827,9 @@ export class AgentRunner {
               })
               .catch(() => {
                 // Verification infrastructure error — never block the agent.
+              })
+              .finally(() => {
+                pendingAsyncVerifyInFlight = false;
               });
           }
         }
@@ -3027,9 +3232,6 @@ export class AgentRunner {
         }
 
         if (completionSignaled) {
-          // D: a graceful completion leaves no recoverable snapshot — only
-          // interrupted/crashed runs should offer resume.
-          brain.clearRecoverableSnapshot().catch(() => {});
           executor.endStep();
           break;
         }
@@ -3204,9 +3406,10 @@ export class AgentRunner {
           emitStatus(null);
           emitStreaming(false, '');
           // Stop/abort is not an error bubble — the UI already cleared.
-          const isAbort =
+      const isAbort =
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && (/aborted|aborterror/i.test(err.name) || /aborted|aborterror/i.test(err.message)));
+      if (isAbort) this.stopRequested = true;
       if (!this.stopRequested && !isAbort) {
         const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
         const rawText = err instanceof Error
@@ -3227,27 +3430,11 @@ export class AgentRunner {
       }
       await rollbackCurrentStep();
     } finally {
-          emitStatus(null);
-          emitStreaming(false, '');
-          callbacks.onStep?.(0);
-          callbacks.onToolDelta?.([]);
-          this.isRunning = false;
-          this.stopRequested = false;
-          if (onAbort && abortSignal) {
-            abortSignal.removeEventListener('abort', onAbort);
-          }
-          // ── AgentBrain: session end — persist memory, snapshot, GC worktrees ──
-                    brain.onSessionEnd(step, chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content }))).catch(() => {});
-                    // GAP #11: End session recording and persist for replay/learning
-                    sessionRecorder.end(completionSignaled ? 'completed' : this.stopRequested ? 'interrupted' : 'failed').catch(() => {});
-                    callbacks.onStop?.();
-      // P-3: Stop hooks — fire-and-forget telemetry/policy hooks.
-      runStopHooks({
-        reason: completionSignaled ? 'completion' : this.stopRequested ? 'user_stop' : 'max_steps',
-        summary: completionSummary || undefined,
-        stepsUsed: step,
-        sessionId: this.options.sessionId,
-      }).catch(() => {});
+      emitStatus(null);
+      emitStreaming(false, '');
+      callbacks.onStep?.(0);
+      callbacks.onToolDelta?.([]);
+      await finalizeRun();
     }
 
     // Post-loop: ONE Codex-style file card at the end of the response.
@@ -3359,6 +3546,7 @@ export class AgentRunner {
     });
     return {
       completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
+      runId,
       summary: completionSummary || undefined,
       steps: step,
       // Edits are auto-applied (status accepted). Return this run's edits for
@@ -3369,6 +3557,32 @@ export class AgentRunner {
           ? Array.from(new Map(allEditsThisRun.map((e) => [e.id, e])).values())
           : executor.getPendingEdits(),
     };
+    } catch (error) {
+      // Even executor construction failures need the same brain/recovery
+      // teardown when a cached brain is available. Creating it here is
+      // best-effort; if the brain itself cannot be created, cache invalidation
+      // below is still safe.
+      if (!hasBrain) {
+        try {
+          brain = getAgentBrain(workspaceRoot, modelName, this.options.sessionId);
+          hasBrain = true;
+        } catch {
+          // Leave hasBrain false so finalizeRun invalidates the cache path.
+        }
+      }
+      try {
+        callbacks.onStatus?.(null);
+        callbacks.onStreaming?.(false, '');
+        callbacks.onStep?.(0);
+        callbacks.onToolDelta?.([]);
+      } catch {
+        // UI cleanup must not prevent recovery and lease teardown.
+      }
+      await finalizeRun();
+      throw error;
+    } finally {
+      await finalizeRun();
+    }
   }
 
   /**
@@ -3465,6 +3679,19 @@ export class AgentRunner {
    */
   private async workspaceHasProjectManifest(workspaceRoot: string): Promise<boolean> {
     const manifests = ['package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'setup.py', 'Makefile'];
+
+    // The desktop WebView cannot rely on Node's fs module. Probe through the
+    // workspace-scoped Tauri read command first so the completion gate reflects
+    // the same filesystem and sandbox as the agent tools.
+    for (const manifest of manifests) {
+      try {
+        await readWorkspaceFile(manifest, workspaceRoot);
+        return true;
+      } catch {
+        // Try the next known manifest.
+      }
+    }
+
     try {
       const { existsSync } = await import('fs');
       const { join } = await import('path');
@@ -3568,6 +3795,9 @@ export class AgentRunner {
         .replace(/\\"/g, '"');
 
     if (Object.keys(fallbackArgs).length === 0) return [];
+    if (toolName === 'write_file') {
+      fallbackArgs.__recoveredWrite = true;
+    }
     return [
       {
         id: `fallback-tool-${Date.now()}`,

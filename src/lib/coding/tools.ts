@@ -8,8 +8,8 @@ export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 30;
 
 // Shared MCP tools list cache — used by both getToolsForModel and
 // buildMcpToolsSystemMessage so a single agent turn never waits twice.
-let mcpToolsListCache: { tools: McpToolListEntry[]; fetchedAt: number } | null = null;
-let mcpMessageCache: { message: string; fetchedAt: number } | null = null;
+let mcpToolsListCache: { workspaceRoot: string; tools: McpToolListEntry[]; fetchedAt: number } | null = null;
+let mcpMessageCache: { workspaceRoot: string; message: string; fetchedAt: number } | null = null;
 const MCP_MESSAGE_CACHE_TTL_MS = 30_000;
 const MCP_LIST_TIMEOUT_MS = 400;
 
@@ -27,23 +27,24 @@ export function clearMcpToolsCache(): void {
   mcpMessageCache = null;
 }
 
-async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
-  if (mcpToolsListCache && Date.now() - mcpToolsListCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+async function fetchMcpToolsList(workspaceRoot: string): Promise<McpToolListEntry[]> {
+  if (mcpToolsListCache?.workspaceRoot === workspaceRoot
+      && Date.now() - mcpToolsListCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
     return mcpToolsListCache.tools;
   }
   try {
     const { mcpListTools } = await import('./tauri');
     const tools = await Promise.race([
-      mcpListTools(),
+      mcpListTools(workspaceRoot),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
       ),
     ]) as McpToolListEntry[];
-    mcpToolsListCache = { tools, fetchedAt: Date.now() };
+    mcpToolsListCache = { workspaceRoot, tools, fetchedAt: Date.now() };
     return tools;
   } catch {
     // Keep a short negative cache so we don't re-block the next step.
-    mcpToolsListCache = { tools: [], fetchedAt: Date.now() };
+    mcpToolsListCache = { workspaceRoot, tools: [], fetchedAt: Date.now() };
     return [];
   }
 }
@@ -54,8 +55,8 @@ async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
  * listing. Ranks by simple substring relevance across the namespaced name,
  * tool name, and description. Returns a formatted, ready-to-return string.
  */
-export async function searchMcpTools(query: string, limit = 10): Promise<string> {
-  const tools = await fetchMcpToolsList();
+export async function searchMcpTools(query: string, limit = 10, workspaceRoot = ''): Promise<string> {
+  const tools = await fetchMcpToolsList(workspaceRoot);
   if (tools.length === 0) {
     return 'No MCP tools are currently available. Check that MCP servers are configured and running in Settings.';
   }
@@ -1238,6 +1239,7 @@ export async function getToolsForModel(
   selectedModel: unknown,
   mode?: AgentMode,
   customAgents: AgentDefinition[] = [],
+  workspaceRoot = '',
 ): Promise<unknown[]> {
   // Hide create_directory — write_file creates parent dirs automatically,
   // and small models waste steps calling it unnecessarily.
@@ -1257,7 +1259,7 @@ export async function getToolsForModel(
 
   let allTools: { function: { name: string } }[] = base;
   try {
-    const mcpTools = await fetchMcpToolsList();
+    const mcpTools = await fetchMcpToolsList(workspaceRoot);
     // Expose every discovered MCP tool to the model. Mutating-lookalike
     // filtering used to silently hide tools whose names matched a verb list
     // while letting non-matching mutating tools run approval-free via
@@ -1316,15 +1318,16 @@ export function buildToolsSystemMessage(workspaceRoot?: string): string {
   return lines.join('\n');
 }
 
-export async function buildMcpToolsSystemMessage(): Promise<string> {
-  if (mcpMessageCache && Date.now() - mcpMessageCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+export async function buildMcpToolsSystemMessage(workspaceRoot = ''): Promise<string> {
+  if (mcpMessageCache?.workspaceRoot === workspaceRoot
+      && Date.now() - mcpMessageCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
     return mcpMessageCache.message;
   }
 
   try {
-    const mcpTools = await fetchMcpToolsList();
+    const mcpTools = await fetchMcpToolsList(workspaceRoot);
     const message = formatMcpToolsMessage(mcpTools);
-    mcpMessageCache = { message, fetchedAt: Date.now() };
+    mcpMessageCache = { workspaceRoot, message, fetchedAt: Date.now() };
     return message;
   } catch (err) {
     console.warn('[MCP] tool listing failed or timed out; skipping MCP system message', err);

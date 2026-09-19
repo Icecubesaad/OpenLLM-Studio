@@ -8,6 +8,11 @@ import { isTransientModelError } from './resilience';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
 import type { PermissionsMap } from './permissions';
+import { acquireWorkspaceRunLease } from './workspaceLease';
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 // Compaction: import for local use in runSubagent + re-export for stable API.
 import {
   COMPACTION_TRIGGER_RATIO,
@@ -102,6 +107,35 @@ const SUBAGENT_REPORT_MIN_CHARS = 80;
 
 const backgroundSubagents = new Map<string, BackgroundSubagentHandle>();
 const sessionSubagentCounts = new Map<string, number>();
+
+function normalizeWorkspaceRoot(root: string): string {
+  const normalized = root.trim().replace(/\\/g, '/');
+  const trimmed = normalized.replace(/\/+$/, '');
+  const stable = trimmed || (normalized.startsWith('/') ? '/' : normalized);
+  return /^[A-Za-z]:\//.test(stable) ? stable.toLowerCase() : stable;
+}
+
+function sameWorkspaceRoot(left: string | undefined, right: string): boolean {
+  return left != null && normalizeWorkspaceRoot(left) === normalizeWorkspaceRoot(right);
+}
+
+/** True while a subagent (including a background child) owns this workspace. */
+export function hasActiveSubagentForWorkspace(workspaceRoot: string): boolean {
+  for (const handle of backgroundSubagents.values()) {
+    if (handle.status === 'running' && sameWorkspaceRoot(handle.workspaceRoot, workspaceRoot)) {
+      return true;
+    }
+  }
+  for (const activity of subagentActivities.values()) {
+    if (
+      (activity.status === 'starting' || activity.status === 'running') &&
+      sameWorkspaceRoot(activity.workspaceRoot, workspaceRoot)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Generate a unique subagent ID. */
 function generateSubagentId(): string {
@@ -354,8 +388,12 @@ export interface SubagentActivity {
   resultPreview?: string;
   /** Parent session ID (for filtering). */
   sessionId?: string;
+  /** Workspace owned by this run, used to guard destructive project actions. */
+  workspaceRoot?: string;
   /** Shared ID across all subagents in the same batch_task call. */
   batchId?: string;
+  /** Review gate for edits made in an isolated engineer worktree. */
+  worktreeReview?: SubagentWorktreeReview;
 }
 
 const subagentActivities = new Map<string, SubagentActivity>();
@@ -453,6 +491,111 @@ export function listSubagentActivities(sessionId?: string): SubagentActivity[] {
   const all = Array.from(subagentActivities.values());
   if (sessionId) return all.filter((a) => a.sessionId === sessionId);
   return all;
+}
+
+interface PendingWorktreeReview {
+  activityId: string;
+  workspaceRoot: string;
+  modelName: string;
+  sessionId?: string;
+  worktreeId: string;
+  review: SubagentWorktreeReview;
+  busy: boolean;
+}
+
+const pendingWorktreeReviews = new Map<string, PendingWorktreeReview>();
+
+/** True while an isolated subagent worktree awaits an explicit merge/discard. */
+export function hasPendingSubagentWorktreeReviewForWorkspace(workspaceRoot: string): boolean {
+  for (const pending of pendingWorktreeReviews.values()) {
+    if (
+      sameWorkspaceRoot(pending.workspaceRoot, workspaceRoot) &&
+      (pending.review.status === 'pending' || pending.review.status === 'blocked')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function updateWorktreeReviewActivity(
+  pending: PendingWorktreeReview,
+  review: SubagentWorktreeReview,
+  suffix: string,
+): void {
+  pending.review = review;
+  const activity = subagentActivities.get(pending.activityId);
+  if (!activity) return;
+  upsertSubagentActivity({
+    ...activity,
+    worktreeReview: review,
+    resultPreview: `${activity.resultPreview || ''}\n${suffix}`.trim().slice(0, 500),
+  });
+}
+
+/** Merge isolated edits only after a user presses the review action in the UI. */
+export async function approveSubagentWorktreeMerge(activityId: string): Promise<SubagentWorktreeReview> {
+  const pending = pendingWorktreeReviews.get(activityId);
+  if (!pending) throw new Error('No pending worktree review for this subagent');
+  if (pending.busy) return pending.review;
+  pending.busy = true;
+  try {
+    const { getAgentBrain } = await import('./agentBrain');
+    const brain = getAgentBrain(pending.workspaceRoot, pending.modelName, pending.sessionId);
+    const merge = await brain.mergeWorktreeBack(pending.worktreeId);
+    if (!merge.merged) {
+      const blocked: SubagentWorktreeReview = {
+        status: 'blocked',
+        filesChanged: pending.review.filesChanged,
+        reason: merge.reason,
+      };
+      updateWorktreeReviewActivity(pending, blocked, `Worktree merge blocked: ${merge.reason}`);
+      return blocked;
+    }
+    brain.releaseWorktree(pending.worktreeId);
+    const merged: SubagentWorktreeReview = {
+      status: 'merged',
+      filesChanged: merge.filesChanged,
+      reason: merge.reason,
+    };
+    pendingWorktreeReviews.delete(activityId);
+    updateWorktreeReviewActivity(pending, merged, `Merged ${merge.filesChanged.length} reviewed file(s) into the workspace.`);
+    return merged;
+  } finally {
+    pending.busy = false;
+  }
+}
+
+/** Discard isolated edits only after a user explicitly chooses to discard them. */
+export async function discardSubagentWorktree(activityId: string): Promise<SubagentWorktreeReview> {
+  const pending = pendingWorktreeReviews.get(activityId);
+  if (!pending) throw new Error('No pending worktree review for this subagent');
+  if (pending.busy) return pending.review;
+  pending.busy = true;
+  try {
+    const { getAgentBrain } = await import('./agentBrain');
+    const brain = getAgentBrain(pending.workspaceRoot, pending.modelName, pending.sessionId);
+    const removed = await brain.discardWorktree(pending.worktreeId);
+    if (!removed) {
+      const blocked: SubagentWorktreeReview = {
+        status: 'blocked',
+        filesChanged: pending.review.filesChanged,
+        reason: 'worktree-discard-failed',
+      };
+      updateWorktreeReviewActivity(pending, blocked, 'Worktree discard failed; changes remain isolated.');
+      return blocked;
+    }
+    const discarded: SubagentWorktreeReview = {
+      status: 'discarded',
+      filesChanged: pending.review.filesChanged,
+      reason: 'discarded-by-user',
+    };
+    pendingWorktreeReviews.delete(activityId);
+    updateWorktreeReviewActivity(pending, discarded, 'Discarded isolated worktree changes.');
+    return discarded;
+  } finally {
+    pending.busy = false;
+  }
 }
 
 /** Clear activities for a session (call on session switch / clear). */
@@ -741,6 +884,8 @@ export interface BackgroundSubagentHandle {
   result?: SubagentResult;
   startedAt: number;
   depth: number;
+  /** Workspace locked by this background run. Optional for legacy callers. */
+  workspaceRoot?: string;
   /** ID of the parent subagent, or null if spawned by the main agent. */
   parentSubagentId?: string;
   /** Optional role label (e.g. "reviewer", "tester") for the agent graph. */
@@ -797,6 +942,14 @@ export interface SubagentResult {
   /** Full conversation transcript at the end of the run. Captured so a later
    *  run can resume from it via `resumeFrom`/`resumeTranscript` (Grok parity). */
   transcript?: SubagentMessage[];
+  /** Isolated edits are held until the user explicitly merges or discards them. */
+  worktreeReview?: SubagentWorktreeReview;
+}
+
+export interface SubagentWorktreeReview {
+  status: 'pending' | 'blocked' | 'merged' | 'discarded';
+  filesChanged: string[];
+  reason?: string;
 }
 
 function estimateTokenCount(text: string): number {
@@ -826,6 +979,17 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     return { result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session). Complete remaining work directly.`, stepsUsed: 0, completed: false };
   }
 
+  const releaseWorkspaceRunLease = acquireWorkspaceRunLease(workspaceRoot);
+  if (!releaseWorkspaceRunLease) {
+    decrementSessionCount(countSession);
+    return {
+      result: `Error: Workspace is busy and cannot start subagent "${agentName}" while it is being reset.`,
+      stepsUsed: 0,
+      completed: false,
+    };
+  }
+  let workspaceRunLeaseReleased = false;
+
   // ── GAP #13: Worktree isolation for parallel subagents ──
   // If the agent definition requests worktree isolation, acquire an isolated
   // worktree so parallel engineers don't conflict on the same files.
@@ -836,16 +1000,20 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const { getAgentBrain } = await import('./agentBrain');
       const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
       const wtPath = await brain.acquireWorktree(`${agentName}-${Date.now().toString(36)}`);
-      if (wtPath) {
-        effectiveWorkspaceRoot = wtPath;
-        worktreeId = wtPath;
-      } else {
-        // Surface shared-workspace fallback so parallel engineers don't
-        // silently clobber the same files. Parents/prompts assume isolation.
-        console.warn(`[subagents] Worktree isolation requested for "${agentName}" but acquisition returned null — running on shared workspace.`);
-      }
+      effectiveWorkspaceRoot = wtPath;
+      worktreeId = wtPath;
     } catch (err) {
-      console.warn(`[subagents] Worktree acquisition failed for "${agentName}" — running on shared workspace: ${err instanceof Error ? err.message : String(err)}`);
+      // Isolation is part of the engineer contract. Never downgrade a failed
+      // acquisition to the shared workspace, where parallel edits can clobber
+      // the parent or another subagent.
+      decrementSessionCount(countSession);
+      releaseWorkspaceRunLease();
+      workspaceRunLeaseReleased = true;
+      return {
+        result: `Error: Worktree isolation failed for "${agentName}"; refusing to run on the shared workspace: ${err instanceof Error ? err.message : String(err)}`,
+        stepsUsed: 0,
+        completed: false,
+      };
     }
   }
 
@@ -919,7 +1087,15 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // Create executor with all tools allowed (the restricted set is enforced by
   // the tool definitions sent to the model — the executor handles the full set
   // so that the subagent's tool output processing works for any allowed tool)
-  const executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
+  let executor: ToolExecutor;
+  try {
+    executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
+  } catch (error) {
+    decrementSessionCount(countSession);
+    releaseWorkspaceRunLease();
+    workspaceRunLeaseReleased = true;
+    throw error;
+  }
   executor.setModelName(effectiveModel);
   // SEC: inherit the parent's permission map, plan-mode restriction, and
   // auto-approve decision. Without this a subagent starts allow-all and
@@ -946,6 +1122,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     toolCalls: [],
     startedAt: Date.now(),
     sessionId: activitySessionId,
+    workspaceRoot,
     batchId,
   };
   upsertSubagentActivity(activityEntry);
@@ -981,6 +1158,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   let stepsUsed = 0;
   let completed = false;
   let lastResult = '';
+  let worktreeReview: SubagentWorktreeReview | undefined;
   const filesRead = new Set<string>();
   const editedFilesThisSubagent = new Set<string>();
   // ECON-1: normalized edit set for the dedup checker (raw set stays untouched
@@ -1000,7 +1178,14 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
   // M4: Acquire global concurrency slot before entering the loop.
   // This prevents all subagents from running simultaneously across batches.
-  await acquireGlobalConcurrency();
+  try {
+    await acquireGlobalConcurrency();
+  } catch (error) {
+    decrementSessionCount(countSession);
+    releaseWorkspaceRunLease();
+    workspaceRunLeaseReleased = true;
+    throw error;
+  }
   try {
   for (let step = 0; step < maxSteps; step++) {
     executor.beginStep(step + 1);
@@ -1467,37 +1652,91 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     executor.endStep();
   }
   } finally {
+    // Background processes belong to the subagent run, not to the process
+    // lifetime. Always tear them down before releasing the run lease.
+    try {
+      if (typeof executor.killOwnedProcesses === 'function') {
+        await executor.killOwnedProcesses();
+      }
+    } catch {
+      // Process cleanup is best-effort; preserve the subagent result and finish teardown.
+    }
     // M4: Release global concurrency slot so waiting subagents can proceed.
     releaseGlobalConcurrency();
     // M2 (fixed): decrement MUST run in finally — an exception in the loop
     // (compaction, executor, verification) would otherwise permanently burn
     // a session cap slot. The count is a rolling/concurrent budget.
     decrementSessionCount(countSession);
-    // ── GAP #13: Merge worktree edits back, then release to the pool ──
-    // Moved into finally so a thrown subagent doesn't leak an `active`
-    // worktree that gc() never reaps (gc skips active worktrees).
+    // Keep isolated edits out of the main workspace until the user explicitly
+    // approves a merge. A dirty worktree remains reserved while it is pending
+    // review; this is safer than silently copying model changes into the user's
+    // checkout or releasing a dirty worktree back into the pool.
     if (worktreeId) {
       try {
         const { getAgentBrain } = await import('./agentBrain');
         const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
-        const merge = await brain.mergeWorktreeBack(worktreeId);
-        if (merge.merged && merge.filesChanged.length > 0) {
-          activityEntry.resultPreview = `${activityEntry.resultPreview || ''}\n[merged ${merge.filesChanged.length} file(s) back into workspace]`.slice(0, 500);
-        } else if (!merge.merged && merge.reason.startsWith('conflict:')) {
-          const file = merge.reason.slice('conflict:'.length);
-          activityEntry.resultPreview = `${activityEntry.resultPreview || ''}\n[worktree NOT merged: "${file}" changed in the main workspace — resolve manually]`.slice(0, 500);
+        const changes = await brain.getWorktreeChanges(worktreeId);
+        if (changes.safe && changes.filesChanged.length === 0) {
+          brain.releaseWorktree(worktreeId);
+        } else {
+          brain.markWorktreeAwaitingReview(worktreeId);
+          worktreeReview = {
+            status: 'pending',
+            filesChanged: changes.filesChanged,
+            reason: changes.reason,
+          };
+          pendingWorktreeReviews.set(activityId, {
+            activityId,
+            workspaceRoot,
+            modelName,
+            sessionId,
+            worktreeId,
+            review: worktreeReview,
+            busy: false,
+          });
         }
-        brain.releaseWorktree(worktreeId);
-      } catch {
-        // Worktree merge/release failure is non-fatal — best-effort.
+      } catch (error) {
+        // Preserve the isolated worktree for a later explicit discard/merge
+        // attempt even when status inspection itself fails.
+        try {
+          const { getAgentBrain } = await import('./agentBrain');
+          const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
+          brain.markWorktreeAwaitingReview(worktreeId);
+          worktreeReview = {
+            status: 'blocked',
+            filesChanged: [],
+            reason: `worktree-review-failed:${errorText(error)}`,
+          };
+          pendingWorktreeReviews.set(activityId, {
+            activityId,
+            workspaceRoot,
+            modelName,
+            sessionId,
+            worktreeId,
+            review: worktreeReview,
+            busy: false,
+          });
+        } catch {
+          // The worktree remains isolated; do not risk a shared-workspace merge.
+        }
       }
+    }
+    if (!workspaceRunLeaseReleased) {
+      workspaceRunLeaseReleased = true;
+      releaseWorkspaceRunLease();
     }
   }
 
   // Emit final activity state
     activityEntry.status = completed ? 'completed' : 'failed';
     activityEntry.endedAt = Date.now();
-    activityEntry.resultPreview = lastResult.slice(0, 300);
+    activityEntry.worktreeReview = worktreeReview;
+    const reviewNotice = worktreeReview
+      ? worktreeReview.status === 'pending'
+        ? `\n[${worktreeReview.filesChanged.length} isolated file(s) await explicit review before merge]`
+        : `\n[isolated worktree requires manual action: ${worktreeReview.reason || worktreeReview.status}]`
+      : '';
+    activityEntry.resultPreview = `${lastResult}${reviewNotice}`.slice(0, 500);
     upsertSubagentActivity({ ...activityEntry });
 
     // Capture the final transcript so a later run can resume from here (Fix 4).
@@ -1514,6 +1753,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       completed,
       filesRead: Array.from(filesRead),
       transcript: capTranscript(apiMessages),
+      worktreeReview,
     };
   }
 
@@ -1531,6 +1771,7 @@ export function runSubagentBackground(params: SubagentParams): BackgroundSubagen
     status: 'running',
     startedAt: Date.now(),
     depth,
+    workspaceRoot: params.workspaceRoot,
     parentSubagentId: params.parentSubagentId,
     agentRole: params.agentRole,
     childIds: [],

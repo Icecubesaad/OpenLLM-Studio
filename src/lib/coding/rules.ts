@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import { basename, configDir, dirname, join } from '@tauri-apps/api/path';
 import { parseAgentsMd, type AgentSafetyPolicy, defaultSafetyPolicy } from './safety';
 import { isNode, join as pathJoin } from './path';

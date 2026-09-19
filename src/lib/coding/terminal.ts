@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import { listen } from '@tauri-apps/api/event';
 
 export type ShellType = 'PowerShell' | 'Cmd' | 'GitBash' | 'Bash' | 'Zsh' | 'Sh';
@@ -13,18 +13,33 @@ export interface TerminalExit {
 }
 
 /** Create a new terminal session */
-export async function terminalCreate(id: string, cwd: string, shellType?: ShellType): Promise<void> {
-  return await invoke<void>('terminal_create', { id, cwd, shellType: shellType || null });
+export async function terminalCreate(
+  id: string,
+  cwd: string,
+  workspaceRoot: string,
+  shellType?: ShellType,
+): Promise<void> {
+  return await invoke<void>('terminal_create', {
+    id,
+    cwd,
+    workspaceRoot,
+    shellType: shellType || null,
+  });
 }
 
 /** Write data (keystrokes) to a terminal session */
-export async function terminalWrite(id: string, data: string): Promise<void> {
-  return await invoke<void>('terminal_write', { id, data });
+export async function terminalWrite(id: string, data: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('terminal_write', { id, data, workspaceRoot });
 }
 
 /** Resize a terminal session */
-export async function terminalResize(id: string, cols: number, rows: number): Promise<void> {
-  return await invoke<void>('terminal_resize', { id, cols, rows });
+export async function terminalResize(
+  id: string,
+  cols: number,
+  rows: number,
+  workspaceRoot: string,
+): Promise<void> {
+  return await invoke<void>('terminal_resize', { id, cols, rows, workspaceRoot });
 }
 
 /** List available shell types */
@@ -62,17 +77,17 @@ export function getDefaultShell(): ShellType {
 }
 
 /** Kill a terminal session */
-export async function terminalKill(id: string): Promise<void> {
-  return await invoke<void>('terminal_kill', { id });
+export async function terminalKill(id: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('terminal_kill', { id, workspaceRoot });
 }
 
 /** Write data to the active terminal (used by agent to show commands) */
-export async function terminalWriteToActive(data: string): Promise<void> {
+export async function terminalWriteToActive(data: string, workspaceRoot: string): Promise<void> {
   // Find the most recently created terminal's ID from the bus handlers
   const ids = Array.from(outputHandlers.keys());
   if (ids.length === 0) return;
   const activeId = ids[ids.length - 1];
-  return await invoke<void>('terminal_write', { id: activeId, data });
+  return await invoke<void>('terminal_write', { id: activeId, data, workspaceRoot });
 }
 
 /** Run a command and return the output (used by the agent) */
@@ -106,7 +121,17 @@ export interface CommandExitEvent {
 }
 
 export async function terminalRunCommand(command: string, cwd: string, maxTimeSecs?: number): Promise<CommandOutput> {
-  return await invoke<CommandOutput>('terminal_run_command', { command, cwd, maxTimeSecs: maxTimeSecs ?? null });
+  const output = await invoke<CommandOutput>('terminal_run_command', { command, cwd, maxTimeSecs: maxTimeSecs ?? null });
+  // A shell command may mutate files without going through the typed file
+  // wrappers. Invalidate retrieval after every completed command; reads are
+  // cheap and this prevents stale search results after arbitrary tooling.
+  try {
+    const { invalidateHybridIndex } = await import('./hybridIndex');
+    invalidateHybridIndex();
+  } catch {
+    // Cache maintenance must not turn a successful command into a failure.
+  }
+  return output;
 }
 
 /** Subscribe to stdout/stderr chunks emitted while a command runs. */
@@ -131,29 +156,47 @@ export async function terminalStartProcess(
   id: string,
   command: string,
   cwd: string,
-  runId?: string
-): Promise<void> {
-  return await invoke<void>('terminal_start_process', { id, command, workspace_root: cwd, cwd, owner_run_id: runId });
+  workspaceRoot: string,
+  capability?: string,
+): Promise<string> {
+  return await invoke<string>('terminal_start_process', {
+    id,
+    command,
+    workspaceRoot,
+    cwd,
+    capability: capability ?? null,
+  });
 }
 
-/** Kill all background processes owned by a given agent run id. */
-export async function terminalKillOwnedProcesses(runId: string, workspaceRoot: string): Promise<number> {
-  return await invoke<number>('terminal_kill_owned_processes', { run_id: runId, workspace_root: workspaceRoot });
+/** Kill all background processes owned by a backend-issued capability. */
+export async function terminalKillOwnedProcesses(capability: string, workspaceRoot: string): Promise<number> {
+  return await invoke<number>('terminal_kill_owned_processes', { capability, workspaceRoot });
 }
 
 /** Read buffered output from a background process since the last call. */
-export async function terminalReadProcessOutput(id: string): Promise<string> {
-  return await invoke<string>('terminal_read_process_output', { id });
+export async function terminalReadProcessOutput(id: string, workspaceRoot: string, capability: string): Promise<string> {
+  return await invoke<string>('terminal_read_process_output', {
+    id,
+    workspaceRoot,
+    capability,
+  });
 }
 
 /** Kill a background process. */
-export async function terminalKillProcess(id: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('terminal_kill_process', { id, workspace_root: workspaceRoot });
+export async function terminalKillProcess(id: string, workspaceRoot: string, capability: string): Promise<void> {
+  return await invoke<void>('terminal_kill_process', {
+    id,
+    workspaceRoot,
+    capability,
+  });
 }
 
 /** List IDs of all running background processes. */
-export async function terminalListProcesses(): Promise<string[]> {
-  return await invoke<string[]>('terminal_list_processes');
+export async function terminalListProcesses(workspaceRoot: string, capability: string): Promise<string[]> {
+  return await invoke<string[]>('terminal_list_processes', {
+    workspaceRoot,
+    capability,
+  });
 }
 
 /**

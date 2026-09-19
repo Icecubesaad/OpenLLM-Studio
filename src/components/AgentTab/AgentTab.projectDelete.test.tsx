@@ -42,6 +42,7 @@ const mockStore = vi.hoisted(() => {
     clearAgentTurnChanges: vi.fn(),
     agentRefreshNonce: 0,
     agentTurnChanges: [],
+    workspaceReady: true,
   };
   return state;
 });
@@ -267,6 +268,35 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
     const pins = JSON.parse(localStorage.getItem('openllm.projectContextFiles.v1') || '{}') as Record<string, string[]>;
     expect(pins['c:/users/saadq/myproject']).toBeUndefined();
     expect(localStorage.getItem('openllm-last-workspace-root')).toBeNull();
+  });
+
+  it('keeps the open workspace until the database delete resolves', async () => {
+    const root = 'C:\\Users\\saadq\\PendingDelete';
+    listProjects.mockResolvedValue([
+      { workspace_root: root, name: 'PendingDelete', last_opened_at: new Date().toISOString() },
+    ]);
+    let releaseDelete!: () => void;
+    const deleteFinished = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    deleteProject.mockImplementationOnce(() => deleteFinished);
+
+    render(<AgentTab workspaceRoot={root} categorizedModels={categorizedModels} />);
+    const row = await waitFor(() => projectRow('c:/users/saadq/pendingdelete'));
+    act(() => fireEvent.contextMenu(row));
+    const deleteItem = await waitFor(() => screen.getByText('Delete project'));
+    await act(async () => {
+      fireEvent.click(deleteItem);
+    });
+
+    await waitFor(() => expect(deleteProject).toHaveBeenCalledWith('c:/users/saadq/pendingdelete'));
+    expect(setWorkspaceRoot).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseDelete();
+      await deleteFinished;
+    });
+    await waitFor(() => expect(setWorkspaceRoot).toHaveBeenCalledWith(null));
   });
 
   it('offers Reset agent state and wipes plan.md / .openllm on confirm', async () => {

@@ -177,7 +177,7 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
       const selected = await openFolderDialog();
       if (selected && typeof selected === 'string') {
         addRecentProject(selected);
-        setWorkspaceRoot(selected);
+        await setWorkspaceRoot(selected);
         onNavigate('coding');
       }
     } catch (err) {
@@ -186,11 +186,16 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
     }
   }, [setWorkspaceRoot, onNavigate, addToast]);
 
-  const handleSelectProject = useCallback((path: string) => {
+  const handleSelectProject = useCallback(async (path: string) => {
     addRecentProject(path);
-    setWorkspaceRoot(path);
+    try {
+      await setWorkspaceRoot(path);
+    } catch {
+      addToast('Could not activate that workspace — try again or pick a different folder.', 'error');
+      return;
+    }
     onNavigate('coding');
-  }, [setWorkspaceRoot, onNavigate]);
+  }, [setWorkspaceRoot, onNavigate, addToast]);
 
   const handleRemoveRecentProject = useCallback((path: string, e: MouseEvent) => {
     e.stopPropagation();

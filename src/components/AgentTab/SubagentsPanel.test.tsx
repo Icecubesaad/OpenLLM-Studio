@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SubagentsPanel } from './SubagentsPanel';
+import * as subagents from '../../lib/coding/subagents';
 import {
   clearSubagentActivities,
   upsertSubagentActivity,
@@ -25,6 +26,7 @@ function makeActivity(
 // Clear the shared activity registry before each test — no component is mounted
 // yet, so the change-event dispatch cannot trigger stray React updates.
 beforeEach(() => clearSubagentActivities());
+afterEach(() => vi.restoreAllMocks());
 
 describe('SubagentsPanel', () => {
   it('shows the empty state when this session has no subagent activity', () => {
@@ -78,5 +80,57 @@ describe('SubagentsPanel', () => {
     expect(screen.getByText('1 running')).toBeInTheDocument();
     expect(screen.getByText('1 done')).toBeInTheDocument();
     expect(screen.getByText('1 failed')).toBeInTheDocument();
+  });
+
+  it('shows changed files and requires confirmation before merging isolated work', async () => {
+    const approve = vi.spyOn(subagents, 'approveSubagentWorktreeMerge').mockResolvedValue({
+      status: 'merged',
+      filesChanged: ['src/changed.ts'],
+      reason: 'ok',
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    upsertSubagentActivity(makeActivity({
+      id: 'review',
+      sessionId: 's',
+      description: 'Isolated edit',
+      worktreeReview: { status: 'pending', filesChanged: ['src/changed.ts', 'src/new.ts'] },
+    }));
+
+    render(<SubagentsPanel sessionId="s" />);
+    fireEvent.click(screen.getByRole('button', { name: /Expand explore: Isolated edit/ }));
+    expect(screen.getByText('Pending review')).toBeInTheDocument();
+    expect(screen.getByText('src/changed.ts')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Review & merge' }));
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('allows an explicit discard and protects the action while it is running', async () => {
+    let release!: () => void;
+    const pending = new Promise<subagents.SubagentWorktreeReview>((resolve) => { release = () => resolve({
+      status: 'discarded',
+      filesChanged: ['src/changed.ts'],
+      reason: 'discarded-by-user',
+    }); });
+    const discard = vi.spyOn(subagents, 'discardSubagentWorktree').mockReturnValue(pending);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    upsertSubagentActivity(makeActivity({
+      id: 'discard',
+      sessionId: 's',
+      description: 'Discardable edit',
+      worktreeReview: { status: 'pending', filesChanged: ['src/changed.ts'] },
+    }));
+
+    render(<SubagentsPanel sessionId="s" />);
+    fireEvent.click(screen.getByRole('button', { name: /Expand explore: Discardable edit/ }));
+    const button = screen.getByRole('button', { name: 'Discard' });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(discard).toHaveBeenCalledOnce();
+
+    release();
+    await waitFor(() => expect(discard).toHaveBeenCalledOnce());
   });
 });

@@ -135,13 +135,16 @@ export class CheckpointStore {
       this.workspaceRoot,
       `openllm-checkpoint-${promptIndex}`,
     );
+    if (!created.success || !created.checkpoint || !created.checkpoint.stashRef) {
+      throw new Error(created.error || 'Unable to create a valid workspace checkpoint');
+    }
 
     const record: CheckpointRecord = {
-      id: `cp-${Date.now().toString(36)}`,
+      id: `cp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       promptIndex,
       message,
       timestamp: new Date().toISOString(),
-      gitRef: created.success && created.checkpoint ? created.checkpoint.stashRef : 'none',
+      gitRef: created.checkpoint.stashRef,
       fileState: fileState.toJSON(),
       stepCount,
       restoredFrom: false,
@@ -204,6 +207,8 @@ export interface SessionSnapshot {
   todos?: string[];
   /** Last completed tool step (for resume context). */
   lastStep?: number;
+  /** Why the previous runner stopped. Interrupted/failed runs remain resumable. */
+  outcome?: 'completed' | 'failed' | 'interrupted';
 }
 
 export class SessionRecovery {

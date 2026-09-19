@@ -24,7 +24,6 @@ const REAL_READ_TOOLS = [
   'lsp',
   'git_status',
   'git_diff',
-  'git_branch',
   'memory_recall',
   'search_mcp_tools',
   'todowrite',
@@ -61,11 +60,26 @@ describe('HeuristicPermissionClassifier (B1)', () => {
     expect(out.verdict).toBe('allow');
   });
 
-  it('recognizes real write tools as workspace-scoped allows', async () => {
+  it('requires approval for real workspace mutation tools', async () => {
     const c = new HeuristicPermissionClassifier();
     for (const name of ['write_file', 'edit_file', 'apply_patch', 'batch_patch']) {
       const out = await c.classify({ toolName: name, args: { path: '/ws/a.ts' }, workspaceRoot: '/ws' });
-      expect(out.verdict, name).toBe('allow');
+      expect(out.verdict, name).toBe('ask');
     }
+  });
+
+  it('requires approval when git_branch creates a branch', async () => {
+    const c = new HeuristicPermissionClassifier();
+    expect(isAutoModeAllowlistedToolName('git_branch')).toBe(false);
+    await expect(c.classify({
+      toolName: 'git_branch',
+      args: { name: 'feature/safe' },
+      workspaceRoot: '/ws',
+    })).resolves.toMatchObject({ verdict: 'ask' });
+    await expect(c.classify({
+      toolName: 'git_branch',
+      args: {},
+      workspaceRoot: '/ws',
+    })).resolves.toMatchObject({ verdict: 'allow' });
   });
 });

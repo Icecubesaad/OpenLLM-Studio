@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   AgentRunner,
+  hasActiveAgentRun,
   buildToolFailureRecoveryPrompt,
   classifyGenerationError,
   isPlanMarkdownPath,
@@ -52,6 +53,9 @@ let mockTodos: string[] = [];
 const mockExecutor = {
   setPlanMode: vi.fn(),
   setAutoApprove: vi.fn(),
+  setRunId: vi.fn(),
+  setSessionId: vi.fn(),
+  killOwnedProcesses: vi.fn(async () => 0),
   setDepth: vi.fn(),
   beginStep: vi.fn(),
   endStep: vi.fn(),
@@ -132,17 +136,49 @@ vi.mock('./toolExecutor', () => {
 // Mock other dependencies that may touch the backend or heavy logic.
 vi.mock('./tools', async () => {
   const actual = await vi.importActual<typeof import('./tools')>('./tools');
+  const mockTool = (name: string, properties: Record<string, unknown> = {}) => ({
+    type: 'function',
+    function: {
+      name,
+      description: `Mock ${name} tool.`,
+      parameters: {
+        type: 'object',
+        properties,
+        required: Object.keys(properties),
+      },
+    },
+  });
+
   return {
     ...actual,
     getToolsForModel: vi.fn(async () => [
-      { function: { name: 'read_file' } },
-      { function: { name: 'write_file' } },
-      { function: { name: 'edit_file' } },
-      { function: { name: 'run_command' } },
-      { function: { name: 'attempt_completion' } },
-      { function: { name: 'todowrite' } },
-      { function: { name: 'search_code' } },
-      { function: { name: 'list_directory' } },
+      mockTool('read_file', {
+        path: { type: 'string', description: 'Workspace-relative file path.' },
+      }),
+      mockTool('write_file', {
+        path: { type: 'string', description: 'Workspace-relative file path.' },
+        content: { type: 'string', description: 'File contents to write.' },
+      }),
+      mockTool('edit_file', {
+        path: { type: 'string', description: 'Workspace-relative file path.' },
+        old_text: { type: 'string', description: 'Text to replace.' },
+        new_text: { type: 'string', description: 'Replacement text.' },
+      }),
+      mockTool('run_command', {
+        command: { type: 'string', description: 'Command to run.' },
+      }),
+      mockTool('attempt_completion', {
+        summary: { type: 'string', description: 'Completion summary.' },
+      }),
+      mockTool('todowrite', {
+        items: { type: 'string', description: 'Todo items.' },
+      }),
+      mockTool('search_code', {
+        query: { type: 'string', description: 'Search query.' },
+      }),
+      mockTool('list_directory', {
+        path: { type: 'string', description: 'Workspace-relative directory path.' },
+      }),
     ]),
   };
 });
@@ -294,6 +330,10 @@ describe('AgentRunner', () => {
     const result = await runner.run([{ role: 'user', content: 'Create a file' }]);
 
     expect(result.completed).toBe(true);
+    expect(result.runId).toMatch(/^agent-run-/);
+    expect(mockExecutor.setRunId).toHaveBeenCalledWith(result.runId);
+    expect(mockExecutor.killOwnedProcesses).toHaveBeenCalledWith(result.runId);
+    expect(hasActiveAgentRun('/tmp/ws')).toBe(false);
     expect(result.summary).toBe('All done');
     expect(result.steps).toBe(1);
     expect(messages.length).toBeGreaterThanOrEqual(1);
@@ -750,7 +790,7 @@ describe('AgentRunner', () => {
     const result = await runPromise;
     expect(result.steps).toBe(0);
     expect(runner.running).toBe(false);
-    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith('user_stop');
   });
 
   it('fires onPhase with valid AgentPhase values', async () => {
@@ -1414,11 +1454,12 @@ describe('AgentRunner', () => {
     const onNeedsApproval = vi.fn(async (payload) => {
       return payload.command === '__TOOL__write_file';
     });
+    const onFileModified = vi.fn();
 
     const runner = new AgentRunner({
       modelName: 'qwen2.5-coder',
       workspaceRoot: '/tmp/ws',
-      callbacks: { onNeedsApproval },
+      callbacks: { onNeedsApproval, onFileModified },
     });
 
     const result = await runner.run([{ role: 'user', content: 'write a file' }]);
@@ -1432,6 +1473,7 @@ describe('AgentRunner', () => {
       'allow',
     );
     expect(result.pendingEdits).toHaveLength(1);
+    expect(onFileModified).toHaveBeenCalledTimes(1);
     expect(mockExecutor.runApprovedCommand).not.toHaveBeenCalled();
   });
 
@@ -2085,6 +2127,7 @@ describe('AgentRunner weak model loop safeguards', () => {
     // The repeated-call guard supersedes the slower zero-content threshold:
     // it warns after the third identical call, then stops on the fourth.
     expect(result.steps).toBe(4);
+    expect(codingAgentChat).toHaveBeenCalledTimes(4);
     expect(messages.some((m) => m.content.includes('stuck in a tool loop'))).toBe(true);
   });
 

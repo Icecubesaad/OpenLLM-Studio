@@ -23,6 +23,7 @@ import {
   getSubagentContextBudget,
 } from './modelTiers';
 import { MAX_SUBAGENT_DEPTH, MAX_SUBAGENTS_PER_SESSION } from './agents';
+import { MODEL_TURN_TIMEOUT_MS } from './agentConstants';
 
 const codingAgentChat = vi.fn();
 const executeToolWithLimits = vi.fn();
@@ -1223,10 +1224,11 @@ describe('runBatchSubagents', () => {
       { agentName: 'explore', description: 'T2', workspaceRoot: '/w', modelName: 'm', sessionId: 'sess-1' },
     ]);
 
-    // Each call should have a different streamId (derived session ID)
+    // codingAgentChat receives streamId before the per-turn timeout.
     const calls = codingAgentChat.mock.calls;
-    const sessionIds = calls.map(c => c[c.length - 1]);
+    const sessionIds = calls.map(c => c[7]);
     expect(new Set(sessionIds).size).toBeGreaterThan(1);
+    expect(calls.every((call) => call[8] === MODEL_TURN_TIMEOUT_MS)).toBe(true);
   });
 
   it('returns error results when depth exceeds MAX_SUBAGENT_DEPTH', async () => {

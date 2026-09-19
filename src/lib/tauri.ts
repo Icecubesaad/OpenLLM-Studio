@@ -151,8 +151,8 @@ export async function sendChatMessage(
   });
 }
 
-export async function stopChatGeneration(): Promise<void> {
-  return await invoke<void>('stop_chat_generation');
+export async function stopChatGeneration(requestId?: string): Promise<void> {
+  return await invoke<void>('stop_chat_generation', { requestId: requestId ?? null });
 }
 
 export async function deleteModel(modelName: string): Promise<void> {

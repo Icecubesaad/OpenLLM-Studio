@@ -419,6 +419,11 @@ export const mockHandlers: Record<
   }),
   set_clipboard_text: async () => undefined,
 
+  terminal_create: async () => undefined,
+  terminal_write: async () => undefined,
+  terminal_resize: async () => undefined,
+  terminal_kill: async () => undefined,
+
   run_git_command: async (args: Record<string, unknown>) => {
     const gitArgs = (args.args ?? []) as string[];
     const command = gitArgs.join(' ');
@@ -517,9 +522,11 @@ export const mockHandlers: Record<
 
   // No-op in browser dev: the backend scope guard only exists in the Tauri build.
   set_workspace_root: async () => undefined,
+  clear_workspace_root: async () => undefined,
 
   sandbox_status: async () => ({ active: false, profile: 'none' }),
   sandbox_apply: async () => ({ applied: true, profile: 'workspace' }),
+  sandbox_clear: async () => undefined,
   sandbox_validate_path: async () => undefined,
 
   get_crash_log: async () => 'No crash log available (browser mock).',
@@ -666,10 +673,20 @@ export const mockHandlers: Record<
   runtime_version: async () => 'mock-0.0.0',
 
   git_checkpoint: async () => undefined,
-  git_undo_checkpoint: async () => undefined,
 
   create_workspace_directory: async () => undefined,
-  delete_workspace_path: async () => undefined,
+  delete_workspace_path: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const target = normalizePath(String(args.path ?? '')).replace(/^\.\//, '').replace(/\/$/, '');
+    const files = ensureFiles(workspaceRoot);
+    for (const filePath of Object.keys(files)) {
+      if (filePath === target || filePath.startsWith(`${target}/`)) {
+        delete files[filePath];
+      }
+    }
+    saveStore(store);
+    return undefined;
+  },
   rename_workspace_path: async () => undefined,
   duplicate_workspace_path: async (args: Record<string, unknown>) =>
     `${args.path ?? ''}.copy`,

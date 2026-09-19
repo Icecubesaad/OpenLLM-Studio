@@ -2,18 +2,22 @@ import { invoke, isTauri } from '../tauriInvoke';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
 
+async function invalidateHybridIndexAfterMutation(workspaceRoot: string): Promise<void> {
+  try {
+    const { invalidateHybridIndex } = await import('./hybridIndex');
+    invalidateHybridIndex(workspaceRoot);
+  } catch {
+    // Retrieval cache invalidation must not turn a successful write into a failed operation.
+  }
+}
+
 export async function openFolderDialog(): Promise<string | null> {
   const selected = await invoke<string | null>('open_folder_dialog');
   if (!selected) {
     return null;
   }
 
-  // Normalize Windows extended-length paths for downstream tools/components.
-  if (selected.startsWith('\\\\?\\')) {
-    return selected.slice(4);
-  }
-
-  return selected;
+  return normalizeNativePath(selected);
 }
 
 export async function openFileDialog(): Promise<string | null> {
@@ -21,10 +25,16 @@ export async function openFileDialog(): Promise<string | null> {
   if (!selected) {
     return null;
   }
-  if (selected.startsWith('\\\\?\\')) {
-    return selected.slice(4);
+  return normalizeNativePath(selected);
+}
+
+function normalizeNativePath(path: string): string {
+  // Preserve UNC semantics when removing the Windows extended-length prefix:
+  // `\\?\UNC\server\share` maps to `\\server\share`, not `UNC\server\share`.
+  if (/^\\\\\?\\UNC\\/i.test(path)) {
+    return `\\\\${path.slice('\\\\?\\UNC\\'.length)}`;
   }
-  return selected;
+  return path.startsWith('\\\\?\\') ? path.slice(4) : path;
 }
 
 export interface SandboxStatus {
@@ -34,7 +44,7 @@ export interface SandboxStatus {
 
 export async function applySandbox(
   workspaceRoot: string,
-  networkEnabled = true,
+  networkEnabled = false,
 ): Promise<{ applied: boolean; profile: string; already_active?: boolean }> {
   return invoke('sandbox_apply', {
     workspaceRoot,
@@ -88,14 +98,16 @@ export async function writeWorkspaceFile(
   content: string,
   workspaceRoot: string
 ): Promise<void> {
-  return await invoke<void>('write_workspace_file', { path, content, workspaceRoot });
+  await invoke<void>('write_workspace_file', { path, content, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function listWorkspaceFiles(
   dir: string,
-  workspaceRoot: string
+  workspaceRoot: string,
+  includeHidden = false,
 ): Promise<FileNode[]> {
-  return await invoke<FileNode[]>('list_workspace_files', { dir, workspaceRoot });
+  return await invoke<FileNode[]>('list_workspace_files', { dir, workspaceRoot, includeHidden });
 }
 
 export interface GlobalSkill {
@@ -185,7 +197,9 @@ export async function applyDiff(
   path: string,
   workspaceRoot: string
 ): Promise<string> {
-  return await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
+  const result = await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
+  return result;
 }
 
 /** Metrics from llama-server / cloud providers (optional — not all paths fill this). */
@@ -206,6 +220,13 @@ export interface ChatCompletionResult {
   metrics?: InferenceMetrics | null;
 }
 
+function createGenerationRequestId(): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `coding-${random}`;
+}
+
 export async function codingAgentChat(
   modelName: string,
   messages: { role: string; content: string; tool_call_id?: string; tool_calls?: ToolCallResult[] }[],
@@ -217,7 +238,10 @@ export async function codingAgentChat(
   streamId?: string,
   /** Wall-clock cap for this model turn. 0 / omitted = no extra timeout. */
   timeoutMs?: number,
+  /** Exact native cancellation key for this model turn. */
+  requestId?: string,
 ): Promise<ChatCompletionResult> {
+  const effectiveRequestId = requestId ?? createGenerationRequestId();
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,
@@ -226,6 +250,7 @@ export async function codingAgentChat(
     provider: provider ?? null,
     forceGrammar: forceGrammar ?? false,
     streamId: streamId ?? null,
+    requestId: effectiveRequestId,
   });
 
   // Race abort + optional timeout. Once settled, ignore late invoke results so
@@ -243,6 +268,7 @@ export async function codingAgentChat(
     };
 
     const onAbort = () => {
+      void stopAgentGeneration(effectiveRequestId);
       settle(() => reject(new DOMException('Aborted', 'AbortError')));
     };
 
@@ -254,6 +280,7 @@ export async function codingAgentChat(
 
     if (timeoutMs && timeoutMs > 0) {
       timer = setTimeout(() => {
+        void stopAgentGeneration(effectiveRequestId);
         settle(() =>
           reject(
             new Error(
@@ -278,10 +305,10 @@ export async function codingAgentChat(
  * the Rust invoke keeps generating and burns tokens. Best-effort — no-op in
  * non-Tauri (test/Node) contexts.
  */
-export async function stopAgentGeneration(): Promise<void> {
+export async function stopAgentGeneration(requestId?: string): Promise<void> {
   if (!isTauri()) return;
   try {
-    await invoke('stop_chat_generation');
+    await invoke('stop_chat_generation', { requestId: requestId ?? null });
   } catch {
     // Best-effort — the stream may already have finished.
   }
@@ -404,7 +431,8 @@ export async function deleteAgentSession(sessionId: string): Promise<void> {
 }
 
 export async function createWorkspaceDirectory(path: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+  await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function ensureWorkspaceDir(path: string, workspaceRoot: string): Promise<void> {
@@ -416,23 +444,27 @@ export async function ensureWorkspaceDir(path: string, workspaceRoot: string): P
 }
 
 export async function deleteWorkspacePath(path: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('delete_workspace_path', { path, workspaceRoot });
+  await invoke<void>('delete_workspace_path', { path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function renameWorkspacePath(oldPath: string, newPath: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
+  await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function duplicateWorkspacePath(path: string, workspaceRoot: string): Promise<string> {
-  return await invoke<string>('duplicate_workspace_path', { path, workspaceRoot });
+  const result = await invoke<string>('duplicate_workspace_path', { path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
+  return result;
 }
 
 export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
   return await invoke<void>('git_checkpoint', { workspaceRoot, message });
 }
 
-export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
-  return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
+export async function gitCommitWorkspace(workspaceRoot: string, message: string): Promise<string> {
+  return await invoke<string>('git_commit_workspace', { workspaceRoot, message });
 }
 
 /** Keep the oldest `keepCount` messages of an agent session and delete the rest. */
@@ -659,6 +691,7 @@ export interface McpServerStatus {
   running: boolean;
   tool_count: number;
   error: string | null;
+  last_log: string | null;
 }
 
 export interface McpDiscoveredTool {
@@ -700,42 +733,42 @@ export interface McpRegistryEntry {
   env_schema?: { key: string; label: string; required: boolean; secret: boolean; placeholder?: string; help_url?: string }[];
 }
 
-export interface McpServerStatus {
-  name: string;
-  transport: string;
-  running: boolean;
-  tool_count: number;
-  error: string | null;
-  // M0: most recent captured stderr (joined)
-  last_log: string | null;
+export async function mcpListServers(workspaceRoot: string): Promise<McpServerStatus[]> {
+  return await invoke<McpServerStatus[]>('mcp_list_servers', { workspaceRoot });
 }
 
-export async function mcpListServers(): Promise<McpServerStatus[]> {
-  return await invoke<McpServerStatus[]>('mcp_list_servers');
+export async function mcpStartAll(workspaceRoot: string): Promise<McpStartResult> {
+  return await invoke<McpStartResult>('mcp_start_all', { workspaceRoot });
 }
 
-export async function mcpStartAll(): Promise<McpStartResult> {
-  return await invoke<McpStartResult>('mcp_start_all');
+export async function mcpStartServer(name: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('mcp_start_server', { name, workspaceRoot });
 }
 
-export async function mcpStartServer(name: string): Promise<void> {
-  return await invoke<void>('mcp_start_server', { name });
+export async function mcpStopServer(name: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('mcp_stop_server', { name, workspaceRoot });
 }
 
-export async function mcpStopServer(name: string): Promise<void> {
-  return await invoke<void>('mcp_stop_server', { name });
-}
-
-export async function mcpTestConnection(name: string, workspaceRoot?: string): Promise<void> {
+export async function mcpTestConnection(name: string, workspaceRoot: string): Promise<void> {
   return await invoke<void>('mcp_test_connection', { name, workspaceRoot });
 }
 
-export async function mcpListTools(): Promise<McpDiscoveredTool[]> {
-  return await invoke<McpDiscoveredTool[]>('mcp_list_tools');
+export async function mcpListTools(workspaceRoot: string): Promise<McpDiscoveredTool[]> {
+  return await invoke<McpDiscoveredTool[]>('mcp_list_tools', { workspaceRoot });
 }
 
-export async function mcpCallTool(serverName: string, toolName: string, arguments_: Record<string, unknown>): Promise<string> {
-  return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
+export async function mcpCallTool(
+  serverName: string,
+  toolName: string,
+  arguments_: Record<string, unknown>,
+  workspaceRoot: string,
+): Promise<string> {
+  return await invoke<string>('mcp_call_tool', {
+    serverName,
+    toolName,
+    arguments: arguments_,
+    workspaceRoot,
+  });
 }
 
 export async function mcpGetConfig(workspaceRoot?: string): Promise<{ servers: McpConfigServer[] }> {
@@ -746,8 +779,8 @@ export async function mcpGetProjectOverrides(workspaceRoot?: string): Promise<st
   return await invoke<string[]>('mcp_get_project_overrides', { workspaceRoot });
 }
 
-export async function mcpImportFromClaudeCursor(sourcePath: string): Promise<string[]> {
-  return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath });
+export async function mcpImportFromClaudeCursor(sourcePath: string, workspaceRoot: string): Promise<string[]> {
+  return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath, workspaceRoot });
 }
 
 export async function mcpEncryptSecret(plain: string): Promise<string> {
@@ -775,8 +808,8 @@ export async function getTelemetrySummary(): Promise<TelemetrySummary> {
   return await invoke<TelemetrySummary>('get_telemetry_summary');
 }
 
-export async function mcpSaveConfig(config: unknown): Promise<void> {
-  return await invoke<void>('mcp_save_config', { config });
+export async function mcpSaveConfig(config: unknown, workspaceRoot?: string): Promise<void> {
+  return await invoke<void>('mcp_save_config', { config, workspaceRoot });
 }
 
 export async function loadPermissions(workspaceRoot: string): Promise<Record<string, string>> {

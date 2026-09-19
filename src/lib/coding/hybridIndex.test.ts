@@ -122,4 +122,90 @@ describe('HybridIndex', () => {
     expect(results.length).toBeLessThanOrEqual(2);
     expect(results[0].score).toBeGreaterThan(0);
   });
+
+  it('reindexes a same-root workspace after invalidation', async () => {
+    const baseIndex = new CodebaseIndex();
+    const indexWorkspace = vi.spyOn(baseIndex, 'indexWorkspace');
+    const keywordSearch = vi.spyOn(baseIndex, 'keywordSearch');
+    const semanticSearch = vi.spyOn(baseIndex, 'semanticSearch');
+    keywordSearch.mockResolvedValue([makeResult('src/old.ts', 1, 'old', 0.9)]);
+    semanticSearch.mockResolvedValue([]);
+
+    const index = new HybridIndex(baseIndex);
+    await index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: false });
+    expect((await index.search('query', 1))[0].path).toBe('src/old.ts');
+
+    keywordSearch.mockResolvedValue([makeResult('src/new.ts', 1, 'new', 0.9)]);
+    index.invalidate('/ws');
+    await index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: false });
+
+    expect(indexWorkspace).toHaveBeenCalledTimes(2);
+    expect((await index.search('query', 1))[0].path).toBe('src/new.ts');
+  });
+
+  it('does not publish an index invalidated while it is rebuilding', async () => {
+    const baseIndex = new CodebaseIndex();
+    let releaseIndex!: () => void;
+    let indexStarted!: () => void;
+    const indexReady = new Promise<void>((resolve) => { releaseIndex = resolve; });
+    const started = new Promise<void>((resolve) => { indexStarted = resolve; });
+    const indexWorkspace = vi.spyOn(baseIndex, 'indexWorkspace').mockImplementation(async () => {
+      indexStarted();
+      await indexReady;
+    });
+
+    const index = new HybridIndex(baseIndex);
+    const indexing = index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: false });
+    await started;
+    index.invalidate('/ws');
+    releaseIndex();
+    await indexing;
+
+    expect(indexWorkspace).toHaveBeenCalledTimes(1);
+    expect(await index.search('query')).toEqual([]);
+  });
+
+  it('reindexes a same-root workspace when options change', async () => {
+    const baseIndex = new CodebaseIndex();
+    const indexWorkspace = vi.spyOn(baseIndex, 'indexWorkspace');
+    const index = new HybridIndex(baseIndex);
+
+    await index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: false });
+    await index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: false });
+    await index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: true });
+
+    expect(indexWorkspace).toHaveBeenCalledTimes(2);
+    expect(indexWorkspace).toHaveBeenLastCalledWith('/ws', {
+      useGraphSignals: false,
+      useGitSignals: true,
+    });
+  });
+
+  it('only invalidates the matching workspace and normalizes root separators', async () => {
+    const baseIndex = new CodebaseIndex();
+    const indexWorkspace = vi.spyOn(baseIndex, 'indexWorkspace');
+    const index = new HybridIndex(baseIndex);
+    const options = { useGraphSignals: false, useGitSignals: false };
+
+    await index.indexWorkspace('/ws/', options);
+    index.invalidate('/other');
+    await index.indexWorkspace('/ws', options);
+    expect(indexWorkspace).toHaveBeenCalledTimes(1);
+
+    index.invalidate('/ws');
+    await index.indexWorkspace('/ws', options);
+    expect(indexWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears disabled signal state when same-root options change', async () => {
+    const baseIndex = new CodebaseIndex();
+    const indexWorkspace = vi.spyOn(baseIndex, 'indexWorkspace');
+    const index = new HybridIndex(baseIndex);
+
+    await index.indexWorkspace('/ws', { useGraphSignals: true, useGitSignals: false });
+    await index.indexWorkspace('/ws', { useGraphSignals: false, useGitSignals: false });
+
+    expect(indexWorkspace).toHaveBeenCalledTimes(2);
+    expect(CodeGraph).toHaveBeenCalledTimes(1);
+  });
 });

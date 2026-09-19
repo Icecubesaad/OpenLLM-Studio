@@ -35,15 +35,16 @@ fn main() {
         check(label, ok);
     };
 
-    // --- Case-insensitive delete (symptom #1: "comes back after restart") ---
+    // --- Normalized delete (case-insensitive on Windows only) ---
     {
         let db = tmp_db();
         ensure_schema_db(&db).expect("ensure schema");
-        // Stored with Windows-style mixed casing, as older builds did.
-        upsert_project_db(&db, "C:\\Users\\saadq\\MyProject".into(), "MyProject".into())
-            .expect("upsert");
-        // Frontend passes the fully-lowercased normalized root.
-        delete_project_db(&db, "c:/users/saadq/myproject".into()).expect("delete");
+        #[cfg(windows)]
+        let (stored, lookup) = (r"C:\Users\saadq\MyProject", "c:/users/saadq/myproject");
+        #[cfg(not(windows))]
+        let (stored, lookup) = ("/Work/MyProject", "/Work/MyProject");
+        upsert_project_db(&db, stored.into(), "MyProject".into()).expect("upsert");
+        delete_project_db(&db, lookup.into()).expect("delete");
         let remaining = list_projects_db(&db).expect("list");
         assert("delete removes project despite casing mismatch", remaining.is_empty());
         let _ = std::fs::remove_file(&db);
@@ -53,11 +54,15 @@ fn main() {
     {
         let db = tmp_db();
         ensure_schema_db(&db).expect("ensure schema");
-        upsert_project_db(&db, "C:\\Proj".into(), "Proj".into()).expect("upsert");
-        create_agent_session_db(&db, "New Chat".into(), "qwen".into(), "c:/proj".into())
+        #[cfg(windows)]
+        let (stored, lookup) = (r"C:\Proj", "c:/proj");
+        #[cfg(not(windows))]
+        let (stored, lookup) = ("/Work/Proj", "/Work/Proj");
+        upsert_project_db(&db, stored.into(), "Proj".into()).expect("upsert");
+        create_agent_session_db(&db, "New Chat".into(), "qwen".into(), lookup.into())
             .expect("create session");
-        delete_project_db(&db, "c:/proj".into()).expect("delete");
-        let sessions = list_agent_sessions_db(&db, "c:/proj".into()).expect("list sessions");
+        delete_project_db(&db, lookup.into()).expect("delete");
+        let sessions = list_agent_sessions_db(&db, lookup.into()).expect("list sessions");
         assert("deleting a project cascades its sessions", sessions.is_empty());
         let _ = std::fs::remove_file(&db);
     }
@@ -66,8 +71,12 @@ fn main() {
     {
         let db = tmp_db();
         ensure_schema_db(&db).expect("ensure schema");
-        upsert_project_db(&db, "C:\\Proj".into(), "Proj".into()).expect("upsert 1");
-        upsert_project_db(&db, "c:/proj".into(), "Proj".into()).expect("upsert 2");
+        #[cfg(windows)]
+        let roots = (r"C:\Proj", "c:/proj");
+        #[cfg(not(windows))]
+        let roots = ("/Work/Proj", "/Work/Proj/");
+        upsert_project_db(&db, roots.0.into(), "Proj".into()).expect("upsert 1");
+        upsert_project_db(&db, roots.1.into(), "Proj".into()).expect("upsert 2");
         let all = list_projects_db(&db).expect("list");
         assert("upsert of same path (diff casing) yields one row", all.len() == 1);
         let _ = std::fs::remove_file(&db);
@@ -77,17 +86,22 @@ fn main() {
     {
         let db = tmp_db();
         ensure_schema_db(&db).expect("ensure schema");
-        // Simulate legacy rows written before the fix with inconsistent casing.
+        // Simulate legacy rows written before the fix with inconsistent casing
+        // (or a trailing separator on POSIX, where case is significant).
+        #[cfg(windows)]
+        let legacy_roots = (r"C:\SameProj", "c:/sameproj");
+        #[cfg(not(windows))]
+        let legacy_roots = ("/Work/SameProj/", "/Work/SameProj");
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
             conn.execute(
                 "INSERT INTO projects (workspace_root, name, last_opened_at) VALUES (?1,?2,?3)",
-                rusqlite::params!["C:\\SameProj", "A", "2026-01-01T00:00:00Z"],
+                rusqlite::params![legacy_roots.0, "A", "2026-01-01T00:00:00Z"],
             )
             .unwrap();
             conn.execute(
                 "INSERT INTO projects (workspace_root, name, last_opened_at) VALUES (?1,?2,?3)",
-                rusqlite::params!["c:/sameproj", "B", "2026-02-01T00:00:00Z"],
+                rusqlite::params![legacy_roots.1, "B", "2026-02-01T00:00:00Z"],
             )
             .unwrap();
         }
@@ -96,8 +110,16 @@ fn main() {
         let all = list_projects_db(&db).expect("list");
         assert("pre-existing mixed-case dupes collapse to one row", all.len() == 1);
         assert(
-            "normalized row is fully lowercased",
-            all.first().map(|p| p.workspace_root == "c:/sameproj").unwrap_or(false),
+            "normalized row has platform-safe spelling",
+            all.first()
+                .map(|p| {
+                    if cfg!(windows) {
+                        p.workspace_root == "c:/sameproj"
+                    } else {
+                        p.workspace_root == "/Work/SameProj"
+                    }
+                })
+                .unwrap_or(false),
         );
         let _ = std::fs::remove_file(&db);
     }

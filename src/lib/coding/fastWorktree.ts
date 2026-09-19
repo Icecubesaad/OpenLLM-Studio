@@ -1,20 +1,105 @@
 /**
  * Fast Worktree — high-performance git worktree management for parallel agents.
  *
- * Modeled on Grok Build's xai-fast-worktree crate. Provides:
- *   - CoW (copy-on-write) worktree creation
- *   - Worktree pooling (pre-created worktrees for instant agent spawn)
- *   - Auto GC (garbage collect stale worktrees)
- *   - SQLite metadata tracking
- *   - Dirty file replication
- *   - Worktree sync API
- *
- * On Linux, uses CoW cloning (cp --reflink=always) and optionally BTRFS
- * snapshots for O(1) worktree creation. On macOS/Windows, falls back to
- * git worktree add + parallel file copy.
+ * Worktree commands run through the terminal IPC, which accepts a shell
+ * command string rather than an argv array. Every value supplied to a command
+ * is therefore quoted for the shell used by the terminal runner.
  */
 
-import { terminalRunCommand } from './terminal';
+import { terminalRunCommand, type CommandOutput } from './terminal';
+
+export type WorktreePlatform = 'linux' | 'macos' | 'windows';
+
+/** Quote a complete shell argument for the platform used by terminal.ts. */
+export function shellQuote(value: string, platform: WorktreePlatform): string {
+  if (platform === 'windows') {
+    // terminal.ts switches to cmd.exe when these sequences appear anywhere in
+    // the command text, even inside a PowerShell-quoted argument. Refuse such
+    // paths rather than changing shells and weakening the quoting guarantee.
+    if (/&&|\|\||\$\(|;;/.test(value)) {
+      throw new Error('Windows worktree paths cannot contain shell-routing sequences');
+    }
+    // terminal_run_command uses PowerShell for standalone Windows commands.
+    return `'${value.split("'").join("''")}'`;
+  }
+
+  // POSIX shells only treat a single quote as literal inside a single-quoted
+  // word when it is closed, escaped, and opened again.
+  return `'${value.split("'").join(`'"'"'`)}'`;
+}
+
+function safeBranchPart(value: string, fallback: string): string {
+  const part = value
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return part || fallback;
+}
+
+function normalizeRelativePath(value: string): string {
+  return value;
+}
+
+function isSafeRelativePath(value: string): boolean {
+  const normalized = normalizeRelativePath(value);
+  if (
+    !normalized ||
+    normalized.startsWith('/') ||
+    normalized.includes('\\') ||
+    /^[A-Za-z]:/.test(normalized) ||
+    normalized.includes('\0')
+  ) {
+    return false;
+  }
+
+  return normalized.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..');
+}
+
+interface WorktreeChange {
+  code: string;
+  path: string;
+}
+
+/** Parse `git status --porcelain=v1 -z` without allowing path text to become syntax. */
+function parsePorcelainStatus(output: string): WorktreeChange[] | null {
+  if (!output) return [];
+
+  const records = output.split('\0');
+  if (records[records.length - 1] === '') records.pop();
+
+  const changes: WorktreeChange[] = [];
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (!record || record.length < 4 || record[2] !== ' ') return null;
+
+    const code = record.slice(0, 2);
+    let path = record.slice(3);
+    if (code.includes('R') || code.includes('C')) {
+      const renamedPath = records[++index];
+      if (renamedPath === undefined || !renamedPath) return null;
+
+      // A rename is represented as delete-old + add-new for the copy-back
+      // operation. A copy only needs the new path.
+      if (code.includes('R')) changes.push({ code: 'D ', path });
+      path = renamedPath;
+      changes.push({ code: 'A ', path });
+      continue;
+    }
+
+    changes.push({ code, path });
+  }
+
+  return changes;
+}
+
+function commandFailure(action: string, result: CommandOutput): Error {
+  const detail = (result.stderr || result.stdout || `exit code ${result.exit_code}`).trim().slice(0, 400);
+  return new Error(`${action} failed${detail ? `: ${detail}` : ''}`);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 // ── Types ──
 
@@ -24,7 +109,7 @@ export interface WorktreeRecord {
   branch: string;
   createdAt: string;
   lastUsedAt: string;
-  status: 'active' | 'idle' | 'stale' | 'removed';
+  status: 'active' | 'idle' | 'stale' | 'awaiting-review' | 'removed';
   /** Agent session ID using this worktree, if any. */
   sessionId: string | null;
   /** Whether this worktree was created from the pool. */
@@ -70,131 +155,183 @@ export class FastWorktreeManager {
   private config: WorktreePoolConfig;
   private pool: WorktreeRecord[] = [];
   private worktreeBase: string;
+  private idSequence = 0;
+  private platformPromise: Promise<WorktreePlatform> | null = null;
 
   constructor(repoRoot: string, config: Partial<WorktreePoolConfig> = {}) {
-    this.repoRoot = repoRoot.replace(/[/\\]+$/, '');
+    const trimmedRoot = repoRoot.replace(/[/\\]+$/, '');
+    this.repoRoot = trimmedRoot || (repoRoot.startsWith('/') ? '/' : repoRoot);
+    if (!this.repoRoot) throw new Error('A repository root is required for worktree management');
     this.config = { ...DEFAULT_POOL_CONFIG, ...config };
     this.worktreeBase = `${this.repoRoot}/.openllm/worktrees`;
+  }
+
+  private nextWorktreeId(): string {
+    this.idSequence++;
+    return `wt-${Date.now().toString(36)}-${this.idSequence.toString(36)}`;
+  }
+
+  private async getPlatform(): Promise<WorktreePlatform> {
+    if (!this.platformPromise) this.platformPromise = this.detectPlatform();
+    return this.platformPromise;
+  }
+
+  private async runChecked(command: string, action: string): Promise<CommandOutput> {
+    const result = await terminalRunCommand(command, this.repoRoot);
+    if (result.exit_code !== 0) throw commandFailure(action, result);
+    return result;
+  }
+
+  private mkdirCommand(platform: WorktreePlatform, path: string): string {
+    const quoted = shellQuote(path, platform);
+    return platform === 'windows'
+      ? `New-Item -ItemType Directory -Force -Path ${quoted}`
+      : `mkdir -p ${quoted}`;
+  }
+
+  private copyCommand(platform: WorktreePlatform, source: string, destination: string): string {
+    const quotedSource = shellQuote(source, platform);
+    const quotedDestination = shellQuote(destination, platform);
+    return platform === 'windows'
+      ? `Copy-Item -LiteralPath ${quotedSource} -Destination ${quotedDestination} -Force`
+      : `cp -- ${quotedSource} ${quotedDestination}`;
+  }
+
+  private removeFileCommand(platform: WorktreePlatform, path: string): string {
+    const quoted = shellQuote(path, platform);
+    return platform === 'windows'
+      ? `Remove-Item -LiteralPath ${quoted} -Force -ErrorAction Stop`
+      : `rm -f -- ${quoted}`;
+  }
+
+  private parentPath(path: string): string {
+    const separator = path.lastIndexOf('/');
+    return separator > 0 ? path.slice(0, separator) : this.repoRoot;
   }
 
   /** Create a new worktree for an agent session. */
   async createWorktree(sessionId: string, branchPrefix: string = 'agent'): Promise<WorktreeReport> {
     const startTime = Date.now();
-    const id = `wt-${Date.now().toString(36)}`;
-    const branch = `${branchPrefix}/${sessionId.slice(0, 8)}`;
+    const id = this.nextWorktreeId();
+    const branch = `${safeBranchPart(branchPrefix, 'agent')}/${id}-${safeBranchPart(sessionId.slice(0, 8), 'session')}`;
     const worktreePath = `${this.worktreeBase}/${id}`;
+    const platform = await this.getPlatform();
+    let worktreeAdded = false;
 
-    // Ensure base directory exists
-    await terminalRunCommand(`mkdir -p "${this.worktreeBase}"`, this.repoRoot);
-
-    // Try CoW creation first (Linux), fall back to git worktree
-    let creationMode: WorktreeReport['creationMode'] = 'git-worktree';
-    let filesCopied = 0;
-
-    // Create git worktree
-    const wtResult = await terminalRunCommand(
-      `git worktree add -b "${branch}" "${worktreePath}" HEAD 2>&1`,
-      this.repoRoot,
-    );
-
-    if (wtResult.exit_code !== 0) {
-      // Branch might already exist, try without -b
-      await terminalRunCommand(
-        `git worktree add "${worktreePath}" HEAD 2>&1`,
-        this.repoRoot,
+    try {
+      await this.runChecked(
+        this.mkdirCommand(platform, this.worktreeBase),
+        'create worktree directory',
       );
-    }
 
-    // Try CoW copy for speed (Linux only)
-    const platform = await this.detectPlatform();
-    if (platform === 'linux') {
-      const cowResult = await terminalRunCommand(
-        `cp --reflink=auto -r "${this.repoRoot}/." "${worktreePath}/" 2>/dev/null; echo $?`,
-        this.repoRoot,
+      // Do not fall back to a detached worktree after this fails. A detached
+      // fallback made a failed branch setup look successful and hid isolation
+      // failures from the caller.
+      await this.runChecked(
+        `git worktree add -b ${shellQuote(branch, platform)} ${shellQuote(worktreePath, platform)} HEAD`,
+        'create git worktree',
       );
-      if (cowResult.stdout?.trim() === '0') {
-        creationMode = 'cow';
-      }
-    } else if (platform === 'windows') {
-      // GAP #9: Windows optimization — use robocopy /MIR for fast parallel copy
-      // robocopy is multi-threaded and much faster than xcopy/git checkout on Windows
-      const robocopyResult = await terminalRunCommand(
-        `robocopy "${this.repoRoot}" "${worktreePath}" /MIR /MT:8 /R:1 /W:1 /NFL /NDL /NJH /NJS 2>&1; echo EXIT:$?`,
-        this.repoRoot,
-      );
-      // robocopy exit codes 0-7 are success (0=no files copied, 1=files copied, etc.)
-      if (robocopyResult.stdout?.includes('EXIT:0') || robocopyResult.stdout?.includes('EXIT:1')) {
-        creationMode = 'copy'; // Mark as optimized copy
-      }
-    }
+      worktreeAdded = true;
 
-    // Replicate dirty files if configured
-    if (this.config.replicateDirty) {
-      const dirtyResult = await terminalRunCommand(
-        'git diff --name-only HEAD 2>/dev/null',
-        this.repoRoot,
-      );
-      if (dirtyResult.stdout) {
-        const dirtyFiles = dirtyResult.stdout.trim().split('\n').filter(Boolean);
-        for (const file of dirtyFiles) {
-          await terminalRunCommand(
-            `cp "${this.repoRoot}/${file}" "${worktreePath}/${file}" 2>/dev/null`,
-            this.repoRoot,
+      if (this.config.replicateDirty) {
+        const dirtyResult = await this.runChecked(
+          'git diff --name-only -z --diff-filter=ACMR --no-renames HEAD',
+          'list dirty files',
+        );
+        const dirtyFiles = dirtyResult.stdout.split('\0').filter(Boolean);
+        for (const rawFile of dirtyFiles) {
+          if (!isSafeRelativePath(rawFile)) {
+            throw new Error(`refusing unsafe dirty path: ${JSON.stringify(rawFile)}`);
+          }
+
+          const file = normalizeRelativePath(rawFile);
+          const source = `${this.repoRoot}/${file}`;
+          const destination = `${worktreePath}/${file}`;
+          await this.runChecked(
+            this.mkdirCommand(platform, this.parentPath(destination)),
+            `prepare dirty file ${file}`,
           );
-          filesCopied++;
+          await this.runChecked(
+            this.copyCommand(platform, source, destination),
+            `replicate dirty file ${file}`,
+          );
         }
       }
+
+      const countResult = await this.runChecked(
+        `git -C ${shellQuote(worktreePath, platform)} ls-files -z`,
+        'count worktree files',
+      );
+      const filesCopied = countResult.stdout.split('\0').filter(Boolean).length;
+
+      const now = new Date().toISOString();
+      const record: WorktreeRecord = {
+        id,
+        path: worktreePath,
+        branch,
+        createdAt: now,
+        lastUsedAt: now,
+        status: 'active',
+        sessionId,
+        fromPool: false,
+      };
+      this.pool.push(record);
+
+      return {
+        worktreePath,
+        branch,
+        filesCopied,
+        creationMode: 'git-worktree',
+        durationMs: Date.now() - startTime,
+      };
+    } catch (error) {
+      if (worktreeAdded) {
+        await this.cleanupFailedWorktree(worktreePath, branch, platform);
+      }
+      throw new Error(`Worktree ${id} creation failed: ${errorMessage(error)}`);
     }
+  }
 
-    // Count files
-    const countResult = await terminalRunCommand(
-      `find "${worktreePath}" -type f | wc -l`,
-      this.repoRoot,
-    );
-    filesCopied = parseInt(countResult.stdout?.trim() || '0', 10);
-
-    const record: WorktreeRecord = {
-      id,
-      path: worktreePath,
-      branch,
-      createdAt: new Date().toISOString(),
-      lastUsedAt: new Date().toISOString(),
-      status: 'active',
-      sessionId,
-      fromPool: false,
-    };
-    this.pool.push(record);
-
-    return {
-      worktreePath,
-      branch,
-      filesCopied,
-      creationMode,
-      durationMs: Date.now() - startTime,
-    };
+  private async cleanupFailedWorktree(
+    worktreePath: string,
+    branch: string,
+    platform: WorktreePlatform,
+  ): Promise<void> {
+    try {
+      await terminalRunCommand(
+        `git worktree remove --force ${shellQuote(worktreePath, platform)}`,
+        this.repoRoot,
+      );
+    } catch {
+      // Preserve the original creation failure; cleanup is best effort.
+    }
+    try {
+      await terminalRunCommand(
+        `git branch -D ${shellQuote(branch, platform)}`,
+        this.repoRoot,
+      );
+    } catch {
+      // A leftover branch is safe; it cannot point an agent at the main tree.
+    }
   }
 
   /** Get or create a worktree from the pool. */
   async acquireWorktree(sessionId: string): Promise<WorktreeRecord> {
-    // Find an idle worktree in the pool
     const idle = this.pool.find((w) => w.status === 'idle');
     if (idle) {
       idle.status = 'active';
       idle.sessionId = sessionId;
       idle.lastUsedAt = new Date().toISOString();
-      return idle;
+      return { ...idle };
     }
 
-    // Create a new one
     const report = await this.createWorktree(sessionId);
-    return this.pool.find((w) => w.path === report.worktreePath)!;
+    const record = this.pool.find((w) => w.path === report.worktreePath);
+    if (!record) throw new Error('Worktree was created without a tracked record');
+    return { ...record };
   }
 
-  /**
-   * Resolve a worktree by its id OR its path. Callers (subagents) hand us the
-   * worktree path (what acquireWorktree returns), so matching on id alone
-   * silently no-ops and leaks the worktree as permanently 'active'.
-   */
+  /** Resolve a worktree by its id OR its path. */
   private resolveWorktree(idOrPath: string): WorktreeRecord | undefined {
     return this.pool.find((w) => w.id === idOrPath || w.path === idOrPath);
   }
@@ -209,28 +346,41 @@ export class FastWorktreeManager {
     }
   }
 
-  /** Remove a worktree entirely. Never force-deletes a branch with unmerged
-   *  work: branches are removed with `-d` (refuses unmerged) after confirming
-   *  the worktree diff is empty. Callers that must discard work pass
-   *  `{ force: true }` explicitly. */
+  /** Keep dirty work isolated until an explicit user decision is made. */
+  markAwaitingReview(worktreeId: string): boolean {
+    const wt = this.resolveWorktree(worktreeId);
+    if (!wt) return false;
+    wt.status = 'awaiting-review';
+    wt.lastUsedAt = new Date().toISOString();
+    return true;
+  }
+
+  /** Remove a worktree without ever force-deleting its branch. */
   async removeWorktree(worktreeId: string, opts?: { force?: boolean }): Promise<boolean> {
     const wt = this.resolveWorktree(worktreeId);
     if (!wt) return false;
 
+    const platform = await this.getPlatform();
     const status = await terminalRunCommand(
-      `git -C "${wt.path}" status --porcelain 2>&1`,
+      `git -C ${shellQuote(wt.path, platform)} status --porcelain=v1 -z --untracked-files=all`,
       this.repoRoot,
     );
-    const dirty = (status.stdout || '').trim().length > 0;
-    if (dirty && !opts?.force) return false;
+    if (status.exit_code !== 0) return false;
+    if (status.stdout.trim().length > 0 && !opts?.force) return false;
 
-    await terminalRunCommand(`git worktree remove${opts?.force ? ' --force' : ''} "${wt.path}" 2>&1`, this.repoRoot);
-    await terminalRunCommand(`git branch -d "${wt.branch}" 2>&1`, this.repoRoot);
+    const removed = await terminalRunCommand(
+      `git worktree remove${opts?.force ? ' --force' : ''} ${shellQuote(wt.path, platform)}`,
+      this.repoRoot,
+    );
+    if (removed.exit_code !== 0) return false;
 
+    // Branch deletion is deliberately non-forcing. A failed -d leaves the
+    // branch intact rather than destroying unmerged work.
+    await terminalRunCommand(
+      `git branch -d ${shellQuote(wt.branch, platform)}`,
+      this.repoRoot,
+    );
     wt.status = 'removed';
-    // NEW-7 (fixed): the public API accepts id OR path (resolveWorktree matches
-    // both). Filtering by the raw `worktreeId` left the record behind when a
-    // caller passed a path. Filter on the resolved record's id instead.
     this.pool = this.pool.filter((w) => w.id !== wt.id);
     return true;
   }
@@ -242,9 +392,8 @@ export class FastWorktreeManager {
 
     for (const wt of [...this.pool]) {
       const age = (now - new Date(wt.lastUsedAt).getTime()) / 1000;
-      if (age > this.config.maxAgeSecs && wt.status !== 'active') {
-        await this.removeWorktree(wt.id);
-        removed++;
+      if (age > this.config.maxAgeSecs && (wt.status === 'idle' || wt.status === 'stale')) {
+        if (await this.removeWorktree(wt.id)) removed++;
       }
     }
 
@@ -274,12 +423,18 @@ export class FastWorktreeManager {
     const wt = this.resolveWorktree(worktreeId);
     if (!wt) return false;
 
-    const result = await terminalRunCommand(
-      `git -C "${wt.path}" merge --ff-only origin/main 2>&1 || git -C "${wt.path}" rebase origin/main 2>&1`,
+    const platform = await this.getPlatform();
+    const merge = await terminalRunCommand(
+      `git -C ${shellQuote(wt.path, platform)} merge --ff-only origin/main`,
       this.repoRoot,
     );
+    if (merge.exit_code === 0) return true;
 
-    return result.exit_code === 0;
+    const rebase = await terminalRunCommand(
+      `git -C ${shellQuote(wt.path, platform)} rebase origin/main`,
+      this.repoRoot,
+    );
+    return rebase.exit_code === 0;
   }
 
   /** Get the diff between a worktree and the main branch. */
@@ -287,23 +442,50 @@ export class FastWorktreeManager {
     const wt = this.resolveWorktree(worktreeId);
     if (!wt) return '';
 
+    const platform = await this.getPlatform();
     const result = await terminalRunCommand(
-      `git -C "${wt.path}" diff HEAD 2>&1`,
+      `git -C ${shellQuote(wt.path, platform)} diff HEAD`,
       this.repoRoot,
     );
 
     return result.stdout || '';
   }
 
+  /** Inspect dirty paths without copying anything into the main workspace. */
+  async getWorktreeChanges(worktreeId: string): Promise<{
+    safe: boolean;
+    filesChanged: string[];
+    reason: string;
+  }> {
+    const wt = this.resolveWorktree(worktreeId);
+    if (!wt) return { safe: false, filesChanged: [], reason: 'worktree-not-found' };
+
+    const platform = await this.getPlatform();
+    const status = await terminalRunCommand(
+      `git -C ${shellQuote(wt.path, platform)} status --porcelain=v1 -z --untracked-files=all`,
+      this.repoRoot,
+    );
+    if (status.exit_code !== 0) return { safe: false, filesChanged: [], reason: 'worktree-status-failed' };
+    const changes = parsePorcelainStatus(status.stdout || '');
+    if (!changes) return { safe: false, filesChanged: [], reason: 'unsafe-worktree-status' };
+    for (const change of changes) {
+      if (!isSafeRelativePath(change.path)) {
+        return { safe: false, filesChanged: [], reason: `unsafe-path:${change.path}` };
+      }
+    }
+    return {
+      safe: true,
+      filesChanged: changes.map((change) => normalizeRelativePath(change.path)),
+      reason: changes.length > 0 ? 'changes-found' : 'no-changes',
+    };
+  }
+
   /**
    * Merge a worktree's changes back into the main workspace.
    *
-   * The engineer edits in an isolated worktree; without this step those edits
-   * are silently lost when the worktree is released. We replicate every file
-   * the engineer changed (modified / added / deleted) back into the main
-   * workspace by copying the worktree's working-tree state over it.
-   *
-   * Returns the list of files merged back so callers can surface/verify them.
+   * Every changed path is validated before any copy occurs. Main-workspace
+   * conflicts and command failures return an explicit non-merged result so a
+   * caller cannot mistake a partial or unsafe copy for success.
    */
   async mergeWorktreeBack(worktreeId: string): Promise<{
     merged: boolean;
@@ -313,49 +495,72 @@ export class FastWorktreeManager {
     const wt = this.resolveWorktree(worktreeId);
     if (!wt) return { merged: false, filesChanged: [], reason: 'worktree-not-found' };
 
-    // --porcelain shows both tracked changes and untracked (non-ignored) files.
+    const platform = await this.getPlatform();
     const status = await terminalRunCommand(
-      `git -C "${wt.path}" status --porcelain 2>&1`,
+      `git -C ${shellQuote(wt.path, platform)} status --porcelain=v1 -z --untracked-files=all`,
       this.repoRoot,
     );
-    const lines = (status.stdout || '').trim().split('\n').filter(Boolean);
-    if (lines.length === 0) {
-      return { merged: true, filesChanged: [], reason: 'no-changes' };
+    if (status.exit_code !== 0) {
+      return { merged: false, filesChanged: [], reason: 'worktree-status-failed' };
     }
 
-    // Conflict detection: refuse to overwrite files the main workspace
-    // changed since the worktree was created — blind copy would clobber them.
+    const changes = parsePorcelainStatus(status.stdout || '');
+    if (!changes) return { merged: false, filesChanged: [], reason: 'unsafe-worktree-status' };
+    if (changes.length === 0) return { merged: true, filesChanged: [], reason: 'no-changes' };
+
     const mainStatus = await terminalRunCommand(
-      `git -C "${this.repoRoot}" status --porcelain 2>&1`,
+      `git -C ${shellQuote(this.repoRoot, platform)} status --porcelain=v1 -z --untracked-files=all`,
       this.repoRoot,
     );
-    const mainDirty = new Set(
-      (mainStatus.stdout || '').trim().split('\n').filter(Boolean).map((l) => l.slice(3).trim()),
-    );
+    if (mainStatus.exit_code !== 0) {
+      return { merged: false, filesChanged: [], reason: 'main-status-failed' };
+    }
+
+    const mainChanges = parsePorcelainStatus(mainStatus.stdout || '');
+    if (!mainChanges) return { merged: false, filesChanged: [], reason: 'unsafe-main-status' };
+    const mainDirty = new Set(mainChanges.map((change) => normalizeRelativePath(change.path)));
+
+    const normalizedChanges = changes.map((change) => ({
+      code: change.code,
+      path: normalizeRelativePath(change.path),
+    }));
+    for (const change of normalizedChanges) {
+      if (!isSafeRelativePath(change.path)) {
+        return { merged: false, filesChanged: [], reason: `unsafe-path:${change.path}` };
+      }
+      if (mainDirty.has(change.path)) {
+        return { merged: false, filesChanged: [], reason: `conflict:${change.path}` };
+      }
+    }
+
     const filesChanged: string[] = [];
-    for (const line of lines) {
-      // Format: "XY path" (XY = 2-char status, or "??" for untracked).
-      const code = line.slice(0, 2);
-      const rel = line.slice(3).trim();
-      // Path-escape guard: the status path must stay inside the worktree.
-      if (!rel || rel.includes('..')) continue;
-      if (mainDirty.has(rel)) {
-        return { merged: false, filesChanged, reason: `conflict:${rel}` };
+    try {
+      for (const change of normalizedChanges) {
+        const source = `${wt.path}/${change.path}`;
+        const destination = `${this.repoRoot}/${change.path}`;
+        if (change.code.includes('D')) {
+          await this.runChecked(
+            this.removeFileCommand(platform, destination),
+            `remove merged file ${change.path}`,
+          );
+        } else {
+          await this.runChecked(
+            this.mkdirCommand(platform, this.parentPath(destination)),
+            `prepare merged file ${change.path}`,
+          );
+          await this.runChecked(
+            this.copyCommand(platform, source, destination),
+            `copy merged file ${change.path}`,
+          );
+        }
+        filesChanged.push(change.path);
       }
-      const src = `${wt.path}/${rel}`;
-      const dst = `${this.repoRoot}/${rel}`;
-      if (code.includes('D')) {
-        // Deleted in the worktree → delete from the main workspace.
-        await terminalRunCommand(`rm -f "${dst}" 2>&1`, this.repoRoot);
-      } else {
-        // Added / modified / untracked → copy the worktree version over.
-        const dir = dst.slice(0, dst.lastIndexOf('/'));
-        await terminalRunCommand(
-          `mkdir -p "${dir}" && cp "${src}" "${dst}" 2>&1`,
-          this.repoRoot,
-        );
-      }
-      filesChanged.push(rel);
+    } catch (error) {
+      return {
+        merged: false,
+        filesChanged,
+        reason: `merge-command-failed:${errorMessage(error)}`,
+      };
     }
 
     return { merged: true, filesChanged, reason: 'ok' };
@@ -363,7 +568,7 @@ export class FastWorktreeManager {
 
   /** List all worktrees. */
   listWorktrees(): WorktreeRecord[] {
-    return [...this.pool];
+    return this.pool.map((worktree) => ({ ...worktree }));
   }
 
   /** Get stats. */
@@ -376,8 +581,9 @@ export class FastWorktreeManager {
     };
   }
 
-  private async detectPlatform(): Promise<'linux' | 'macos' | 'windows'> {
+  private async detectPlatform(): Promise<WorktreePlatform> {
     const result = await terminalRunCommand('uname -s', this.repoRoot);
+    if (result.exit_code !== 0) return 'windows';
     const os = result.stdout?.trim() || '';
     if (os.includes('Linux')) return 'linux';
     if (os.includes('Darwin')) return 'macos';

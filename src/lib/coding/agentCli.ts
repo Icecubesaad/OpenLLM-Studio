@@ -116,6 +116,8 @@ export interface RunOptions {
 
 export interface CliResult {
   completed: boolean;
+  /** AgentRunner owner ID for correlating background process cleanup. */
+  runId?: string;
   summary?: string;
   steps: number;
   /** Total prompt tokens used across all steps. */
@@ -143,6 +145,11 @@ export class AgentCli {
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
     const editedFiles = new Set<string>();
+    // Runner phase notifications can arrive once during setup, before the
+    // first loop iteration. CLI telemetry is 1-based, so that setup event is
+    // attributed to the first step rather than emitting an invalid step 0.
+    let currentStep = 1;
+    let currentPhase = 'prep';
 
     const emit = (event: CliEvent) => {
       if (json && onEvent) {
@@ -152,10 +159,12 @@ export class AgentCli {
 
     const callbacks: AgentRunnerCallbacks = {
       onStep: (_step) => {
-        // Step events are emitted via onPhase for richer context.
+        currentStep = _step;
+        emit({ type: 'step', step: currentStep, phase: currentPhase });
       },
       onPhase: (phase) => {
-        emit({ type: 'step', step: 0, phase });
+        currentPhase = phase;
+        emit({ type: 'step', step: currentStep, phase: currentPhase });
       },
       onUsage: (usage) => {
         totalPromptTokens += usage.promptTokens;
@@ -168,7 +177,12 @@ export class AgentCli {
       onToolEvent: (event: AgentToolEvent) => {
         if (event.type === 'edit') {
           editedFiles.add(event.path);
-          emit({ type: 'edit', path: event.path, added: 0, removed: 0 });
+          emit({
+            type: 'edit',
+            path: event.path,
+            added: event.added,
+            removed: event.removed,
+          });
         }
       },
       onStreaming: (_streaming, content) => {
@@ -213,6 +227,7 @@ export class AgentCli {
 
     const cliResult: CliResult = {
       completed: result.completed,
+      runId: result.runId,
       summary: result.summary,
       steps: result.steps,
       totalPromptTokens,

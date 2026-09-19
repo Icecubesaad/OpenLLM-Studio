@@ -178,13 +178,18 @@ function extractToolRiskClasses(toolExecutorTs: string): Record<string, string> 
 const libRs = read('src-tauri/src/lib.rs');
 const codingTauriTs = read('src/lib/coding/tauri.ts');
 const terminalTs = read('src/lib/coding/terminal.ts');
+const checkpointTs = read('src/lib/coding/checkpoint.ts');
 const toolsTs = read('src/lib/coding/tools.ts');
 const toolExecutorTs = read('src/lib/coding/toolExecutor.ts');
 const permissionsTs = read('src/lib/coding/permissions.ts');
 
 const registeredCommands = extractRustCommands(libRs);
 const codingWrappers = Array.from(
-  new Set([...extractInvokeNames(codingTauriTs), ...extractInvokeNames(terminalTs)])
+  new Set([
+    ...extractInvokeNames(codingTauriTs),
+    ...extractInvokeNames(terminalTs),
+    ...extractInvokeNames(checkpointTs),
+  ])
 );
 const codingToolNames = extractCodingToolNames(toolsTs);
 const executorCases = extractExecuteToolCases(toolExecutorTs);

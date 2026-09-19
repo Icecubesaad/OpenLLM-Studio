@@ -180,7 +180,8 @@ export function AgentComposer({
   useEffect(() => {
     if (mcpQuery === null) return;
     let cancelled = false;
-    mcpListServers()
+    if (!workspaceRoot) return () => { cancelled = true; };
+    mcpListServers(workspaceRoot)
       .then((servers) => {
         if (cancelled) return;
         // Prefer running servers first, then the rest of the configured list.
@@ -196,7 +197,7 @@ export function AgentComposer({
     return () => {
       cancelled = true;
     };
-  }, [mcpQuery]);
+  }, [mcpQuery, workspaceRoot]);
 
   const handleAttach = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

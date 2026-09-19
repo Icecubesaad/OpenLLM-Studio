@@ -14,6 +14,7 @@ import { McpPage } from './McpPage';
 import { useAppStore } from '../../store/appStore';
 import { readWorkspaceFile, writeWorkspaceFile, openFolderDialog } from '../../lib/coding/tauri';
 import { addRecentProject, getRecentProjects } from '../../lib/coding/workspace';
+import { hasActiveAgentRun } from '../../lib/coding/agentRunner';
 import type { PendingEdit, ChatSession } from '../../lib/coding/types';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 
@@ -30,13 +31,38 @@ interface CodingWindowProps {
 }
 
 export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowProps) {
-  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const rawWorkspaceRoot = useAppStore((s) => s.workspaceRoot);
+  const workspaceReady = useAppStore((s) => s.workspaceReady);
+  const workspaceRoot = workspaceReady ? rawWorkspaceRoot : null;
   const activeMainTab = useAppStore((s) => s.activeMainTab);
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
+  const addToast = useAppStore((s) => s.addToast);
+  const wizardProvider = useAppStore((s) => s.wizardProvider);
+  const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
+  const claudeApiKey = useAppStore((s) => s.claudeApiKey);
+  const openAiApiKey = useAppStore((s) => s.openAiApiKey);
+  const configuredModels = useAppStore((s) => ({
+    openRouter: s.openRouterModel,
+    claude: s.claudeModel,
+    openAi: s.openAiModel,
+  }));
+  const providerModel = wizardProvider === 'openrouter'
+    ? configuredModels.openRouter
+    : wizardProvider === 'claude'
+      ? configuredModels.claude
+      : configuredModels.openAi;
+  const [editorAgentModel, setEditorAgentModel] = useState(providerModel);
   const activeFile = useAppStore((s) => s.activeFile);
   const setActiveFile = useAppStore((s) => s.setActiveFile);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string>('');
+  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
+  const [fileSaveError, setFileSaveError] = useState<string | null>(null);
+  const fileContentRef = useRef(fileContent);
+  const openFilesRef = useRef(openFiles);
+  const unsavedChangesRef = useRef<Record<string, string>>({});
+  fileContentRef.current = fileContent;
+  openFilesRef.current = openFiles;
   const pendingEdits = useAppStore((s) => s.pendingAgentEdits);
   const setPendingEdits = useAppStore((s) => s.setPendingAgentEdits);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
@@ -46,6 +72,7 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   const [showAgentPanel, setShowAgentPanel] = useState(true);
   const [showTerminal, setShowTerminal] = useState(false);
   const [unsavedChanges, setUnsavedChanges] = useState<Record<string, string>>({});
+  unsavedChangesRef.current = unsavedChanges;
   const [activeActivity, setActiveActivity] = useState('explorer');
   const [mcpPageOpen, setMcpPageOpen] = useState(false);
   const [explorerWidth, setExplorerWidth] = useState(220);
@@ -64,6 +91,16 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   const [inlineEditOpen, setInlineEditOpen] = useState(false);
   const [savedFile, setSavedFile] = useState<string | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+  const streamingWriteOriginalRef = useRef<{
+    path: string;
+    previousActiveFile: string | null;
+    previousFileContent: string;
+    previousUnsavedContent?: string;
+    wasOpen: boolean;
+  } | null>(null);
+  const streamingWriteActiveRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
@@ -191,6 +228,8 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
     async (rawPath: string) => {
       if (!workspaceRoot) return;
       const path = normalizePath(rawPath);
+      setFileLoadError(null);
+      setFileSaveError(null);
       try {
         if (unsavedChanges[path] !== undefined) {
           setFileContent(unsavedChanges[path]);
@@ -203,7 +242,7 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
           const normPrev = prev.map(normalizePath);
           return normPrev.includes(path) ? prev : [...prev, path];
         });
-      } catch {
+      } catch (err) {
         // File might not exist on disk yet (pending edit / newly created).
         // Check if we have the content in pending edits or unsaved changes.
         const pending = pendingEdits.find(
@@ -211,10 +250,16 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
         );
         if (pending) {
           setFileContent(pending.proposed);
+          setFileLoadError(null);
         } else if (unsavedChanges[path] !== undefined) {
           setFileContent(unsavedChanges[path]);
+          setFileLoadError(null);
         } else {
-          setFileContent(`// Unable to read ${path}`);
+          // Do not replace the editor buffer with synthetic text after a
+          // transient read failure; that text could be saved over the file.
+          setFileLoadError(
+            `Unable to read ${path}. ${err instanceof Error ? err.message : 'The file may be unavailable.'}`,
+          );
         }
         // Still open the tab so the user can see something
         setActiveFile(path);
@@ -241,18 +286,33 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   }, [setAgentSessions]);
 
   const handleFolderOpen = useCallback((path: string) => {
+    if (workspaceRoot && hasActiveAgentRun(workspaceRoot)) {
+      addToast('Stop the active agent and resolve its approvals before switching projects.', 'error');
+      return;
+    }
+    const dirtyPaths = Object.keys(unsavedChanges);
+    if (dirtyPaths.length > 0) {
+      const shouldDiscard = window.confirm(
+        `Switch project and discard unsaved changes in ${dirtyPaths.length} file${dirtyPaths.length === 1 ? '' : 's'}?`,
+      );
+      if (!shouldDiscard) return;
+    }
     addRecentProject(path);
     setWorkspaceRoot(path);
     setActiveFile(null);
     setOpenFiles([]);
     setFileContent('');
+    setFileLoadError(null);
+    setFileSaveError(null);
     setPendingEdits([]);
     setUnsavedChanges({});
     setStreamingWritePath(null);
+    streamingWriteActiveRef.current = false;
+    streamingWriteOriginalRef.current = null;
     setAgentWidth(computeDefaultAgentWidth());
     setMcpPageOpen(false);
     // Agent tab is kept mounted and reacts to workspaceRoot from the store.
-  }, [setWorkspaceRoot, setPendingEdits]);
+  }, [addToast, setWorkspaceRoot, setPendingEdits, unsavedChanges, workspaceRoot]);
 
   const handleOpenProjectClick = useCallback(async () => {
     try {
@@ -265,46 +325,124 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
     }
   }, [handleFolderOpen]);
 
+  const handleCloseWorkspace = useCallback(() => {
+    if (workspaceRoot && hasActiveAgentRun(workspaceRoot)) {
+      addToast('Stop the active agent and resolve its approvals before leaving this project.', 'error');
+      return;
+    }
+    const dirtyPaths = Object.keys(unsavedChanges);
+    if (dirtyPaths.length > 0 && !window.confirm(
+      `Leave this project and discard unsaved changes in ${dirtyPaths.length} file${dirtyPaths.length === 1 ? '' : 's'}?`,
+    )) {
+      return;
+    }
+    setWorkspaceRoot(null);
+    setActiveFile(null);
+    setOpenFiles([]);
+    setFileContent('');
+    setFileLoadError(null);
+    setFileSaveError(null);
+    setPendingEdits([]);
+    setUnsavedChanges({});
+    setStreamingWritePath(null);
+    streamingWriteActiveRef.current = false;
+    streamingWriteOriginalRef.current = null;
+    setShowTerminal(false);
+    setActiveActivity('');
+    setMcpPageOpen(false);
+  }, [addToast, setActiveFile, setPendingEdits, setWorkspaceRoot, unsavedChanges, workspaceRoot]);
+
   const handleStreamingWrite = useCallback((rawPath: string, chunk: string) => {
     if (!workspaceRoot) return;
     const path = normalizePath(rawPath);
-    
+    streamingWriteActiveRef.current = true;
+    if (!streamingWriteOriginalRef.current) {
+      streamingWriteOriginalRef.current = {
+        path,
+        previousActiveFile: activeFile,
+        previousFileContent: fileContentRef.current,
+        previousUnsavedContent: unsavedChangesRef.current[path],
+        wasOpen: openFilesRef.current.some((openPath) => normalizePath(openPath) === path),
+      };
+    }
+    setFileLoadError(null);
+    setFileSaveError(null);
     setStreamingWritePath(path);
-    setUnsavedChanges((prev) => ({ ...prev, [path]: chunk }));
+    // This is a read-only preview of a tool call. Keep it out of
+    // unsavedChanges so denied, skipped, and stopped writes can never be saved.
+    setFileContent(chunk);
 
     setOpenFiles((prev) => {
       const normPrev = prev.map(normalizePath);
       if (!normPrev.includes(path)) {
         // First chunk for a new file: steal focus so user sees the new tab opening
         setActiveFile(path);
-        setFileContent(chunk);
         return [...prev, path];
       }
       return prev;
     });
 
-    setActiveFile((currentActive) => {
-      // If the file is already open AND is currently active, update the editor view
-      if (currentActive && normalizePath(currentActive) === path) {
-        setFileContent(chunk);
+    setActiveFile(path);
+  }, [activeFile, workspaceRoot]);
+
+  const settleStreamingWrite = useCallback(async (applied: boolean) => {
+    const original = streamingWriteOriginalRef.current;
+    streamingWriteOriginalRef.current = null;
+    streamingWriteActiveRef.current = false;
+    setStreamingWritePath(null);
+    if (!original) return;
+
+    if (!applied) {
+      setActiveFile(original.previousActiveFile);
+      setFileContent(original.previousFileContent);
+      setFileLoadError(null);
+      if (!original.wasOpen) {
+        setOpenFiles((prev) => prev.filter((openPath) => normalizePath(openPath) !== original.path));
       }
-      return currentActive;
-    });
+      return;
+    }
+
+    // Preserve a user's dirty buffer. The approved tool changed the workspace,
+    // but it must not silently replace text the user has not saved yet.
+    if (original.previousUnsavedContent !== undefined) {
+      if (normalizePath(original.previousActiveFile || '') === original.path) {
+        setFileContent(original.previousUnsavedContent);
+      }
+      return;
+    }
+
+    try {
+      const root = workspaceRoot;
+      if (!root) return;
+      const content = await readWorkspaceFile(original.path, root);
+      if (normalizePath(activeFileRef.current || '') === original.path) {
+        setFileContent(content);
+      }
+    } catch (err) {
+      setFileLoadError(
+        `Unable to read ${original.path} after the agent write. ${err instanceof Error ? err.message : 'Retry to reload it.'}`,
+      );
+    }
   }, [workspaceRoot]);
 
-  // When streaming write finishes (tool executes), clear streaming state.
+  // When streaming write finishes (tool executes), clear the transient preview.
   const handleStreamingWriteDone = useCallback(() => {
-    setStreamingWritePath(null);
-  }, []);
+    void settleStreamingWrite(true);
+  }, [settleStreamingWrite]);
+
+  const handleStreamingWriteCancelled = useCallback(() => {
+    void settleStreamingWrite(false);
+  }, [settleStreamingWrite]);
 
   const handleContentChange = useCallback(
     (value: string) => {
+      if (streamingWriteActiveRef.current || streamingWritePath !== null) return;
       setFileContent(value);
       if (activeFile) {
         setUnsavedChanges((prev) => ({ ...prev, [normalizePath(activeFile)]: value }));
       }
     },
-    [activeFile]
+    [activeFile, streamingWritePath]
   );
 
   const handleAcceptEdit = useCallback(async (id: string) => {
@@ -358,21 +496,26 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   // Save file to disk
   const handleSave = useCallback(async () => {
     if (!activeFile || !workspaceRoot) return;
-    const content = unsavedChanges[activeFile];
+    const path = normalizePath(activeFile);
+    const content = unsavedChanges[path];
     if (content === undefined) return;
+    setFileSaveError(null);
     try {
-      await writeWorkspaceFile(activeFile, content, workspaceRoot);
+      await writeWorkspaceFile(path, content, workspaceRoot);
       setUnsavedChanges((prev) => {
         const next = { ...prev };
-        delete next[activeFile];
+        delete next[path];
         return next;
       });
       // Show save indicator on tab
-      setSavedFile(activeFile);
+      setSavedFile(path);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => setSavedFile(null), 1500);
     } catch (err) {
       console.error('Failed to save file:', err);
+      setFileSaveError(
+        `Unable to save ${path}. ${err instanceof Error ? err.message : 'Retry when the workspace is available.'}`,
+      );
     }
   }, [activeFile, workspaceRoot, unsavedChanges]);
 
@@ -535,17 +678,41 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   }, [isDraggingExplorer, isDraggingAgent, isDraggingTerminal, clampPanelWidth]);
 
   const handleCloseTab = useCallback((path: string) => {
+    const normalizedPath = normalizePath(path);
+    if (unsavedChanges[normalizedPath] !== undefined) {
+      const shouldDiscard = window.confirm(
+        `Discard unsaved changes in ${normalizedPath.split('/').pop() || normalizedPath}?`,
+      );
+      if (!shouldDiscard) return;
+      setUnsavedChanges((prev) => {
+        const next = { ...prev };
+        delete next[normalizedPath];
+        return next;
+      });
+    }
+
+    setFileLoadError(null);
     setOpenFiles((prev) => {
-      const next = prev.filter((p) => p !== path);
-      if (path === activeFile) {
-        const idx = prev.indexOf(path);
+      const next = prev.filter((p) => normalizePath(p) !== normalizedPath);
+      if (normalizePath(activeFile || '') === normalizedPath) {
+        const idx = prev.findIndex((p) => normalizePath(p) === normalizedPath);
         const newActive = next[Math.min(idx, next.length - 1)] || null;
         setActiveFile(newActive);
         if (newActive && workspaceRoot) {
-          if (unsavedChanges[newActive] !== undefined) {
-            setFileContent(unsavedChanges[newActive]);
+          const normalizedNewActive = normalizePath(newActive);
+          if (unsavedChanges[normalizedNewActive] !== undefined) {
+            setFileContent(unsavedChanges[normalizedNewActive]);
           } else {
-            readWorkspaceFile(newActive, workspaceRoot).then(setFileContent).catch(() => setFileContent(''));
+            readWorkspaceFile(newActive, workspaceRoot)
+              .then((content) => {
+                setFileContent(content);
+                setFileLoadError(null);
+              })
+              .catch((err) => {
+                setFileLoadError(
+                  `Unable to read ${newActive}. ${err instanceof Error ? err.message : 'The file may be unavailable.'}`,
+                );
+              });
           }
         } else {
           setFileContent('');
@@ -563,6 +730,31 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
       const normalize = (p: string) => p.replace(/\\/g, '/');
       return normalize(e.path) === normalize(activeFile || '');
     });
+
+  const inlineEditModel = editorAgentModel || providerModel || categorizedModels.local[0] || categorizedModels.ninerouter?.[0]?.id || categorizedModels.openrouter[0]?.id || '';
+  const inlineEditApiKey = categorizedModels.ninerouter?.some((model) => model.id === inlineEditModel)
+    ? openRouterApiKey
+    : categorizedModels.openrouter.some((model) => model.id === inlineEditModel)
+      ? openRouterApiKey
+      : categorizedModels.claude.some((model) => model.id === inlineEditModel)
+        ? claudeApiKey
+        : categorizedModels.openai.some((model) => model.id === inlineEditModel)
+          ? openAiApiKey
+          : null;
+  const inlineEditDirtyContent = activeFile ? unsavedChanges[normalizePath(activeFile)] : undefined;
+
+  useEffect(() => {
+    const available = [
+      ...categorizedModels.local,
+      ...categorizedModels.openrouter.map((model) => model.id),
+      ...categorizedModels.openai.map((model) => model.id),
+      ...categorizedModels.claude.map((model) => model.id),
+      ...(categorizedModels.ninerouter ?? []).map((model) => model.id),
+    ];
+    if (available.length > 0 && (!editorAgentModel || !available.includes(editorAgentModel))) {
+      setEditorAgentModel(available[0]);
+    }
+  }, [categorizedModels, editorAgentModel]);
 
   // Add user-select: none during drag to prevent text selection
   useEffect(() => {
@@ -655,16 +847,7 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
               title="Switch project"
               className="click-scale p-2 rounded-[10px] transition-all duration-200 ease-editorial flex items-center justify-center w-[36px] h-[36px] text-[#6c6a64] hover:text-[#faf9f5] hover:bg-[#1f1e1b] mb-3"
               onClick={() => {
-                setWorkspaceRoot(null);
-                setActiveFile(null);
-                setOpenFiles([]);
-                setFileContent('');
-                setPendingEdits([]);
-                setUnsavedChanges({});
-                setStreamingWritePath(null);
-                setShowTerminal(false);
-                setActiveActivity('');
-                setMcpPageOpen(false);
+                handleCloseWorkspace();
               }}
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -867,6 +1050,24 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
                   </div>
                 );
               })()}
+              {streamingWritePath && (
+                <div className="flex items-center gap-2 px-3 py-1.5 bg-[rgba(193,95,60,0.10)] border-b border-[rgba(193,95,60,0.22)] text-[11px] text-[#e8b09a]" role="status">
+                  <span className="font-medium">Preview only</span>
+                  <span className="text-[#b99687]">The agent has not written this streamed change yet.</span>
+                </div>
+              )}
+              {fileSaveError && (
+                <div className="flex items-center gap-2 px-3 py-1.5 bg-[rgba(224,112,112,0.10)] border-b border-[rgba(224,112,112,0.24)] text-[11px] text-[#f0afaf]" role="alert">
+                  <span className="min-w-0 flex-1 break-words">{fileSaveError}</span>
+                  <button
+                    type="button"
+                    onClick={() => { void handleSave(); }}
+                    className="flex-shrink-0 rounded bg-[#252320] px-2 py-1 text-[#e8e4dc] hover:bg-[#302d29]"
+                  >
+                    Retry save
+                  </button>
+                </div>
+              )}
               {/* Code editor or Welcome Screen */}
               <div className="flex-1 min-h-0">
                 {!workspaceRoot ? (
@@ -953,6 +1154,20 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
                       onRejectHunk={handleRejectHunk}
                     />
                   </div>
+                ) : fileLoadError ? (
+                  <div className="flex flex-1 items-center justify-center bg-[#0A0A0A] px-6" role="alert">
+                    <div className="max-w-md rounded-lg border border-[rgba(224,112,112,0.30)] bg-[rgba(224,112,112,0.08)] p-4 text-center">
+                      <p className="text-[13px] font-medium text-[#F0AFAF]">Unable to load this file</p>
+                      <p className="mt-2 break-words text-[11px] text-[#c8a8a8]">{fileLoadError}</p>
+                      <button
+                        type="button"
+                        onClick={() => activeFile && handleFileSelect(activeFile)}
+                        className="mt-3 rounded-md bg-[#252320] px-3 py-1.5 text-[12px] text-[#e8e4dc] hover:bg-[#302d29]"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <CodeEditor
                     content={fileContent}
@@ -1014,9 +1229,12 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
                     onFileExplorerRefresh={() => fileExplorerRef.current?.refresh()}
                     onStreamingWrite={handleStreamingWrite}
                     onStreamingWriteDone={handleStreamingWriteDone}
+                    onStreamingWriteCancelled={handleStreamingWriteCancelled}
                     onFileModified={handleFileModified}
                     activeFilePath={activeFile}
                     activeSelection={editorSelection}
+                    selectedModel={editorAgentModel}
+                    onModelChange={setEditorAgentModel}
                     // Share the same sessions as the Agentic tab (store-backed).
                     sessions={workspaceSessions}
                     onSessionsChange={handleSessionsChange}
@@ -1038,7 +1256,16 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
           workspaceRoot={workspaceRoot}
           filePath={activeFile}
           selection={editorSelection}
-          selectedModel={categorizedModels.local[0] || categorizedModels.openrouter[0]?.id || ''}
+          selectedModel={inlineEditModel}
+          apiKey={inlineEditApiKey}
+          currentContent={inlineEditDirtyContent}
+          onContentApplied={(path, content) => {
+            const normalizedPath = normalizePath(path);
+            setFileContent(content);
+            setFileLoadError(null);
+            setFileSaveError(null);
+            setUnsavedChanges((prev) => ({ ...prev, [normalizedPath]: content }));
+          }}
           onClose={() => setInlineEditOpen(false)}
           onApplied={(p) => handleFileModified(p)}
         />

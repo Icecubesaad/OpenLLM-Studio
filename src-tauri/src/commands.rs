@@ -885,6 +885,7 @@ pub async fn send_chat_message(
                 &effective_messages,
                 options.as_ref(),
                 None,
+                None,
                 |token| {
                     token_count += 1;
                     let payload = serde_json::json!({
@@ -909,6 +910,7 @@ pub async fn send_chat_message(
                 &key,
                 &effective_messages,
                 options.as_ref(),
+                None,
                 None,
                 |token| {
                     token_count += 1;
@@ -935,6 +937,7 @@ pub async fn send_chat_message(
                 &effective_messages,
                 options.as_ref(),
                 None,
+                None,
                 |token| {
                     token_count += 1;
                     let payload = serde_json::json!({
@@ -960,6 +963,7 @@ pub async fn send_chat_message(
                 options.as_ref(),
                 None,
                 false, // force_grammar — not used for regular chat
+                None,
                 |token| {
                     token_count += 1;
                     let payload = serde_json::json!({
@@ -1019,9 +1023,10 @@ pub async fn send_chat_message(
 #[tauri::command]
 pub async fn stop_chat_generation(
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
+    request_id: Option<String>,
 ) -> Result<(), String> {
     runtime_manager
-        .stop_generation()
+        .stop_generation(request_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1915,6 +1920,7 @@ pub async fn ollama_chat(
             Some(&options),
             None,
             false, // force_grammar — not used for regular chat
+            None,
             |token| {
                 let token_event = serde_json::json!({
                     "content": token,

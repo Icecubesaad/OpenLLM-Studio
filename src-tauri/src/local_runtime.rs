@@ -6,12 +6,12 @@ use crate::models::{
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -23,6 +23,35 @@ const STDERR_TAIL_CAP: usize = 40;
 const DEFAULT_RUNTIME_PORT: u16 = 12434;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+struct CancellationEntry {
+    token: CancellationToken,
+    model_name: String,
+}
+
+struct GenerationCancellation {
+    request_id: String,
+    entry: Arc<CancellationEntry>,
+    registry: Arc<StdMutex<HashMap<String, Arc<CancellationEntry>>>>,
+}
+
+impl GenerationCancellation {
+    fn token(&self) -> &CancellationToken {
+        &self.entry.token
+    }
+}
+
+impl Drop for GenerationCancellation {
+    fn drop(&mut self) {
+        let mut registry = self.registry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if registry
+            .get(&self.request_id)
+            .is_some_and(|entry| Arc::ptr_eq(entry, &self.entry))
+        {
+            registry.remove(&self.request_id);
+        }
+    }
+}
 
 /// Result of a `llama-bench` run (plan §9). `prompt_tok_s` / `model_tok_s`
 /// are parsed throughput figures; `raw` carries the full tool output.
@@ -74,7 +103,7 @@ pub struct RuntimeManager {
     db_path: PathBuf,
     client: reqwest::Client,
     state: Arc<Mutex<Option<ActiveRuntime>>>,
-    active_chat_cancel: Arc<Mutex<Option<CancellationToken>>>,
+    active_chat_cancel: Arc<StdMutex<HashMap<String, Arc<CancellationEntry>>>>,
     /// Serializes ensure_model_loaded calls to prevent two concurrent
     /// callers from both kill+respawn-ing the runtime simultaneously.
     runtime_lock: Arc<Mutex<()>>,
@@ -166,14 +195,19 @@ fn parse_runtime_version(stdout: &str) -> Option<String> {
             }
         }
     }
-    // Fallback: first token that looks like a semantic version.
+    // Fallback: accept semantic versions and llama.cpp build identifiers such
+    // as `b4567` when the runtime does not print a `version:` prefix.
     stdout
         .split(|c: char| c.is_whitespace() || c == '(')
         .find_map(|tok| {
             let t = tok.trim();
-            if t.len() >= 3 && t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                && t.contains('.')
-            {
+            let semantic = t.len() >= 3
+                && t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && t.contains('.');
+            let build = t.len() >= 2
+                && t.starts_with('b')
+                && t[1..].chars().all(|c| c.is_ascii_digit());
+            if semantic || build {
                 Some(t.to_string())
             } else {
                 None
@@ -192,11 +226,50 @@ impl RuntimeManager {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             state: Arc::new(Mutex::new(None)),
-            active_chat_cancel: Arc::new(Mutex::new(None)),
+            active_chat_cancel: Arc::new(StdMutex::new(HashMap::new())),
             runtime_lock: Arc::new(Mutex::new(())),
             last_metrics: Arc::new(Mutex::new(None)),
             cached_spawn_params: Mutex::new(None),
         }
+    }
+
+    fn begin_generation(
+        &self,
+        model_name: &str,
+        request_id: Option<String>,
+    ) -> Result<GenerationCancellation, AppError> {
+        let request_id = request_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("runtime-{}", uuid::Uuid::new_v4()));
+        let entry = Arc::new(CancellationEntry {
+            token: CancellationToken::new(),
+            model_name: model_name.to_string(),
+        });
+        let mut registry = self
+            .active_chat_cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if registry.contains_key(&request_id) {
+            return Err(AppError::RuntimeError(format!(
+                "A model generation is already active for request '{}'.",
+                request_id
+            )));
+        }
+        if registry
+            .values()
+            .any(|active| active.model_name != model_name)
+        {
+            return Err(AppError::RuntimeError(
+                "A different model generation is active; wait for it to finish before switching models."
+                    .to_string(),
+            ));
+        }
+        registry.insert(request_id.clone(), entry.clone());
+        Ok(GenerationCancellation {
+            request_id,
+            entry,
+            registry: self.active_chat_cancel.clone(),
+        })
     }
 
     /// Set the canonical spawn params derived from hardware detection.
@@ -356,6 +429,21 @@ impl RuntimeManager {
             }
         }
 
+        {
+            let registry = self
+                .active_chat_cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if registry
+                .values()
+                .any(|active| active.model_name != model_name)
+            {
+                return Err(AppError::RuntimeError(
+                    "Cannot switch models while another generation is active. Stop it and try again."
+                        .to_string(),
+                ));
+            }
+        }
         self.stop_runtime().await?;
         let port = DEFAULT_RUNTIME_PORT;
 
@@ -514,7 +602,17 @@ ws ::= [ \t\n]*"#
             request_builder = request_builder.header("X-Title", "OpenLLM Studio");
         }
 
-        let mut response = request_builder.send().await?;
+        let mut response = tokio::select! {
+            _ = cancel_token.cancelled() => {
+                return Ok(crate::models::ChatCompletionResult {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    finish_reason: None,
+                    metrics: None,
+                });
+            }
+            result = request_builder.send() => result?,
+        };
 
         if !response.status().is_success() {
             let status = response.status();
@@ -567,7 +665,17 @@ ws ::= [ \t\n]*"#
                     .header("HTTP-Referer", "https://openllm.studio")
                     .header("X-Title", "OpenLLM Studio");
             }
-            let retry_response = retry_builder.send().await?;
+            let retry_response = tokio::select! {
+                _ = cancel_token.cancelled() => {
+                    return Ok(crate::models::ChatCompletionResult {
+                        content: String::new(),
+                        tool_calls: Vec::new(),
+                        finish_reason: None,
+                        metrics: None,
+                    });
+                }
+                result = retry_builder.send() => result?,
+            };
             if !retry_response.status().is_success() {
                 let r_status = retry_response.status();
                 let r_text = retry_response.text().await.unwrap_or_default();
@@ -609,8 +717,6 @@ ws ::= [ \t\n]*"#
             // even if the stream is stalled or taking a long time to return the next token.
             let chunk_result = tokio::select! {
                 _ = cancel_token.cancelled() => {
-                    let mut active_cancel = self.active_chat_cancel.lock().await;
-                    *active_cancel = None;
                     return Ok(crate::models::ChatCompletionResult {
                         content: full_response,
                         tool_calls: Vec::new(),
@@ -624,8 +730,6 @@ ws ::= [ \t\n]*"#
             let chunk = match chunk_result {
                 Ok(Some(Ok(chunk))) => chunk,
                 Ok(Some(Err(error))) => {
-                    let mut active_cancel = self.active_chat_cancel.lock().await;
-                    *active_cancel = None;
                     if cancel_token.is_cancelled() {
                         return Ok(crate::models::ChatCompletionResult {
                             content: full_response,
@@ -775,8 +879,6 @@ ws ::= [ \t\n]*"#
             }
         }
 
-        let mut active_cancel = self.active_chat_cancel.lock().await;
-        *active_cancel = None;
         let metrics = {
             let m = self.last_metrics.lock().await;
             m.clone()
@@ -804,14 +906,11 @@ ws ::= [ \t\n]*"#
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
         force_grammar: bool,
+        request_id: Option<String>,
         on_token: impl FnMut(String) -> Result<(), AppError>,
         on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
-        let cancel_token = CancellationToken::new();
-        {
-            let mut active_cancel = self.active_chat_cancel.lock().await;
-            *active_cancel = Some(cancel_token.clone());
-        }
+        let cancellation = self.begin_generation(model_name, request_id)?;
 
         let base_url = self.ensure_model_loaded(model_name).await?;
 
@@ -841,7 +940,7 @@ ws ::= [ \t\n]*"#
             force_grammar,
             true,  // is_local
             false, // omit_max_tokens
-            &cancel_token,
+            cancellation.token(),
             on_token,
             on_tool_delta,
         )
@@ -857,14 +956,11 @@ ws ::= [ \t\n]*"#
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        request_id: Option<String>,
         on_token: impl FnMut(String) -> Result<(), AppError>,
         on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
-        let cancel_token = CancellationToken::new();
-        {
-            let mut active_cancel = self.active_chat_cancel.lock().await;
-            *active_cancel = Some(cancel_token.clone());
-        }
+        let cancellation = self.begin_generation(model_name, request_id)?;
 
         // OpenAI-compatible proxies (e.g. local routers) can override the
         // endpoint via env: set OPENLLM_OPENROUTER_BASE_URL to the host root
@@ -883,7 +979,7 @@ ws ::= [ \t\n]*"#
             false, // force_grammar — not used for OpenRouter
             false, // is_local
             false, // omit_max_tokens — OpenRouter needs a bound or it streams until stall
-            &cancel_token,
+            cancellation.token(),
             on_token,
             on_tool_delta,
         )
@@ -899,14 +995,11 @@ ws ::= [ \t\n]*"#
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        request_id: Option<String>,
         on_token: impl FnMut(String) -> Result<(), AppError>,
         on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
-        let cancel_token = CancellationToken::new();
-        {
-            let mut active_cancel = self.active_chat_cancel.lock().await;
-            *active_cancel = Some(cancel_token.clone());
-        }
+        let cancellation = self.begin_generation(model_name, request_id)?;
 
         // stream_openai_compatible appends "/v1/chat/completions", so accept
         // either form of the override and normalize: strip a trailing "/v1".
@@ -928,7 +1021,7 @@ ws ::= [ \t\n]*"#
             false, // force_grammar — not used for 9router
             false, // is_local
             true,  // omit_max_tokens — muse-spark / 9router starve on any max_tokens
-            &cancel_token,
+            cancellation.token(),
             on_token,
             on_tool_delta,
         )
@@ -943,14 +1036,11 @@ ws ::= [ \t\n]*"#
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        request_id: Option<String>,
         on_token: impl FnMut(String) -> Result<(), AppError>,
         on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
-        let cancel_token = CancellationToken::new();
-        {
-            let mut active_cancel = self.active_chat_cancel.lock().await;
-            *active_cancel = Some(cancel_token.clone());
-        }
+        let cancellation = self.begin_generation(model_name, request_id)?;
 
         self.stream_openai_compatible(
             "https://api.openai.com/v1",
@@ -962,7 +1052,7 @@ ws ::= [ \t\n]*"#
             false,
             false,
             false, // omit_max_tokens — OpenAI requires a bound
-            &cancel_token,
+            cancellation.token(),
             on_token,
             on_tool_delta,
         )
@@ -977,14 +1067,11 @@ ws ::= [ \t\n]*"#
         messages: &[ChatMessage],
         options: Option<&ChatOptions>,
         tools: Option<&serde_json::Value>,
+        request_id: Option<String>,
         mut on_token: impl FnMut(String) -> Result<(), AppError>,
         mut on_tool_delta: impl FnMut(ToolCallDelta) -> Result<(), AppError>,
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
-        let cancel_token = CancellationToken::new();
-        {
-            let mut active_cancel = self.active_chat_cancel.lock().await;
-            *active_cancel = Some(cancel_token.clone());
-        }
+        let cancellation = self.begin_generation(model_name, request_id)?;
 
         let max_tokens = options.and_then(|o| o.num_predict).unwrap_or(8192);
 
@@ -1056,7 +1143,17 @@ ws ::= [ \t\n]*"#
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json");
 
-        let response = request_builder.send().await?;
+        let response = tokio::select! {
+            _ = cancellation.token().cancelled() => {
+                return Ok(crate::models::ChatCompletionResult {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    finish_reason: None,
+                    metrics: None,
+                });
+            }
+            result = request_builder.send() => result?,
+        };
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1079,7 +1176,7 @@ ws ::= [ \t\n]*"#
         use futures_util::StreamExt;
         loop {
             let chunk_opt = tokio::select! {
-                _ = cancel_token.cancelled() => {
+                _ = cancellation.token().cancelled() => {
                     break;
                 }
                 res = stream.next() => res,
@@ -1184,17 +1281,31 @@ ws ::= [ \t\n]*"#
         })
     }
 
-    pub async fn stop_generation(&self) -> Result<(), AppError> {
-        // Only cancel the active generation token — do NOT kill the runtime.
-        // The streaming loop checks cancel_token.is_cancelled() and returns
-        // early, keeping the model loaded for the next turn.
-        if let Some(token) = self.active_chat_cancel.lock().await.take() {
-            token.cancel();
+    pub async fn stop_generation(&self, request_id: Option<String>) -> Result<(), AppError> {
+        // An identified stop only cancels that request. Legacy callers without
+        // an ID retain the old stop-all behavior for compatibility.
+        let entries = {
+            let mut registry = self
+                .active_chat_cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(request_id) = request_id.filter(|id| !id.trim().is_empty()) {
+                registry.remove(&request_id).into_iter().collect::<Vec<_>>()
+            } else {
+                registry.drain().map(|(_, entry)| entry).collect::<Vec<_>>()
+            }
+        };
+        for entry in entries {
+            entry.token.cancel();
         }
         Ok(())
     }
 
     pub async fn stop_runtime(&self) -> Result<(), AppError> {
+        // A runtime restart invalidates every in-flight request. Cancel those
+        // requests before killing the server so they cannot keep streaming
+        // against a newly loaded model.
+        self.stop_generation(None).await?;
         let mut state = self.state.lock().await;
         if let Some(mut active) = state.take() {
             if active.process.try_wait()?.is_none() {
@@ -1999,7 +2110,8 @@ impl RuntimeManager {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_runtime_version;
+    use super::{parse_runtime_version, RuntimeManager};
+    use std::path::PathBuf;
 
     #[test]
     fn parses_version_from_prefix() {
@@ -2020,5 +2132,47 @@ mod tests {
     #[test]
     fn returns_none_when_unknown() {
         assert_eq!(parse_runtime_version("no version here"), None);
+    }
+
+    #[tokio::test]
+    async fn stopping_one_request_does_not_cancel_another() {
+        let manager = RuntimeManager::new(PathBuf::new(), PathBuf::new(), PathBuf::new());
+        let first = manager
+            .begin_generation("model", Some("first".to_string()))
+            .unwrap();
+        let second = manager
+            .begin_generation("model", Some("second".to_string()))
+            .unwrap();
+
+        manager
+            .stop_generation(Some("first".to_string()))
+            .await
+            .unwrap();
+
+        assert!(first.token().is_cancelled());
+        assert!(!second.token().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn an_old_request_cannot_remove_a_new_request_with_the_same_id() {
+        let manager = RuntimeManager::new(PathBuf::new(), PathBuf::new(), PathBuf::new());
+        let old = manager
+            .begin_generation("model", Some("reused".to_string()))
+            .unwrap();
+        manager
+            .stop_generation(Some("reused".to_string()))
+            .await
+            .unwrap();
+        let current = manager
+            .begin_generation("model", Some("reused".to_string()))
+            .unwrap();
+
+        drop(old);
+        manager
+            .stop_generation(Some("reused".to_string()))
+            .await
+            .unwrap();
+
+        assert!(current.token().is_cancelled());
     }
 }

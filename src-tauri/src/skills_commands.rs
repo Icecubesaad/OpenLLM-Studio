@@ -184,10 +184,13 @@ fn resolve_global_skill_dir(id: &str) -> Result<PathBuf, String> {
 pub fn add_global_skill_to_project(
     skill_id: String,
     workspace_root: String,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<String, String> {
     if workspace_root.trim().is_empty() {
         return Err("No workspace open".to_string());
     }
+    let root = workspace_state.require_workspace(&workspace_root)?;
+    let policy = crate::policy::Policy::new(&root)?;
     let src = resolve_global_skill_dir(&skill_id)?;
 
     // Destination: <workspace>/.openllm/skills/<name>
@@ -195,10 +198,15 @@ pub fn add_global_skill_to_project(
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .ok_or_else(|| "Invalid skill name".to_string())?;
-    let dest = PathBuf::from(&workspace_root)
+    let requested_dest = root
         .join(".openllm")
         .join("skills")
         .join(&name);
+    // Validate the complete destination before creating anything. This rejects
+    // an existing or dangling symlink in .openllm/skills and prevents a skill
+    // name or replaced ancestor from redirecting writes outside the project.
+    let dest = policy.require_scope(&requested_dest.to_string_lossy())?;
+    crate::sandbox::validate_path(&dest, true)?;
 
     std::fs::create_dir_all(&dest)
         .map_err(|e| format!("Failed to create skill dir: {e}"))?;
@@ -208,7 +216,10 @@ pub fn add_global_skill_to_project(
         std::fs::read_dir(&src).map_err(|e| format!("Failed to read skill source: {e}"))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("Failed to inspect skill entry: {e}"))?;
+        if file_type.is_symlink() || !file_type.is_file() {
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -218,9 +229,15 @@ pub fn add_global_skill_to_project(
             if file_name.starts_with('.') {
                 continue;
             }
+            let destination_file = policy.require_scope(
+                &dest
+                    .join(&file_name)
+                    .to_string_lossy(),
+            )?;
+            crate::sandbox::validate_path(&destination_file, true)?;
             let content =
                 std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {file_name}: {e}"))?;
-            std::fs::write(dest.join(&file_name), content)
+            std::fs::write(destination_file, content)
                 .map_err(|e| format!("Failed to write {file_name}: {e}"))?;
             copied += 1;
         }
@@ -242,7 +259,14 @@ fn copy_dir_all(src: &Path, dest: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let path = entry.path();
         let target = dest.join(entry.file_name());
-        if path.is_dir() {
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Refusing to copy symlink: {}", path.display()),
+            ));
+        }
+        if file_type.is_dir() {
             copy_dir_all(&path, &target)?;
         } else {
             std::fs::copy(&path, &target)?;

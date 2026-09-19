@@ -431,7 +431,11 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
 
   // Only add if we got at least a meaningful argument
   if (args.path || args.command || args.query || args.summary || args.content) {
-    calls.push({ tool: toolName, args });
+    calls.push({
+      tool: toolName,
+      args,
+      recovered: toolName === 'write_file',
+    });
   }
 
   return calls;

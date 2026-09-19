@@ -67,6 +67,28 @@ function rankByScore(list: CodebaseSearchResult[]): CodebaseSearchResult[] {
   return [...list].sort((a, b) => b.score - a.score);
 }
 
+function optionsEqual(a: HybridIndexOptions, b: HybridIndexOptions): boolean {
+  const normalize = (options: HybridIndexOptions): string =>
+    JSON.stringify(
+      Object.entries(options)
+        .filter(([, value]) => value !== undefined)
+        .sort(([left], [right]) => left.localeCompare(right)),
+    );
+  return normalize(a) === normalize(b);
+}
+
+function normalizeWorkspaceRoot(root: string): string {
+  const normalized = root.replace(/\\/g, '/');
+  if (/^[A-Za-z]:\/+$/u.test(normalized)) return `${normalized.slice(0, 2)}/`;
+  const trimmed = normalized.replace(/\/+$/u, '');
+  const stable = trimmed || (normalized.startsWith('/') ? '/' : normalized);
+  return /^[A-Za-z]:\//u.test(stable) ? stable.toLowerCase() : stable;
+}
+
+function sameWorkspaceRoot(left: string, right: string): boolean {
+  return normalizeWorkspaceRoot(left) === normalizeWorkspaceRoot(right);
+}
+
 export class HybridIndex {
   private options: HybridIndexOptions = {};
   private baseIndex: CodebaseIndex;
@@ -74,6 +96,7 @@ export class HybridIndex {
   private gitScores = new Map<string, GitFileScore>();
   private indexed = false;
   private indexedRoot = '';
+  private indexVersion = 0;
 
   constructor(baseIndex?: CodebaseIndex) {
     this.baseIndex = baseIndex ?? new CodebaseIndex();
@@ -84,41 +107,73 @@ export class HybridIndex {
   }
 
   async indexWorkspace(workspaceRoot: string, opts?: HybridIndexOptions): Promise<void> {
-    // Skip the full reindex when this workspace is already indexed — the old
-    // caller cleared the singleton on EVERY search_codebase call, so large
-    // repos paid a full index + CodeGraph rebuild + unbounded `git log
-    // --numstat` per call. Reindex only on workspace change or explicit clear.
-    if (this.indexed && this.indexedRoot === workspaceRoot) return;
-    this.options = opts || {};
-    await this.baseIndex.indexWorkspace(workspaceRoot, opts);
-
-    if (this.options.useGraphSignals !== false) {
-      this.codeGraph = new CodeGraph(workspaceRoot);
-      await this.codeGraph.build();
+    // Skip redundant work for the same workspace and options. A mutation calls
+    // invalidate() before the next search, so this remains safe after edits.
+    const nextOptions = { ...(opts || {}) };
+    if (
+      this.indexed &&
+      sameWorkspaceRoot(this.indexedRoot, workspaceRoot) &&
+      optionsEqual(this.options, nextOptions)
+    ) {
+      return;
     }
 
-    if (this.options.useGitSignals !== false) {
-      await this.buildGitScores(workspaceRoot);
+    const version = ++this.indexVersion;
+    // Do not expose signal data from the previous index while a refresh is in
+    // progress or if rebuilding fails.
+    this.indexed = false;
+    await this.baseIndex.indexWorkspace(workspaceRoot, nextOptions);
+    if (version !== this.indexVersion) return;
+
+    // Rebuild only the signal portions enabled by the current options.
+    let nextGraph: CodeGraph | undefined;
+    if (nextOptions.useGraphSignals !== false) {
+      nextGraph = new CodeGraph(workspaceRoot);
+      await nextGraph.build();
+      if (version !== this.indexVersion) return;
     }
 
+    let nextGitScores = new Map<string, GitFileScore>();
+    if (nextOptions.useGitSignals !== false) {
+      nextGitScores = await this.buildGitScores(workspaceRoot);
+      if (version !== this.indexVersion) return;
+    }
+
+    this.codeGraph = nextGraph;
+    this.gitScores = nextGitScores;
+    this.options = nextOptions;
     this.indexed = true;
     this.indexedRoot = workspaceRoot;
   }
 
+  /** Invalidate the cached workspace after a successful filesystem mutation. */
+  invalidate(workspaceRoot?: string): void {
+    if (
+      workspaceRoot &&
+      this.indexed &&
+      !sameWorkspaceRoot(this.indexedRoot, workspaceRoot)
+    ) {
+      return;
+    }
+    this.clear();
+  }
+
   clear(): void {
+    this.indexVersion += 1;
     this.baseIndex.clear();
     this.gitScores.clear();
     this.codeGraph = undefined;
+    this.options = {};
     this.indexed = false;
     this.indexedRoot = '';
   }
 
-  private async buildGitScores(workspaceRoot: string): Promise<void> {
-    this.gitScores.clear();
+  private async buildGitScores(workspaceRoot: string): Promise<Map<string, GitFileScore>> {
+    const gitScores = new Map<string, GitFileScore>();
     try {
       // Recency: files touched in the last 90 days get a boost.
       const recentOutput = await runGitCommand(workspaceRoot, [
-        'log', '--since=90 days ago', '--name-only', '--pretty=format:',
+        'log', '--max-count=500', '--since=90 days ago', '--name-only', '--pretty=format:',
       ]);
       const recentFiles = recentOutput.split('\n').map((l) => l.trim()).filter(Boolean);
       const recencyCount = new Map<string, number>();
@@ -147,7 +202,7 @@ export class HybridIndex {
 
       const allFiles = new Set([...recencyCount.keys(), ...churnCount.keys()]);
       for (const f of allFiles) {
-        this.gitScores.set(f, {
+        gitScores.set(f, {
           recency: (recencyCount.get(f) || 0) / maxRecency,
           churn: (churnCount.get(f) || 0) / maxChurn,
         });
@@ -155,6 +210,7 @@ export class HybridIndex {
     } catch {
       // Git may be unavailable; leave scores empty.
     }
+    return gitScores;
   }
 
   private graphNeighborScore(path: string, query: string): number {
@@ -317,16 +373,34 @@ export class HybridIndex {
   }
 }
 
-let sharedHybridIndex: HybridIndex | null = null;
+const hybridIndexes = new Map<string, HybridIndex>();
 
-export function getHybridIndex(): HybridIndex {
-  if (!sharedHybridIndex) {
-    sharedHybridIndex = new HybridIndex();
+export function getHybridIndex(workspaceRoot: string): HybridIndex {
+  const key = normalizeWorkspaceRoot(workspaceRoot);
+  let index = hybridIndexes.get(key);
+  if (!index) {
+    index = new HybridIndex();
+    hybridIndexes.set(key, index);
   }
-  return sharedHybridIndex;
+  return index;
 }
 
-export function clearHybridIndex(): void {
-  sharedHybridIndex?.clear();
-  sharedHybridIndex = null;
+export function clearHybridIndex(workspaceRoot?: string): void {
+  if (workspaceRoot) {
+    const key = normalizeWorkspaceRoot(workspaceRoot);
+    hybridIndexes.get(key)?.clear();
+    hybridIndexes.delete(key);
+    return;
+  }
+  for (const index of hybridIndexes.values()) index.clear();
+  hybridIndexes.clear();
+}
+
+/** Invalidate the workspace-scoped retrieval cache after a successful mutation. */
+export function invalidateHybridIndex(workspaceRoot?: string): void {
+  if (!workspaceRoot) {
+    for (const index of hybridIndexes.values()) index.clear();
+    return;
+  }
+  hybridIndexes.get(normalizeWorkspaceRoot(workspaceRoot))?.invalidate(workspaceRoot);
 }
