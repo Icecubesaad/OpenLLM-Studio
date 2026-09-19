@@ -353,8 +353,9 @@ async fn read_workspace_file_inner(
         return Err(format!("Path is not a file: {}", validated.display()));
     }
 
-    // SEC: sandbox scope check on the resolved (post-symlink) path.
-    // No-op unless sandbox_apply was called with a pinned workspace root.
+    // SEC: sandbox scope check on the resolved (post-symlink) path. The
+    // workspace pin and sandbox state are installed together before agent file
+    // operations are exposed.
     let _ = crate::sandbox::validate_path(&validated, false)?;
 
     tokio::fs::read_to_string(&validated)

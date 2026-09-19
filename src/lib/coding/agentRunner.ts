@@ -57,6 +57,7 @@ import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
 import { runVerificationGate } from './verification';
 import { isPlanMarkdownPath } from './planPaths';
 import { withPersonaExtra } from './personas';
+import type { ToolApprovalHandler, ToolApprovalRequest } from './approval';
 import {
   createReminderRunState,
   DEFAULT_REMINDER_POLICY,
@@ -442,18 +443,7 @@ export function isToolLoop(
   return { loop: false, reason: '' };
 }
 
-export interface ApprovalRequestPayload {
-  /** Optional session identifier supplied by the UI. */
-  sessionId?: string;
-  /** The tool that produced the approval request. */
-  toolName: string;
-  /** The arguments the tool was invoked with. */
-  args: Record<string, unknown>;
-  /** The encoded command or file operation that needs approval. */
-  command: string;
-  /** The id of the tool call that produced the request. */
-  toolCallId: string;
-}
+export type ApprovalRequestPayload = ToolApprovalRequest;
 
 /** Lifecycle event callbacks for headless consumers. */
 export interface AgentRunnerCallbacks {
@@ -851,6 +841,16 @@ export class AgentRunner {
       // SEC: propagate auto-approve to subagents so they don't bypass approval
       // gates the parent is subject to.
       executor.setAutoApprove(!!this.options.autoApproveCommands);
+      // Delegated subagents use their own executor, but approvals must still
+      // resolve through the active UI callback. Headless callers without a
+      // callback remain fail-closed in the child executor.
+      const approvalHandler: ToolApprovalHandler | null = callbacks.onNeedsApproval
+        ? async (request) => callbacks.onNeedsApproval!({
+            ...request,
+            sessionId: this.options.sessionId,
+          })
+        : null;
+      executor.setApprovalHandler?.(approvalHandler);
 
         // ── AgentBrain: the living nervous system (Grok parity) ──
                 // Initializes config, plugins, hooks, memory, graph, worktree pool.

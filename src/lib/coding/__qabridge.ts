@@ -72,7 +72,15 @@ vi.mock('@tauri-apps/api/core', () => {
       if (cmd === 'save_permission') return null;
       if (cmd === 'mcp_get_config') return { servers: [] };
       if (cmd === 'mcp_list_servers') return [];
-      if (cmd === 'sandbox_status') return { active: false };
+      if (cmd === 'sandbox_status') {
+        return {
+          active: false,
+          policy_active: false,
+          degraded: false,
+          profile: 'none',
+          child_enforcement: { available: false, backend: 'qa-bridge', reason: null },
+        };
+      }
       if (cmd === 'get_telemetry_opt_in') return false;
       if (cmd === 'runtime_version') return 'qa-bridge';
       // Session persistence — in-memory so the tab's session layer works.

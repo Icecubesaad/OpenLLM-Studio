@@ -54,6 +54,7 @@ import { MemoryStore, getMemoryStore } from './memoryStore';
 import { autoModeFastPath, type ClassifierContext } from './permissionClassifier';
 import { HunkTracker, getHunkTracker } from './hunkTracker';
 import { getAgentBrain } from './agentBrain';
+import type { ToolApprovalHandler } from './approval';
 import { AGENT_ROLES, type AgentRole } from './agentTeam';
 import {
   isPlanMarkdownPath,
@@ -227,6 +228,9 @@ export class ToolExecutor {
   /** When true, subagents spawned by this executor may auto-approve tools that
    *  would otherwise need confirmation (inherited from the parent's mode). */
   private autoApprove: boolean = false;
+
+  /** Interactive approval bridge inherited by delegated subagents. */
+  private approvalHandler: ToolApprovalHandler | null = null;
 
   /** Nesting depth of this executor. 0 = main agent. Propagated to subagents so
    *  MAX_SUBAGENT_DEPTH actually bounds nesting (previously always 0 → unbounded). */
@@ -403,6 +407,10 @@ export class ToolExecutor {
    *  auto-approve mode so subagents don't silently bypass approval gates. */
   setAutoApprove(active: boolean): void {
     this.autoApprove = active;
+  }
+
+  setApprovalHandler(handler: ToolApprovalHandler | null): void {
+    this.approvalHandler = handler;
   }
 
   /** Set this executor's nesting depth (0 = main agent). Children get depth+1. */
@@ -1294,6 +1302,7 @@ export class ToolExecutor {
                   permissions: this.permissions,
                   planMode: this.planModeActive,
                   autoApprove: this.autoApprove,
+                  onNeedsApproval: this.approvalHandler ?? undefined,
                 });
                 return {
                   result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background — keep working. Collect its result with wait_tasks(task_ids=["${handle.subagentId}"], timeout_ms=120000), or poll check_subagent(subagentId="${handle.subagentId}").\nTask: ${description.slice(0, 200)}`,
@@ -1323,6 +1332,7 @@ export class ToolExecutor {
                   permissions: this.permissions,
                   planMode: this.planModeActive,
                   autoApprove: this.autoApprove,
+                  onNeedsApproval: this.approvalHandler ?? undefined,
                 });
               } catch (subErr) {
                 const errMsg = subErr instanceof Error ? subErr.message : String(subErr);
@@ -1419,6 +1429,7 @@ export class ToolExecutor {
               permissions: this.permissions,
               planMode: this.planModeActive,
               autoApprove: this.autoApprove,
+              onNeedsApproval: this.approvalHandler ?? undefined,
             });
           });
           const ids = handles.map((h) => h.subagentId);
@@ -1454,6 +1465,7 @@ export class ToolExecutor {
               permissions: this.permissions,
               planMode: this.planModeActive,
               autoApprove: this.autoApprove,
+              onNeedsApproval: this.approvalHandler ?? undefined,
             };
           }),
           this.depth, // parent depth

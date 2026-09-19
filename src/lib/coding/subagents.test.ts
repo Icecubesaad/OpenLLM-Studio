@@ -31,8 +31,10 @@ const setModelName = vi.fn();
 const setPermissions = vi.fn();
 const setPlanMode = vi.fn();
 const setAutoApprove = vi.fn();
+const setApprovalHandler = vi.fn();
 const setDepth = vi.fn();
 const runApprovedCommand = vi.fn().mockResolvedValue('approved');
+const runApprovedFileOperation = vi.fn().mockResolvedValue('approved file operation');
 const executeToolWithPermission = vi.fn().mockResolvedValue({ result: 'approved tool' });
 const beginStep = vi.fn();
 const endStep = vi.fn();
@@ -52,10 +54,12 @@ vi.mock('./toolExecutor', () => ({
       setPermissions,
       setPlanMode,
       setAutoApprove,
+      setApprovalHandler,
       setDepth,
       executeToolWithLimits: (...args: unknown[]) => executeToolWithLimits(...args),
       executeToolWithPermission: (...args: unknown[]) => executeToolWithPermission(...args),
       runApprovedCommand,
+      runApprovedFileOperation,
       trackFileRead: vi.fn(),
       beginStep,
       endStep,
@@ -85,6 +89,8 @@ function attemptCompletionCall(summary: string) {
 describe('runSubagent model routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    codingAgentChat.mockReset();
+    executeToolWithLimits.mockReset();
     executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
   });
 
@@ -174,6 +180,8 @@ describe('runSubagent model routing', () => {
 describe('runSubagent permission inheritance (SEC)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    codingAgentChat.mockReset();
+    executeToolWithLimits.mockReset();
     executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
   });
 
@@ -226,14 +234,15 @@ describe('runSubagent permission inheritance (SEC)', () => {
     });
     codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
     // A tool that would need confirmation (e.g. run_command under medium trust).
-    executeToolWithLimits.mockResolvedValue({
+    executeToolWithLimits.mockResolvedValueOnce({
       result: 'needs approval',
       needsApproval: true,
       command: 'rm -rf ./build',
     });
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
 
     const result = await runSubagent({
-      agentName: 'explore',
+      agentName: 'general',
       description: 'Research',
       workspaceRoot: '/workspace',
       modelName: 'parent-model',
@@ -242,6 +251,83 @@ describe('runSubagent permission inheritance (SEC)', () => {
 
     // Must NOT auto-approve the command — a headless subagent can't pause.
     expect(runApprovedCommand).not.toHaveBeenCalled();
+  });
+
+  it('waits for and replays an approval from the owning interactive session', async () => {
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_interactive',
+          type: 'function',
+          function: {
+            name: 'run_command',
+            arguments: JSON.stringify({ command: 'npm test' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+    executeToolWithLimits.mockResolvedValueOnce({
+      result: 'needs approval',
+      needsApproval: true,
+      command: 'npm test',
+    });
+    const onNeedsApproval = vi.fn(async () => true as const);
+
+    await runSubagent({
+      agentName: 'general',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      sessionId: 'child-session',
+      parentSessionId: 'parent-session',
+      onNeedsApproval,
+    });
+
+    expect(onNeedsApproval).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'parent-session',
+      toolName: 'run_command',
+      command: 'npm test',
+      toolCallId: expect.stringContaining('call_interactive'),
+    }));
+    expect(runApprovedCommand).toHaveBeenCalledWith('npm test');
+  });
+
+  it('does not replay a delegated tool when the interactive session skips it', async () => {
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_skip',
+          type: 'function',
+          function: {
+            name: 'run_command',
+            arguments: JSON.stringify({ command: 'npm test' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+    executeToolWithLimits.mockResolvedValueOnce({
+      result: 'needs approval',
+      needsApproval: true,
+      command: 'npm test',
+    });
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
+
+    await runSubagent({
+      agentName: 'general',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      onNeedsApproval: vi.fn(async () => 'skip' as const),
+    });
+
+    expect(runApprovedCommand).not.toHaveBeenCalled();
+    expect(executeToolWithPermission).not.toHaveBeenCalled();
   });
 
   it('still auto-approves when the parent is in auto-approve mode', async () => {
@@ -260,14 +346,15 @@ describe('runSubagent permission inheritance (SEC)', () => {
       finish_reason: 'stop',
     });
     codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
-    executeToolWithLimits.mockResolvedValue({
+    executeToolWithLimits.mockResolvedValueOnce({
       result: 'needs approval',
       needsApproval: true,
       command: 'npm test',
     });
+    executeToolWithLimits.mockResolvedValue({ result: 'ok', needsApproval: false });
 
     const result = await runSubagent({
-      agentName: 'explore',
+      agentName: 'general',
       description: 'Research',
       workspaceRoot: '/workspace',
       modelName: 'parent-model',

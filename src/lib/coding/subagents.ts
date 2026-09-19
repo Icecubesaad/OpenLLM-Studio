@@ -8,6 +8,7 @@ import { isTransientModelError } from './resilience';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
 import type { PermissionsMap } from './permissions';
+import type { ToolApprovalHandler } from './approval';
 import { acquireWorkspaceRunLease } from './workspaceLease';
 
 function errorText(error: unknown): string {
@@ -846,6 +847,8 @@ export interface SubagentParams {
   /** Inherit the parent's auto-approve decision. When false, a headless
    *  subagent DENIES tools that would need approval instead of auto-approving. */
   autoApprove?: boolean;
+  /** Resolve approval requests through the owning interactive session. */
+  onNeedsApproval?: ToolApprovalHandler;
   /** Structured parent context: recent searches, plan state, pending edits. */
   parentContext?: ParentContext;
   /** ID of the parent subagent (for nested background subagents). */
@@ -1104,6 +1107,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   if (params.planMode) executor.setPlanMode(true);
   executor.setAutoApprove(!!params.autoApprove);
   executor.setDepth(params.depth ?? 0);
+  executor.setApprovalHandler(params.onNeedsApproval ?? null);
 
   // ─── Live activity registry ───
   const activityId = generateSubagentId();
@@ -1450,7 +1454,25 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         // under a restricted (untrusted/low/medium) parent could run terminal
         // or destructive tools that the user had gated behind confirmation.
         if (execResult.needsApproval) {
+          let approved: boolean | 'skip' = false;
           if (params.autoApprove && execResult.command) {
+            approved = true;
+          } else if (params.onNeedsApproval && !signal?.aborted) {
+            try {
+              approved = await params.onNeedsApproval({
+                sessionId: parentSessionId ?? sessionId,
+                toolName,
+                args,
+                command: execResult.command ?? '',
+                toolCallId: `${activityId}:${tc.id}`,
+              });
+            } catch {
+              approved = false;
+            }
+          }
+
+          if (signal?.aborted) approved = 'skip';
+          if (approved === true && execResult.command) {
             if (execResult.command.startsWith('__TOOL__')) {
               const approvedTool = execResult.command.slice('__TOOL__'.length);
               const approvedResult = await executor.executeToolWithPermission(
@@ -1462,11 +1484,18 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
               if (approvedResult.pendingEdit) {
                 execResult.pendingEdit = approvedResult.pendingEdit;
               }
+              if (approvedResult.pendingEdits) {
+                execResult.pendingEdits = approvedResult.pendingEdits;
+              }
+            } else if (execResult.command.startsWith('__DELETE__') || execResult.command.startsWith('__RENAME__')) {
+              resultContent = await executor.runApprovedFileOperation(execResult.command);
             } else {
               resultContent = await executor.runApprovedCommand(execResult.command);
             }
+          } else if (approved === 'skip') {
+            resultContent = '[SYSTEM: The user skipped this tool. Do not retry it; continue with the remaining task.]';
           } else {
-            resultContent = 'Error: Tool requires approval but subagents cannot pause for approval.';
+            resultContent = 'Error: Tool approval was denied or unavailable; no action was executed.';
           }
         }
 

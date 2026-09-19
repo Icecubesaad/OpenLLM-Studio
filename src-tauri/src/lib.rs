@@ -264,6 +264,12 @@ pub fn run() {
                             sql: include_str!("../migrations/023_agent_message_attachment.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 24,
+                            description: "record idempotent optimization cache, fit, and MoE repair",
+                            sql: include_str!("../migrations/024_l1_kv_fit_moe.sql"),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),

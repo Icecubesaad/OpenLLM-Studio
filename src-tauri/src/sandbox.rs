@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
+#[cfg(target_os = "linux")]
+use std::process::Command;
 
 // ── Sandbox profiles (Grok parity) ──
 
@@ -106,6 +108,32 @@ struct SandboxState {
     applied: bool,
     active: bool,
     profile_name: String,
+    child_enforcement: ChildEnforcementState,
+}
+
+#[derive(Clone, Debug)]
+struct ChildEnforcementState {
+    available: bool,
+    backend: String,
+    reason: Option<String>,
+}
+
+impl ChildEnforcementState {
+    fn available(backend: impl Into<String>) -> Self {
+        Self {
+            available: true,
+            backend: backend.into(),
+            reason: None,
+        }
+    }
+
+    fn unavailable(backend: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            backend: backend.into(),
+            reason: Some(reason.into()),
+        }
+    }
 }
 
 /// A command rewritten to execute inside the active OS-level child sandbox.
@@ -139,6 +167,7 @@ pub struct SandboxManager {
     config: SandboxConfig,
     events: Vec<SandboxEvent>,
     metrics: SandboxMetrics,
+    child_enforcement: ChildEnforcementState,
 }
 
 impl SandboxManager {
@@ -151,6 +180,10 @@ impl SandboxManager {
             },
             events: Vec::new(),
             metrics: SandboxMetrics::default(),
+            child_enforcement: ChildEnforcementState::unavailable(
+                "not-applied",
+                "The sandbox policy has not been applied",
+            ),
         }
     }
 
@@ -159,6 +192,10 @@ impl SandboxManager {
             config,
             events: Vec::new(),
             metrics: SandboxMetrics::default(),
+            child_enforcement: ChildEnforcementState::unavailable(
+                "not-applied",
+                "The sandbox policy has not been applied",
+            ),
         }
     }
 
@@ -243,29 +280,39 @@ impl SandboxManager {
     /// wrapped by `wrap_child_command` below.
     pub fn apply(&mut self) -> Result<(), String> {
         if self.config.profile == ProfileName::Off {
+            self.child_enforcement = ChildEnforcementState::unavailable(
+                "disabled",
+                "The workspace sandbox profile is disabled",
+            );
             return Ok(());
         }
 
-    #[cfg(target_os = "linux")]
-    {
-        self.apply_landlock()
+        #[cfg(target_os = "linux")]
+        {
+            return self.apply_landlock();
         }
 
         #[cfg(target_os = "macos")]
         {
-            self.apply_seatbelt()
+            return self.apply_seatbelt();
         }
 
         #[cfg(target_os = "windows")]
         {
-            return Err(
-                "Workspace child sandbox is not available on Windows in this build".to_string(),
+            self.child_enforcement = ChildEnforcementState::unavailable(
+                "windows-restricted-token",
+                "Windows child sandbox enforcement is not available in this build",
             );
+            return Ok(());
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
-            return Err("Workspace child sandbox is not supported on this platform".to_string());
+            self.child_enforcement = ChildEnforcementState::unavailable(
+                "unsupported",
+                "Workspace child sandbox is not supported on this platform",
+            );
+            Ok(())
         }
     }
 
@@ -283,6 +330,7 @@ impl SandboxManager {
             applied: true,
             active,
             profile_name,
+            child_enforcement: self.child_enforcement,
         };
         if let Some(lock) = SANDBOX.get() {
             let mut active = lock.write().map_err(|e| e.to_string())?;
@@ -482,6 +530,11 @@ impl SandboxManager {
         args
     }
 
+    #[cfg(not(target_os = "linux"))]
+    fn generate_bwrap_args_for_cwd(&self, _cwd: &Path) -> Vec<String> {
+        Vec::new()
+    }
+
     fn log_event(&mut self, event_type: SandboxEventType, path: Option<String>) {
         self.events.push(SandboxEvent {
             event_type,
@@ -498,12 +551,68 @@ impl SandboxManager {
             return Err(format!("Workspace root does not exist: {}", ws.display()));
         }
 
-        // The application itself must not claim that a policy is active when
-        // the child boundary cannot be enforced. Linux builds use bubblewrap
-        // for every shell/PTY/background child; direct spawning is never the
-        // fallback for the workspace profile.
-        which::which("bwrap")
-            .map_err(|_| "Workspace sandbox requires bubblewrap (bwrap)".to_string())?;
+        // The application policy can still protect in-process file operations
+        // when the host cannot provide a child namespace. Child execution
+        // remains fail-closed; it is never silently downgraded to a raw spawn.
+        let bwrap = match which::which("bwrap") {
+            Ok(path) => path,
+            Err(_) => {
+                self.child_enforcement = ChildEnforcementState::unavailable(
+                    "bubblewrap",
+                    "bubblewrap (bwrap) is not installed",
+                );
+                return Ok(());
+            }
+        };
+
+        if matches!(
+            self.config.child_network_policy,
+            ChildNetworkPolicy::Allowlist(_)
+        ) {
+            self.child_enforcement = ChildEnforcementState::unavailable(
+                "bubblewrap",
+                "Child network allowlists are not supported by this sandbox",
+            );
+            return Ok(());
+        }
+
+        let mut probe_args = vec![
+            "--die-with-parent",
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-uts",
+            "--unshare-ipc",
+        ];
+        probe_args.push(match self.config.child_network_policy {
+            ChildNetworkPolicy::Allow => "--share-net",
+            ChildNetworkPolicy::Block => "--unshare-net",
+            ChildNetworkPolicy::Allowlist(_) => unreachable!(),
+        });
+        probe_args.extend(["--ro-bind", "/", "/", "--", "true"]);
+        match Command::new(&bwrap).args(probe_args).output() {
+            Ok(output) if output.status.success() => {
+                self.child_enforcement = ChildEnforcementState::available("bubblewrap");
+            }
+            Ok(output) => {
+                let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let reason = if detail.is_empty() {
+                    format!(
+                        "bubblewrap capability probe failed with exit status {}",
+                        output.status
+                    )
+                } else {
+                    format!("bubblewrap capability probe failed: {}", detail)
+                };
+                self.child_enforcement =
+                    ChildEnforcementState::unavailable("bubblewrap", reason);
+            }
+            Err(error) => {
+                self.child_enforcement = ChildEnforcementState::unavailable(
+                    "bubblewrap",
+                    format!("bubblewrap capability probe could not start: {}", error),
+                );
+            }
+        }
 
         // Validate all paths exist
         for p in &self.config.allowed_read_paths {
@@ -512,25 +621,41 @@ impl SandboxManager {
             }
         }
 
-        tracing::info!(
-            "Sandbox: bubblewrap child enforcement applied for workspace {}",
-            ws.display()
-        );
+        if self.child_enforcement.available {
+            tracing::info!(
+                "Sandbox: bubblewrap child enforcement applied for workspace {}",
+                ws.display()
+            );
+        } else if let Some(reason) = &self.child_enforcement.reason {
+            tracing::warn!(
+                "Sandbox: policy installed in degraded mode for workspace {}: {}",
+                ws.display(),
+                reason
+            );
+        }
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
     fn apply_seatbelt(&mut self) -> Result<(), String> {
-        which::which("sandbox-exec")
-            .map_err(|_| "Workspace sandbox requires sandbox-exec".to_string())?;
-        let profile = self.generate_seatbelt_profile();
-        let profile_path = std::env::temp_dir().join("openllm-sandbox.sb");
-        std::fs::write(&profile_path, &profile)
-            .map_err(|e| format!("Failed to write Seatbelt profile: {}", e))?;
-        tracing::info!(
-            "Sandbox: Seatbelt profile written to {}",
-            profile_path.display()
-        );
+        match which::which("sandbox-exec") {
+            Ok(path) => {
+                self.child_enforcement = ChildEnforcementState::available("sandbox-exec");
+                tracing::info!(
+                    "Sandbox: Seatbelt child enforcement available at {}",
+                    path.display()
+                );
+            }
+            Err(error) => {
+                self.child_enforcement = ChildEnforcementState::unavailable(
+                    "sandbox-exec",
+                    format!("sandbox-exec is unavailable: {}", error),
+                );
+                tracing::warn!(
+                    "Sandbox: policy installed in degraded mode; Seatbelt is unavailable"
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -564,7 +689,7 @@ pub fn is_sandbox_active() -> bool {
     SANDBOX
         .get()
         .and_then(|lock| lock.read().ok())
-        .map(|state| state.applied && state.active)
+        .map(|state| state.applied && state.active && state.child_enforcement.available)
         .unwrap_or(false)
 }
 
@@ -643,6 +768,17 @@ pub fn wrap_child_command(
     let state = lock.read().map_err(|e| e.to_string())?;
     if !state.active || !state.applied {
         return Err("Sandbox has no active workspace".to_string());
+    }
+    if !state.child_enforcement.available {
+        let reason = state
+            .child_enforcement
+            .reason
+            .as_deref()
+            .unwrap_or("child enforcement is unavailable");
+        return Err(format!(
+            "Workspace child sandbox is unavailable; refusing to run an unwrapped child: {}",
+            reason
+        ));
     }
 
     let root = &state.config.workspace_root;
@@ -754,13 +890,31 @@ fn push_dir_once(args: &mut Vec<String>, path: &Path) {
 
 #[tauri::command]
 pub fn sandbox_status() -> serde_json::Value {
-    let active = SANDBOX
-        .get()
-        .and_then(|lock| lock.read().ok())
+    let state = SANDBOX.get().and_then(|lock| lock.read().ok());
+    let policy_active = state
+        .as_ref()
         .map(|state| state.applied && state.active)
         .unwrap_or(false);
+    let child_enforcement_available = state
+        .as_ref()
+        .map(|state| policy_active && state.child_enforcement.available)
+        .unwrap_or(false);
+    let child_enforcement_backend = state
+        .as_ref()
+        .map(|state| state.child_enforcement.backend.clone())
+        .unwrap_or_else(|| "none".to_string());
+    let child_enforcement_reason = state
+        .as_ref()
+        .and_then(|state| state.child_enforcement.reason.clone());
     serde_json::json!({
-        "active": active,
+        "active": child_enforcement_available,
+        "policy_active": policy_active,
+        "degraded": policy_active && !child_enforcement_available,
+        "child_enforcement": {
+            "available": child_enforcement_available,
+            "backend": child_enforcement_backend,
+            "reason": child_enforcement_reason,
+        },
         "profile": active_profile().unwrap_or_else(|| "none".to_string()),
     })
 }
@@ -780,6 +934,10 @@ pub fn sandbox_clear() -> Result<(), String> {
     state.active = false;
     state.applied = false;
     state.profile_name = "none".to_string();
+    state.child_enforcement = ChildEnforcementState::unavailable(
+        "none",
+        "The sandbox is not installed for an active workspace",
+    );
     Ok(())
 }
 
@@ -837,11 +995,23 @@ pub fn sandbox_apply(
 
     let seatbelt = mgr.generate_seatbelt_profile();
     let bwrap = mgr.generate_bwrap_args();
+    let policy_active = mgr.config.profile != ProfileName::Off;
+    let child_enforcement_available = mgr.child_enforcement.available;
+    let child_enforcement_backend = mgr.child_enforcement.backend.clone();
+    let child_enforcement_reason = mgr.child_enforcement.reason.clone();
 
     mgr.install()?;
 
     Ok(serde_json::json!({
         "applied": true,
+        "active": policy_active && child_enforcement_available,
+        "policy_active": policy_active,
+        "degraded": policy_active && !child_enforcement_available,
+        "child_enforcement": {
+            "available": child_enforcement_available,
+            "backend": child_enforcement_backend,
+            "reason": child_enforcement_reason,
+        },
         "profile": profile,
         "seatbelt_profile": seatbelt,
         "bwrap_args": bwrap,
@@ -917,5 +1087,13 @@ mod tests {
         assert!(args.contains(&"--tmpfs".to_string()));
         assert!(args.contains(&"/sandbox-tmp".to_string()));
         assert!(!args.contains(&"--share-net".to_string()));
+    }
+
+    #[test]
+    fn disabled_profile_never_reports_child_enforcement() {
+        let mut mgr = SandboxManager::new(ProfileName::Off, Path::new("/workspace"));
+        mgr.apply().expect("disabled sandbox is an explicit policy choice");
+        assert!(!mgr.child_enforcement.available);
+        assert_eq!(mgr.child_enforcement.backend, "disabled");
     }
 }

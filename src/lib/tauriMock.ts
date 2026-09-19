@@ -524,8 +524,25 @@ export const mockHandlers: Record<
   set_workspace_root: async () => undefined,
   clear_workspace_root: async () => undefined,
 
-  sandbox_status: async () => ({ active: false, profile: 'none' }),
-  sandbox_apply: async () => ({ applied: true, profile: 'workspace' }),
+  sandbox_status: async () => ({
+    active: false,
+    policy_active: false,
+    degraded: false,
+    profile: 'none',
+    child_enforcement: { available: false, backend: 'none', reason: null },
+  }),
+  sandbox_apply: async () => ({
+    applied: true,
+    active: false,
+    policy_active: true,
+    degraded: true,
+    profile: 'workspace',
+    child_enforcement: {
+      available: false,
+      backend: 'browser-mock',
+      reason: 'The browser mock does not provide OS child containment',
+    },
+  }),
   sandbox_clear: async () => undefined,
   sandbox_validate_path: async () => undefined,
 

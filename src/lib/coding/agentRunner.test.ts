@@ -90,6 +90,7 @@ const mockExecutor = {
   setAutoApprove: vi.fn(),
   setRunId: vi.fn(),
   setSessionId: vi.fn(),
+  setApprovalHandler: vi.fn(),
   killOwnedProcesses: vi.fn(async () => 0),
   setDepth: vi.fn(),
   beginStep: vi.fn(),

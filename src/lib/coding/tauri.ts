@@ -39,14 +39,26 @@ function normalizeNativePath(path: string): string {
 
 export interface SandboxStatus {
   active: boolean;
+  policy_active: boolean;
+  degraded: boolean;
   profile: string;
+  child_enforcement: {
+    available: boolean;
+    backend: string;
+    reason: string | null;
+  };
+}
+
+export interface SandboxApplyResult extends SandboxStatus {
+  applied: boolean;
+  already_active?: boolean;
 }
 
 export async function applySandbox(
   workspaceRoot: string,
   networkEnabled = false,
-): Promise<{ applied: boolean; profile: string; already_active?: boolean }> {
-  return invoke('sandbox_apply', {
+): Promise<SandboxApplyResult> {
+  return invoke<SandboxApplyResult>('sandbox_apply', {
     workspaceRoot,
     profile: 'workspace',
     allowedRead: [],
@@ -56,7 +68,7 @@ export async function applySandbox(
 }
 
 export async function getSandboxStatus(): Promise<SandboxStatus> {
-  return invoke('sandbox_status');
+  return invoke<SandboxStatus>('sandbox_status');
 }
 
 export interface DatabaseBackupInfo {

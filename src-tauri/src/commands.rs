@@ -171,91 +171,59 @@ pub(crate) fn ensure_chat_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_optimization_column(
+    conn: &Connection,
+    column: &str,
+    definition: &str,
+) -> Result<(), String> {
+    let exists = {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(optimization_settings)")
+            .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("Failed to read optimization settings schema: {}", e))?;
+        columns
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Failed to parse optimization settings schema: {}", e))?
+            .iter()
+            .any(|name| name == column)
+    };
+
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE optimization_settings ADD COLUMN {column} {definition}"),
+            [],
+        )
+        .map_err(|e| format!("Failed to add {column} column: {e}"))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
         .map_err(|e| format!("Failed to ensure optimization settings table: {}", e))?;
 
-    let mut has_selected_gpu_name = false;
-    let mut has_gpu_mode = false;
-    let mut has_speculative_decoding = false;
-    let mut has_prompt_caching = false;
-    let mut has_model_download_path = false;
-    let mut has_brave_api_key = false;
-    let mut has_cache_type_k = false;
-    let mut has_cache_type_v = false;
-    let mut has_use_fit = false;
-    let mut has_n_cpu_moe = false;
-    let mut has_ubatch_size = false;
-    let mut has_web_search_provider = false;
-    let mut has_tavily_api_key = false;
-    let mut has_tinyfish_api_key = false;
-    let mut has_firecrawl_api_key = false;
-    let mut pragma_stmt = conn
-        .prepare("PRAGMA table_info(optimization_settings)")
-        .map_err(|e| format!("Failed to inspect optimization settings schema: {}", e))?;
-    let pragma_rows = pragma_stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| format!("Failed to read optimization settings schema: {}", e))?;
-
-    for column_name in pragma_rows {
-        let column_name = column_name
-            .map_err(|e| format!("Failed to parse optimization settings schema: {}", e))?;
-        match column_name.as_str() {
-            "selected_gpu_name" => has_selected_gpu_name = true,
-            "gpu_mode" => has_gpu_mode = true,
-            "speculative_decoding" => has_speculative_decoding = true,
-            "prompt_caching" => has_prompt_caching = true,
-            "model_download_path" => has_model_download_path = true,
-            "brave_api_key" => has_brave_api_key = true,
-            "cache_type_k" => has_cache_type_k = true,
-            "cache_type_v" => has_cache_type_v = true,
-            "use_fit" => has_use_fit = true,
-            "n_cpu_moe" => has_n_cpu_moe = true,
-            "ubatch_size" => has_ubatch_size = true,
-            "web_search_provider" => has_web_search_provider = true,
-            "tavily_api_key" => has_tavily_api_key = true,
-            "tinyfish_api_key" => has_tinyfish_api_key = true,
-            "firecrawl_api_key" => has_firecrawl_api_key = true,
-            _ => {}
-        }
-    }
-
-    if !has_selected_gpu_name {
-        conn.execute_batch(include_str!("../migrations/006_selected_gpu_name.sql"))
-            .map_err(|e| format!("Failed to add selected_gpu_name column: {}", e))?;
-    }
-
-    if !has_gpu_mode {
-        conn.execute_batch(include_str!("../migrations/007_gpu_mode.sql"))
-            .map_err(|e| format!("Failed to add gpu_mode column: {}", e))?;
-    }
-
-    if !has_speculative_decoding || !has_prompt_caching {
-        conn.execute_batch(include_str!("../migrations/009_opt_flags.sql"))
-            .map_err(|e| format!("Failed to add opt_flags columns: {}", e))?;
-    }
-
-    if !has_model_download_path {
-        conn.execute_batch(include_str!("../migrations/011_model_download_path.sql"))
-            .map_err(|e| format!("Failed to add model_download_path column: {}", e))?;
-    }
-
-    // These columns are required by the SELECT in db::get_optimization_settings.
-    // Missing columns make conn.prepare() throw "no such column" and break the
-    // entire settings read — so ensure each exists before any read.
-    if !has_brave_api_key {
-        conn.execute_batch(include_str!("../migrations/008_brave_api_key.sql"))
-            .map_err(|e| format!("Failed to add brave_api_key column: {}", e))?;
-    }
-
-    if !has_cache_type_k || !has_cache_type_v || !has_use_fit || !has_n_cpu_moe || !has_ubatch_size {
-        conn.execute_batch(include_str!("../migrations/010_l1_kv_fit_moe.sql"))
-            .map_err(|e| format!("Failed to add L1 kv/fit/moe columns: {}", e))?;
-    }
-
-    if !has_web_search_provider || !has_tavily_api_key || !has_tinyfish_api_key || !has_firecrawl_api_key {
-        conn.execute_batch(include_str!("../migrations/013_web_search_providers.sql"))
-            .map_err(|e| format!("Failed to add web search provider columns: {}", e))?;
+    // Repair one column at a time. A partially-applied historical migration
+    // must not fail again because a sibling column already exists.
+    for (column, definition) in [
+        ("selected_gpu_name", "TEXT"),
+        ("gpu_mode", "TEXT NOT NULL DEFAULT 'balanced'"),
+        ("speculative_decoding", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("prompt_caching", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("model_download_path", "TEXT"),
+        ("brave_api_key", "TEXT"),
+        ("cache_type_k", "TEXT NOT NULL DEFAULT 'auto'"),
+        ("cache_type_v", "TEXT NOT NULL DEFAULT 'auto'"),
+        ("use_fit", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("n_cpu_moe", "INTEGER"),
+        ("ubatch_size", "INTEGER"),
+        ("web_search_provider", "TEXT NOT NULL DEFAULT 'brave'"),
+        ("tavily_api_key", "TEXT DEFAULT ''"),
+        ("tinyfish_api_key", "TEXT DEFAULT ''"),
+        ("firecrawl_api_key", "TEXT DEFAULT ''"),
+    ] {
+        ensure_optimization_column(conn, column, definition)?;
     }
 
     Ok(())
@@ -1278,6 +1246,83 @@ mod tests {
 
     fn cleanup_test_db(db_path: &str) {
         let _ = fs::remove_file(db_path);
+    }
+
+    fn optimization_columns(conn: &Connection) -> Vec<String> {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(optimization_settings)")
+            .expect("optimization_settings should be inspectable");
+        statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("optimization_settings columns should be readable")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("optimization_settings column names should be valid")
+    }
+
+    #[test]
+    fn optimization_schema_repairs_fresh_databases_and_is_idempotent() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+
+        ensure_optimization_settings_schema(&conn).expect("fresh schema should be created");
+        ensure_optimization_settings_schema(&conn).expect("schema repair should be idempotent");
+
+        let columns = optimization_columns(&conn);
+        for column in [
+            "selected_gpu_name",
+            "gpu_mode",
+            "speculative_decoding",
+            "prompt_caching",
+            "model_download_path",
+            "brave_api_key",
+            "cache_type_k",
+            "cache_type_v",
+            "use_fit",
+            "n_cpu_moe",
+            "ubatch_size",
+            "web_search_provider",
+            "tavily_api_key",
+            "tinyfish_api_key",
+            "firecrawl_api_key",
+        ] {
+            assert!(columns.iter().any(|name| name == column), "missing {column}");
+        }
+
+        let defaults: (String, String, i64) = conn
+            .query_row(
+                "SELECT cache_type_k, cache_type_v, use_fit FROM optimization_settings WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("default optimization row should include repaired columns");
+        assert_eq!(defaults, ("auto".to_string(), "auto".to_string(), 0));
+    }
+
+    #[test]
+    fn optimization_schema_repairs_partially_applied_l1_columns() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        conn.execute_batch(include_str!("../migrations/002_optimization_settings.sql"))
+            .expect("base optimization schema should be created");
+        conn.execute(
+            "ALTER TABLE optimization_settings ADD COLUMN cache_type_k TEXT NOT NULL DEFAULT 'q8_0'",
+            [],
+        )
+        .expect("partial historical migration should be representable");
+
+        ensure_optimization_settings_schema(&conn)
+            .expect("existing sibling columns must not block repair");
+
+        let columns = optimization_columns(&conn);
+        for column in ["cache_type_k", "cache_type_v", "use_fit", "n_cpu_moe", "ubatch_size"] {
+            assert!(columns.iter().any(|name| name == column), "missing {column}");
+        }
+        let cache_type_k: String = conn
+            .query_row(
+                "SELECT cache_type_k FROM optimization_settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("pre-existing column should be preserved");
+        assert_eq!(cache_type_k, "q8_0");
     }
 
     #[tokio::test]
