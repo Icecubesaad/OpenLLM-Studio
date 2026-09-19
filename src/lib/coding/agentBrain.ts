@@ -465,6 +465,22 @@ export class AgentBrain {
     outcome: 'completed' | 'failed' | 'interrupted' = 'completed',
     todos: string[] = [],
   ): Promise<void> {
+    // 0. Self-learning: distill this run into a durable lesson fact so future
+    // tasks in this workspace recall what worked and what went wrong before
+    // repeating the same exploration or mistakes.
+    try {
+      const lastUser = [...recentMessages].reverse().find((m) => m.role === 'user');
+      const task = (lastUser?.content ?? '').slice(0, 300);
+      if (task) {
+        const lesson =
+          `Task: ${task} | Outcome: ${outcome} in ${stepCount} step(s)` +
+          (todos.length > 0 ? ` | Checkpoints: ${todos.slice(0, 3).join('; ')}` : '');
+        await this.memory.addAndEmbed('lesson', outcome, lesson, ['lesson', outcome]);
+      }
+    } catch {
+      // Lesson capture failure is non-fatal.
+    }
+
     // 1. Run memory dream (consolidation)
     try {
       await this.memory.dream();

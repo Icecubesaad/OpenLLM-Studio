@@ -578,6 +578,8 @@ export interface AgentRunResult {
   steps: number;
   /** Pending edits remaining at the end of the run. */
   pendingEdits: PendingEdit[];
+  /** Why the run ended without attempt_completion, when it did. */
+  stopReason?: 'stopped' | 'aborted' | 'max-steps' | 'verification-failed' | 'error';
 }
 
 /**
@@ -2604,7 +2606,9 @@ export class AgentRunner {
                 ? 'Deletion skipped by user'
                 : cmd.startsWith('__RENAME__')
                 ? 'Rename skipped by user'
-                : `Command skipped by user: ${cmd}`;
+                : callbacks.onNeedsApproval
+                  ? `Command skipped by user: ${cmd}`
+                  : `[SYSTEM: Approval required, but no approval handler is configured (headless run). The command was not executed. Do NOT retry it — either re-run with autoApprove enabled or complete this task without the command.] ${cmd}`;
             }
             const appliedApprovedEdits = approvedPendingEdits && approvedPendingEdits.length > 0
               ? approvedPendingEdits
@@ -3310,7 +3314,9 @@ export class AgentRunner {
           emitStreaming(false, '');
           sendMessage(emptyMessage);
           if (successfulEdits > 0) {
-            const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
+            // The run is ending because the model stopped responding — do not
+            // announce success on the model's behalf.
+            const autoSummary = `Run ended early: the model returned empty responses after ${emptyResponseRetries} retries. ${successfulEdits} edit(s) were applied before this. Send another message to continue.`;
             const doneMessage: AgentMessage = {
               id: `msg-${Date.now()}-autocomplete`,
               role: 'assistant',
@@ -3582,13 +3588,28 @@ export class AgentRunner {
     }
 
     logFlow('run', 'AgentRunner.run() finished', {
-      completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
+      completed: completionSignaled && !verificationHardStop,
       steps: step,
       stopped: this.stopRequested,
       edits: allEditsThisRun.length,
     });
     return {
-      completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
+      // Edits alone are not completion: a run that hit max-steps or was
+      // stopped mid-task must report completed:false even though files were
+      // modified, so callers (evals, CI, subagent parents) cannot mistake
+      // partial work for a finished task.
+      completed: completionSignaled && !verificationHardStop,
+      stopReason: verificationHardStop
+        ? 'verification-failed'
+        : completionSignaled
+          ? undefined
+          : this.stopRequested
+            ? 'stopped'
+            : abortSignal?.aborted
+              ? 'aborted'
+              : step >= maxSteps
+                ? 'max-steps'
+                : 'error',
       runId,
       summary: completionSummary || undefined,
       steps: step,

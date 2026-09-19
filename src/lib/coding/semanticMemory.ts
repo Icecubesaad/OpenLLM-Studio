@@ -162,14 +162,18 @@ export function chunkText(
 // ── Cosine similarity ──
 
 export function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length !== b.length) return 0;
+  // Providers can disagree on dimensionality (e.g. a 768-dim server embedding
+  // meeting a 256-dim TF-IDF fallback). Pad the shorter vector with zeros —
+  // zeros add nothing to dot/norms, so this stays a true cosine — instead of
+  // silently scoring every cross-provider pair as 0.
+  const len = Math.max(a.length, b.length);
   let dot = 0;
   let normA = 0;
   let normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
+  for (let i = 0; i < len; i++) {
+    dot += (a[i] ?? 0) * (b[i] ?? 0);
+    normA += (a[i] ?? 0) * (a[i] ?? 0);
+    normB += (b[i] ?? 0) * (b[i] ?? 0);
   }
   const denom = Math.sqrt(normA) * Math.sqrt(normB);
   return denom === 0 ? 0 : dot / denom;
@@ -436,6 +440,15 @@ export class SemanticMemoryStore {
     }
 
     this.chunks = this.chunks.filter((c) => !toRemove.has(c.id));
+
+    // Persist the consolidation: a merged/pruned chunk is a duplicate or a
+    // stale low-relevance fact. Drop the underlying fact so the cleanup
+    // survives restarts instead of re-materializing on next initialize().
+    for (const chunkId of toRemove) {
+      const factId = chunkId.slice(0, chunkId.lastIndexOf('-'));
+      if (!factId) continue;
+      await this.store.forgetById(factId).catch(() => undefined);
+    }
 
     return { merged, pruned };
   }

@@ -2291,7 +2291,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               : s,
           ),
         );
-        truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {});
+        const preRunMessages = session?.messages ?? [];
+        truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {
+          // A failed DB write must not leave the UI showing a shorter history
+          // than the database holds — restore and surface the failure.
+          setSessions((prev) =>
+            prev.map((s) => (s.id === sessionId ? { ...s, messages: preRunMessages } : s)),
+          );
+          setRewindNotice({ tone: 'error', text: 'Failed to trim history in the database — original messages were restored.' });
+        });
       }
       setRewindNotice({ tone: 'ok', text: 'Re-running from this point…' });
       // Defer so React commits the truncated state before the send flow reads it.
@@ -2344,7 +2352,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             : s,
         ),
       );
-      truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {});
+      const preTruncateMessages = session?.messages ?? [];
+      truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId ? { ...s, messages: preTruncateMessages } : s,
+          ),
+        );
+        setRewindNotice({ tone: 'error', text: 'Failed to remove later messages from the database — history was restored. The edited text is in the composer.' });
+      });
       setInput(stripAttachmentMarker(payload.prompt));
       setRewindNotice({ tone: 'ok', text: 'Editing this message — later replies were removed. Update the text and send.' });
       // Defer so React commits the truncated state before the composer focuses.
@@ -2462,6 +2478,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
       executor.setSessionId(sessionId);
       executor.setCustomAgents(customAgents);
+      executor.setRuntimeCtx(optimizationSettings?.num_ctx ?? undefined);
       executor.setTrustLevel(_trustLevel);
       executor.setPlanMode(agentMode === 'plan');
       void applyAccessPermissions(executor, _trustLevel);
@@ -2469,6 +2486,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     } else {
       // Keep custom agents in sync when definitions change
       toolExecutorsRef.current[sessionId].setCustomAgents(customAgents);
+      toolExecutorsRef.current[sessionId].setRuntimeCtx(optimizationSettings?.num_ctx ?? undefined);
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
       // Keep trust tier + permissions in sync when access/agent mode changes
@@ -2496,7 +2514,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Keep LSP diagnostics toggle in sync with the store
     toolExecutorsRef.current[sessionId].setLspEnabled(lspEnabled);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, resolveTrustLevel, applyAccessPermissions, agentMode, lspEnabled]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, resolveTrustLevel, applyAccessPermissions, agentMode, lspEnabled, optimizationSettings?.num_ctx]);
 
   // Reset executors, compact overrides, prep caches, and plan/todo UI when the
   // workspace changes so a previous project's checklist never sticks.

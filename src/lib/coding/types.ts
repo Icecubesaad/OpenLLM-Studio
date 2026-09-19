@@ -154,6 +154,7 @@ export type InspectorView =
   | { type: 'diff'; path: string; oldPath?: string }
   | { type: 'command'; selectedCommandId?: string }
   | { type: 'database' }
+  | { type: 'metrics' }
   | { type: 'tasks' }
   | { type: 'subagents' }
   | { type: 'mcp' };

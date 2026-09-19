@@ -23,6 +23,15 @@ export function useOllamaHealth() {
 
   useEffect(() => {
     checkHealth();
+    // The local runtime can start/stop at any time — poll periodically and
+    // refresh when the user returns to the app so the badge stays truthful.
+    const interval = setInterval(checkHealth, 30_000);
+    const onFocus = () => checkHealth();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   return {

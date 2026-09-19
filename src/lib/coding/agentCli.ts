@@ -92,6 +92,10 @@ export interface AgentCliOptions {
   };
   /** Auto-approve all commands (for CI/sandbox environments). */
   autoApprove?: boolean;
+  /** Interactive approval callback for headless runs that still want a human
+   *  (or policy layer) in the loop. Without it (and without autoApprove),
+   *  approval-requiring commands are denied, not silently skipped. */
+  onNeedsApproval?: AgentRunnerCallbacks['onNeedsApproval'];
   /** Session ID for resume support. */
   sessionId?: string;
 }
@@ -193,6 +197,7 @@ export class AgentCli {
       onFileModified: (path) => {
         editedFiles.add(path);
       },
+      onNeedsApproval: this.options.onNeedsApproval,
     };
 
     const runner = new AgentRunner({

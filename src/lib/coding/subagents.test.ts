@@ -759,7 +759,9 @@ describe('runSubagent rollback wiring', () => {
       signal: controller.signal,
     });
 
-    expect(result.completed).toBe(true);
+    // A cancelled subagent is terminal but NOT a completed task — parents
+    // must not treat the partial output as a result.
+    expect(result.completed).toBe(false);
     expect(result.result).toContain('stopped');
     expect(rollbackStep).toHaveBeenCalled();
   });

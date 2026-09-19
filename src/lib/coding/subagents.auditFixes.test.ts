@@ -45,6 +45,7 @@ vi.mock('./toolExecutor', () => ({
       setPermissions: vi.fn(),
       setPlanMode: vi.fn(),
       setAutoApprove: vi.fn(),
+      setApprovalHandler: vi.fn(),
       setDepth: vi.fn(),
       executeToolWithLimits: (...args: unknown[]) => executeToolWithLimits(...args),
       runApprovedCommand: vi.fn().mockResolvedValue('approved'),

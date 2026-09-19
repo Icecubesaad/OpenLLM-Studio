@@ -211,7 +211,7 @@ describe('ToolExecutor wait_tasks', () => {
 
     const out = await executor.executeTool('wait_tasks', { task_ids: '["sub-1"]' });
 
-    expect(waitForBackgroundSubagents).toHaveBeenCalledWith(['sub-1'], 120000, 'all');
+    expect(waitForBackgroundSubagents).toHaveBeenCalledWith(['sub-1'], 120000, 'all', 'default');
     expect(out.result).toContain('1/1 done');
     expect(out.result).toContain('found the bug');
   });
@@ -231,7 +231,7 @@ describe('ToolExecutor wait_tasks', () => {
       timeout_ms: 5000,
     });
 
-    expect(waitForBackgroundSubagents).toHaveBeenCalledWith(['sub-2'], 5000, 'all');
+    expect(waitForBackgroundSubagents).toHaveBeenCalledWith(['sub-2'], 5000, 'all', 'default');
     expect(out.result).toContain('0/1 done');
     expect(out.result).toContain('STILL RUNNING');
     expect(out.result).toContain('sub-2');
@@ -252,7 +252,7 @@ describe('ToolExecutor wait_tasks', () => {
 
     const out = await executor.executeTool('wait_tasks', { task_ids: 'sub-1, sub-2' });
 
-    expect(waitForBackgroundSubagents).toHaveBeenCalledWith(['sub-1', 'sub-2'], 120000, 'all');
+    expect(waitForBackgroundSubagents).toHaveBeenCalledWith(['sub-1', 'sub-2'], 120000, 'all', 'default');
     expect(out.result).toContain('2/2 done');
   });
 

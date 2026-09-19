@@ -64,6 +64,10 @@ export function PersonasDialog({ open, personas, onSave, onClose }: PersonasDial
   };
 
   const remove = (id: string) => {
+    const persona = personas.find((p) => p.id === id);
+    if (persona && !window.confirm(`Delete persona "${persona.name}"? This cannot be undone.`)) {
+      return;
+    }
     onSave(personas.filter((p) => p.id !== id));
   };
 

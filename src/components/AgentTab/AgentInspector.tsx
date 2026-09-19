@@ -4,6 +4,7 @@ import { DiffViewer } from '../CodingWindow/DiffViewer';
 import { SkillsPanel, SkillsIcon } from './SkillsPanel';
 import { RulesPanel, RulesIcon } from './RulesPanel';
 import { MemoryPanel, MemoryIcon } from './MemoryPanel';
+import { ModelMetricsPanel, MetricsIcon } from './ModelMetricsPanel';
 import { PlanPanel } from './PlanPanel';
 import { TasksPanel } from './TasksPanel';
 import { DatabasePanel } from './DatabasePanel';
@@ -102,6 +103,8 @@ function viewTitle(view: InspectorView): string {
       return 'Command';
     case 'database':
       return 'Database';
+    case 'metrics':
+      return 'Model metrics';
     default:
       return 'Inspector';
   }
@@ -721,6 +724,12 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                   </div>
                 )}
 
+                {view.type === 'metrics' && (
+                  <div className="h-full overflow-hidden">
+                    <ModelMetricsPanel />
+                  </div>
+                )}
+
                 {view.type === 'git' && (
                   <div className="h-full p-2 overflow-y-auto">
                     <GitStatusCard workspaceRoot={workspaceRoot} onOpenDiff={handleOpenGitDiff} gitRefreshKey={gitRefreshKey} onBranchChange={onBranchChange} />
@@ -1221,6 +1230,11 @@ function AgentInspectorCards({
           icon={<MemoryIcon className="w-4 h-4" />}
           label="Project memory"
           onClick={() => onViewChange({ type: 'memory' })}
+        />
+        <InspectorRow
+          icon={<MetricsIcon className="w-4 h-4" />}
+          label="Model metrics"
+          onClick={() => onViewChange({ type: 'metrics' })}
         />
       </div>
     </div>

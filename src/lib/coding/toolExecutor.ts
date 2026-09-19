@@ -354,6 +354,8 @@ export class ToolExecutor {
   /** Custom agents loaded from `.openllm/agents/*.md`. Used to resolve agent
    *  names in the `task` tool beyond the built-in definitions. */
   private customAgents: AgentDefinition[] = [];
+  /** Runtime context window (num_ctx) used to cap subagent context budgets. */
+  private runtimeCtx: number | undefined = undefined;
 
   /** Skills discovered from SKILL.md files, keyed by skill id. */
   private availableSkills: Map<string, Skill> = new Map();
@@ -824,6 +826,10 @@ export class ToolExecutor {
    *  delegation roster for the `task` tool description (Grok parity). */
   getCustomAgents(): AgentDefinition[] {
     return this.customAgents;
+  }
+
+  setRuntimeCtx(ctx: number | undefined): void {
+    this.runtimeCtx = ctx;
   }
 
   /** Store skills discovered from SKILL.md files for lookup by the `skill` tool. */
@@ -1772,6 +1778,8 @@ export class ToolExecutor {
                   planMode: this.planModeActive,
                   autoApprove: this.autoApprove,
                   onNeedsApproval: this.approvalHandler ?? undefined,
+                  customAgents: this.customAgents,
+                  runtimeCtx: this.runtimeCtx,
                 });
               } catch (subErr) {
                 const errMsg = subErr instanceof Error ? subErr.message : String(subErr);
