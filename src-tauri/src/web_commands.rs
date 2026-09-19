@@ -1,3 +1,4 @@
+use crate::db::open_native_connection;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -39,10 +40,7 @@ impl WebSearchProvider {
 /// Fetch a URL and return its content as markdown.
 /// Strips script, style, nav, and other non-content elements.
 #[tauri::command]
-pub async fn web_fetch(
-    url: String,
-    max_chars: Option<u32>,
-) -> Result<String, String> {
+pub async fn web_fetch(url: String, max_chars: Option<u32>) -> Result<String, String> {
     // Validate URL
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("URL must start with http:// or https://".to_string());
@@ -86,11 +84,16 @@ pub async fn web_fetch(
         // Find last newline to avoid cutting mid-word
         if let Some(last_nl) = truncated.rfind('\n') {
             let cut = &trimmed[..last_nl];
-            return Ok(format!("{}...\n\n[Content truncated at {} characters]",
-                cut, limit));
+            return Ok(format!(
+                "{}...\n\n[Content truncated at {} characters]",
+                cut, limit
+            ));
         }
-        return Ok(format!("{}...\n\n[Content truncated at {} characters]",
-            &trimmed[..limit.saturating_sub(50)], limit));
+        return Ok(format!(
+            "{}...\n\n[Content truncated at {} characters]",
+            &trimmed[..limit.saturating_sub(50)],
+            limit
+        ));
     }
 
     Ok(trimmed)
@@ -99,9 +102,8 @@ pub async fn web_fetch(
 /// Simple HTML tag stripping for non-content elements.
 /// Uses regex to remove script, style, nav, header, footer, aside tags and their content.
 fn strip_non_content(html: &str) -> String {
-    let re = regex::Regex::new(
-        r"(?is)<(script|style|nav|header|footer|aside)[^>]*>.*?</\1\s*>"
-    ).unwrap();
+    let re = regex::Regex::new(r"(?is)<(script|style|nav|header|footer|aside)[^>]*>.*?</\1\s*>")
+        .unwrap();
     let result = re.replace_all(html, "");
     result.to_string()
 }
@@ -113,11 +115,8 @@ fn build_search_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Failed to create HTTP client: {}", e))
 }
 
-fn read_search_config(
-    db_path: &std::path::Path,
-) -> Result<(WebSearchProvider, String), String> {
-    let conn = rusqlite::Connection::open(db_path)
-        .map_err(|e| format!("DB error: {}", e))?;
+fn read_search_config(db_path: &std::path::Path) -> Result<(WebSearchProvider, String), String> {
+    let conn = open_native_connection(db_path).map_err(|e| format!("DB error: {}", e))?;
 
     let result: Result<(String, String, String, String, String), _> = conn.query_row(
         "SELECT COALESCE(web_search_provider, 'brave'),
@@ -203,8 +202,7 @@ fn read_provider_api_key(
     db_path: &std::path::Path,
     provider: WebSearchProvider,
 ) -> Result<String, String> {
-    let conn = rusqlite::Connection::open(db_path)
-        .map_err(|e| format!("DB error: {}", e))?;
+    let conn = open_native_connection(db_path).map_err(|e| format!("DB error: {}", e))?;
 
     let column = match provider {
         WebSearchProvider::Brave => "brave_api_key",
@@ -222,7 +220,11 @@ fn read_provider_api_key(
     match result {
         Ok(key) => Ok(key),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(String::new()),
-        Err(e) => Err(format!("Failed to read {} API key: {}", provider.as_str(), e)),
+        Err(e) => Err(format!(
+            "Failed to read {} API key: {}",
+            provider.as_str(),
+            e
+        )),
     }
 }
 
@@ -299,10 +301,7 @@ async fn search_brave(
     Ok(search_results)
 }
 
-fn parse_json_results(
-    body: &serde_json::Value,
-    query: &str,
-) -> Vec<WebSearchResult> {
+fn parse_json_results(body: &serde_json::Value, query: &str) -> Vec<WebSearchResult> {
     let results = body
         .get("results")
         .and_then(|v| v.as_array())
@@ -426,10 +425,7 @@ async fn search_tinyfish(
     Ok(parse_provider_results(&body, query))
 }
 
-fn parse_provider_results(
-    body: &serde_json::Value,
-    query: &str,
-) -> Vec<WebSearchResult> {
+fn parse_provider_results(body: &serde_json::Value, query: &str) -> Vec<WebSearchResult> {
     let results = body
         .get("data")
         .and_then(|v| v.as_array())

@@ -83,4 +83,77 @@ describe('EvalHarness workspace isolation', () => {
       await expect(access(join(root, '.openllm'))).rejects.toThrow();
     }
   });
+
+  it('fails a completed task when an expected file is missing', async () => {
+    cliRun.mockResolvedValue({
+      completed: true,
+      summary: 'done',
+      steps: 1,
+      totalPromptTokens: 0,
+      totalCompletionTokens: 0,
+      editedFiles: [],
+    });
+
+    const result = await new EvalHarness({
+      workspaceRoot: sourceRoot,
+      modelName: 'test-model',
+      tasks: [],
+    }).runTask({
+      id: 'missing-output',
+      name: 'missing output',
+      prompt: 'do nothing',
+      expectedFiles: ['result.ts'],
+    });
+
+    expect(result.passed).toBe(false);
+    expect(result.error).toContain('Missing expected file(s): result.ts');
+  });
+
+  it('fails verification with the command and bounded command output', async () => {
+    verifyRun.mockResolvedValue({
+      exit_code: 2,
+      timed_out: false,
+      stdout: '',
+      stderr: 'TypeScript compilation failed',
+    });
+
+    const result = await new EvalHarness({
+      workspaceRoot: sourceRoot,
+      modelName: 'test-model',
+      tasks: [],
+    }).runTask({
+      id: 'bad-verification',
+      name: 'bad verification',
+      prompt: 'write output',
+      verifyCommand: 'npx tsc --noEmit',
+    });
+
+    expect(result.passed).toBe(false);
+    expect(result.error).toContain('verifyCommand failed with exit code 2');
+    expect(result.error).toContain('npx tsc --noEmit');
+    expect(result.error).toContain('TypeScript compilation failed');
+    expect(verifyRun).toHaveBeenCalledWith('npx tsc --noEmit', expect.any(String));
+  });
+
+  it('rejects unsafe expected paths and empty verification commands clearly', async () => {
+    const harness = new EvalHarness({ workspaceRoot: sourceRoot, modelName: 'test-model', tasks: [] });
+    const invalidPath = await harness.runTask({
+      id: 'unsafe-path',
+      name: 'unsafe path',
+      prompt: 'write output',
+      expectedFiles: ['../outside.txt'],
+    });
+    expect(invalidPath.passed).toBe(false);
+    expect(invalidPath.error).toContain('Invalid expected file path(s)');
+
+    const emptyCommand = await harness.runTask({
+      id: 'empty-command',
+      name: 'empty command',
+      prompt: 'write output',
+      verifyCommand: '   ',
+    });
+    expect(emptyCommand.passed).toBe(false);
+    expect(emptyCommand.error).toContain('verifyCommand could not run');
+    expect(emptyCommand.error).toContain('non-empty command');
+  });
 });

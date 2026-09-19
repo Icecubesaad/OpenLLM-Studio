@@ -168,6 +168,54 @@ describe('FastWorktreeManager safety', () => {
     expect(manager.listWorktrees()[0]).toBeDefined();
   });
 
+  it('rolls the main workspace back when a later merge copy fails', async () => {
+    let statusCalls = 0;
+    terminalRunCommand.mockImplementation(async (command: string) => {
+      if (command === 'uname -s') return output('Linux\n');
+      if (command.startsWith('git diff --name-only')) return output();
+      if (command.startsWith('git -C') && command.includes('ls-files -z')) return output('a.txt\0b.txt\0');
+      if (command.includes('status --porcelain=v1 -z')) {
+        statusCalls++;
+        if (statusCalls === 1) return output(' M a.txt\0 M b.txt\0');
+        return output();
+      }
+      if (command.startsWith('cp --') && command.includes('/b.txt')) return output('', 1, 'copy failed');
+      return output();
+    });
+
+    const manager = new FastWorktreeManager('/repo');
+    const report = await manager.createWorktree('session');
+    const result = await manager.mergeWorktreeBack(report.worktreePath);
+
+    expect(result.merged).toBe(false);
+    expect(result.reason).toContain('Rollback restored the main workspace');
+    expect(terminalRunCommand.mock.calls.some(([command]) =>
+      (command as string).includes('git -C') && (command as string).includes('checkout HEAD'),
+    )).toBe(true);
+  });
+
+  it('rejects symlink paths before any merge copy', async () => {
+    let statusCalls = 0;
+    terminalRunCommand.mockImplementation(async (command: string) => {
+      if (command === 'uname -s') return output('Linux\n');
+      if (command.startsWith('git diff --name-only')) return output();
+      if (command.startsWith('git -C') && command.includes('ls-files -z')) return output('link.txt\0');
+      if (command.includes('status --porcelain=v1 -z')) {
+        statusCalls++;
+        return statusCalls === 1 ? output(' M link.txt\0') : output();
+      }
+      if (command.includes('[ -L')) return output('symlink');
+      return output();
+    });
+
+    const manager = new FastWorktreeManager('/repo');
+    const report = await manager.createWorktree('session');
+    const result = await manager.mergeWorktreeBack(report.worktreePath);
+
+    expect(result).toEqual({ merged: false, filesChanged: [], reason: 'symlink-escape:link.txt' });
+    expect(terminalRunCommand.mock.calls.some(([command]) => (command as string).startsWith('cp --'))).toBe(false);
+  });
+
   it('does not turn manager failures into a null shared-workspace result', async () => {
     const manager = {
       acquireWorktree: vi.fn().mockRejectedValue(new Error('git unavailable')),

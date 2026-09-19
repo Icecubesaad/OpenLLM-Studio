@@ -23,6 +23,30 @@ export interface EditorPreferences {
   lineNumbersEnabled: boolean;
 }
 
+const APP_SECRET_KEYS = {
+  openRouter: 'openrouter',
+  claude: 'claude',
+  openAi: 'openai',
+  huggingFace: 'huggingface',
+} as const;
+
+type WizardProvider = 'openrouter' | 'claude' | 'openai';
+
+function readPersistedWizardProvider(): WizardProvider {
+  const provider = localStorage.getItem('openllm-wizard-provider');
+  return provider === 'openrouter' || provider === 'claude' || provider === 'openai'
+    ? provider
+    : 'openai';
+}
+
+function persistAppSecret(name: string, value: string | null): void {
+  void invokeUnpinned(value ? 'set_app_secret' : 'delete_app_secret', value
+    ? { name, value }
+    : { name }).catch((error) => {
+    console.error(`[appStore] Failed to persist ${name} secret:`, error);
+  });
+}
+
 const DEFAULT_EDITOR_PREFS: EditorPreferences = {
   fontSize: 14,
   fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
@@ -106,10 +130,15 @@ interface AppState {
   openAiApiKey: string | null;
   
   // Selected AI models for wizard
-  wizardProvider: 'openrouter' | 'claude' | 'openai';
+  wizardProvider: WizardProvider;
   openRouterModel: string;
   claudeModel: string;
   openAiModel: string;
+
+  // Secret hydration gates provider consumers during startup.
+  secretsReady: boolean;
+  secretsError: string | null;
+  secretHydrationRevision: number;
 
   // Editor preferences
   editorPreferences: EditorPreferences;
@@ -198,7 +227,9 @@ interface AppState {
   setOpenRouterApiKey: (apiKey: string | null) => void;
   setClaudeApiKey: (apiKey: string | null) => void;
   setOpenAiApiKey: (apiKey: string | null) => void;
-  setWizardProvider: (provider: 'openrouter' | 'claude' | 'openai') => void;
+  hydrateAppSecrets: (secrets: Record<string, string>, expectedRevision?: number) => void;
+  setSecretsReady: (ready: boolean, error?: string | null) => void;
+  setWizardProvider: (provider: WizardProvider) => void;
   setOpenRouterModel: (model: string) => void;
   setClaudeModel: (model: string) => void;
   setOpenAiModel: (model: string) => void;
@@ -291,23 +322,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
   return ({
   // Initial state
-  ...(function hydrateApiState() {
-    const legacyRecommendationApiKey = localStorage.getItem('openllm-recommendation-api-key');
-    const openRouterApiKey = localStorage.getItem('openllm-openrouter-api-key') || legacyRecommendationApiKey;
-    const claudeApiKey = localStorage.getItem('openllm-claude-api-key');
-    const openAiApiKey = localStorage.getItem('openllm-openai-api-key');
-    const savedWizardProvider = localStorage.getItem('openllm-wizard-provider') as 'openrouter' | 'claude' | 'openai' | null;
-
-    return {
-      recommendationApiKey: legacyRecommendationApiKey,
-      openRouterApiKey,
-      claudeApiKey,
-      openAiApiKey,
-      wizardProvider:
-        savedWizardProvider ||
-        (openRouterApiKey ? 'openrouter' : claudeApiKey ? 'claude' : 'openai'),
-    };
-  })(),
+  recommendationApiKey: null,
+  openRouterApiKey: null,
+  claudeApiKey: null,
+  openAiApiKey: null,
+  wizardProvider: readPersistedWizardProvider(),
   ollamaConnected: false,
   ollamaVersion: null,
   installedModels: [],
@@ -321,12 +340,15 @@ export const useAppStore = create<AppState>((set, get) => {
   releaseUpdate: null,
   hardwareInfo: null,
   optimizationSettings: null,
-  hfToken: localStorage.getItem('openllm-hf-token'),
+  hfToken: null,
   hfUsername: localStorage.getItem('openllm-hf-username'),
   hfDownloads: new Map(),
   openRouterModel: localStorage.getItem('openllm-openrouter-model') || 'google/gemma-4-27b-it:free',
   claudeModel: localStorage.getItem('openllm-claude-model') || 'claude-sonnet-4-6',
   openAiModel: localStorage.getItem('openllm-openai-model') || 'gpt-5.4',
+  secretsReady: false,
+  secretsError: null,
+  secretHydrationRevision: 0,
 
   editorPreferences: loadEditorPreferences(),
 
@@ -456,12 +478,11 @@ export const useAppStore = create<AppState>((set, get) => {
   setOptimizationSettings: (settings) => set({ optimizationSettings: settings }),
   
   setHfToken: (token) => {
-    if (token) {
-      localStorage.setItem('openllm-hf-token', token);
-    } else {
-      localStorage.removeItem('openllm-hf-token');
-    }
-    set({ hfToken: token });
+    persistAppSecret(APP_SECRET_KEYS.huggingFace, token);
+    set((state) => ({
+      hfToken: token,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
   
   setHfUsername: (username) => {
@@ -474,42 +495,61 @@ export const useAppStore = create<AppState>((set, get) => {
   },
 
   setRecommendationApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-recommendation-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-recommendation-api-key');
-    }
-    set({ recommendationApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.openRouter, apiKey);
+    set((state) => ({
+      recommendationApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
 
   setOpenRouterApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-openrouter-api-key', apiKey);
-      localStorage.setItem('openllm-recommendation-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-openrouter-api-key');
-      localStorage.removeItem('openllm-recommendation-api-key');
-    }
-    set({ openRouterApiKey: apiKey, recommendationApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.openRouter, apiKey);
+    set((state) => ({
+      openRouterApiKey: apiKey,
+      recommendationApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
 
   setClaudeApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-claude-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-claude-api-key');
-    }
-    set({ claudeApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.claude, apiKey);
+    set((state) => ({
+      claudeApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
 
   setOpenAiApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-openai-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-openai-api-key');
-    }
-    set({ openAiApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.openAi, apiKey);
+    set((state) => ({
+      openAiApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
+
+  hydrateAppSecrets: (secrets, expectedRevision) => set((state) => {
+    const canHydrate = expectedRevision === undefined
+      || state.secretHydrationRevision === expectedRevision;
+    if (!canHydrate) {
+      return { secretsReady: true, secretsError: null };
+    }
+    return {
+      openRouterApiKey: secrets[APP_SECRET_KEYS.openRouter] ?? state.openRouterApiKey,
+      recommendationApiKey: secrets[APP_SECRET_KEYS.openRouter] ?? state.recommendationApiKey,
+      claudeApiKey: secrets[APP_SECRET_KEYS.claude] ?? state.claudeApiKey,
+      openAiApiKey: secrets[APP_SECRET_KEYS.openAi] ?? state.openAiApiKey,
+      hfToken: secrets[APP_SECRET_KEYS.huggingFace] ?? state.hfToken,
+      // The provider is a user preference, not a derived value from which
+      // keys happen to be present in the vault.
+      secretsReady: true,
+      secretsError: null,
+    };
+  }),
+
+  setSecretsReady: (ready, error = null) => set({
+    secretsReady: ready,
+    secretsError: error,
+  }),
 
   setWizardProvider: (provider) => {
     localStorage.setItem('openllm-wizard-provider', provider);

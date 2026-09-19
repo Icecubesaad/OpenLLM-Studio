@@ -906,3 +906,58 @@ describe('ToolExecutor todowrite structured payloads', () => {
     expect(out.result).toContain('requires at least one task with text');
   });
 });
+
+describe('ToolExecutor mutation rollback safety', () => {
+  beforeEach(() => {
+    writeWorkspaceFile.mockClear();
+    deleteWorkspacePath.mockClear();
+    createWorkspaceDirectory.mockClear();
+    readWorkspaceFile.mockReset().mockResolvedValue('');
+    listWorkspaceFiles.mockReset().mockRejectedValue(new Error('not a dir'));
+  });
+
+  it('removes a newly-created file instead of restoring an empty placeholder', async () => {
+    const executor = new ToolExecutor('/workspace');
+    executor.beginStep(1);
+    readWorkspaceFile.mockRejectedValueOnce(new Error('file not found'));
+
+    await executor.executeTool(
+      'write_file',
+      { path: 'src/generated.ts', content: 'export const value = 1;\n', overwrite: true },
+      { applyMutations: true },
+    );
+    await executor.rollbackStep();
+
+    expect(deleteWorkspacePath).toHaveBeenCalledWith('/workspace/src/generated.ts', '/workspace');
+    expect(executor.getAllEdits()).toEqual([]);
+  });
+
+  it('coalesces duplicate batch paths and applies them in request order', async () => {
+    const executor = new ToolExecutor('/workspace');
+    readWorkspaceFile.mockResolvedValue('one');
+
+    const result = await executor.executeTool(
+      'batch_patch',
+      {
+        patches: JSON.stringify([
+          {
+            path: 'src/value.ts',
+            diff: '===search===\none\n===replace===\ntwo',
+            description: 'first',
+          },
+          {
+            path: './src/value.ts',
+            diff: '===search===\ntwo\n===replace===\nthree',
+            description: 'second',
+          },
+        ]),
+      },
+      { applyMutations: true },
+    );
+
+    expect(result.result).toContain('1 file(s) updated atomically');
+    expect(writeWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(writeWorkspaceFile).toHaveBeenCalledWith('/workspace/src/value.ts', 'three', '/workspace');
+    expect(result.pendingEdits).toHaveLength(1);
+  });
+});

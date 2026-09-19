@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod hardware_tests {
     use super::*;
-    use crate::commands::detect_hardware_cached;
+    use crate::commands::detect_hardware_cached_for_path;
 
     #[tokio::test]
     async fn test_detect_hardware() {
@@ -24,10 +24,11 @@ mod hardware_tests {
                 scanned_at INTEGER NOT NULL
             )",
             [],
-        ).unwrap();
+        )
+        .unwrap();
         drop(conn);
 
-        let result = detect_hardware_cached(db_path_str).await;
+        let result = detect_hardware_cached_for_path(&db_path).await;
         assert!(result.is_ok());
 
         let hw = result.unwrap();
@@ -57,10 +58,11 @@ mod hardware_tests {
                 scanned_at INTEGER NOT NULL
             )",
             [],
-        ).unwrap();
+        )
+        .unwrap();
         drop(conn);
 
-        let result = detect_hardware_cached(db_path_str).await;
+        let result = detect_hardware_cached_for_path(&db_path).await;
         assert!(result.is_ok());
 
         let hw = result.unwrap();
@@ -79,7 +81,7 @@ mod model_tests {
     fn test_model_name_parsing() {
         let name = "llama2:7b";
         assert!(name.contains(":"));
-        
+
         let parts: Vec<&str> = name.split(':').collect();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0], "llama2");
@@ -104,10 +106,10 @@ mod download_tests {
     fn test_calculate_progress() {
         let progress = calculate_progress(50, 100);
         assert_eq!(progress, 50.0);
-        
+
         let progress = calculate_progress(0, 100);
         assert_eq!(progress, 0.0);
-        
+
         let progress = calculate_progress(100, 100);
         assert_eq!(progress, 100.0);
     }

@@ -1,14 +1,14 @@
 use crate::policy::{Policy, WorkspaceState};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use tauri::Emitter;
-use rusqlite::Connection;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -263,7 +263,10 @@ fn ensure_no_symlink_ancestors(path: &Path, root: &Path) -> Result<(), String> {
             current.push(name);
             match std::fs::symlink_metadata(&current) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(format!("Symlink path components are not allowed: {}", current.display()));
+                    return Err(format!(
+                        "Symlink path components are not allowed: {}",
+                        current.display()
+                    ));
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -299,9 +302,7 @@ fn reject_parent_dir_in_root(workspace_root: &str) -> Result<(), String> {
 
 /// Open a folder dialog and return the selected path
 #[tauri::command]
-pub async fn open_folder_dialog(
-    app_handle: tauri::AppHandle,
-) -> Result<Option<String>, String> {
+pub async fn open_folder_dialog(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
     let folder_path = app_handle
@@ -317,9 +318,7 @@ pub async fn open_folder_dialog(
 /// Open a file dialog and return the selected path (used by the agentic
 /// tab "Add context" action to pin files into the agent's prompt context).
 #[tauri::command]
-pub async fn open_file_dialog(
-    app_handle: tauri::AppHandle,
-) -> Result<Option<String>, String> {
+pub async fn open_file_dialog(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
     let file_path = app_handle
@@ -343,10 +342,7 @@ pub async fn read_workspace_file(
     read_workspace_file_inner(path, root.to_string_lossy().into_owned()).await
 }
 
-async fn read_workspace_file_inner(
-    path: String,
-    workspace_root: String,
-) -> Result<String, String> {
+async fn read_workspace_file_inner(path: String, workspace_root: String) -> Result<String, String> {
     let validated = validate_path(&path, &workspace_root)?;
 
     if !validated.is_file() {
@@ -432,10 +428,7 @@ async fn list_workspace_files_inner(
         .await
         .map_err(|e| format!("Failed to read entry: {}", e))?
     {
-        let name = entry
-            .file_name()
-            .to_string_lossy()
-            .to_string();
+        let name = entry.file_name().to_string_lossy().to_string();
 
         // The normal explorer hides dotfiles; reset snapshots opt in so a
         // rollback can restore every descendant of an agent-owned directory.
@@ -467,12 +460,10 @@ async fn list_workspace_files_inner(
     }
 
     // Sort: directories first, then files, alphabetically
-    nodes.sort_by(|a, b| {
-        match (a.node_type.as_str(), b.node_type.as_str()) {
-            ("directory", "file") => std::cmp::Ordering::Less,
-            ("file", "directory") => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        }
+    nodes.sort_by(|a, b| match (a.node_type.as_str(), b.node_type.as_str()) {
+        ("directory", "file") => std::cmp::Ordering::Less,
+        ("file", "directory") => std::cmp::Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     });
 
     Ok(nodes)
@@ -555,10 +546,7 @@ pub async fn delete_workspace_path(
     delete_workspace_path_inner(path, root.to_string_lossy().into_owned()).await
 }
 
-async fn delete_workspace_path_inner(
-    path: String,
-    workspace_root: String,
-) -> Result<(), String> {
+async fn delete_workspace_path_inner(path: String, workspace_root: String) -> Result<(), String> {
     let validated = validate_path(&path, &workspace_root)?;
 
     // Safety: refuse to delete the workspace root itself
@@ -649,7 +637,10 @@ async fn duplicate_workspace_path_inner(
     let duplicate_path = loop {
         let new_path = if validated.is_file() {
             let parent = validated.parent().unwrap_or_else(|| Path::new(""));
-            let stem = validated.file_stem().and_then(|s| s.to_str()).unwrap_or("copy");
+            let stem = validated
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("copy");
             let ext = validated.extension().and_then(|s| s.to_str()).unwrap_or("");
             let suffix = if counter == 1 {
                 "-copy".to_string()
@@ -664,7 +655,10 @@ async fn duplicate_workspace_path_inner(
             parent.join(new_name)
         } else {
             let parent = validated.parent().unwrap_or_else(|| Path::new(""));
-            let name = validated.file_name().and_then(|s| s.to_str()).unwrap_or("copy");
+            let name = validated
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("copy");
             let suffix = if counter == 1 {
                 "-copy".to_string()
             } else {
@@ -686,10 +680,8 @@ async fn duplicate_workspace_path_inner(
     // the sandbox root (the destination derives from the validated source, so
     // this is consistency with the other workspace mutators).
     let _ = crate::sandbox::validate_path(&validated, true)?;
-    let validated_duplicate = validate_path_for_write(
-        &duplicate_path.to_string_lossy(),
-        &workspace_root,
-    )?;
+    let validated_duplicate =
+        validate_path_for_write(&duplicate_path.to_string_lossy(), &workspace_root)?;
     let _ = crate::sandbox::validate_path(&validated_duplicate, true)?;
 
     if validated.is_file() {
@@ -722,7 +714,10 @@ async fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
         if file_type.is_symlink() {
-            return Err(format!("Refusing to copy symlink entry: {}", src_path.display()));
+            return Err(format!(
+                "Refusing to copy symlink entry: {}",
+                src_path.display()
+            ));
         } else if file_type.is_dir() {
             Box::pin(copy_dir(&src_path, &dst_path)).await?;
         } else {
@@ -801,7 +796,10 @@ pub async fn coding_agent_chat(
         .iter()
         .filter(|m| {
             m.role == "assistant"
-                && m.tool_calls.as_ref().map(|c| !c.is_empty()).unwrap_or(false)
+                && m.tool_calls
+                    .as_ref()
+                    .map(|c| !c.is_empty())
+                    .unwrap_or(false)
         })
         .count();
     if steps_taken > MAX_AGENT_STEPS_RUST {
@@ -821,12 +819,18 @@ pub async fn coding_agent_chat(
     // Local models: honor Settings → Optimization (num_ctx, GPU, flash attn, …).
     // Cloud models: best-effort per-model window (provider still enforces real limits).
     // BE-02: do not silently swallow DB errors — log + one-time frontend toast.
-    let db_settings = match rusqlite::Connection::open(db_path.as_path()) {
+    let db_settings = match crate::db::open_native_connection(db_path.as_path()) {
         Ok(conn) => match crate::db::get_optimization_settings(&conn) {
             Ok(settings) => Some(settings),
             Err(e) => {
-                tracing::warn!("[coding_agent_chat] Failed to load optimization settings: {}", e);
-                eprintln!("[coding_agent_chat] Failed to load optimization settings: {}", e);
+                tracing::warn!(
+                    "[coding_agent_chat] Failed to load optimization settings: {}",
+                    e
+                );
+                eprintln!(
+                    "[coding_agent_chat] Failed to load optimization settings: {}",
+                    e
+                );
                 emit_settings_load_warning_once(&app_handle, &e.to_string());
                 None
             }
@@ -917,22 +921,33 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     if let Some(ref sid) = stream_id_tc {
-                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        token_event.as_object_mut().unwrap().insert(
+                            "stream_id".to_string(),
+                            serde_json::Value::String(sid.clone()),
+                        );
                     }
-                    app_handle
-                        .emit("agent-token", &token_event)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                    app_handle.emit("agent-token", &token_event).map_err(|e| {
+                        crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e))
+                    })
                 },
                 move |delta| {
                     let mut delta_val = serde_json::to_value(&delta).unwrap();
                     if let Some(obj) = delta_val.as_object_mut() {
                         if let Some(ref sid) = stream_id_delta {
-                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                            obj.insert(
+                                "stream_id".to_string(),
+                                serde_json::Value::String(sid.clone()),
+                            );
                         }
                     }
                     app_handle_tc
                         .emit("chat-tool-delta", &delta_val)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                        .map_err(|e| {
+                            crate::error::AppError::RuntimeError(format!(
+                                "Failed to emit tool delta: {}",
+                                e
+                            ))
+                        })
                 },
             )
             .await
@@ -956,28 +971,41 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     if let Some(ref sid) = stream_id_tc {
-                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        token_event.as_object_mut().unwrap().insert(
+                            "stream_id".to_string(),
+                            serde_json::Value::String(sid.clone()),
+                        );
                     }
-                    app_handle
-                        .emit("agent-token", &token_event)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                    app_handle.emit("agent-token", &token_event).map_err(|e| {
+                        crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e))
+                    })
                 },
                 move |delta| {
                     let mut delta_val = serde_json::to_value(&delta).unwrap();
                     if let Some(ref sid) = stream_id_delta {
                         if let Some(obj) = delta_val.as_object_mut() {
-                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                            obj.insert(
+                                "stream_id".to_string(),
+                                serde_json::Value::String(sid.clone()),
+                            );
                         }
                     }
                     app_handle_tc
                         .emit("chat-tool-delta", &delta_val)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                        .map_err(|e| {
+                            crate::error::AppError::RuntimeError(format!(
+                                "Failed to emit tool delta: {}",
+                                e
+                            ))
+                        })
                 },
             )
             .await
             .map_err(|e| format!("Chat failed: {}", e))?
     } else if is_openai {
-        let key = api_key.ok_or_else(|| "OpenAI API key is required. Set it in Settings > AI Providers.".to_string())?;
+        let key = api_key.ok_or_else(|| {
+            "OpenAI API key is required. Set it in Settings > AI Providers.".to_string()
+        })?;
         let stream_id_tc = stream_id.clone();
         let stream_id_delta = stream_id.clone();
         runtime_manager
@@ -995,28 +1023,41 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     if let Some(ref sid) = stream_id_tc {
-                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        token_event.as_object_mut().unwrap().insert(
+                            "stream_id".to_string(),
+                            serde_json::Value::String(sid.clone()),
+                        );
                     }
-                    app_handle
-                        .emit("agent-token", &token_event)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                    app_handle.emit("agent-token", &token_event).map_err(|e| {
+                        crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e))
+                    })
                 },
                 move |delta| {
                     let mut delta_val = serde_json::to_value(&delta).unwrap();
                     if let Some(ref sid) = stream_id_delta {
                         if let Some(obj) = delta_val.as_object_mut() {
-                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                            obj.insert(
+                                "stream_id".to_string(),
+                                serde_json::Value::String(sid.clone()),
+                            );
                         }
                     }
                     app_handle_tc
                         .emit("chat-tool-delta", &delta_val)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                        .map_err(|e| {
+                            crate::error::AppError::RuntimeError(format!(
+                                "Failed to emit tool delta: {}",
+                                e
+                            ))
+                        })
                 },
             )
             .await
             .map_err(|e| format!("Chat failed: {}", e))?
     } else if is_claude {
-        let key = api_key.ok_or_else(|| "Claude API key is required. Set it in Settings > AI Providers.".to_string())?;
+        let key = api_key.ok_or_else(|| {
+            "Claude API key is required. Set it in Settings > AI Providers.".to_string()
+        })?;
         let stream_id_tc = stream_id.clone();
         let stream_id_delta = stream_id.clone();
         runtime_manager
@@ -1034,22 +1075,33 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     if let Some(ref sid) = stream_id_tc {
-                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        token_event.as_object_mut().unwrap().insert(
+                            "stream_id".to_string(),
+                            serde_json::Value::String(sid.clone()),
+                        );
                     }
-                    app_handle
-                        .emit("agent-token", &token_event)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                    app_handle.emit("agent-token", &token_event).map_err(|e| {
+                        crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e))
+                    })
                 },
                 move |delta| {
                     let mut delta_val = serde_json::to_value(&delta).unwrap();
                     if let Some(ref sid) = stream_id_delta {
                         if let Some(obj) = delta_val.as_object_mut() {
-                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                            obj.insert(
+                                "stream_id".to_string(),
+                                serde_json::Value::String(sid.clone()),
+                            );
                         }
                     }
                     app_handle_tc
                         .emit("chat-tool-delta", &delta_val)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                        .map_err(|e| {
+                            crate::error::AppError::RuntimeError(format!(
+                                "Failed to emit tool delta: {}",
+                                e
+                            ))
+                        })
                 },
             )
             .await
@@ -1072,22 +1124,33 @@ pub async fn coding_agent_chat(
                         "seq": token_count,
                     });
                     if let Some(ref sid) = stream_id_tc {
-                        token_event.as_object_mut().unwrap().insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                        token_event.as_object_mut().unwrap().insert(
+                            "stream_id".to_string(),
+                            serde_json::Value::String(sid.clone()),
+                        );
                     }
-                    app_handle
-                        .emit("agent-token", &token_event)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e)))
+                    app_handle.emit("agent-token", &token_event).map_err(|e| {
+                        crate::error::AppError::RuntimeError(format!("Failed to emit token: {}", e))
+                    })
                 },
                 move |delta| {
                     let mut delta_val = serde_json::to_value(&delta).unwrap();
                     if let Some(ref sid) = stream_id_delta {
                         if let Some(obj) = delta_val.as_object_mut() {
-                            obj.insert("stream_id".to_string(), serde_json::Value::String(sid.clone()));
+                            obj.insert(
+                                "stream_id".to_string(),
+                                serde_json::Value::String(sid.clone()),
+                            );
                         }
                     }
                     app_handle_tc
                         .emit("chat-tool-delta", &delta_val)
-                        .map_err(|e| crate::error::AppError::RuntimeError(format!("Failed to emit tool delta: {}", e)))
+                        .map_err(|e| {
+                            crate::error::AppError::RuntimeError(format!(
+                                "Failed to emit tool delta: {}",
+                                e
+                            ))
+                        })
                 },
             )
             .await
@@ -1096,11 +1159,25 @@ pub async fn coding_agent_chat(
 
     // Record usage metrics for per-member tracking
     if let Some(metrics) = &result.metrics {
-        let provider_str = if provider == "openrouter" || provider == "openai" || provider == "claude" || provider == "ninerouter" { Some(provider.to_string()) } else { Some("local".to_string()) };
-        let user_id = rusqlite::Connection::open(db_path.as_path()).ok()
+        let provider_str = if provider == "openrouter"
+            || provider == "openai"
+            || provider == "claude"
+            || provider == "ninerouter"
+        {
+            Some(provider.to_string())
+        } else {
+            Some("local".to_string())
+        };
+        let user_id = crate::db::open_native_connection(db_path.as_path())
+            .ok()
             .and_then(|conn| {
                 let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
-                conn.query_row("SELECT email FROM user_profile ORDER BY id DESC LIMIT 1", [], |row| row.get::<_, String>(0)).ok()
+                conn.query_row(
+                    "SELECT email FROM user_profile ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
             });
         let _ = crate::usage_tracker::UsageTracker::record(
             db_path.as_path(),
@@ -1219,13 +1296,8 @@ async fn run_linter_inner(
             let file_arg = abs_path
                 .to_str()
                 .ok_or_else(|| "Invalid linter path".to_string())?;
-            let output = run_linter_command(
-                program,
-                &["-m", "py_compile", file_arg],
-                &cwd,
-                timeout,
-            )
-            .await?;
+            let output =
+                run_linter_command(program, &["-m", "py_compile", file_arg], &cwd, timeout).await?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
             for line in stderr.lines() {
@@ -1241,13 +1313,9 @@ async fn run_linter_inner(
         }
         "rs" => {
             let program = override_program.unwrap_or("cargo");
-            let output = run_linter_command(
-                program,
-                &["check", "--message-format=short"],
-                &cwd,
-                timeout,
-            )
-            .await?;
+            let output =
+                run_linter_command(program, &["check", "--message-format=short"], &cwd, timeout)
+                    .await?;
 
             let stderr = String::from_utf8_lossy(&output.stderr);
             for line in stderr.lines() {
@@ -1297,8 +1365,14 @@ async fn run_linter_command(
         .spawn()
         .map_err(|e| format!("Failed to spawn {}: {}", program, e))?;
 
-    let stdout = child.stdout.take().ok_or_else(|| "No stdout pipe".to_string())?;
-    let stderr = child.stderr.take().ok_or_else(|| "No stderr pipe".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "No stdout pipe".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "No stderr pipe".to_string())?;
     let stdout_task = tokio::spawn(read_capped_output(stdout));
     let stderr_task = tokio::spawn(read_capped_output(stderr));
     let status = match tokio::time::timeout(timeout, child.wait()).await {
@@ -1396,9 +1470,7 @@ pub fn normalize_workspace_root(root: &str) -> String {
 fn migrate_workspace_roots(conn: &Connection) -> Result<(), String> {
     let project_rows = {
         let mut stmt = conn
-            .prepare(
-                "SELECT rowid, workspace_root, name, last_opened_at FROM projects",
-            )
+            .prepare("SELECT rowid, workspace_root, name, last_opened_at FROM projects")
             .map_err(|e| format!("Read project roots error: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
@@ -1410,8 +1482,7 @@ fn migrate_workspace_roots(conn: &Connection) -> Result<(), String> {
                 ))
             })
             .map_err(|e| format!("Read project roots error: {}", e))?;
-        rows
-            .collect::<Result<Vec<_>, _>>()
+        rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Read project roots row error: {}", e))?
     };
 
@@ -1424,8 +1495,7 @@ fn migrate_workspace_roots(conn: &Connection) -> Result<(), String> {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| format!("Read session roots error: {}", e))?;
-        rows
-            .collect::<Result<Vec<_>, _>>()
+        rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Read session roots row error: {}", e))?
     };
 
@@ -1444,18 +1514,18 @@ fn migrate_workspace_roots(conn: &Connection) -> Result<(), String> {
         }
     }
 
-    let projects_need_migration = normalized_projects.values().any(|(_, _, _, root)| {
-        normalize_workspace_root(root) != *root
-    }) || normalized_projects.len() != {
-        // Compare against the number of rows without retaining a second copy
-        // of every project solely for this check.
-        let mut stmt = conn
-            .prepare("SELECT COUNT(*) FROM projects")
-            .map_err(|e| format!("Count project roots error: {}", e))?;
-        stmt.query_row([], |row| row.get::<_, i64>(0))
-            .map_err(|e| format!("Count project roots error: {}", e))?
-            as usize
-    };
+    let projects_need_migration = normalized_projects
+        .values()
+        .any(|(_, _, _, root)| normalize_workspace_root(root) != *root)
+        || normalized_projects.len() != {
+            // Compare against the number of rows without retaining a second copy
+            // of every project solely for this check.
+            let mut stmt = conn
+                .prepare("SELECT COUNT(*) FROM projects")
+                .map_err(|e| format!("Count project roots error: {}", e))?;
+            stmt.query_row([], |row| row.get::<_, i64>(0))
+                .map_err(|e| format!("Count project roots error: {}", e))? as usize
+        };
     let sessions_need_migration = session_rows
         .iter()
         .any(|(_, root)| normalize_workspace_root(root) != *root);
@@ -1499,6 +1569,8 @@ fn migrate_workspace_roots(conn: &Connection) -> Result<(), String> {
 
 /// Ensure agent_sessions, agent_messages, and projects tables exist
 pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("Enable agent foreign keys error: {e}"))?;
     // Match migration 014: FK + role CHECK so the startup safety net never
     // diverges from the canonical plugin migration schema.
     conn.execute(
@@ -1511,7 +1583,17 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
             updated_at TEXT NOT NULL
         )",
         [],
-    ).map_err(|e| format!("Create agent_sessions error: {}", e))?;
+    )
+    .map_err(|e| format!("Create agent_sessions error: {}", e))?;
+    for (column, definition) in [
+        ("title", "TEXT NOT NULL DEFAULT ''"),
+        ("model_name", "TEXT NOT NULL DEFAULT ''"),
+        ("workspace_root", "TEXT NOT NULL DEFAULT ''"),
+        ("created_at", "TEXT NOT NULL DEFAULT ''"),
+        ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "agent_sessions", column, definition)?;
+    }
     conn.execute(
         "CREATE TABLE IF NOT EXISTS agent_messages (
             id TEXT PRIMARY KEY,
@@ -1523,17 +1605,20 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
             FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
         )",
         [],
-    ).map_err(|e| format!("Create agent_messages error: {}", e))?;
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
-        [],
-    ).map_err(|e| format!("Create agent_messages index error: {}", e))?;
+    )
+    .map_err(|e| format!("Create agent_messages error: {}", e))?;
+    for (column, definition) in [
+        ("session_id", "TEXT NOT NULL DEFAULT ''"),
+        ("role", "TEXT NOT NULL DEFAULT 'assistant'"),
+        ("content", "TEXT NOT NULL DEFAULT ''"),
+        ("tool_calls_json", "TEXT"),
+        ("created_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "agent_messages", column, definition)?;
+    }
     // Attachments: add the column if it wasn't present (idempotent; safe if
     // the forward migration hasn't run yet on an existing DB).
-    let _ = conn.execute(
-        "ALTER TABLE agent_messages ADD COLUMN attachment_name TEXT",
-        [],
-    );
+    crate::commands::ensure_table_column(conn, "agent_messages", "attachment_name", "TEXT")?;
     conn.execute(
         "CREATE TABLE IF NOT EXISTS projects (
             workspace_root TEXT PRIMARY KEY,
@@ -1541,7 +1626,80 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
             last_opened_at TEXT NOT NULL
         )",
         [],
-    ).map_err(|e| format!("Create projects error: {}", e))?;
+    )
+    .map_err(|e| format!("Create projects error: {}", e))?;
+    for (column, definition) in [
+        ("workspace_root", "TEXT NOT NULL DEFAULT ''"),
+        ("name", "TEXT NOT NULL DEFAULT ''"),
+        ("last_opened_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "projects", column, definition)?;
+    }
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
+        [],
+    )
+    .map_err(|e| format!("Create agent_messages index error: {}", e))?;
+
+    // Remove rows left behind by connections that did not have foreign keys
+    // enabled, then rebuild legacy agent_messages tables that lack the
+    // canonical cascading FK. SQLite cannot add a FK with ALTER TABLE.
+    conn.execute(
+        "DELETE FROM agent_messages
+         WHERE NOT EXISTS (
+             SELECT 1 FROM agent_sessions
+             WHERE agent_sessions.id = agent_messages.session_id
+         )",
+        [],
+    )
+    .map_err(|e| format!("Clean orphan agent messages error: {e}"))?;
+    let has_session_fk = conn
+        .prepare("PRAGMA foreign_key_list(agent_messages)")
+        .map_err(|e| format!("Inspect agent message foreign keys error: {e}"))?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|e| format!("Read agent message foreign keys error: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Parse agent message foreign keys error: {e}"))?
+        .iter()
+        .any(|(table, column, action)| {
+            table == "agent_sessions"
+                && column == "session_id"
+                && action.eq_ignore_ascii_case("CASCADE")
+        });
+    if !has_session_fk {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("Begin agent message FK repair error: {e}"))?;
+        tx.execute_batch(
+            "CREATE TABLE agent_messages_repaired (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'tool')),
+                content TEXT NOT NULL,
+                tool_calls_json TEXT,
+                created_at TEXT NOT NULL,
+                attachment_name TEXT,
+                FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+            );
+            INSERT OR IGNORE INTO agent_messages_repaired
+                (id, session_id, role, content, tool_calls_json, created_at, attachment_name)
+            SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name
+            FROM agent_messages;
+            DROP TABLE agent_messages;
+            ALTER TABLE agent_messages_repaired RENAME TO agent_messages;
+            CREATE INDEX idx_agent_messages_session_id ON agent_messages(session_id);",
+        )
+        .map_err(|e| format!("Repair agent message foreign key error: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Commit agent message FK repair error: {e}"))?;
+    }
     migrate_workspace_roots(conn)?;
     // Enforce FKs for this connection (SQLite defaults them off).
     let _ = conn.execute("PRAGMA foreign_keys = ON", []);
@@ -1551,14 +1709,7 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
 /// Idempotent native schema owner. This runs before any frontend command or
 /// database handle can be used, and is safe to repeat after a manual wipe.
 pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
-    // Chat (conversations/messages) first so Chat page never races agent-only bootstrap.
-    crate::commands::ensure_chat_schema(conn)?;
-    crate::commands::ensure_hardware_info_schema(conn)?;
-    ensure_agent_tables(conn)?;
-    crate::commands::ensure_optimization_settings_schema(conn)?;
-    crate::commands::ensure_external_model_paths_schema(conn)?;
-    crate::license_manager::ensure_license_tables(conn)?;
-    Ok(())
+    crate::db::ensure_complete_schema(conn)
 }
 
 /// Convenience wrapper so non-command callers (e.g. verification harnesses)
@@ -1570,16 +1721,7 @@ pub fn ensure_schema_db(db_path: &std::path::Path) -> Result<(), String> {
 
 /// Open the SQLite database and set a busy timeout for concurrent access.
 pub(crate) fn open_db_connection(db_path: &std::path::Path) -> Result<Connection, String> {
-    let conn = Connection::open(db_path)
-        .map_err(|e| format!("DB error: {}", e))?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))
-        .map_err(|e| format!("DB busy_timeout error: {}", e))?;
-    // F1: SQLite disables foreign keys per connection by default, which made
-    // ON DELETE CASCADE on messages/agent_messages inert at runtime — deletes
-    // left orphan rows. Enforce FKs on every opened connection.
-    conn.execute("PRAGMA foreign_keys = ON", [])
-        .map_err(|e| format!("DB foreign_keys error: {}", e))?;
-    Ok(conn)
+    crate::db::open_native_connection(db_path).map_err(|e| format!("DB error: {}", e))
 }
 
 // ─── Project Persistence ───
@@ -1590,14 +1732,17 @@ pub fn list_projects_db(db_path: &std::path::Path) -> Result<Vec<Project>, Strin
     let mut stmt = conn.prepare(
         "SELECT workspace_root, name, last_opened_at FROM projects ORDER BY last_opened_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
-    let rows = stmt.query_map([], |row| {
-        Ok(Project {
-            workspace_root: row.get(0)?,
-            name: row.get(1)?,
-            last_opened_at: row.get(2)?,
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(Project {
+                workspace_root: row.get(0)?,
+                name: row.get(1)?,
+                last_opened_at: row.get(2)?,
+            })
         })
-    }).map_err(|e| format!("Query error: {}", e))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
+        .map_err(|e| format!("Query error: {}", e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Row error: {}", e))
 }
 
 #[tauri::command]
@@ -1621,7 +1766,11 @@ pub fn upsert_project_db(
          ON CONFLICT(workspace_root) DO UPDATE SET name = excluded.name, last_opened_at = excluded.last_opened_at",
         rusqlite::params![&workspace_root, name, now],
     ).map_err(|e| format!("Upsert error: {}", e))?;
-    Ok(Project { workspace_root, name, last_opened_at: now })
+    Ok(Project {
+        workspace_root,
+        name,
+        last_opened_at: now,
+    })
 }
 
 #[tauri::command]
@@ -1639,10 +1788,7 @@ pub async fn upsert_project(
     )
 }
 
-pub fn delete_project_db(
-    db_path: &std::path::Path,
-    workspace_root: String,
-) -> Result<(), String> {
+pub fn delete_project_db(db_path: &std::path::Path, workspace_root: String) -> Result<(), String> {
     let mut conn = open_db_connection(db_path)?;
     ensure_agent_tables(&conn)?;
     let workspace_root = normalize_workspace_root(&workspace_root);
@@ -1657,15 +1803,18 @@ pub fn delete_project_db(
             WHERE workspace_root = ?1
         )",
         rusqlite::params![workspace_root],
-    ).map_err(|e| format!("Delete messages error: {}", e))?;
+    )
+    .map_err(|e| format!("Delete messages error: {}", e))?;
     tx.execute(
         "DELETE FROM agent_sessions WHERE workspace_root = ?1",
         rusqlite::params![workspace_root],
-    ).map_err(|e| format!("Delete sessions error: {}", e))?;
+    )
+    .map_err(|e| format!("Delete sessions error: {}", e))?;
     tx.execute(
         "DELETE FROM projects WHERE workspace_root = ?1",
         rusqlite::params![workspace_root],
-    ).map_err(|e| format!("Delete error: {}", e))?;
+    )
+    .map_err(|e| format!("Delete error: {}", e))?;
     tx.commit()
         .map_err(|e| format!("Commit project deletion error: {}", e))?;
     Ok(())
@@ -1678,10 +1827,7 @@ pub async fn delete_project(
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<(), String> {
     let canonical = workspace_state.require_workspace(&workspace_root)?;
-    delete_project_db(
-        db_path.as_path(),
-        canonical.to_string_lossy().into_owned(),
-    )
+    delete_project_db(db_path.as_path(), canonical.to_string_lossy().into_owned())
 }
 
 // ─── Agent Session Persistence ───
@@ -1755,7 +1901,14 @@ pub fn create_agent_session_db(
         "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![id, title, model_name, workspace_root, now, now],
     ).map_err(|e| format!("Insert error: {}", e))?;
-    Ok(AgentSession { id, title, model_name, workspace_root, created_at: now.clone(), updated_at: now })
+    Ok(AgentSession {
+        id,
+        title,
+        model_name,
+        workspace_root,
+        created_at: now.clone(),
+        updated_at: now,
+    })
 }
 
 #[tauri::command]
@@ -1789,17 +1942,20 @@ pub fn list_agent_sessions_db(
     let mut stmt = conn.prepare(
         "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE workspace_root = ?1 ORDER BY updated_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
-    let rows = stmt.query_map(rusqlite::params![workspace_root], |row| {
-        Ok(AgentSession {
-            id: row.get(0)?,
-            title: row.get(1)?,
-            model_name: row.get(2)?,
-            workspace_root: row.get(3)?,
-            created_at: row.get(4)?,
-            updated_at: row.get(5)?,
+    let rows = stmt
+        .query_map(rusqlite::params![workspace_root], |row| {
+            Ok(AgentSession {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                model_name: row.get(2)?,
+                workspace_root: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
         })
-    }).map_err(|e| format!("Query error: {}", e))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("Row error: {}", e))
+        .map_err(|e| format!("Query error: {}", e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Row error: {}", e))
 }
 
 #[tauri::command]
@@ -1809,10 +1965,7 @@ pub async fn list_agent_sessions(
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<Vec<AgentSession>, String> {
     let canonical = workspace_state.require_workspace(&workspace_root)?;
-    list_agent_sessions_db(
-        db_path.as_path(),
-        canonical.to_string_lossy().into_owned(),
-    )
+    list_agent_sessions_db(db_path.as_path(), canonical.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -1866,7 +2019,9 @@ pub async fn get_agent_messages(
              FROM agent_messages WHERE session_id = ?1 \
              ORDER BY created_at ASC, id ASC"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| format!("Query error: {}", e))?;
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("Query error: {}", e))?;
         let map_row = |row: &rusqlite::Row| -> Result<AgentMessageRow, rusqlite::Error> {
             Ok(AgentMessageRow {
                 id: row.get(0)?,
@@ -1941,7 +2096,8 @@ pub async fn save_agent_message(
     conn.execute(
         "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
         rusqlite::params![touch, session_id],
-    ).map_err(|e| format!("Update error: {}", e))?;
+    )
+    .map_err(|e| format!("Update error: {}", e))?;
     Ok(AgentMessageRow {
         id,
         session_id,
@@ -2010,7 +2166,8 @@ pub async fn rename_agent_session(
     conn.execute(
         "UPDATE agent_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
         rusqlite::params![title, now, session_id],
-    ).map_err(|e| format!("Update title error: {}", e))?;
+    )
+    .map_err(|e| format!("Update title error: {}", e))?;
     Ok(())
 }
 
@@ -2022,10 +2179,16 @@ pub async fn delete_agent_session(
 ) -> Result<(), String> {
     let conn = open_db_connection(db_path.as_path())?;
     require_agent_session_workspace(&conn, &session_id, &workspace_state)?;
-    conn.execute("DELETE FROM agent_messages WHERE session_id = ?1", rusqlite::params![session_id])
-        .map_err(|e| format!("Delete messages error: {}", e))?;
-    conn.execute("DELETE FROM agent_sessions WHERE id = ?1", rusqlite::params![session_id])
-        .map_err(|e| format!("Delete session error: {}", e))?;
+    conn.execute(
+        "DELETE FROM agent_messages WHERE session_id = ?1",
+        rusqlite::params![session_id],
+    )
+    .map_err(|e| format!("Delete messages error: {}", e))?;
+    conn.execute(
+        "DELETE FROM agent_sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+    )
+    .map_err(|e| format!("Delete session error: {}", e))?;
     Ok(())
 }
 
@@ -2079,11 +2242,15 @@ pub(crate) async fn git_checkpoint_inner(
     cmd.args(&wrapped.args).current_dir(&cwd);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd.output()
+    let output = cmd
+        .output()
         .map_err(|e| format!("Failed to run git commit: {}", e))?;
 
     if !output.status.success() {
-        return Err(format!("git commit failed: {}", String::from_utf8_lossy(&output.stderr)));
+        return Err(format!(
+            "git commit failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
 
     Ok(())
@@ -2125,7 +2292,10 @@ pub(crate) async fn git_commit_workspace_inner(
         .output()
         .map_err(|e| format!("Failed to run git commit: {}", e))?;
     if !output.status.success() {
-        return Err(format!("git commit failed: {}", String::from_utf8_lossy(&output.stderr)));
+        return Err(format!(
+            "git commit failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
@@ -2303,9 +2473,7 @@ fn validate_git_commit_message(message: &str) -> Result<(), String> {
 }
 
 fn validate_git_revision(revision: &str) -> Result<(), String> {
-    if !(7..=64).contains(&revision.len())
-        || !revision.chars().all(|ch| ch.is_ascii_hexdigit())
-    {
+    if !(7..=64).contains(&revision.len()) || !revision.chars().all(|ch| ch.is_ascii_hexdigit()) {
         return Err("Git checkpoint revision is invalid".to_string());
     }
     Ok(())
@@ -2340,9 +2508,7 @@ fn validate_git_diff_args(args: &[String], workspace_root: &Path) -> Result<(), 
         [command, path] if command == "diff" && !path.starts_with('-') => {
             validate_git_workspace_path(path, workspace_root)
         }
-        [command, separator, path]
-            if command == "diff" && separator == "--" =>
-        {
+        [command, separator, path] if command == "diff" && separator == "--" => {
             validate_git_workspace_path(path, workspace_root)
         }
         _ => Err("Git diff arguments are not allowed".to_string()),
@@ -2373,10 +2539,7 @@ fn validate_git_add_args(args: &[String], workspace_root: &Path) -> Result<(), S
 }
 
 fn validate_git_commit_args(args: &[String]) -> Result<(), String> {
-    if args.len() == 3
-        && args[0] == "commit"
-        && matches!(args[1].as_str(), "-m" | "--message")
-    {
+    if args.len() == 3 && args[0] == "commit" && matches!(args[1].as_str(), "-m" | "--message") {
         return validate_git_commit_message(&args[2]);
     }
     Err("Git commit arguments are not allowed".to_string())
@@ -2391,9 +2554,7 @@ fn validate_git_branch_args(args: &[String]) -> Result<(), String> {
         {
             Ok(())
         }
-        [command, format] if command == "branch" && format == "--format=%(refname:short)" => {
-            Ok(())
-        }
+        [command, format] if command == "branch" && format == "--format=%(refname:short)" => Ok(()),
         [command, name] if command == "branch" => validate_git_ref_name(name),
         _ => Err("Git branch arguments are not allowed".to_string()),
     }
@@ -2427,21 +2588,13 @@ fn validate_git_revision_expression(revision: &str) -> Result<(), String> {
 fn validate_git_rev_parse_args(args: &[String]) -> Result<(), String> {
     match args {
         [command, flag, value]
-            if command == "rev-parse"
-                && flag == "--abbrev-ref"
-                && value == "HEAD" =>
+            if command == "rev-parse" && flag == "--abbrev-ref" && value == "HEAD" =>
         {
             Ok(())
         }
-        [command, flag]
-            if command == "rev-parse"
-                && flag == "--is-inside-work-tree" =>
-        {
-            Ok(())
-        }
+        [command, flag] if command == "rev-parse" && flag == "--is-inside-work-tree" => Ok(()),
         [command, value]
-            if command == "rev-parse"
-                && matches!(value.as_str(), "HEAD" | "refs/stash") =>
+            if command == "rev-parse" && matches!(value.as_str(), "HEAD" | "refs/stash") =>
         {
             Ok(())
         }
@@ -2451,10 +2604,7 @@ fn validate_git_rev_parse_args(args: &[String]) -> Result<(), String> {
 }
 
 fn validate_git_checkpoint_rev_parse_args(args: &[String]) -> Result<(), String> {
-    if args.len() == 3
-        && args[0] == "rev-parse"
-        && args[1] == "--verify"
-        && args[2] == "refs/stash"
+    if args.len() == 3 && args[0] == "rev-parse" && args[1] == "--verify" && args[2] == "refs/stash"
     {
         return Ok(());
     }
@@ -2513,16 +2663,9 @@ fn validate_git_log_args(args: &[String]) -> Result<(), String> {
         "--name-only",
         "--pretty=format:",
     ];
-    let churn = [
-        "log",
-        "--max-count=500",
-        "--numstat",
-        "--pretty=format:",
-    ];
+    let churn = ["log", "--max-count=500", "--numstat", "--pretty=format:"];
 
-    if args.iter().map(String::as_str).eq(recent)
-        || args.iter().map(String::as_str).eq(churn)
-    {
+    if args.iter().map(String::as_str).eq(recent) || args.iter().map(String::as_str).eq(churn) {
         Ok(())
     } else {
         Err("Git log arguments are not allowed".to_string())
@@ -2609,11 +2752,7 @@ fn validate_git_stash_args(args: &[String]) -> Result<(), String> {
     {
         return Ok(());
     }
-    if args.len() == 3
-        && args[0] == "stash"
-        && args[1] == "drop"
-        && args[2] == "stash@{0}"
-    {
+    if args.len() == 3 && args[0] == "stash" && args[1] == "drop" && args[2] == "stash@{0}" {
         return Ok(());
     }
 
@@ -2656,19 +2795,11 @@ fn validate_git_checkpoint_mutation_args(
     args: &[String],
     workspace_root: &Path,
 ) -> Result<(), String> {
-    if args.len() == 4
-        && args[0] == "rm"
-        && args[1] == "-f"
-        && args[2] == "--"
-    {
+    if args.len() == 4 && args[0] == "rm" && args[1] == "-f" && args[2] == "--" {
         return validate_git_workspace_path(&args[3], workspace_root);
     }
 
-    if args.len() >= 4
-        && args[0] == "clean"
-        && args[1] == "-fd"
-        && (args.len() - 2) % 2 == 0
-    {
+    if args.len() >= 4 && args[0] == "clean" && args[1] == "-fd" && (args.len() - 2) % 2 == 0 {
         for pair in args[2..].chunks_exact(2) {
             if pair[0] != "-e" || !is_checkpoint_exclusion_name(&pair[1]) {
                 return Err("Git clean arguments are not allowed".to_string());
@@ -2714,11 +2845,7 @@ fn validate_git_args(args: &[String], workspace_root: &Path) -> Result<(), Strin
         "rev-parse" => validate_git_rev_parse_args(args),
         "show" => validate_git_show_args(args, workspace_root),
         "log" => validate_git_log_args(args),
-        "remote"
-            if args.len() == 3 && args[1] == "get-url" && args[2] == "origin" =>
-        {
-            Ok(())
-        }
+        "remote" if args.len() == 3 && args[1] == "get-url" && args[2] == "origin" => Ok(()),
         _ => Err(format!("Git subcommand '{command}' is not allowed")),
     }
 }
@@ -2862,8 +2989,7 @@ fn search_recursive(
         return Ok(results);
     }
 
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| format!("Failed to read directory: {}", e))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {}", e))?;
 
     for entry in entries {
         let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
@@ -2887,17 +3013,24 @@ fn search_recursive(
 
         if file_type.is_dir() {
             // Skip common non-code directories
-            if matches!(name.as_str(), "node_modules" | "target" | "dist" | "build" | ".git" | "__pycache__" | "venv" | ".venv") {
+            if matches!(
+                name.as_str(),
+                "node_modules"
+                    | "target"
+                    | "dist"
+                    | "build"
+                    | ".git"
+                    | "__pycache__"
+                    | "venv"
+                    | ".venv"
+            ) {
                 continue;
             }
             results.extend(search_recursive(&path, query, file_pattern, root)?);
         } else if file_type.is_file() {
             // Filter by file pattern if provided
             if !file_pattern.is_empty() {
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("");
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
                 if !file_pattern.contains(ext) && !name.contains(file_pattern) {
                     continue;
                 }
@@ -2921,10 +3054,7 @@ fn search_recursive(
     }
 
     // Sort by path, then line number
-    results.sort_by(|a, b| {
-        a.path.cmp(&b.path)
-            .then(a.line_number.cmp(&b.line_number))
-    });
+    results.sort_by(|a, b| a.path.cmp(&b.path).then(a.line_number.cmp(&b.line_number)));
 
     // Limit results to prevent context bloat
     results.truncate(100);
@@ -2944,14 +3074,8 @@ fn apply_fuzzy_edit(original: &str, search: &str, replace: &str) -> Result<Strin
     }
 
     // Strategy 2: Whitespace-normalized match
-    let normalized_original: String = original
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let normalized_search: String = search
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let normalized_original: String = original.chars().filter(|c| !c.is_whitespace()).collect();
+    let normalized_search: String = search.chars().filter(|c| !c.is_whitespace()).collect();
 
     if let Some(pos) = normalized_original.find(&normalized_search) {
         // Find the corresponding range in the original text
@@ -3067,7 +3191,11 @@ fn compute_similarity(a: &[&str], b: &[&str]) -> f64 {
 
 /// Compute the byte range in the original string that corresponds to
 /// a range in the whitespace-normalized string
-fn compute_char_ranges(original: &str, norm_start: usize, norm_len: usize) -> Option<(usize, usize)> {
+fn compute_char_ranges(
+    original: &str,
+    norm_start: usize,
+    norm_len: usize,
+) -> Option<(usize, usize)> {
     let mut norm_idx = 0;
     let mut byte_start = None;
     let mut byte_end = None;
@@ -3143,12 +3271,10 @@ mod tests {
             children: None,
         };
         let mut nodes = vec![node_file.clone(), node_dir.clone()];
-        nodes.sort_by(|a, b| {
-            match (a.node_type.as_str(), b.node_type.as_str()) {
-                ("directory", "file") => std::cmp::Ordering::Less,
-                ("file", "directory") => std::cmp::Ordering::Greater,
-                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            }
+        nodes.sort_by(|a, b| match (a.node_type.as_str(), b.node_type.as_str()) {
+            ("directory", "file") => std::cmp::Ordering::Less,
+            ("file", "directory") => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         });
         assert_eq!(nodes[0].node_type, "directory");
     }
@@ -3209,11 +3335,7 @@ mod tests {
         let state = WorkspaceState::new();
         state.set(allowed.path()).unwrap();
 
-        assert!(validate_git_workspace_root(
-            outside.path().to_str().unwrap(),
-            &state,
-        )
-        .is_err());
+        assert!(validate_git_workspace_root(outside.path().to_str().unwrap(), &state,).is_err());
     }
 
     #[cfg(unix)]
@@ -3299,10 +3421,8 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let outside_path = outside.path().join("escape.txt");
-        let result = validate_path_for_write(
-            outside_path.to_str().unwrap(),
-            root.to_str().unwrap(),
-        );
+        let result =
+            validate_path_for_write(outside_path.to_str().unwrap(), root.to_str().unwrap());
         assert!(
             result.is_err(),
             "expected absolute path outside workspace to be rejected"
@@ -3314,11 +3434,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let inside = root.join("new.txt");
-        let result = validate_path_for_write(
-            inside.to_str().unwrap(),
-            root.to_str().unwrap(),
-        )
-        .unwrap();
+        let result =
+            validate_path_for_write(inside.to_str().unwrap(), root.to_str().unwrap()).unwrap();
         assert_eq!(result, inside);
     }
 
@@ -3337,10 +3454,7 @@ mod tests {
         symlink(&outside_path, &link_path).unwrap();
 
         // Writing through the symlink should resolve outside the workspace and be rejected.
-        let result = validate_path_for_write(
-            "escape_link/inside.txt",
-            root.to_str().unwrap(),
-        );
+        let result = validate_path_for_write("escape_link/inside.txt", root.to_str().unwrap());
         assert!(result.is_err(), "expected symlink escape to be rejected");
     }
 
@@ -3418,10 +3532,7 @@ mod tests {
                 "expected rename outside workspace to be rejected"
             );
             assert!(src.exists(), "source file must remain");
-            assert!(
-                !dst.exists(),
-                "destination file must not have been created"
-            );
+            assert!(!dst.exists(), "destination file must not have been created");
         }
 
         #[tokio::test]
@@ -3476,7 +3587,10 @@ mod tests {
 
             assert!(result.is_err(), "expected git -C escape to be rejected");
             assert!(
-                result.unwrap_err().to_lowercase().contains("working directory"),
+                result
+                    .unwrap_err()
+                    .to_lowercase()
+                    .contains("working directory"),
                 "expected working-directory error message"
             );
         }
@@ -3496,7 +3610,10 @@ mod tests {
 
             assert!(result.is_err(), "expected git --git-dir to be rejected");
             assert!(
-                result.unwrap_err().to_lowercase().contains("working directory"),
+                result
+                    .unwrap_err()
+                    .to_lowercase()
+                    .contains("working directory"),
                 "expected working-directory error message"
             );
         }
@@ -3537,12 +3654,7 @@ mod tests {
                     "--name-only",
                     "--pretty=format:",
                 ][..],
-                &[
-                    "log",
-                    "--max-count=500",
-                    "--numstat",
-                    "--pretty=format:",
-                ][..],
+                &["log", "--max-count=500", "--numstat", "--pretty=format:"][..],
                 &["remote", "get-url", "origin"][..],
             ];
 
@@ -3608,8 +3720,8 @@ mod tests {
             let workspace_root = workspace.path().canonicalize().unwrap();
 
             for subcommand in [
-                "clean", "clone", "config", "fetch", "init", "merge", "pull", "push",
-                "rebase", "reset", "restore", "rm", "tag",
+                "clean", "clone", "config", "fetch", "init", "merge", "pull", "push", "rebase",
+                "reset", "restore", "rm", "tag",
             ] {
                 let result = validate_git_args(&git_args(&[subcommand]), &workspace_root);
                 assert!(result.is_err(), "expected {subcommand:?} to be rejected");
@@ -3629,7 +3741,12 @@ mod tests {
                 &["commit", "--no-verify"][..],
                 &["branch", "-D", "main"][..],
                 &["checkout", "--orphan", "untrusted"][..],
-                &["checkout", "0123456789abcdef0123456789abcdef01234567", "--", "."][..],
+                &[
+                    "checkout",
+                    "0123456789abcdef0123456789abcdef01234567",
+                    "--",
+                    ".",
+                ][..],
                 &["log", "--all"][..],
                 &["stash", "pop"][..],
                 &["clean", "-fd"][..],
@@ -3646,19 +3763,8 @@ mod tests {
                     "../outside",
                 ][..],
                 &["stash", "apply", "stash@{0}"][..],
-                &[
-                    "ls-tree",
-                    "-r",
-                    "-z",
-                    "--name-only",
-                    "HEAD",
-                ][..],
-                &[
-                    "stash",
-                    "show",
-                    "--no-patch",
-                    "stash@{0}",
-                ][..],
+                &["ls-tree", "-r", "-z", "--name-only", "HEAD"][..],
+                &["stash", "show", "--no-patch", "stash@{0}"][..],
                 &[
                     "update-ref",
                     "refs/heads/main",
@@ -3703,7 +3809,10 @@ mod tests {
                 &git_args(&["diff", "outside-link/file.rs"]),
                 &workspace_root,
             );
-            assert!(result.is_err(), "expected symlinked Git path to be rejected");
+            assert!(
+                result.is_err(),
+                "expected symlinked Git path to be rejected"
+            );
         }
 
         #[tokio::test]
@@ -3735,7 +3844,10 @@ mod tests {
             )
             .await;
 
-            assert!(result.is_err(), "expected parent-dir traversal to be rejected");
+            assert!(
+                result.is_err(),
+                "expected parent-dir traversal to be rejected"
+            );
             assert!(
                 result.unwrap_err().to_lowercase().contains("traversal"),
                 "expected traversal error message"
@@ -3751,15 +3863,24 @@ mod tests {
 
             let result = run_git_command_inner(
                 workspace_root.to_str().unwrap(),
-                &["add".to_string(), outside_file.to_str().unwrap().to_string()],
+                &[
+                    "add".to_string(),
+                    outside_file.to_str().unwrap().to_string(),
+                ],
                 Duration::from_secs(1),
                 None,
             )
             .await;
 
-            assert!(result.is_err(), "expected absolute outside path to be rejected");
             assert!(
-                result.unwrap_err().to_lowercase().contains("outside workspace"),
+                result.is_err(),
+                "expected absolute outside path to be rejected"
+            );
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_lowercase()
+                    .contains("outside workspace"),
                 "expected outside-workspace error message"
             );
         }
@@ -3862,10 +3983,7 @@ mod tests {
         )
         .await;
 
-        assert!(
-            result.is_err(),
-            "expected outside path to be rejected"
-        );
+        assert!(result.is_err(), "expected outside path to be rejected");
     }
 }
 

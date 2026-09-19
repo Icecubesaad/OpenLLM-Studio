@@ -1,4 +1,4 @@
-import { listWorkspaceFiles, searchCode } from './tauri';
+import { listWorkspaceFiles, readWorkspaceFile, searchCode } from './tauri';
 import type { SearchResult } from './types';
 import type { GlobMatch, LspSymbolItem } from './tauri';
 
@@ -207,11 +207,50 @@ export async function expandMentions(message: string, workspaceRoot: string): Pr
     }
   }
 
+  // AgentComposer uses this legacy expansion API. Keep file mentions on that
+  // path as well; otherwise selecting a file suggestion leaves only the raw
+  // token in the prompt while folder/symbol mentions are expanded.
+  const fileRe = /@([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+)(?=$|[\s,);!?])/g;
+  while ((m = fileRe.exec(message)) !== null) {
+    const path = m[1];
+    if (path.startsWith('folder/') || path.startsWith('symbol/')) continue;
+    try {
+      const content = await readWorkspaceFile(path, workspaceRoot);
+      const maxSize = DEFAULT_MAX_FILE_SIZE;
+      const trimmed = content.length > maxSize
+        ? `${content.slice(0, maxSize)}\n... (truncated)`
+        : content;
+      replacements.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        text: `<file path="${escapeXml(path)}">\n${trimmed}\n</file>`,
+      });
+    } catch {
+      // Preserve the original @file token when it cannot be read.
+    }
+  }
+
   replacements.sort((a, b) => a.start - b.start);
+  const kept: typeof replacements = [];
+  let usedChars = 0;
+  let omitted = 0;
+  for (const replacement of replacements) {
+    if (usedChars + replacement.text.length <= MAX_MENTION_TOTAL_CHARS) {
+      kept.push(replacement);
+      usedChars += replacement.text.length;
+    } else {
+      omitted += 1;
+    }
+  }
+
   let result = message;
-  for (let i = replacements.length - 1; i >= 0; i--) {
-    const { start, end, text } = replacements[i];
+  for (let i = kept.length - 1; i >= 0; i--) {
+    const { start, end, text } = kept[i];
     result = result.slice(0, start) + text + result.slice(end);
+  }
+  if (omitted > 0) {
+    const note = `\n(${omitted} mention expansion(s) omitted after the ${MAX_MENTION_TOTAL_CHARS}-character budget)`;
+    if (usedChars + note.length <= MAX_MENTION_TOTAL_CHARS) result += note;
   }
   return result;
 }

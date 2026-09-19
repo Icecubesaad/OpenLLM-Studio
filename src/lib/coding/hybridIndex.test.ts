@@ -104,6 +104,12 @@ describe('HybridIndex', () => {
 
     expect(results[0].path).toBe('src/a.ts');
     expect(results[0].score).toBeGreaterThan(0);
+    expect(mockedRunGitCommand).toHaveBeenNthCalledWith(1, '/ws', [
+      'log', '--max-count=500', '--since=90 days ago', '--name-only', '--pretty=format:',
+    ]);
+    expect(mockedRunGitCommand).toHaveBeenNthCalledWith(2, '/ws', [
+      'log', '--max-count=500', '--numstat', '--pretty=format:',
+    ]);
   });
 
   it('falls back to fused order when reranker is enabled but no API key', async () => {
@@ -141,6 +147,20 @@ describe('HybridIndex', () => {
 
     expect(indexWorkspace).toHaveBeenCalledTimes(2);
     expect((await index.search('query', 1))[0].path).toBe('src/new.ts');
+  });
+
+  it('coalesces concurrent requests for the same index build', async () => {
+    const baseIndex = new CodebaseIndex();
+    const indexWorkspace = vi.spyOn(baseIndex, 'indexWorkspace').mockResolvedValue(undefined);
+    const index = new HybridIndex(baseIndex);
+    const options = { useGraphSignals: false, useGitSignals: false };
+
+    await Promise.all([
+      index.indexWorkspace('/ws', options),
+      index.indexWorkspace('/ws', options),
+    ]);
+
+    expect(indexWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it('does not publish an index invalidated while it is rebuilding', async () => {

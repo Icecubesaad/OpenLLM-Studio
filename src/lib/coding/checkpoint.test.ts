@@ -22,6 +22,10 @@ describe('createCheckpoint', () => {
       const result = await createCheckpoint(dir, 'before-edit');
       expect(result.success).toBe(true);
       expect(result.checkpoint?.type).toBe('git');
+      await expect(undoCheckpoint(dir, 'deadbeef')).resolves.toEqual({
+        success: false,
+        error: 'Checkpoint ref was not issued by create_checkpoint',
+      });
 
       const { stdout } = await execFile('git', ['log', '--oneline'], { cwd: dir });
       const commits = stdout.trim() ? stdout.trim().split('\n') : [];
@@ -55,6 +59,10 @@ describe('createCheckpoint', () => {
       const restored = await fs.readFile(path.join(dir, 'tracked.txt'), 'utf8');
       expect(restored).toBe('original');
       await expect(fs.access(path.join(dir, 'created-after.txt'))).rejects.toThrow();
+      await expect(undoCheckpoint(dir, ref)).resolves.toEqual({
+        success: false,
+        error: 'Checkpoint ref was not issued by create_checkpoint',
+      });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

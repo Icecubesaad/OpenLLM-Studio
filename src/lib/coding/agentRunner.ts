@@ -637,6 +637,7 @@ export class AgentRunner {
   private stopRequested = false;
   private isRunning = false;
   private currentRunId: string | null = null;
+  private activeAbortController: AbortController | null = null;
   private currentPlan: PlanState | null = null;
 
   constructor(options: AgentRunnerOptions) {
@@ -660,6 +661,7 @@ export class AgentRunner {
   /** Request the loop to stop at the next safe boundary. */
   stop(): void {
     this.stopRequested = true;
+    this.activeAbortController?.abort();
   }
 
   /** True if the runner is currently executing a loop. */
@@ -701,21 +703,28 @@ export class AgentRunner {
     const runId = createAgentRunId(this.options.sessionId, this.options.workspaceRoot);
     this.currentRunId = runId;
 
-    // Wire the external abort signal into the loop so a Stop button press
-    // terminates generation promptly (not just between turns). Without this,
-    // local-model turns keep streaming until the step completes because the
-    // Rust side returns a graceful partial instead of an error.
-    const abortSignal = this.options.abortSignal;
+    // Every run gets an internal signal so stop() can cancel an in-flight model
+    // turn even when the host did not provide its own AbortController.
+    const externalAbortSignal = this.options.abortSignal;
+    const runAbortController = new AbortController();
+    this.activeAbortController = runAbortController;
+    const abortSignal = runAbortController.signal;
+    let onExternalAbort: (() => void) | undefined;
     let onAbort: (() => void) | undefined;
-    if (abortSignal) {
-      onAbort = () => {
-        this.stopRequested = true;
-      };
-      if (abortSignal.aborted) {
-        this.stopRequested = true;
+    onAbort = () => {
+      this.stopRequested = true;
+    };
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    if (externalAbortSignal) {
+      onExternalAbort = () => runAbortController.abort();
+      if (externalAbortSignal.aborted) {
+        runAbortController.abort();
       } else {
-        abortSignal.addEventListener('abort', onAbort, { once: true });
+        externalAbortSignal.addEventListener('abort', onExternalAbort, { once: true });
       }
+    }
+    if (abortSignal.aborted) {
+        this.stopRequested = true;
     }
 
     const { modelName, workspaceRoot, agentMode, callbacks } = this.options;
@@ -724,7 +733,11 @@ export class AgentRunner {
     if (!releaseWorkspaceRunLease) {
       this.isRunning = false;
       this.currentRunId = null;
-      if (onAbort && abortSignal) abortSignal.removeEventListener('abort', onAbort);
+      if (onAbort) abortSignal.removeEventListener('abort', onAbort);
+      if (onExternalAbort && externalAbortSignal) {
+        externalAbortSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (this.activeAbortController === runAbortController) this.activeAbortController = null;
       throw new WorkspaceLeaseBusyError(workspaceRoot);
     }
     const activeRunKey = registerActiveAgentRun(workspaceRoot);
@@ -747,9 +760,9 @@ export class AgentRunner {
       finalized = true;
       try {
         if (pendingAsyncVerification) {
-          // The post-edit gate is deliberately fire-and-forget. It may be
-          // running a slow typecheck, and teardown must not turn it back into
-          // a blocking operation. Its promise already has a rejection handler.
+          // Verification is deliberately fire-and-forget. It is bounded and
+          // carries its own rejection handler; waiting here would keep Stop
+          // and normal completion blocked behind a project-wide typecheck.
           pendingAsyncVerification = null;
         }
       } catch {
@@ -770,6 +783,9 @@ export class AgentRunner {
         }
       } catch {
         // Process cleanup is best-effort; never skip the remaining teardown.
+      }
+      if (hasExecutor && typeof executor.setRunId === 'function') {
+        executor.setRunId(null);
       }
 
       try {
@@ -809,7 +825,11 @@ export class AgentRunner {
         workspaceRunLeaseReleased = true;
         releaseWorkspaceRunLease();
       }
-      if (onAbort && abortSignal) abortSignal.removeEventListener('abort', onAbort);
+      if (onAbort) abortSignal.removeEventListener('abort', onAbort);
+      if (onExternalAbort && externalAbortSignal) {
+        externalAbortSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (this.activeAbortController === runAbortController) this.activeAbortController = null;
       try {
         callbacks.onStop?.(
           outcome === 'completed' ? 'completion' : outcome === 'interrupted' ? 'user_stop' : 'max_steps',
@@ -1184,9 +1204,7 @@ export class AgentRunner {
     callbacks.onStep?.(0);
 
     // Keep executor abort signal in sync for mid-tool Stop.
-    if (this.options.abortSignal) {
-      executor.setAbortSignal(this.options.abortSignal);
-    }
+    executor.setAbortSignal(abortSignal);
 
     // Cache system prompt ONCE before the loop — avoids rebuilding it every
     // step. Only re-fetched after compaction strips the system message.
@@ -1432,7 +1450,7 @@ export class AgentRunner {
               modelName,
               apiKey: this.selectApiKey(modelName) ?? null,
               provider: this.detectProvider(modelName),
-              signal: this.options.abortSignal,
+              signal: abortSignal,
             });
             if (!fr.summary && fr.tokensAfter >= fr.tokensBefore) return false;
             chatMessages = shrinkToolTails(fr.messages as RunnerChatMessage[]);
@@ -1690,7 +1708,7 @@ export class AgentRunner {
             modelCallStart = Date.now();
             const apiKey = this.selectApiKey(modelName);
             if (this.stopRequested) break;
-            const signal = this.options.abortSignal;
+            const signal = abortSignal;
             const prov = this.detectProvider(modelName);
             const provParam =
               modelName.includes('/') || prov === 'openai' || prov === 'claude' ? prov : undefined;
@@ -2495,14 +2513,26 @@ export class AgentRunner {
             }
             // Stop can race the approval promise. Do not execute a command or
             // destructive file operation that was approved after the run ended.
-            if (approvalGranted(approved) && this.stopRequested) approved = 'skip';
+            // The approval promise can resolve at the same instant as Stop.
+            // Check the signal again at the replay boundary, immediately before
+            // any command or mutating tool is allowed to start.
+            if (
+              approvalGranted(approved) &&
+              (this.stopRequested || abortSignal.aborted)
+            ) {
+              approved = 'skip';
+            }
             let resultContent: string;
             let approvedPendingEdit: PendingEdit | undefined;
             let approvedPendingEdits: PendingEdit[] | undefined;
             if (approved === 'skip') {
               // User clicked "Skip" — skip THIS command only and continue.
               resultContent = `[SYSTEM: The user skipped this command. Do NOT retry it. Continue with the next task or call attempt_completion if the work is done.]`;
-            } else if (approvalGranted(approved)) {
+            } else if (
+              approvalGranted(approved) &&
+              !this.stopRequested &&
+              !abortSignal.aborted
+            ) {
               let output: string;
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 output = await executor.runApprovedFileOperation(cmd);

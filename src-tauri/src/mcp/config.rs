@@ -1,3 +1,5 @@
+use crate::mcp::protocol::MAX_NAMESPACE_COMPONENT_BYTES;
+use crate::secret_vault;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -69,6 +71,7 @@ pub fn load_merged_config(workspace_root: Option<&str>) -> Result<McpConfig, Str
                 .map_err(|e| format!("Failed to read project MCP config: {}", e))?;
             let proj_cfg: McpConfig = serde_json::from_str(&content)
                 .map_err(|e| format!("Failed to parse project MCP config: {}", e))?;
+            validate_config(&proj_cfg)?;
             for server in proj_cfg.servers {
                 if let Some(existing) = config.servers.iter_mut().find(|s| s.name == server.name) {
                     *existing = server;
@@ -117,6 +120,7 @@ pub fn load_config() -> Result<McpConfig, String> {
         std::fs::read_to_string(&path).map_err(|e| format!("Failed to read MCP config: {}", e))?;
     let config: McpConfig =
         serde_json::from_str(&content).map_err(|e| format!("Failed to parse MCP config: {}", e))?;
+    validate_config(&config)?;
     Ok(config)
 }
 
@@ -125,14 +129,71 @@ pub fn load_config() -> Result<McpConfig, String> {
 /// view and removes inherited global entries before writing.
 pub fn save_config(config: &McpConfig, workspace_root: Option<&str>) -> Result<(), String> {
     let (path, config_to_write) = match workspace_root {
-        None => (config_path(), config.clone()),
+        None => (config_path(), protect_config(config)?),
         Some(root) => {
             let global = load_config()?;
             let path = project_config_path_for_write(root)?;
-            (path, project_overlay(config, &global))
+            let overlay = project_overlay(config, &global);
+            (path, protect_config(&overlay)?)
         }
     };
     write_config_file(&path, &config_to_write)
+}
+
+fn validate_config(config: &McpConfig) -> Result<(), String> {
+    for server in &config.servers {
+        if server.name.trim().is_empty() {
+            return Err("MCP server names cannot be empty".to_string());
+        }
+        if server.name.len() > MAX_NAMESPACE_COMPONENT_BYTES {
+            return Err(format!(
+                "MCP server name '{}' exceeds the maximum namespace length of {} bytes",
+                server.name, MAX_NAMESPACE_COMPONENT_BYTES
+            ));
+        }
+        if !matches!(server.transport.as_str(), "stdio" | "sse" | "http") {
+            return Err(format!(
+                "Unsupported MCP transport '{}' for server '{}'",
+                server.transport, server.name
+            ));
+        }
+        if server.transport == "stdio" && server.command.contains('\0') {
+            return Err(format!(
+                "MCP command for server '{}' contains a NUL byte",
+                server.name
+            ));
+        }
+        if server.url.contains('\0') {
+            return Err(format!(
+                "MCP URL for server '{}' contains a NUL byte",
+                server.name
+            ));
+        }
+        secret_vault::validate_mcp_env(&server.env).map_err(|error| {
+            format!(
+                "Invalid environment for MCP server '{}': {}",
+                server.name, error
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Accept legacy plaintext values in memory, but encrypt them before config
+/// persistence. This keeps existing local installations usable while making a
+/// normal save/import the explicit migration path to encrypted-at-rest env.
+fn protect_config(config: &McpConfig) -> Result<McpConfig, String> {
+    validate_config(config)?;
+    let mut protected = config.clone();
+    for server in &mut protected.servers {
+        server.env = secret_vault::protect_mcp_env(&server.env).map_err(|error| {
+            format!(
+                "Cannot persist environment for MCP server '{}': {}",
+                server.name, error
+            )
+        })?;
+    }
+    Ok(protected)
 }
 
 fn write_config_file(path: &Path, config: &McpConfig) -> Result<(), String> {
@@ -256,6 +317,12 @@ pub fn import_from_claude_cursor(
                     .collect::<HashMap<String, String>>()
             })
             .unwrap_or_default();
+        secret_vault::validate_mcp_env(&env).map_err(|error| {
+            format!(
+                "Invalid environment for imported MCP server '{}': {}",
+                name, error
+            )
+        })?;
 
         imported.push(McpServerConfig {
             name: name.clone(),
@@ -397,5 +464,21 @@ mod tests {
             project_server_names(Some(workspace.path().to_str().unwrap())),
             vec!["project-only"]
         );
+    }
+
+    #[test]
+    fn persistence_failure_is_returned_without_reporting_success() {
+        let workspace = tempfile::tempdir().unwrap();
+        let target = workspace.path().join("mcp.json");
+        std::fs::create_dir(&target).unwrap();
+
+        let error = write_config_file(
+            &target,
+            &McpConfig {
+                servers: vec![server("cannot-write")],
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("Failed to write MCP config"));
     }
 }

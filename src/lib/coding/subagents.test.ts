@@ -330,6 +330,46 @@ describe('runSubagent permission inheritance (SEC)', () => {
     expect(executeToolWithPermission).not.toHaveBeenCalled();
   });
 
+  it('does not replay a delegated approval that races with cancellation', async () => {
+    const controller = new AbortController();
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_abort_replay',
+          type: 'function',
+          function: {
+            name: 'run_command',
+            arguments: JSON.stringify({ command: 'npm test' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    executeToolWithLimits.mockResolvedValueOnce({
+      result: 'needs approval',
+      needsApproval: true,
+      command: 'npm test',
+    });
+    const onNeedsApproval = vi.fn(async () => {
+      controller.abort();
+      return true;
+    });
+
+    const result = await runSubagent({
+      agentName: 'general',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      signal: controller.signal,
+      onNeedsApproval,
+    });
+
+    expect(result.result).toContain('stopped');
+    expect(runApprovedCommand).not.toHaveBeenCalled();
+    expect(executeToolWithPermission).not.toHaveBeenCalled();
+  });
+
   it('still auto-approves when the parent is in auto-approve mode', async () => {
     codingAgentChat.mockResolvedValueOnce({
       content: '',

@@ -97,6 +97,12 @@ export class HybridIndex {
   private indexed = false;
   private indexedRoot = '';
   private indexVersion = 0;
+  private inFlightIndex?: {
+    workspaceRoot: string;
+    options: HybridIndexOptions;
+    version: number;
+    promise: Promise<void>;
+  };
 
   constructor(baseIndex?: CodebaseIndex) {
     this.baseIndex = baseIndex ?? new CodebaseIndex();
@@ -118,32 +124,58 @@ export class HybridIndex {
       return;
     }
 
+    const pending = this.inFlightIndex;
+    if (
+      pending &&
+      pending.version === this.indexVersion &&
+      sameWorkspaceRoot(pending.workspaceRoot, workspaceRoot) &&
+      optionsEqual(pending.options, nextOptions)
+    ) {
+      return pending.promise;
+    }
+
     const version = ++this.indexVersion;
+    const previous = pending?.promise;
     // Do not expose signal data from the previous index while a refresh is in
     // progress or if rebuilding fails.
     this.indexed = false;
-    await this.baseIndex.indexWorkspace(workspaceRoot, nextOptions);
-    if (version !== this.indexVersion) return;
-
-    // Rebuild only the signal portions enabled by the current options.
-    let nextGraph: CodeGraph | undefined;
-    if (nextOptions.useGraphSignals !== false) {
-      nextGraph = new CodeGraph(workspaceRoot);
-      await nextGraph.build();
+    const promise = (async () => {
+      // A request for a new root/options waits for the previous rebuild before
+      // touching the shared CodebaseIndex. This prevents an older async scan
+      // from publishing stale chunks after the newer request completes.
+      await previous?.catch(() => {});
       if (version !== this.indexVersion) return;
-    }
 
-    let nextGitScores = new Map<string, GitFileScore>();
-    if (nextOptions.useGitSignals !== false) {
-      nextGitScores = await this.buildGitScores(workspaceRoot);
+      await this.baseIndex.indexWorkspace(workspaceRoot, nextOptions);
       if (version !== this.indexVersion) return;
-    }
 
-    this.codeGraph = nextGraph;
-    this.gitScores = nextGitScores;
-    this.options = nextOptions;
-    this.indexed = true;
-    this.indexedRoot = workspaceRoot;
+      // Rebuild only the signal portions enabled by the current options.
+      let nextGraph: CodeGraph | undefined;
+      if (nextOptions.useGraphSignals !== false) {
+        nextGraph = new CodeGraph(workspaceRoot);
+        await nextGraph.build();
+        if (version !== this.indexVersion) return;
+      }
+
+      let nextGitScores = new Map<string, GitFileScore>();
+      if (nextOptions.useGitSignals !== false) {
+        nextGitScores = await this.buildGitScores(workspaceRoot);
+        if (version !== this.indexVersion) return;
+      }
+
+      this.codeGraph = nextGraph;
+      this.gitScores = nextGitScores;
+      this.options = nextOptions;
+      this.indexed = true;
+      this.indexedRoot = workspaceRoot;
+    })();
+    this.inFlightIndex = { workspaceRoot, options: nextOptions, version, promise };
+
+    try {
+      await promise;
+    } finally {
+      if (this.inFlightIndex?.promise === promise) this.inFlightIndex = undefined;
+    }
   }
 
   /** Invalidate the cached workspace after a successful filesystem mutation. */
@@ -245,9 +277,11 @@ export class HybridIndex {
     if (!this.indexed) {
       return [];
     }
+    const version = this.indexVersion;
 
     const bm25Top = rankByScore(await this.baseIndex.keywordSearch(query, topK * 3));
     const semanticTop = rankByScore(await this.baseIndex.semanticSearch(query, topK * 3));
+    if (version !== this.indexVersion || !this.indexed) return [];
 
     const bm25Ranks = normalizeRank(bm25Top);
     const semanticRanks = normalizeRank(semanticTop);
@@ -304,7 +338,7 @@ export class HybridIndex {
       ranked = ranked.slice(0, topK);
     }
 
-    return ranked;
+    return version === this.indexVersion && this.indexed ? ranked : [];
   }
 
   /**

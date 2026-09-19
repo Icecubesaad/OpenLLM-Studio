@@ -1,3 +1,4 @@
+use crate::db::open_native_connection;
 use chrono::{DateTime, Datelike, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -128,7 +129,7 @@ impl LicenseManager {
     /// Load license from the database into the in-memory cache.
     /// Called at startup and after every activation.
     pub fn load_from_db(&self) -> Result<Option<LicenseInfo>, String> {
-        let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
         // First try licenses_v2 (the new table), fall back to licenses (old table)
         let result = conn
             .query_row(
@@ -247,7 +248,9 @@ impl LicenseManager {
         } else if key.starts_with("PRO-") || key.starts_with("pro-") {
             LicenseTier::Pro
         } else {
-            return Err("Invalid license key. Expected format: PRO-xxx, TEAM-xxx, or ENT-xxx".to_string());
+            return Err(
+                "Invalid license key. Expected format: PRO-xxx, TEAM-xxx, or ENT-xxx".to_string(),
+            );
         };
 
         let key_hash = hex::encode(Sha256::digest(key.as_bytes()));
@@ -302,7 +305,11 @@ impl LicenseManager {
 
     /// Return full license info if available.
     pub fn current_license(&self) -> Option<LicenseInfo> {
-        self.license.read().unwrap().as_ref().map(|c| c.info.clone())
+        self.license
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|c| c.info.clone())
     }
 
     /// Whether subscription gating is enforced. The app ships fully free
@@ -321,7 +328,7 @@ impl LicenseManager {
         }
         // Fallback: enterprise_config key (team-deployed instances can enable
         // gating without a process env var).
-        let conn = match Connection::open(&self.db_path) {
+        let conn = match open_native_connection(&self.db_path) {
             Ok(c) => c,
             Err(_) => return false,
         };
@@ -435,7 +442,7 @@ impl LicenseManager {
 
     #[allow(dead_code)]
     fn get_stored_key_hash(&self) -> Option<String> {
-        let conn = Connection::open(&self.db_path).ok()?;
+        let conn = open_native_connection(&self.db_path).ok()?;
         conn.query_row(
             "SELECT key_hash FROM licenses_v2 ORDER BY id DESC LIMIT 1",
             [],
@@ -445,7 +452,7 @@ impl LicenseManager {
     }
 
     fn store_license(&self, key_hash: &str, info: &LicenseInfo) -> Result<(), String> {
-        let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
 
         // Clear old license entries
         conn.execute("DELETE FROM licenses_v2", [])
@@ -477,7 +484,7 @@ impl LicenseManager {
     }
 
     fn get_usage_count(&self, feature: &str) -> Result<u32, String> {
-        let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
         let period_start = get_month_start();
 
         let count: u32 = conn
@@ -492,7 +499,7 @@ impl LicenseManager {
     }
 
     fn increment_usage(&self, feature: &str) -> Result<(), String> {
-        let conn = Connection::open(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
+        let conn = open_native_connection(&self.db_path).map_err(|e| format!("DB error: {e}"))?;
         ensure_license_tables(&conn)?;
         let period_start = get_month_start();
 
@@ -505,12 +512,34 @@ impl LicenseManager {
 
         Ok(())
     }
-
 }
 
 /// Ensure the license/usage tables exist. Called at startup and defensively
 /// before every usage increment so the database self-heals on older installs.
 pub fn ensure_license_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS licenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key_hash TEXT NOT NULL UNIQUE,
+            license_type TEXT NOT NULL CHECK(license_type IN ('subscription', 'lifetime')),
+            expiration_date INTEGER,
+            created_at INTEGER NOT NULL,
+            validated_at INTEGER NOT NULL
+        )",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_licenses_key_hash ON licenses(key_hash)",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_licenses_expiration ON licenses(expiration_date)",
+        [],
+    )
+    .map_err(|e| format!("DB error: {e}"))?;
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS licenses_v2 (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -567,8 +596,6 @@ fn get_month_start() -> i64 {
     let now = Utc::now();
     let date = chrono::NaiveDate::from_ymd_opt(now.year(), now.month(), 1)
         .unwrap_or_else(|| now.date_naive());
-    let naive = date
-        .and_hms_opt(0, 0, 0)
-        .unwrap_or_else(|| now.naive_utc());
+    let naive = date.and_hms_opt(0, 0, 0).unwrap_or_else(|| now.naive_utc());
     naive.and_utc().timestamp()
 }

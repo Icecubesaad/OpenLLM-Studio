@@ -38,7 +38,12 @@ import {
 // avoid context corruption.
 
 interface MutexState {
-  queue: Array<() => void>;
+  queue: Array<{
+    resolve: () => void;
+    reject: (error: unknown) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+  }>;
   locked: boolean;
   reentrantCount: number;
 }
@@ -61,8 +66,9 @@ function cleanupMutex(sessionId: string): void {
   }
 }
 
-export async function acquireModelMutex(sessionId: string = 'default'): Promise<void> {
+export async function acquireModelMutex(sessionId: string = 'default', signal?: AbortSignal): Promise<void> {
   const mutex = getOrCreateMutex(sessionId);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (mutex.reentrantCount > 0) {
     mutex.reentrantCount++;
     return;
@@ -72,8 +78,29 @@ export async function acquireModelMutex(sessionId: string = 'default'): Promise<
     mutex.reentrantCount = 1;
     return;
   }
-  return new Promise<void>((resolve) => {
-    mutex.queue.push(resolve);
+  return new Promise<void>((resolve, reject) => {
+    let waiter: MutexState['queue'][number];
+    const onAbort = () => {
+      const index = mutex.queue.indexOf(waiter);
+      if (index !== -1) mutex.queue.splice(index, 1);
+      signal?.removeEventListener('abort', onAbort);
+      waiter.reject(new DOMException('Aborted', 'AbortError'));
+      cleanupMutex(sessionId);
+    };
+    waiter = {
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      reject: (error: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+      signal,
+      onAbort,
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    mutex.queue.push(waiter);
   });
 }
 
@@ -86,8 +113,18 @@ export function releaseModelMutex(sessionId: string = 'default'): void {
   }
   mutex.reentrantCount = 0;
   if (mutex.queue.length > 0) {
-    const next = mutex.queue.shift()!;
-    next();
+    let next = mutex.queue.shift();
+    while (next && next.signal?.aborted) {
+      next.onAbort?.();
+      next = mutex.queue.shift();
+    }
+    if (next) {
+      mutex.reentrantCount = 1;
+      next.resolve();
+    } else {
+      mutex.locked = false;
+      cleanupMutex(sessionId);
+    }
   } else {
     mutex.locked = false;
     cleanupMutex(sessionId);
@@ -95,8 +132,12 @@ export function releaseModelMutex(sessionId: string = 'default'): void {
 }
 
 /** Wrap a model API call with mutex acquisition/release for a session. */
-export async function callWithMutex<T>(fn: () => Promise<T>, sessionId: string = 'default'): Promise<T> {
-  await acquireModelMutex(sessionId);
+export async function callWithMutex<T>(
+  fn: () => Promise<T>,
+  sessionId: string = 'default',
+  signal?: AbortSignal,
+): Promise<T> {
+  await acquireModelMutex(sessionId, signal);
   try {
     return await fn();
   } finally {
@@ -113,6 +154,7 @@ const SUBAGENT_REPORT_MIN_CHARS = 80;
 
 const backgroundSubagents = new Map<string, BackgroundSubagentHandle>();
 const sessionSubagentCounts = new Map<string, number>();
+const activeSubagentWorkspaceCounts = new Map<string, number>();
 
 function normalizeWorkspaceRoot(root: string): string {
   const normalized = root.trim().replace(/\\/g, '/');
@@ -127,6 +169,9 @@ function sameWorkspaceRoot(left: string | undefined, right: string): boolean {
 
 /** True while a subagent (including a background child) owns this workspace. */
 export function hasActiveSubagentForWorkspace(workspaceRoot: string): boolean {
+  if ((activeSubagentWorkspaceCounts.get(normalizeWorkspaceRoot(workspaceRoot)) ?? 0) > 0) {
+    return true;
+  }
   for (const handle of backgroundSubagents.values()) {
     if (handle.status === 'running' && sameWorkspaceRoot(handle.workspaceRoot, workspaceRoot)) {
       return true;
@@ -194,18 +239,44 @@ function summarizeToolCall(toolName: string, args: Record<string, unknown>): str
 // provider (rate limits, memory, context corruption).
 const MAX_GLOBAL_SUBAGENT_CONCURRENCY = 6;
 let globalSubagentCount = 0;
-const globalSubagentQueue: Array<() => void> = [];
+const globalSubagentQueue: Array<{
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}> = [];
 
 // M4 (fixed): must return a Promise so the caller can `await` the wait. The
 // previous version returned `void` and cast a discarded Promise to `void`,
 // so at-cap callers never actually waited — nothing gated concurrency.
-async function acquireGlobalConcurrency(): Promise<void> {
+async function acquireGlobalConcurrency(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (globalSubagentCount < MAX_GLOBAL_SUBAGENT_CONCURRENCY) {
     globalSubagentCount++;
     return;
   }
-  await new Promise<void>((resolve) => {
-    globalSubagentQueue.push(resolve);
+  await new Promise<void>((resolve, reject) => {
+    let waiter: (typeof globalSubagentQueue)[number];
+    const onAbort = () => {
+      const index = globalSubagentQueue.indexOf(waiter);
+      if (index !== -1) globalSubagentQueue.splice(index, 1);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    waiter = {
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      reject: (error: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+      signal,
+      onAbort,
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    globalSubagentQueue.push(waiter);
   });
   // The resolver was invoked by releaseGlobalConcurrency after incrementing
   // the count, so this caller now holds the slot it was waiting for.
@@ -213,10 +284,14 @@ async function acquireGlobalConcurrency(): Promise<void> {
 
 function releaseGlobalConcurrency(): void {
   globalSubagentCount = Math.max(0, globalSubagentCount - 1);
-  if (globalSubagentQueue.length > 0) {
-    const next = globalSubagentQueue.shift()!;
+  let next = globalSubagentQueue.shift();
+  while (next && next.signal?.aborted) {
+    next.onAbort?.();
+    next = globalSubagentQueue.shift();
+  }
+  if (next) {
     globalSubagentCount++;
-    next();
+    next.resolve();
   }
 }
 
@@ -235,6 +310,18 @@ function decrementSessionCount(sessionId: string): void {
   const current = sessionSubagentCounts.get(sessionId) ?? 0;
   if (current <= 0) return;
   sessionSubagentCounts.set(sessionId, current - 1);
+}
+
+function acquireWorkspaceActivity(workspaceRoot: string): void {
+  const key = normalizeWorkspaceRoot(workspaceRoot);
+  activeSubagentWorkspaceCounts.set(key, (activeSubagentWorkspaceCounts.get(key) ?? 0) + 1);
+}
+
+function releaseWorkspaceActivity(workspaceRoot: string): void {
+  const key = normalizeWorkspaceRoot(workspaceRoot);
+  const current = activeSubagentWorkspaceCounts.get(key) ?? 0;
+  if (current <= 1) activeSubagentWorkspaceCounts.delete(key);
+  else activeSubagentWorkspaceCounts.set(key, current - 1);
 }
 
 /** Check if the session has reached its subagent cap. */
@@ -258,8 +345,10 @@ export function getBackgroundSubagent(subagentId: string): BackgroundSubagentHan
 }
 
 /** List all background subagents, optionally filtered by session. */
-export function listBackgroundSubagents(): BackgroundSubagentHandle[] {
-  return Array.from(backgroundSubagents.values());
+export function listBackgroundSubagents(sessionId?: string): BackgroundSubagentHandle[] {
+  const handles = Array.from(backgroundSubagents.values());
+  if (!sessionId) return handles;
+  return handles.filter((handle) => !handle.sessionId || handle.sessionId === sessionId);
 }
 
 /** Update a background subagent's status/result. */
@@ -297,17 +386,20 @@ export async function waitForBackgroundSubagents(
   taskIds: string[],
   timeoutMs: number,
   mode: 'all' | 'any' = 'all',
+  sessionId?: string,
 ): Promise<WaitTasksResult> {
   const started = Date.now();
   const deadline = started + Math.max(0, timeoutMs);
   // Unknown (never-registered) IDs count as terminal — there is nothing to
   // wait for; the tool formats them as errors. Only a registered-but-running
   // handle actually blocks the wait.
+  const owned = (h?: BackgroundSubagentHandle) =>
+    h && (!sessionId || !h.sessionId || h.sessionId === sessionId) ? h : undefined;
   const isTerminal = (h?: BackgroundSubagentHandle) => !h || h.status !== 'running';
 
   // Poll every 150ms.
   for (;;) {
-    const entries = taskIds.map((id) => ({ id, handle: getBackgroundSubagent(id) }));
+    const entries = taskIds.map((id) => ({ id, handle: owned(getBackgroundSubagent(id)) }));
     const met = mode === 'any'
       ? entries.some((e) => isTerminal(e.handle))
       : entries.every((e) => isTerminal(e.handle));
@@ -319,7 +411,7 @@ export async function waitForBackgroundSubagents(
   const stillRunning: string[] = [];
   const unknown: string[] = [];
   for (const id of taskIds) {
-    const h = getBackgroundSubagent(id);
+    const h = owned(getBackgroundSubagent(id));
     if (!h) unknown.push(id);
     else if (h.status === 'running') stillRunning.push(id);
     else handles.push(h);
@@ -894,6 +986,8 @@ export interface BackgroundSubagentHandle {
   depth: number;
   /** Workspace locked by this background run. Optional for legacy callers. */
   workspaceRoot?: string;
+  /** Parent session that owns this handle. */
+  sessionId?: string;
   /** ID of the parent subagent, or null if spawned by the main agent. */
   parentSubagentId?: string;
   /** Optional role label (e.g. "reviewer", "tester") for the agent graph. */
@@ -996,7 +1090,21 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       completed: false,
     };
   }
+  acquireWorkspaceActivity(workspaceRoot);
+  let workspaceActivityReleased = false;
+  const releaseWorkspaceActivityOnce = (): void => {
+    if (workspaceActivityReleased) return;
+    workspaceActivityReleased = true;
+    releaseWorkspaceActivity(workspaceRoot);
+  };
   let workspaceRunLeaseReleased = false;
+
+  if (signal?.aborted) {
+    decrementSessionCount(countSession);
+    releaseWorkspaceActivityOnce();
+    releaseWorkspaceRunLease();
+    return { result: '(stopped: user cancelled)', stepsUsed: 0, completed: false };
+  }
 
   // ── GAP #13: Worktree isolation for parallel subagents ──
   // If the agent definition requests worktree isolation, acquire an isolated
@@ -1015,6 +1123,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       // acquisition to the shared workspace, where parallel edits can clobber
       // the parent or another subagent.
       decrementSessionCount(countSession);
+      releaseWorkspaceActivityOnce();
       releaseWorkspaceRunLease();
       workspaceRunLeaseReleased = true;
       return {
@@ -1100,6 +1209,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
   } catch (error) {
     decrementSessionCount(countSession);
+    releaseWorkspaceActivityOnce();
     releaseWorkspaceRunLease();
     workspaceRunLeaseReleased = true;
     throw error;
@@ -1189,9 +1299,10 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // M4: Acquire global concurrency slot before entering the loop.
   // This prevents all subagents from running simultaneously across batches.
   try {
-    await acquireGlobalConcurrency();
+    await acquireGlobalConcurrency(signal);
   } catch (error) {
     decrementSessionCount(countSession);
+    releaseWorkspaceActivityOnce();
     releaseWorkspaceRunLease();
     workspaceRunLeaseReleased = true;
     throw error;
@@ -1310,9 +1421,15 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
         }
         return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
-      }, mutexSessionId);
+      }, mutexSessionId, signal);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (signal?.aborted) {
+        await executor.rollbackStep();
+        lastResult = '(stopped: user cancelled)';
+        completed = false;
+        break;
+      }
       // ECON-3: free-tier providers rate-limit aggressively. Retry the same
       // step after an exponential wait instead of dying on the first 429 —
       // the old behavior broke the whole subagent on ANY model error. 5xx and
@@ -1477,8 +1594,11 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
             }
           }
 
+          // Abort can race the approval callback. Re-check immediately before
+          // replay so a delegated command/write never starts after Stop.
           if (signal?.aborted) approved = 'skip';
-          if (approvalGranted(approved) && execResult.command) {
+          if (approvalGranted(approved) && signal?.aborted) approved = 'skip';
+          if (approvalGranted(approved) && execResult.command && !signal?.aborted) {
             if (execResult.command.startsWith('__TOOL__')) {
               const approvedTool = execResult.command.slice('__TOOL__'.length);
               const approvedResult = await executor.executeToolWithPermission(
@@ -1777,6 +1897,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       workspaceRunLeaseReleased = true;
       releaseWorkspaceRunLease();
     }
+    releaseWorkspaceActivityOnce();
   }
 
   // Emit final activity state
@@ -1824,6 +1945,7 @@ export function runSubagentBackground(params: SubagentParams): BackgroundSubagen
     startedAt: Date.now(),
     depth,
     workspaceRoot: params.workspaceRoot,
+    sessionId: params.parentSessionId ?? params.sessionId,
     parentSubagentId: params.parentSubagentId,
     agentRole: params.agentRole,
     childIds: [],

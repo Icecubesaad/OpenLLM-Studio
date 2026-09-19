@@ -17,22 +17,60 @@ export interface CheckpointResult {
 
 const CHECKPOINT_DIR = '.openllm/checkpoints';
 
+/** Checkpoint refs are capabilities, not arbitrary git object IDs. Keep the
+ * issued set per workspace so undo_checkpoint cannot restore an unrelated
+ * commit supplied by the model. */
+const issuedCheckpointRefs = new Map<string, Set<string>>();
+
+function checkpointWorkspaceKey(workspaceRoot: string): string {
+  return workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+}
+
+function issueCheckpointRef(workspaceRoot: string, ref: string): void {
+  const key = checkpointWorkspaceKey(workspaceRoot);
+  const refs = issuedCheckpointRefs.get(key) ?? new Set<string>();
+  refs.add(ref);
+  issuedCheckpointRefs.set(key, refs);
+}
+
+function wasCheckpointRefIssued(workspaceRoot: string, ref: string): boolean {
+  return issuedCheckpointRefs.get(checkpointWorkspaceKey(workspaceRoot))?.has(ref) === true;
+}
+
+function consumeCheckpointRef(workspaceRoot: string, ref: string): void {
+  const key = checkpointWorkspaceKey(workspaceRoot);
+  const refs = issuedCheckpointRefs.get(key);
+  if (!refs) return;
+  refs.delete(ref);
+  if (refs.size === 0) issuedCheckpointRefs.delete(key);
+}
+
+async function invalidateRestoredWorkspace(workspaceRoot: string): Promise<void> {
+  try {
+    const { invalidateHybridIndex } = await import('./hybridIndex');
+    invalidateHybridIndex(workspaceRoot);
+  } catch {
+    // Cache invalidation is best effort; restore success must not be hidden.
+  }
+}
+
 /** Serialize checkpoint operations per workspace so refs/stash cannot move
  * between the push, apply, and exact ref cleanup steps. */
 const checkpointLocks = new Map<string, Promise<void>>();
 
 async function withCheckpointLock<T>(workspaceRoot: string, operation: () => Promise<T>): Promise<T> {
-  const previous = checkpointLocks.get(workspaceRoot) ?? Promise.resolve();
+  const key = checkpointWorkspaceKey(workspaceRoot);
+  const previous = checkpointLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => { release = resolve; });
   const queued = previous.then(() => current);
-  checkpointLocks.set(workspaceRoot, queued);
+  checkpointLocks.set(key, queued);
   await previous;
   try {
     return await operation();
   } finally {
     release();
-    if (checkpointLocks.get(workspaceRoot) === queued) checkpointLocks.delete(workspaceRoot);
+    if (checkpointLocks.get(key) === queued) checkpointLocks.delete(key);
   }
 }
 
@@ -364,6 +402,8 @@ export async function createCheckpoint(
         return { success: false, error: 'Git checkpoint did not produce a valid commit ref' };
       }
 
+      issueCheckpointRef(workspaceRoot, stashRef);
+
       return {
         success: true,
         checkpoint: {
@@ -400,6 +440,7 @@ export async function createCheckpoint(
       };
     }
 
+    issueCheckpointRef(workspaceRoot, id);
     return {
       success: true,
       checkpoint: {
@@ -428,6 +469,10 @@ export async function undoCheckpoint(
   return withCheckpointLock(workspaceRoot, async () => {
     if (!stashRef) {
       return { success: false, error: 'Invalid checkpoint ref' };
+    }
+
+    if (!wasCheckpointRefIssued(workspaceRoot, stashRef)) {
+      return { success: false, error: 'Checkpoint ref was not issued by create_checkpoint' };
     }
 
     // Filesystem checkpoints are identified by a generated, non-traversable ref.
@@ -466,6 +511,8 @@ export async function undoCheckpoint(
         await syncDirectory(snapshotPath, workspaceRoot);
         await fs.rm(snapshotPath, { recursive: true, force: true });
         await fs.rm(backupPath, { recursive: true, force: true });
+        await invalidateRestoredWorkspace(workspaceRoot);
+        consumeCheckpointRef(workspaceRoot, stashRef);
         return { success: true };
       } catch (error) {
         let rollbackError = '';
@@ -623,6 +670,8 @@ export async function undoCheckpoint(
       };
     }
   }
+  await invalidateRestoredWorkspace(workspaceRoot);
+  consumeCheckpointRef(workspaceRoot, stashRef);
   return { success: true };
   });
 }

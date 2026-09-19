@@ -8,7 +8,7 @@ import { UpgradeModal } from './components/UpgradeModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
-import { invoke } from './lib/tauriInvoke';
+import { invoke, invokeUnpinned } from './lib/tauriInvoke';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
@@ -24,10 +24,61 @@ function App() {
   const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
   const releaseUpdate = useAppStore((s) => s.releaseUpdate);
   const setInstalledModels = useAppStore((s) => s.setInstalledModels);
+  const secretsReady = useAppStore((s) => s.secretsReady);
+  const secretsError = useAppStore((s) => s.secretsError);
+  const setSecretsReady = useAppStore((s) => s.setSecretsReady);
+  const [secretHydrationRetry, setSecretHydrationRetry] = useState(0);
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
   const [dbPathError, setDbPathError] = useState<string | null>(null);
   const [dbPathRetry, setDbPathRetry] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const hydrationRevision = useAppStore.getState().secretHydrationRevision;
+    setSecretsReady(false, null);
+    void invokeUnpinned<Record<string, string>>('get_app_secrets')
+      .then(async (secrets) => {
+        if (cancelled) return;
+
+        // Migrate keys written by pre-vault packaged builds once. Do not
+        // remove a legacy value until native storage confirms the write.
+        const legacySecrets = [
+          ['openrouter', 'openllm-openrouter-api-key'],
+          ['openrouter', 'openllm-recommendation-api-key'],
+          ['claude', 'openllm-claude-api-key'],
+          ['openai', 'openllm-openai-api-key'],
+          ['huggingface', 'openllm-hf-token'],
+          ['huggingface', 'openllm-huggingface-api-key'],
+        ] as const;
+        const migrated = { ...secrets };
+        for (const [name, storageKey] of legacySecrets) {
+          const value = window.localStorage.getItem(storageKey);
+          if (!value) continue;
+          if (!migrated[name]) {
+            await invokeUnpinned('set_app_secret', { name, value });
+            migrated[name] = value;
+          }
+          if (cancelled) return;
+          // If two legacy aliases disagree, retain the un-migrated value
+          // rather than deleting plaintext that was never saved natively.
+          if (migrated[name] === value) {
+            window.localStorage.removeItem(storageKey);
+          }
+        }
+        useAppStore.getState().hydrateAppSecrets(migrated, hydrationRevision);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : String(error);
+          setSecretsReady(false, message);
+          console.error('[App] Failed to load encrypted app secrets:', error);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [secretHydrationRetry, setSecretsReady]);
 
   useEffect(() => {
     const getDbPath = async () => {
@@ -129,14 +180,42 @@ function App() {
 
   // Load models on startup so ChatPage works immediately
   useEffect(() => {
+    if (!secretsReady) return;
     listModels().then(setInstalledModels).catch(() => {});
-  }, [setInstalledModels]);
+  }, [secretsReady, setInstalledModels]);
 
   // Keep a corrupted/future route from rendering a blank shell. The landing
   // surface is the safe entry point when no known page matches.
   const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings'] as Page[]).includes(currentPage)
     ? currentPage
     : 'landing';
+
+  if (!secretsReady) {
+    return (
+      <div className="flex items-center justify-center h-full bg-[#141413]">
+        <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
+          <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
+          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
+          {secretsError ? (
+            <>
+              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+                Could not load encrypted provider secrets: {secretsError}
+              </p>
+              <button
+                type="button"
+                onClick={() => setSecretHydrationRetry((attempt) => attempt + 1)}
+                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+              >
+                Retry secret storage
+              </button>
+            </>
+          ) : (
+            <p className="text-xs text-[#6c6a64] font-mono">loading secure storage…</p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!dbPath) {
     return (

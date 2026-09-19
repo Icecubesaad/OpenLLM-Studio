@@ -91,6 +91,7 @@ const mockExecutor = {
   setRunId: vi.fn(),
   setSessionId: vi.fn(),
   setApprovalHandler: vi.fn(),
+  setAbortSignal: vi.fn(),
   killOwnedProcesses: vi.fn(async () => 0),
   setDepth: vi.fn(),
   beginStep: vi.fn(),
@@ -1428,6 +1429,46 @@ describe('AgentRunner', () => {
 
     expect(result.completed).toBe(true);
     expect(result.summary).toBe('Done after skip');
+    expect(onNeedsApproval).toHaveBeenCalledTimes(1);
+    expect(mockExecutor.runApprovedCommand).not.toHaveBeenCalled();
+  });
+
+  it('does not replay an approval that races with AbortSignal cancellation', async () => {
+    const controller = new AbortController();
+    mockExecutor.executeToolWithLimits.mockResolvedValueOnce({
+      result: 'Command requires user approval: echo hello',
+      needsApproval: true,
+      command: 'echo hello',
+    });
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'tc-abort-replay',
+          type: 'function',
+          function: {
+            name: 'run_command',
+            arguments: JSON.stringify({ command: 'echo hello' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+
+    const onNeedsApproval = vi.fn(async () => {
+      controller.abort();
+      return true;
+    });
+    const runner = new AgentRunner({
+      modelName: 'qwen2.5-coder',
+      workspaceRoot: '/tmp/ws',
+      abortSignal: controller.signal,
+      callbacks: { onNeedsApproval },
+    });
+
+    const result = await runner.run([{ role: 'user', content: 'run a command' }]);
+
+    expect(result.completed).toBe(false);
     expect(onNeedsApproval).toHaveBeenCalledTimes(1);
     expect(mockExecutor.runApprovedCommand).not.toHaveBeenCalled();
   });

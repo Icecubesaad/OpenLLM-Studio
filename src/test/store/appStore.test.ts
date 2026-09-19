@@ -11,6 +11,10 @@ describe('appStore', () => {
       openRouterApiKey: null,
       claudeApiKey: null,
       openAiApiKey: null,
+      hfToken: null,
+      secretsReady: false,
+      secretsError: null,
+      secretHydrationRevision: 0,
     });
   });
 
@@ -72,5 +76,25 @@ describe('appStore', () => {
     expect(state.openRouterApiKey).toBe('test-openrouter-key');
     expect(state.claudeApiKey).toBe('test-claude-key');
     expect(state.openAiApiKey).toBe('test-openai-key');
+  });
+
+  it('does not derive or replace the persisted wizard provider during hydration', () => {
+    useAppStore.setState({ wizardProvider: 'claude', secretHydrationRevision: 0 });
+
+    useAppStore.getState().hydrateAppSecrets({ openrouter: 'vault-key' }, 0);
+
+    const state = useAppStore.getState();
+    expect(state.wizardProvider).toBe('claude');
+    expect(state.openRouterApiKey).toBe('vault-key');
+  });
+
+  it('does not overwrite a secret changed while hydration was in flight', () => {
+    useAppStore.setState({ secretHydrationRevision: 0, openRouterApiKey: null });
+    useAppStore.getState().setOpenRouterApiKey('entered-by-user');
+
+    useAppStore.getState().hydrateAppSecrets({ openrouter: 'stale-vault-key' }, 0);
+
+    expect(useAppStore.getState().openRouterApiKey).toBe('entered-by-user');
+    expect(useAppStore.getState().secretsReady).toBe(true);
   });
 });

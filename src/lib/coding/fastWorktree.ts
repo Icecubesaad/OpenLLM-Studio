@@ -197,11 +197,34 @@ export class FastWorktreeManager {
       : `cp -- ${quotedSource} ${quotedDestination}`;
   }
 
-  private removeFileCommand(platform: WorktreePlatform, path: string): string {
+  private removePathCommand(platform: WorktreePlatform, path: string): string {
     const quoted = shellQuote(path, platform);
     return platform === 'windows'
-      ? `Remove-Item -LiteralPath ${quoted} -Force -ErrorAction Stop`
-      : `rm -f -- ${quoted}`;
+      ? `Remove-Item -LiteralPath ${quoted} -Recurse -Force -ErrorAction SilentlyContinue`
+      : `rm -rf -- ${quoted}`;
+  }
+
+  /** Check the path and its parents without dereferencing a symlink. */
+  private symlinkCheckCommand(platform: WorktreePlatform, path: string): string {
+    const quoted = shellQuote(path, platform);
+    if (platform === 'windows') {
+      return `$item = Get-Item -LiteralPath ${quoted} -Force -ErrorAction SilentlyContinue; ` +
+        `if ($null -ne $item -and $null -ne $item.LinkType) { 'symlink' } else { 'safe' }`;
+    }
+    return `p=${quoted}; while [ "$p" != "/" ] && [ "$p" != "." ]; do ` +
+      `if [ -L "$p" ]; then printf symlink; exit 0; fi; p=$(dirname -- "$p"); ` +
+      `done; printf safe`;
+  }
+
+  private restoreMainPathCommand(platform: WorktreePlatform, path: string): string {
+    const root = shellQuote(this.repoRoot, platform);
+    const relative = shellQuote(path, platform);
+    const destination = shellQuote(`${this.repoRoot}/${path}`, platform);
+    if (platform === 'windows') {
+      return `git -C ${root} checkout HEAD -- ${relative}; ` +
+        `if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath ${destination} -Recurse -Force -ErrorAction SilentlyContinue }`;
+    }
+    return `git -C ${root} checkout HEAD -- ${relative} >/dev/null 2>&1 || rm -rf -- ${destination}`;
   }
 
   private parentPath(path: string): string {
@@ -210,7 +233,11 @@ export class FastWorktreeManager {
   }
 
   /** Create a new worktree for an agent session. */
-  async createWorktree(sessionId: string, branchPrefix: string = 'agent'): Promise<WorktreeReport> {
+  async createWorktree(
+    sessionId: string,
+    branchPrefix: string = 'agent',
+    options?: { replicateDirty?: boolean },
+  ): Promise<WorktreeReport> {
     const startTime = Date.now();
     const id = this.nextWorktreeId();
     const branch = `${safeBranchPart(branchPrefix, 'agent')}/${id}-${safeBranchPart(sessionId.slice(0, 8), 'session')}`;
@@ -233,7 +260,7 @@ export class FastWorktreeManager {
       );
       worktreeAdded = true;
 
-      if (this.config.replicateDirty) {
+      if (options?.replicateDirty ?? this.config.replicateDirty) {
         const dirtyResult = await this.runChecked(
           'git diff --name-only -z --diff-filter=ACMR --no-renames HEAD',
           'list dirty files',
@@ -247,6 +274,13 @@ export class FastWorktreeManager {
           const file = normalizeRelativePath(rawFile);
           const source = `${this.repoRoot}/${file}`;
           const destination = `${worktreePath}/${file}`;
+          const sourceLink = await terminalRunCommand(
+            this.symlinkCheckCommand(platform, source),
+            this.repoRoot,
+          );
+          if (sourceLink.exit_code !== 0 || /symlink/i.test(sourceLink.stdout || '')) {
+            throw new Error(`refusing symlink dirty path: ${file}`);
+          }
           await this.runChecked(
             this.mkdirCommand(platform, this.parentPath(destination)),
             `prepare dirty file ${file}`,
@@ -319,6 +353,11 @@ export class FastWorktreeManager {
   async acquireWorktree(sessionId: string): Promise<WorktreeRecord> {
     const idle = this.pool.find((w) => w.status === 'idle');
     if (idle) {
+      const clean = await this.isWorktreeClean(idle);
+      if (!clean) {
+        idle.status = 'awaiting-review';
+        throw new Error(`Worktree ${idle.id} was not clean when acquired; it remains isolated for review`);
+      }
       idle.status = 'active';
       idle.sessionId = sessionId;
       idle.lastUsedAt = new Date().toISOString();
@@ -329,6 +368,15 @@ export class FastWorktreeManager {
     const record = this.pool.find((w) => w.path === report.worktreePath);
     if (!record) throw new Error('Worktree was created without a tracked record');
     return { ...record };
+  }
+
+  private async isWorktreeClean(worktree: WorktreeRecord): Promise<boolean> {
+    const platform = await this.getPlatform();
+    const status = await terminalRunCommand(
+      `git -C ${shellQuote(worktree.path, platform)} status --porcelain=v1 -z --untracked-files=all`,
+      this.repoRoot,
+    );
+    return status.exit_code === 0 && !status.stdout;
   }
 
   /** Resolve a worktree by its id OR its path. */
@@ -406,7 +454,14 @@ export class FastWorktreeManager {
     const needed = Math.max(0, this.config.poolSize - idleCount);
 
     for (let i = 0; i < needed; i++) {
-      const report = await this.createWorktree(`pool-${Date.now()}-${i}`, 'pool');
+      // Pool entries must start clean. Parent dirty files are intentionally not
+      // copied into an idle slot; otherwise the next acquire would inherit a
+      // previous session's unreviewed state.
+      const report = await this.createWorktree(
+        `pool-${Date.now()}-${i}`,
+        'pool',
+        { replicateDirty: false },
+      );
       const wt = this.pool.find((w) => w.path === report.worktreePath);
       if (wt) {
         wt.status = 'idle';
@@ -531,16 +586,31 @@ export class FastWorktreeManager {
       if (mainDirty.has(change.path)) {
         return { merged: false, filesChanged: [], reason: `conflict:${change.path}` };
       }
+      // Never copy through a symlink. A path can be lexically inside the
+      // worktree while resolving to a target outside it.
+      const source = `${wt.path}/${change.path}`;
+      const destination = `${this.repoRoot}/${change.path}`;
+      for (const [location, path] of [['worktree', source], ['workspace', destination]] as const) {
+        const link = await terminalRunCommand(this.symlinkCheckCommand(platform, path), this.repoRoot);
+        if (link.exit_code !== 0) {
+          return { merged: false, filesChanged: [], reason: `symlink-check-failed:${location}:${change.path}` };
+        }
+        if (/symlink/i.test(link.stdout || '')) {
+          return { merged: false, filesChanged: [], reason: `symlink-escape:${change.path}` };
+        }
+      }
     }
 
     const filesChanged: string[] = [];
+    const touched: WorktreeChange[] = [];
     try {
       for (const change of normalizedChanges) {
         const source = `${wt.path}/${change.path}`;
         const destination = `${this.repoRoot}/${change.path}`;
+        touched.push(change);
         if (change.code.includes('D')) {
           await this.runChecked(
-            this.removeFileCommand(platform, destination),
+            this.removePathCommand(platform, destination),
             `remove merged file ${change.path}`,
           );
         } else {
@@ -559,11 +629,50 @@ export class FastWorktreeManager {
       return {
         merged: false,
         filesChanged,
-        reason: `merge-command-failed:${errorMessage(error)}`,
+        reason: `merge-command-failed:${errorMessage(error)}${await this.rollbackMergedPaths(platform, touched)}`,
       };
     }
 
+    // A merged worktree must not be returned to the idle pool with the same
+    // edits still present. Keep it unavailable if native cleanup fails.
+    try {
+      await this.runChecked(
+        `git -C ${shellQuote(wt.path, platform)} reset --hard HEAD`,
+        'clean merged worktree index',
+      );
+      await this.runChecked(
+        `git -C ${shellQuote(wt.path, platform)} clean -fd -- .`,
+        'clean merged worktree files',
+      );
+      if (!await this.isWorktreeClean(wt)) {
+        wt.status = 'awaiting-review';
+        return { merged: false, filesChanged, reason: 'merge-cleanup-failed:worktree-remains-dirty' };
+      }
+    } catch (error) {
+      wt.status = 'awaiting-review';
+      return { merged: false, filesChanged, reason: `merge-cleanup-failed:${errorMessage(error)}` };
+    }
+
     return { merged: true, filesChanged, reason: 'ok' };
+  }
+
+  /** Restore every main-workspace path touched by a failed merge. Main paths
+   * are checked for conflicts before copying, so HEAD is the safe baseline;
+   * newly-added paths are removed when checkout has no tree entry. */
+  private async rollbackMergedPaths(platform: WorktreePlatform, touched: WorktreeChange[]): Promise<string> {
+    const errors: string[] = [];
+    for (const change of [...touched].reverse()) {
+      const result = await terminalRunCommand(
+        this.restoreMainPathCommand(platform, change.path),
+        this.repoRoot,
+      );
+      if (result.exit_code !== 0) {
+        errors.push(`${change.path}: ${(result.stderr || result.stdout || 'restore failed').trim()}`);
+      }
+    }
+    return errors.length > 0
+      ? ` Rollback incomplete: ${errors.join('; ')}`
+      : ' Rollback restored the main workspace.';
   }
 
   /** List all worktrees. */

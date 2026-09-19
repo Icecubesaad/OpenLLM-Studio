@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearSubagentActivities,
+  listBackgroundSubagents,
+  registerBackgroundSubagent,
   listSubagentActivities,
   upsertSubagentActivity,
   type SubagentActivity,
@@ -42,5 +44,28 @@ describe('subagent activity registry', () => {
     expect(retained.length).toBeLessThanOrEqual(200);
     expect(retained.some((item) => item.id === 'activity-204')).toBe(true);
     expect(retained.some((item) => item.id === 'activity-0')).toBe(false);
+  });
+
+  it('does not expose background handles owned by another session', () => {
+    registerBackgroundSubagent({
+      subagentId: 'owned-a',
+      agentName: 'explore',
+      description: 'session a',
+      status: 'running',
+      startedAt: Date.now(),
+      depth: 1,
+      sessionId: 'session-a',
+    });
+    registerBackgroundSubagent({
+      subagentId: 'owned-b',
+      agentName: 'explore',
+      description: 'session b',
+      status: 'running',
+      startedAt: Date.now(),
+      depth: 1,
+      sessionId: 'session-b',
+    });
+
+    expect(listBackgroundSubagents('session-a').map((item) => item.subagentId)).toEqual(['owned-a']);
   });
 });
