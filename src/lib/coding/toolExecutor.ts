@@ -2842,6 +2842,19 @@ export class ToolExecutor {
     const serverName = rest.slice(0, sepIdx);
     const toolName = rest.slice(sepIdx + 2);
 
+    // Rust enforces the exact namespaced permission at the IPC boundary. An
+    // approved replay therefore has to persist the same decision before the
+    // native call; an in-memory UI approval is not sufficient across layers.
+    if (permissionOverride === 'allow' && toolName !== 'search_mcp_tools') {
+      try {
+        await codingTauri.savePermission(this.workspaceRoot, namespacedName, 'allow');
+      } catch (error) {
+        return {
+          result: `Error: Could not persist permission for MCP tool '${namespacedName}': ${error}`,
+        };
+      }
+    }
+
     // search_mcp_tools is a read-only meta-tool and never requires permission.
     // An in-memory 'allow' means this call is the approved replay of a request
     // the user already confirmed, so the durable prompt check must be skipped —

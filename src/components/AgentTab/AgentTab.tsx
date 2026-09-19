@@ -434,36 +434,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
       const dbProjects = await listProjects();
       const normalizedProjects = dedupeProjects(dbProjects);
       setProjects(normalizedProjects);
-      if (normalizedProjects.length > 0) {
-        const sessionsMap = new Map<string, ChatSession[]>();
-        let sessionLoadFailures = 0;
-        for (const p of normalizedProjects) {
-          try {
-            const sessions = await listAgentSessions(p.workspace_root);
-            sessionsMap.set(p.workspace_root, sessions.map((s) => ({
-              id: s.id,
-              title: s.title || 'New Chat',
-              messages: [],
-              modelName: s.model_name || '',
-              createdAt: s.created_at,
-              lastActiveAt: s.updated_at,
-            })));
-          } catch {
-            // PM-05: don't silently swallow — count and toast after the loop.
-            sessionLoadFailures += 1;
-            sessionsMap.set(p.workspace_root, []);
-          }
-        }
-        setProjectSessions(sessionsMap);
-        if (sessionLoadFailures > 0) {
-          addToast(
-            sessionLoadFailures === 1
-              ? 'Failed to load chats for 1 project'
-              : `Failed to load chats for ${sessionLoadFailures} projects`,
-            'error',
-          );
-        }
-      }
+      // Session IPC is intentionally pinned to the active workspace. Loading
+      // every sidebar project's sessions here makes the backend reject sibling
+      // roots; the workspace-scoped effect below is the single session loader.
+      // Keep already-cached sessions for projects visited earlier.
     } catch (err) {
       setProjects([]);
       addToast(

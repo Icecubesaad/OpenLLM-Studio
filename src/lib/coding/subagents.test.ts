@@ -33,6 +33,7 @@ const setPlanMode = vi.fn();
 const setAutoApprove = vi.fn();
 const setDepth = vi.fn();
 const runApprovedCommand = vi.fn().mockResolvedValue('approved');
+const executeToolWithPermission = vi.fn().mockResolvedValue({ result: 'approved tool' });
 const beginStep = vi.fn();
 const endStep = vi.fn();
 const rollbackStep = vi.fn().mockResolvedValue(0);
@@ -53,6 +54,7 @@ vi.mock('./toolExecutor', () => ({
       setAutoApprove,
       setDepth,
       executeToolWithLimits: (...args: unknown[]) => executeToolWithLimits(...args),
+      executeToolWithPermission: (...args: unknown[]) => executeToolWithPermission(...args),
       runApprovedCommand,
       trackFileRead: vi.fn(),
       beginStep,
@@ -273,6 +275,47 @@ describe('runSubagent permission inheritance (SEC)', () => {
     });
 
     expect(runApprovedCommand).toHaveBeenCalledWith('npm test');
+  });
+
+  it('replays approved __TOOL__ calls through the executor instead of the shell bridge', async () => {
+    codingAgentChat.mockResolvedValueOnce({
+      content: '',
+      tool_calls: [
+        {
+          id: 'call_write',
+          type: 'function',
+          function: {
+            name: 'write_file',
+            arguments: JSON.stringify({ path: 'src/app.ts', content: 'export {};\n' }),
+          },
+        },
+      ],
+      finish_reason: 'stop',
+    });
+    codingAgentChat.mockResolvedValueOnce(attemptCompletionCall('done'));
+    executeToolWithLimits
+      .mockResolvedValueOnce({
+        result: 'preview',
+        needsApproval: true,
+        command: '__TOOL__write_file',
+      })
+      .mockResolvedValue({ result: 'done', needsApproval: false });
+    executeToolWithPermission.mockResolvedValueOnce({ result: 'written' });
+
+    await runSubagent({
+      agentName: 'general',
+      description: 'Research',
+      workspaceRoot: '/workspace',
+      modelName: 'parent-model',
+      autoApprove: true,
+    });
+
+    expect(executeToolWithPermission).toHaveBeenCalledWith(
+      'write_file',
+      { path: 'src/app.ts', content: 'export {};\n' },
+      'allow',
+    );
+    expect(runApprovedCommand).not.toHaveBeenCalled();
   });
 });
 

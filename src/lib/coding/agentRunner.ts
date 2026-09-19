@@ -751,7 +751,9 @@ export class AgentRunner {
       finalized = true;
       try {
         if (pendingAsyncVerification) {
-          await pendingAsyncVerification.catch(() => {});
+          // The post-edit gate is deliberately fire-and-forget. It may be
+          // running a slow typecheck, and teardown must not turn it back into
+          // a blocking operation. Its promise already has a rejection handler.
           pendingAsyncVerification = null;
         }
       } catch {
@@ -2806,7 +2808,7 @@ export class AgentRunner {
             })
               .then((asyncGate) => {
                 pendingAsyncVerifyInFlight = false;
-                if (this.stopRequested) return;
+                if (this.stopRequested || finalized) return;
                 if (!asyncGate.passed) {
                   const failLines = asyncGate.results
                     .filter((r) => !r.passed)

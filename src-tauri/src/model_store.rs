@@ -303,6 +303,11 @@ pub fn scan_external_path_for_gguf(path: &Path) -> Result<Vec<Model>, AppError> 
         scan_dir(path, 0, &mut models, &mut file_count);
     }
 
+    // A split GGUF contributes one file per shard, but the picker needs one
+    // model entry. Preserve the first result for every derived model name.
+    let mut seen_names = std::collections::HashSet::new();
+    models.retain(|model| seen_names.insert(model.name.clone()));
+
     eprintln!("[scan_external] found {} models, scanned {} gguf files", models.len(), file_count);
     Ok(models)
 }
@@ -316,8 +321,9 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    // Skip hidden directories
-    if dir_name.starts_with('.') {
+    // An explicitly selected root may itself be hidden (including tempfile
+    // roots); only skip hidden descendants.
+    if depth > 0 && dir_name.starts_with('.') {
         return;
     }
 
@@ -514,7 +520,9 @@ fn find_gguf_in_dir(dir: &Path, model_name: &str, depth: usize) -> Result<Option
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    if dir_name.starts_with('.') {
+    // An explicitly selected root may itself be hidden; only skip hidden
+    // descendants while walking it.
+    if depth > 0 && dir_name.starts_with('.') {
         return Ok(None);
     }
 
@@ -636,11 +644,12 @@ fn scan_ollama_dir(root: &Path, models: &mut Vec<Model>, file_count: &mut usize)
     let manifests_dir = root.join("manifests");
     let blobs_dir = root.join("blobs");
     eprintln!("[scan_ollama] scanning ollama dir: {}", root.display());
-    scan_ollama_manifests(&manifests_dir, &blobs_dir, models, file_count);
+    scan_ollama_manifests(&manifests_dir, &manifests_dir, &blobs_dir, models, file_count);
 }
 
 fn scan_ollama_manifests(
     dir: &Path,
+    manifests_root: &Path,
     blobs_dir: &Path,
     models: &mut Vec<Model>,
     file_count: &mut usize,
@@ -661,7 +670,7 @@ fn scan_ollama_manifests(
         let path = entry.path();
 
         if path.is_dir() {
-            scan_ollama_manifests(&path, blobs_dir, models, file_count);
+            scan_ollama_manifests(&path, manifests_root, blobs_dir, models, file_count);
         } else if path.is_file() {
             *file_count += 1;
             if *file_count > 500 {
@@ -672,7 +681,7 @@ fn scan_ollama_manifests(
             // manifests/<registry>/<namespace>/<model>/<tag>
             // e.g. manifests/registry.ollama.ai/library/llama3/latest
             // The model name we expose is "<model>:<tag>" or just "<model>" if tag is "latest".
-            let model_name = ollama_model_name_from_path(&path, dir);
+            let model_name = ollama_model_name_from_path(&path, manifests_root);
             if model_name.is_none() {
                 continue;
             }

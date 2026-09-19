@@ -15,6 +15,7 @@ const gitCommitWorkspace = vi.fn().mockResolvedValue('');
 const applyDiff = vi.fn().mockImplementation((_search: string, replace: string) => Promise.resolve(replace));
 const runGitCommand = vi.fn().mockResolvedValue('');
 const loadPermissions = vi.fn().mockResolvedValue({});
+const savePermission = vi.fn().mockResolvedValue(undefined);
 const mcpCallTool = vi.fn().mockResolvedValue('');
 const mcpListTools = vi.fn().mockResolvedValue([]);
 
@@ -34,6 +35,7 @@ vi.mock('./tauri', async (importOriginal) => {
     applyDiff: (...args: unknown[]) => applyDiff(...args),
     runGitCommand: (...args: unknown[]) => runGitCommand(...args),
     loadPermissions: (...args: unknown[]) => loadPermissions(...args),
+    savePermission: (...args: unknown[]) => savePermission(...args),
     mcpCallTool: (...args: unknown[]) => mcpCallTool(...args),
     mcpListTools: (...args: unknown[]) => mcpListTools(...args),
   };
@@ -380,6 +382,7 @@ describe('ToolExecutor MCP permission gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     loadPermissions.mockResolvedValue({});
+    savePermission.mockResolvedValue(undefined);
     mcpCallTool.mockResolvedValue('done');
     executor = new ToolExecutor(workspaceRoot);
   });
@@ -432,8 +435,26 @@ describe('ToolExecutor MCP permission gate', () => {
       { path: 'foo.txt' },
       'allow',
     );
+    expect(savePermission).toHaveBeenCalledWith(
+      workspaceRoot,
+      'mcp_server__delete_file',
+      'allow',
+    );
     expect(mcpCallTool).toHaveBeenCalledWith('server', 'delete_file', { path: 'foo.txt' }, workspaceRoot);
     expect(out.result).toBe('done');
+  });
+
+  it('does not call Rust when the approved MCP permission cannot be persisted', async () => {
+    savePermission.mockRejectedValueOnce(new Error('disk full'));
+
+    const out = await executor.executeToolWithPermission(
+      'mcp_server__delete_file',
+      { path: 'foo.txt' },
+      'allow',
+    );
+
+    expect(mcpCallTool).not.toHaveBeenCalled();
+    expect(out.result).toMatch(/Could not persist permission/);
   });
 
   it('allows mutating MCP tools when permission is allow', async () => {

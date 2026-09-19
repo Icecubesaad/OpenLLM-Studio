@@ -14,6 +14,7 @@ const categorizedModels: CategorizedModels = {
 
 const mockStore = vi.hoisted(() => {
   const state: Record<string, unknown> = {
+    workspaceReady: true,
     setWorkspaceRoot: vi.fn(),
     setActiveMainTab: vi.fn(),
     addToast: vi.fn(),

@@ -1451,7 +1451,20 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         // or destructive tools that the user had gated behind confirmation.
         if (execResult.needsApproval) {
           if (params.autoApprove && execResult.command) {
-            resultContent = await executor.runApprovedCommand(execResult.command);
+            if (execResult.command.startsWith('__TOOL__')) {
+              const approvedTool = execResult.command.slice('__TOOL__'.length);
+              const approvedResult = await executor.executeToolWithPermission(
+                approvedTool,
+                args,
+                'allow',
+              );
+              resultContent = approvedResult.result;
+              if (approvedResult.pendingEdit) {
+                execResult.pendingEdit = approvedResult.pendingEdit;
+              }
+            } else {
+              resultContent = await executor.runApprovedCommand(execResult.command);
+            }
           } else {
             resultContent = 'Error: Tool requires approval but subagents cannot pause for approval.';
           }

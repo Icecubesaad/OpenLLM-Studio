@@ -23,6 +23,9 @@ const codingAgentChat = vi.hoisted(() =>
 );
 const agentLog = vi.hoisted(() => vi.fn(async () => {}));
 const logFlow = vi.hoisted(() => vi.fn());
+const mockRunVerificationGate = vi.hoisted(() =>
+  vi.fn(async () => ({ passed: true, results: [] as never[] })),
+);
 vi.mock('./tauri', () => ({
   codingAgentChat,
   agentLog,
@@ -49,6 +52,38 @@ vi.mock('./tauri', () => ({
 const mockPendingEdits: PendingEdit[] = [];
 let mockTodos: string[] = [];
 
+const defaultExecuteToolWithLimits = async (_tool: string, args: Record<string, unknown>) => {
+  if (_tool === 'attempt_completion') {
+    return { result: `__COMPLETION__: ${args.summary || 'done'}` };
+  }
+  if (_tool === 'todowrite') {
+    const rawItems = String(args.items || '');
+    const hasNewline = /\n\s*\[[ x]\]/i.test(rawItems);
+    mockTodos = hasNewline
+      ? rawItems.split('\n').map((s) => s.trim()).filter(Boolean)
+      : rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
+    if (mockTodos.length === 0 && rawItems) mockTodos = [rawItems];
+    return { result: `Todo list updated.\n${mockTodos.join('\n')}` };
+  }
+  if (_tool === 'write_file') {
+    const edit: PendingEdit = {
+      id: `edit-${Date.now()}`,
+      path: String(args.path || 'file.ts'),
+      original: '',
+      proposed: String(args.content || ''),
+      description: 'Mock edit',
+      kind: 'create',
+      addedLines: 1,
+      removedLines: 0,
+      editCount: 1,
+      status: 'accepted',
+    };
+    mockPendingEdits.push(edit);
+    return { result: 'OK: wrote file', pendingEdit: edit };
+  }
+  return { result: 'OK: mock result' };
+};
+
 // Mock ToolExecutor with the methods AgentRunner uses.
 const mockExecutor = {
   setPlanMode: vi.fn(),
@@ -60,37 +95,7 @@ const mockExecutor = {
   beginStep: vi.fn(),
   endStep: vi.fn(),
   rollbackStep: vi.fn(async () => 0),
-  executeToolWithLimits: vi.fn(async (_tool: string, args: Record<string, unknown>) => {
-    if (_tool === 'attempt_completion') {
-      return { result: `__COMPLETION__: ${args.summary || 'done'}` };
-    }
-    if (_tool === 'todowrite') {
-      const rawItems = String(args.items || '');
-      const hasNewline = /\n\s*\[[ x]\]/i.test(rawItems);
-      mockTodos = hasNewline
-        ? rawItems.split('\n').map((s) => s.trim()).filter(Boolean)
-        : rawItems.split(/,\s*(?=\[[ x]\])/i).map((s) => s.trim()).filter(Boolean);
-      if (mockTodos.length === 0 && rawItems) mockTodos = [rawItems];
-      return { result: `Todo list updated.\n${mockTodos.join('\n')}` };
-    }
-    if (_tool === 'write_file') {
-      const edit: PendingEdit = {
-        id: `edit-${Date.now()}`,
-        path: String(args.path || 'file.ts'),
-        original: '',
-        proposed: String(args.content || ''),
-        description: 'Mock edit',
-        kind: 'create',
-        addedLines: 1,
-        removedLines: 0,
-        editCount: 1,
-        status: 'accepted',
-      };
-      mockPendingEdits.push(edit);
-      return { result: 'OK: wrote file', pendingEdit: edit };
-    }
-    return { result: 'OK: mock result' };
-  }),
+  executeToolWithLimits: vi.fn(defaultExecuteToolWithLimits),
   runApprovedCommand: vi.fn(async () => 'mock command output'),
   runApprovedFileOperation: vi.fn(async () => 'mock file operation'),
   seedRunReadState: vi.fn(),
@@ -194,7 +199,7 @@ vi.mock('./hooks', () => ({
 
 // Mock verification (GAP 9 / 4.7) — always pass in tests.
 vi.mock('./verification', () => ({
-  runVerificationGate: vi.fn(async () => ({ passed: true, results: [] })),
+  runVerificationGate: mockRunVerificationGate,
 }));
 
 vi.mock('./subagents', async () => {
@@ -211,6 +216,25 @@ vi.mock('./prompts', () => ({
 
 function wait(ms = 10) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resetAgentRunnerMocks(): void {
+  vi.clearAllMocks();
+  mockPendingEdits.length = 0;
+  mockTodos = [];
+
+  codingAgentChat.mockReset();
+  codingAgentChat.mockResolvedValue({
+    content: 'Done',
+    tool_calls: [],
+    finish_reason: 'stop',
+  });
+
+  mockExecutor.executeToolWithLimits.mockReset();
+  mockExecutor.executeToolWithLimits.mockImplementation(defaultExecuteToolWithLimits);
+
+  mockRunVerificationGate.mockReset();
+  mockRunVerificationGate.mockResolvedValue({ passed: true, results: [] });
 }
 
 describe('classifyGenerationError', () => {
@@ -237,15 +261,7 @@ describe('classifyGenerationError', () => {
 
 describe('AgentRunner', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockPendingEdits.length = 0;
-    mockTodos = [];
-    codingAgentChat.mockReset();
-    codingAgentChat.mockResolvedValue({
-      content: 'Done',
-      tool_calls: [],
-      finish_reason: 'stop',
-    });
+    resetAgentRunnerMocks();
   });
 
   it('can be instantiated with options', () => {
@@ -2089,10 +2105,7 @@ describe('todosFromAgentMessages', () => {
 
 describe('AgentRunner weak model loop safeguards', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockPendingEdits.length = 0;
-    mockTodos = [];
-    codingAgentChat.mockReset();
+    resetAgentRunnerMocks();
   });
 
   it('stops repeated zero-content tool calls using the general tool-loop safeguard', async () => {
