@@ -8,8 +8,8 @@ export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 30;
 
 // Shared MCP tools list cache — used by both getToolsForModel and
 // buildMcpToolsSystemMessage so a single agent turn never waits twice.
-let mcpToolsListCache: { tools: McpToolListEntry[]; fetchedAt: number } | null = null;
-let mcpMessageCache: { message: string; fetchedAt: number } | null = null;
+let mcpToolsListCache: { workspaceRoot: string; tools: McpToolListEntry[]; fetchedAt: number } | null = null;
+let mcpMessageCache: { workspaceRoot: string; message: string; fetchedAt: number } | null = null;
 const MCP_MESSAGE_CACHE_TTL_MS = 30_000;
 const MCP_LIST_TIMEOUT_MS = 400;
 
@@ -27,23 +27,24 @@ export function clearMcpToolsCache(): void {
   mcpMessageCache = null;
 }
 
-async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
-  if (mcpToolsListCache && Date.now() - mcpToolsListCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+async function fetchMcpToolsList(workspaceRoot: string): Promise<McpToolListEntry[]> {
+  if (mcpToolsListCache?.workspaceRoot === workspaceRoot
+      && Date.now() - mcpToolsListCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
     return mcpToolsListCache.tools;
   }
   try {
     const { mcpListTools } = await import('./tauri');
     const tools = await Promise.race([
-      mcpListTools(),
+      mcpListTools(workspaceRoot),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('MCP tool listing timed out')), MCP_LIST_TIMEOUT_MS)
       ),
     ]) as McpToolListEntry[];
-    mcpToolsListCache = { tools, fetchedAt: Date.now() };
+    mcpToolsListCache = { workspaceRoot, tools, fetchedAt: Date.now() };
     return tools;
   } catch {
     // Keep a short negative cache so we don't re-block the next step.
-    mcpToolsListCache = { tools: [], fetchedAt: Date.now() };
+    mcpToolsListCache = { workspaceRoot, tools: [], fetchedAt: Date.now() };
     return [];
   }
 }
@@ -54,8 +55,8 @@ async function fetchMcpToolsList(): Promise<McpToolListEntry[]> {
  * listing. Ranks by simple substring relevance across the namespaced name,
  * tool name, and description. Returns a formatted, ready-to-return string.
  */
-export async function searchMcpTools(query: string, limit = 10): Promise<string> {
-  const tools = await fetchMcpToolsList();
+export async function searchMcpTools(query: string, limit = 10, workspaceRoot = ''): Promise<string> {
+  const tools = await fetchMcpToolsList(workspaceRoot);
   if (tools.length === 0) {
     return 'No MCP tools are currently available. Check that MCP servers are configured and running in Settings.';
   }
@@ -1238,6 +1239,7 @@ export async function getToolsForModel(
   selectedModel: unknown,
   mode?: AgentMode,
   customAgents: AgentDefinition[] = [],
+  workspaceRoot = '',
 ): Promise<unknown[]> {
   // Hide create_directory — write_file creates parent dirs automatically,
   // and small models waste steps calling it unnecessarily.
@@ -1257,9 +1259,14 @@ export async function getToolsForModel(
 
   let allTools: { function: { name: string } }[] = base;
   try {
-    const mcpTools = await fetchMcpToolsList();
+    const mcpTools = await fetchMcpToolsList(workspaceRoot);
+    // Expose every discovered MCP tool to the model. Mutating-lookalike
+    // filtering used to silently hide tools whose names matched a verb list
+    // while letting non-matching mutating tools run approval-free via
+    // callMcpTool's old name-substring gate. Approval is enforced per call in
+    // callMcpTool (explicit stored permission, default prompt), so hiding is
+    // both a bypass and a capability lie — disclose everything, gate everything.
     const mcpFormatted = mcpTools
-      .filter((t) => READ_ONLY_TOOL_NAMES.has(t.tool_name) || !isLikelyMutating(t))
       .map(mcpToolToOpenAI) as { function: { name: string } }[];
     allTools = [...base, ...mcpFormatted];
   } catch {
@@ -1271,13 +1278,6 @@ export async function getToolsForModel(
   }
 
   return filterToolsByModel(allTools, selectedModel);
-}
-
-function isLikelyMutating(t: { tool_name: string; description?: string }): boolean {
-  const n = t.tool_name.toLowerCase();
-  const d = (t.description || '').toLowerCase();
-  return /create|delete|update|write|send|post|put|patch|remove|add|set_|modify|mutate|run_|exec|call|invoke/.test(n)
-    || /create|delete|update|write|send|post|put|patch|remove|mutate/.test(d);
 }
 
 /**
@@ -1318,15 +1318,16 @@ export function buildToolsSystemMessage(workspaceRoot?: string): string {
   return lines.join('\n');
 }
 
-export async function buildMcpToolsSystemMessage(): Promise<string> {
-  if (mcpMessageCache && Date.now() - mcpMessageCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
+export async function buildMcpToolsSystemMessage(workspaceRoot = ''): Promise<string> {
+  if (mcpMessageCache?.workspaceRoot === workspaceRoot
+      && Date.now() - mcpMessageCache.fetchedAt < MCP_MESSAGE_CACHE_TTL_MS) {
     return mcpMessageCache.message;
   }
 
   try {
-    const mcpTools = await fetchMcpToolsList();
+    const mcpTools = await fetchMcpToolsList(workspaceRoot);
     const message = formatMcpToolsMessage(mcpTools);
-    mcpMessageCache = { message, fetchedAt: Date.now() };
+    mcpMessageCache = { workspaceRoot, message, fetchedAt: Date.now() };
     return message;
   } catch (err) {
     console.warn('[MCP] tool listing failed or timed out; skipping MCP system message', err);
@@ -1373,6 +1374,12 @@ export type ToolFormatStyle = 'json' | 'xml' | 'minimal';
 export function getToolFormatStyle(modelName: string | null | undefined): ToolFormatStyle {
   if (!modelName) return 'json';
   const id = modelName.toLowerCase();
+
+  // 9router proxy models (oc/*, cl/*, b-prod/*) are frontier cloud models —
+  // always full JSON, regardless of :free/-lite suffixes.
+  if (id.includes('oc/') || id.includes('cl/') || id.includes('b-prod/')) {
+    return 'json';
+  }
 
   // Cloud models handle full JSON schemas well
   if (id.includes('claude') || id.includes('gpt') || id.includes('o1') || id.includes('o3') || id.includes('gemini')) {

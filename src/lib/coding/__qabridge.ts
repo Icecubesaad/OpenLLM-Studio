@@ -72,7 +72,15 @@ vi.mock('@tauri-apps/api/core', () => {
       if (cmd === 'save_permission') return null;
       if (cmd === 'mcp_get_config') return { servers: [] };
       if (cmd === 'mcp_list_servers') return [];
-      if (cmd === 'sandbox_status') return { active: false };
+      if (cmd === 'sandbox_status') {
+        return {
+          active: false,
+          policy_active: false,
+          degraded: false,
+          profile: 'none',
+          child_enforcement: { available: false, backend: 'qa-bridge', reason: null },
+        };
+      }
       if (cmd === 'get_telemetry_opt_in') return false;
       if (cmd === 'runtime_version') return 'qa-bridge';
       // Session persistence — in-memory so the tab's session layer works.
@@ -268,19 +276,99 @@ vi.mock('./tauri', async (importOriginal) => {
         const text = await response.text();
         throw new Error(`Model request failed (${response.status}): ${text.slice(0, 400)}`);
       }
-      // The proxy appends an SSE-style "data: [DONE]" sentinel to a
-      // non-streaming JSON body. Strip everything after the first complete
-      // JSON object before parsing.
-      let text = await response.text();
+      // The proxy streams SSE (content-type: text/event-stream) even for
+      // non-streaming requests. Accumulate delta.content / delta.tool_calls
+      // across chunks instead of JSON-parsing the raw SSE envelope.
+      const text = await response.text();
+      const contentType = response.headers.get('content-type') ?? '';
+      if (contentType.includes('text/event-stream') || text.trimStart().startsWith('data:')) {
+        let content = '';
+        const toolCalls: ToolCallResult[] = [];
+        let finish = 'stop';
+        for (const line of text.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const chunk = JSON.parse(payload) as {
+              choices?: Array<{
+                delta?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                  reasoning?: string | null;
+                  tool_calls?: ToolCallResult[];
+                };
+                message?: { content?: string | null; tool_calls?: ToolCallResult[] };
+                finish_reason?: string | null;
+              }>;
+            };
+            for (const choice of chunk.choices ?? []) {
+              if (choice.finish_reason) finish = choice.finish_reason;
+              const d = choice.delta;
+              if (typeof d?.content === 'string') content += d.content;
+              if (typeof d?.reasoning_content === 'string') content += d.reasoning_content;
+              if (typeof d?.reasoning === 'string') content += d.reasoning;
+              // SSE tool_calls arrive as deltas: {index, id?, function?:
+              // {name?, arguments?}} with arguments split across chunks. Push
+              // raw — the normalizer below reassembles by index.
+              if (Array.isArray(d?.tool_calls)) {
+                for (const tc of d.tool_calls) toolCalls.push(tc as unknown as ToolCallResult);
+              }
+              const m = choice.message;
+              if (typeof m?.content === 'string') content += m.content;
+              if (Array.isArray(m?.tool_calls)) {
+                for (const tc of m.tool_calls) toolCalls.push(tc as unknown as ToolCallResult);
+              }
+            }
+          } catch {
+            // Skip malformed SSE lines — remaining chunks still count.
+          }
+        }
+        // Reassemble split tool-call deltas by index (mirrors the Rust
+        // stream_openai_compatible accumulator). Without this, N partial
+        // fragments surface as N broken calls with undefined names.
+        const byIndex = new Map<number, { id: string; name: string; args: string }>();
+        const complete: ToolCallResult[] = [];
+        for (const raw of toolCalls) {
+          const r = raw as unknown as {
+            index?: number; id?: string;
+            function?: { name?: string; arguments?: string };
+          };
+          if (typeof r?.function?.name === 'string' && typeof r?.function?.arguments === 'string') {
+            complete.push(raw);
+            continue;
+          }
+          const idx = typeof r?.index === 'number' ? r.index : -1;
+          if (idx < 0) continue;
+          const entry = byIndex.get(idx) ?? { id: '', name: '', args: '' };
+          if (typeof r?.id === 'string' && r.id) entry.id = r.id;
+          if (typeof r?.function?.name === 'string' && r.function.name) entry.name = r.function.name;
+          if (typeof r?.function?.arguments === 'string') entry.args += r.function.arguments;
+          byIndex.set(idx, entry);
+        }
+        for (const entry of byIndex.values()) {
+          if (!entry.name) continue;
+          complete.push({
+            id: entry.id || `qa-tool-${Date.now()}-${complete.length}`,
+            type: 'function',
+            function: { name: entry.name, arguments: entry.args },
+          });
+        }
+        process.stderr.write(`[QA-MODEL] finish=${finish} tools=${complete.map((t) => t.function?.name).join('|')} contentLen=${content.length} elapsedMs=${Date.now() - t0}\n`);
+        return { content, tool_calls: complete, finish_reason: finish };
+      }
+      // Plain JSON body (some models / gateways return non-SSE).
+      let jsonText = text;
       try {
-        JSON.parse(text);
+        JSON.parse(jsonText);
       } catch {
         let depth = 0;
         let inStr = false;
         let esc = false;
         let end = -1;
-        for (let i = 0; i < text.length; i++) {
-          const c = text[i];
+        for (let i = 0; i < jsonText.length; i++) {
+          const c = jsonText[i];
           if (esc) { esc = false; continue; }
           if (c === '\\') { if (inStr) esc = true; continue; }
           if (c === '"') inStr = !inStr;
@@ -289,9 +377,9 @@ vi.mock('./tauri', async (importOriginal) => {
             if (c === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
           }
         }
-        if (end > 0) text = text.slice(0, end);
+        if (end > 0) jsonText = jsonText.slice(0, end);
       }
-      const data = JSON.parse(text) as {
+      const data = JSON.parse(jsonText) as {
         choices?: Array<{
           message?: { content?: string | null; tool_calls?: ToolCallResult[] };
           finish_reason?: string;
@@ -322,7 +410,18 @@ vi.mock('./tauri', async (importOriginal) => {
     renameWorkspacePath: async (o: string, n: string, w: string) => {
       await fsp.rename(resolveInWorkspace(o, w), resolveInWorkspace(n, w));
     },
-    listWorkspaceFiles,
+    listWorkspaceFiles: async (dir: string, workspaceRoot: string) => {
+      // ToolExecutor calls listWorkspaceFiles(path, workspaceRoot) — bridge
+      // order is (dir, workspaceRoot). Detect swapped calls defensively.
+      const looksSwapped =
+        typeof dir === 'string' && typeof workspaceRoot === 'string' &&
+        (dir.includes('/') || dir.includes('\\') || dir.includes(':')) &&
+        workspaceRoot !== '' && !workspaceRoot.includes('/') && !workspaceRoot.includes('\\') && !workspaceRoot.includes(':') &&
+        workspaceRoot.length < 60;
+      const d = looksSwapped ? workspaceRoot : dir;
+      const w = looksSwapped ? dir : workspaceRoot;
+      return listWorkspaceFiles(d, w);
+    },
     runGitCommand,
     agentLog: async () => {},
     logFlow: (() => {}) as unknown as typeof actual.logFlow,

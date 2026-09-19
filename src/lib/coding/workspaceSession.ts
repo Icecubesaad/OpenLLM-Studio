@@ -10,7 +10,6 @@
  *   - FolderTrust: trust level management per workspace
  */
 
-import { terminalRunCommand } from './terminal';
 
 // ── File State Tracking ──
 
@@ -127,27 +126,25 @@ export class CheckpointStore {
     fileState: FileStateTracker,
     stepCount: number,
   ): Promise<CheckpointRecord> {
-    // Create a git stash as the snapshot mechanism
-    const stashResult = await terminalRunCommand(
-      'git stash push -m "openllm-checkpoint-' + promptIndex + '" --include-untracked',
+    // Non-destructive snapshot via checkpoint.ts (`git stash create` keeps a
+    // dangling commit without touching the working tree). The old push +
+    // immediate pop raced concurrent runs on positional `stash@{0}` and
+    // silently discarded pop failures — a failed pop lost user edits.
+    const { createCheckpoint } = await import('./checkpoint');
+    const created = await createCheckpoint(
       this.workspaceRoot,
+      `openllm-checkpoint-${promptIndex}`,
     );
-
-    const gitRef = stashResult.stdout?.includes('Saved working directory')
-      ? 'stash@{0}'
-      : 'none';
-
-    // Pop the stash back immediately — we just wanted the ref
-    if (gitRef !== 'none') {
-      await terminalRunCommand('git stash pop', this.workspaceRoot);
+    if (!created.success || !created.checkpoint || !created.checkpoint.stashRef) {
+      throw new Error(created.error || 'Unable to create a valid workspace checkpoint');
     }
 
     const record: CheckpointRecord = {
-      id: `cp-${Date.now().toString(36)}`,
+      id: `cp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       promptIndex,
       message,
       timestamp: new Date().toISOString(),
-      gitRef,
+      gitRef: created.checkpoint.stashRef,
       fileState: fileState.toJSON(),
       stepCount,
       restoredFrom: false,
@@ -161,8 +158,13 @@ export class CheckpointStore {
     const cp = this.checkpoints.find((c) => c.id === checkpointId);
     if (!cp) return false;
 
+    // SHA-pinned restore (`git checkout <sha> -- .`): no positional stash ref,
+    // no apply/pop failure mode. A failed restore returns false instead of
+    // marking the checkpoint restored.
     if (cp.gitRef !== 'none') {
-      await terminalRunCommand(`git stash apply ${cp.gitRef}`, this.workspaceRoot);
+      const { undoCheckpoint } = await import('./checkpoint');
+      const result = await undoCheckpoint(this.workspaceRoot, cp.gitRef);
+      if (!result.success) return false;
     }
 
     cp.restoredFrom = true;
@@ -205,6 +207,8 @@ export interface SessionSnapshot {
   todos?: string[];
   /** Last completed tool step (for resume context). */
   lastStep?: number;
+  /** Why the previous runner stopped. Interrupted/failed runs remain resumable. */
+  outcome?: 'completed' | 'failed' | 'interrupted';
 }
 
 export class SessionRecovery {
@@ -263,8 +267,16 @@ export class SessionRecovery {
     return age < 60 * 60 * 1000;
   }
 
-  /** Clear the recovery snapshot. */
+  /** Clear the recovery snapshot. Deletes via the workspace channel first
+   *  (works in the Tauri runtime); falls back to node:fs for tests/Node. */
   async clearSnapshot(): Promise<void> {
+    try {
+      const { deleteWorkspacePath } = await import('./tauri');
+      await deleteWorkspacePath('.openllm/session-snapshot.json', this.workspaceRoot);
+      return;
+    } catch {
+      // Fall through to node:fs below.
+    }
     try {
       const fs = await import('node:fs/promises');
       const path = `${this.workspaceRoot}/.openllm/session-snapshot.json`;

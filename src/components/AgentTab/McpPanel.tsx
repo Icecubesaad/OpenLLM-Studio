@@ -13,6 +13,7 @@ export interface McpPanelProps {
   onOpenMcpPage?: () => void;
   /** Bumped by the parent to force a refresh (e.g. after installing a server). */
   refreshKey?: number;
+  workspaceRoot?: string;
 }
 
 /**
@@ -25,7 +26,7 @@ export interface McpPanelProps {
  * which servers are up, how many tools each exposes, and the exact namespaced
  * tool names the agent can call.
  */
-export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
+export function McpPanel({ onOpenMcpPage, refreshKey, workspaceRoot }: McpPanelProps) {
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [tools, setTools] = useState<McpDiscoveredTool[]>([]);
   const [loading, setLoading] = useState(true);
@@ -36,13 +37,20 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (!workspaceRoot) {
+      setServers([]);
+      setTools([]);
+      setError('Open a workspace to use MCP.');
+      setLoading(false);
+      return;
+    }
     try {
-      const list = await mcpListServers();
+      const list = await mcpListServers(workspaceRoot);
       setServers(list);
       // Tool discovery only works for running servers and is best-effort:
       // never fail the whole panel because one server is misbehaving.
       try {
-        setTools(await mcpListTools());
+        setTools(await mcpListTools(workspaceRoot));
       } catch {
         setTools([]);
       }
@@ -52,7 +60,7 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [workspaceRoot]);
 
   useEffect(() => {
     void load();
@@ -84,8 +92,9 @@ export function McpPanel({ onOpenMcpPage, refreshKey }: McpPanelProps) {
     setBusyServer(server.name);
     setError(null);
     try {
-      if (server.running) await mcpStopServer(server.name);
-      else await mcpStartServer(server.name);
+      if (!workspaceRoot) throw new Error('Open a workspace to manage MCP servers.');
+      if (server.running) await mcpStopServer(server.name, workspaceRoot);
+      else await mcpStartServer(server.name, workspaceRoot);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

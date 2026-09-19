@@ -42,6 +42,7 @@ const mockStore = vi.hoisted(() => {
     clearAgentTurnChanges: vi.fn(),
     agentRefreshNonce: 0,
     agentTurnChanges: [],
+    workspaceReady: true,
   };
   return state;
 });
@@ -66,6 +67,9 @@ vi.mock('../../lib/coding/tauri', () => ({
   deleteAgentSession: vi.fn().mockResolvedValue(undefined),
   deleteProject: (...args: unknown[]) => deleteProject(...args),
   deleteWorkspacePath: vi.fn().mockResolvedValue(undefined),
+  listWorkspaceFiles: vi.fn().mockResolvedValue([
+    { name: 'memory.json', path: '.openllm/memory.json', type: 'file' },
+  ]),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
   globSearch: vi.fn().mockResolvedValue([]),
@@ -266,6 +270,35 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
     expect(localStorage.getItem('openllm-last-workspace-root')).toBeNull();
   });
 
+  it('keeps the open workspace until the database delete resolves', async () => {
+    const root = 'C:\\Users\\saadq\\PendingDelete';
+    listProjects.mockResolvedValue([
+      { workspace_root: root, name: 'PendingDelete', last_opened_at: new Date().toISOString() },
+    ]);
+    let releaseDelete!: () => void;
+    const deleteFinished = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    deleteProject.mockImplementationOnce(() => deleteFinished);
+
+    render(<AgentTab workspaceRoot={root} categorizedModels={categorizedModels} />);
+    const row = await waitFor(() => projectRow('c:/users/saadq/pendingdelete'));
+    act(() => fireEvent.contextMenu(row));
+    const deleteItem = await waitFor(() => screen.getByText('Delete project'));
+    await act(async () => {
+      fireEvent.click(deleteItem);
+    });
+
+    await waitFor(() => expect(deleteProject).toHaveBeenCalledWith('c:/users/saadq/pendingdelete'));
+    expect(setWorkspaceRoot).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseDelete();
+      await deleteFinished;
+    });
+    await waitFor(() => expect(setWorkspaceRoot).toHaveBeenCalledWith(null));
+  });
+
   it('offers Reset agent state and wipes plan.md / .openllm on confirm', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const { deleteWorkspacePath } = await import('../../lib/coding/tauri');
@@ -293,7 +326,9 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
     });
     const deletedPaths = deletePath.mock.calls.map((c) => c[0]);
     expect(deletedPaths).toContain('plan.md');
-    expect(deletedPaths).toContain('.openllm');
+    // Scoped reset deletes allowlisted entries, never the whole directory.
+    expect(deletedPaths).toContain('.openllm/memory.json');
+    expect(deletedPaths).not.toContain('.openllm');
 
     confirmSpy.mockRestore();
   });

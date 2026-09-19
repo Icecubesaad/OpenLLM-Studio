@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { APP_VERSION } from '../lib/release';
 import { checkForUpdates, getCrashLog, type UpdateCheckResult } from '../lib/updater';
-import { getSandboxStatus } from '../lib/coding/tauri';
+import { getSandboxStatus, type SandboxStatus } from '../lib/coding/tauri';
 
 function StatusBadge({ tone, children }: { tone: 'green' | 'orange' | 'red' | 'muted'; children: React.ReactNode }) {
   const tones: Record<string, string> = {
@@ -22,7 +22,7 @@ export function DiagnosticsSection() {
   const [checkResult, setCheckResult] = useState<UpdateCheckResult | null>(null);
   const [log, setLog] = useState<string | null>(null);
   const [logLoading, setLogLoading] = useState(false);
-  const [sandbox, setSandbox] = useState<{ active: boolean; profile: string } | null>(null);
+  const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleCheck = async () => {
@@ -139,6 +139,8 @@ export function DiagnosticsSection() {
             <p className="text-[11px] text-[#6c6a64] mt-0.5">
               {sandbox === null
                 ? 'OS-level containment for agent commands and file access'
+                : sandbox.degraded
+                  ? `Degraded — workspace policy is active, but child commands are unavailable${sandbox.child_enforcement.reason ? `: ${sandbox.child_enforcement.reason}` : ''}`
                 : sandbox.active
                   ? `Active — profile "${sandbox.profile}" pinned to the opened workspace`
                   : 'Inactive — file ops remain workspace-scoped'}
@@ -153,8 +155,8 @@ export function DiagnosticsSection() {
         </div>
         {sandbox !== null && (
           <div className="mt-2">
-            <StatusBadge tone={sandbox.active ? 'green' : 'muted'}>
-              {sandbox.active ? 'containment active' : 'containment off'}
+            <StatusBadge tone={sandbox.active ? 'green' : sandbox.degraded ? 'orange' : 'muted'}>
+              {sandbox.active ? 'containment active' : sandbox.degraded ? 'degraded — child execution blocked' : 'containment off'}
             </StatusBadge>
           </div>
         )}

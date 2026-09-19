@@ -1020,27 +1020,27 @@ impl ModelRecommender {
         let catalog: Vec<(&str, &str, &str, f64, f64, &str, Vec<UseCase>)> = vec![
             // Ultra-small (< 4GB) — fits even 4GB RAM machines
             ("qwen3:1.7b", "Qwen 3 1.7B", "Qwen/Qwen3-1.7B-GGUF", 1.2, 0.55, "Compact multilingual + reasoning model", vec![UseCase::Chat, UseCase::Coding]),
-            ("phi-4-mini:3.8b", "Phi-4 Mini 3.8B", "microsoft/Phi-4-mini-instruct-gguf", 2.8, 0.65, "Best for low-resource machines, fits 4GB RAM", vec![UseCase::Chat, UseCase::Agents, UseCase::Coding]),
+            ("phi-4-mini:3.8b", "Phi-4 Mini 3.8B", "MaziyarPanahi/Phi-4-mini-instruct-GGUF", 2.8, 0.65, "Best for low-resource machines, fits 4GB RAM", vec![UseCase::Chat, UseCase::Agents, UseCase::Coding]),
             ("gemma3:1b", "Gemma 3 1B", "ggml-org/gemma-3-1b-it-GGUF", 0.9, 0.50, "Google's ultra-lightweight model", vec![UseCase::Chat]),
             ("qwen2.5-coder:1.5b", "Qwen 2.5 Coder 1.5B", "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", 1.2, 0.58, "Tiny coding specialist", vec![UseCase::Coding]),
 
             // Small (4-8GB) — best value tier
             ("qwen2.5-coder:7b", "Qwen 2.5 Coder 7B", "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", 5.0, 0.82, "Best small coding model, top HumanEval in class", vec![UseCase::Coding]),
             ("qwen3:8b", "Qwen 3 8B", "Qwen/Qwen3-8B-GGUF", 5.5, 0.80, "Highest HumanEval under 10B, strong multilingual", vec![UseCase::Coding, UseCase::Chat, UseCase::Agents]),
-            ("llama3.1:8b", "Llama 3.1 8B", "meta-llama/Meta-Llama-3.1-8B-Instruct-GGUF", 5.5, 0.78, "Best all-rounder in the 8B class", vec![UseCase::Chat]),
+            ("llama3.1:8b", "Llama 3.1 8B", "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF", 5.5, 0.78, "Best all-rounder in the 8B class", vec![UseCase::Chat]),
             ("gemma3:4b", "Gemma 3 4B", "ggml-org/gemma-3-4b-it-GGUF", 3.2, 0.68, "Efficient and safety-oriented", vec![UseCase::Chat]),
-            ("glm4:9b", "GLM-4 9B", "THUDM/GLM-4-9B-Chat-GGUF", 6.0, 0.76, "Production-oriented agent workflows", vec![UseCase::Agents, UseCase::Coding]),
+            ("glm4:9b", "GLM-4 9B", "bartowski/glm-4-9b-chat-GGUF", 6.0, 0.76, "Production-oriented agent workflows", vec![UseCase::Agents, UseCase::Coding]),
 
             // Medium (8-16GB)
             ("qwen3:14b", "Qwen 3 14B", "Qwen/Qwen3-14B-GGUF", 9.0, 0.85, "Strong reasoning at medium hardware", vec![UseCase::Coding, UseCase::Chat]),
             ("phi-4:14b", "Phi-4 14B", "microsoft/phi-4-gguf", 9.0, 0.82, "Microsoft's mid-size reasoning model", vec![UseCase::Chat, UseCase::Agents]),
-            ("qwen3-coder:30b-a3b", "Qwen3 Coder 30B (3B active MoE)", "bartowski/Qwen3-Coder-30B-A3B-Instruct-GGUF", 18.0, 0.88, "Agentic coding, only 3B active params", vec![UseCase::Coding, UseCase::Agents]),
+            ("qwen3-coder:30b-a3b", "Qwen3 Coder 30B (3B active MoE)", "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", 18.0, 0.88, "Agentic coding, only 3B active params", vec![UseCase::Coding, UseCase::Agents]),
             ("mistral-small3:24b", "Mistral Small 3.1 24B", "bartowski/mistralai_Mistral-Small-3.1-24B-Instruct-2503-GGUF", 14.3, 0.84, "Fastest tok/s in its class, vision+text", vec![UseCase::Chat, UseCase::Agents]),
 
             // Large (16-32GB)
             ("gemma3:27b", "Gemma 3 27B", "ggml-org/gemma-3-27b-it-GGUF", 17.0, 0.85, "Google's flagship open model", vec![UseCase::Chat]),
             ("qwen3-coder-next:80b-a3b", "Qwen3 Coder Next (3B active MoE)", "bartowski/Qwen_Qwen3-Coder-Next-GGUF", 45.0, 0.92, "Best agentic coding model, 3B active of 80B", vec![UseCase::Coding, UseCase::Agents]),
-            ("kimi-k2:thinking", "Kimi-K2 Thinking (MoE)", "moonshotai/Kimi-K2-GGUF", 20.0, 0.86, "Multi-step reasoning and agents", vec![UseCase::Agents]),
+            ("kimi-k2:thinking", "Kimi-K2 Thinking (MoE)", "unsloth/Kimi-K2-Thinking-GGUF", 20.0, 0.86, "Multi-step reasoning and agents", vec![UseCase::Agents]),
 
             // XL (32GB+)
             ("llama4-scout:109b", "Llama 4 Scout 109B (MoE)", "bartowski/meta-llama_Llama-4-Scout-17B-16E-Instruct-GGUF", 60.0, 0.90, "Meta's MoE flagship, 17B×16 experts", vec![UseCase::Chat]),

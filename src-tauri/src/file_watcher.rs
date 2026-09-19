@@ -140,11 +140,13 @@ pub async fn start_workspace_watch(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, FileWatcherManager>,
     workspace_root: String,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<(), String> {
+    let canonical_root = workspace_state.require_workspace(&workspace_root)?;
     // Cache the canonicalized workspace root so validate_path doesn't
     // re-canonicalize on every call (causes OneDrive/case mismatch errors).
-    crate::coding_commands::set_cached_workspace_root(std::path::Path::new(&workspace_root));
-    state.watch(app_handle, workspace_root)
+    crate::coding_commands::set_cached_workspace_root(&canonical_root);
+    state.watch(app_handle, canonical_root.to_string_lossy().into_owned())
 }
 
 /// Tauri command: stop watching a workspace directory.
@@ -152,6 +154,8 @@ pub async fn start_workspace_watch(
 pub async fn stop_workspace_watch(
     state: tauri::State<'_, FileWatcherManager>,
     workspace_root: String,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<(), String> {
-    state.unwatch(&workspace_root)
+    let canonical_root = workspace_state.require_workspace(&workspace_root)?;
+    state.unwatch(&canonical_root.to_string_lossy())
 }

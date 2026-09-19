@@ -57,7 +57,6 @@ const ALLOWLISTED_TOOL_NAMES = new Set([
   'lsp',
   'git_status',
   'git_diff',
-  'git_branch',
   'memory_recall',
   'search_mcp_tools',
   'todowrite', // session-local todo bookkeeping — safe to auto-approve
@@ -115,6 +114,17 @@ export class HeuristicPermissionClassifier implements PermissionClassifier {
       };
     }
 
+    // Listing branches is read-only; creating one changes repository state and
+    // must never inherit the read-only fast path.
+    if (ctx.toolName === 'git_branch' && !String(ctx.args.name ?? '').trim()) {
+      return {
+        verdict: 'allow',
+        source: 'heuristic',
+        reason: 'Listing branches is read-only',
+        confidence: 0.95,
+      };
+    }
+
     const command = ctx.command ?? this.extractCommand(ctx.args);
 
     if (command) {
@@ -164,13 +174,14 @@ export class HeuristicPermissionClassifier implements PermissionClassifier {
       }
     }
 
-    // 6. Write tools within workspace allow (path checked by caller)
+    // 6. Workspace writes still require an explicit approval replay. Path
+    // validation is necessary but is not consent to mutate the workspace.
     if (['write_file', 'edit_file', 'apply_patch', 'batch_patch'].includes(ctx.toolName)) {
       return {
-        verdict: 'allow',
+        verdict: 'ask',
         source: 'heuristic',
-        reason: 'Workspace write tool (path validated separately)',
-        confidence: 0.75,
+        reason: 'Workspace write requires explicit user approval',
+        confidence: 1.0,
       };
     }
 

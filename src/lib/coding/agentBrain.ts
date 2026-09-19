@@ -459,7 +459,12 @@ export class AgentBrain {
     }
   }
 
-  async onSessionEnd(stepCount: number, recentMessages: Array<{ role: string; content: string }>): Promise<void> {
+  async onSessionEnd(
+    stepCount: number,
+    recentMessages: Array<{ role: string; content: string }>,
+    outcome: 'completed' | 'failed' | 'interrupted' = 'completed',
+    todos: string[] = [],
+  ): Promise<void> {
     // 1. Run memory dream (consolidation)
     try {
       await this.memory.dream();
@@ -491,7 +496,10 @@ export class AgentBrain {
         fileState: this.fileState.toJSON(),
         checkpoints: this.checkpoints.list(),
         recentMessages: recentMessages.slice(-10),
-        phase: 'completed',
+        phase: outcome,
+        todos,
+        lastStep: stepCount,
+        outcome,
       });
     } catch {
       // Snapshot failure is non-fatal
@@ -567,15 +575,16 @@ export class AgentBrain {
   }
 
   /**
-   * Acquire an isolated worktree for a parallel subagent.
+   * Acquire an isolated worktree for a parallel subagent. Failure is
+   * intentional and must remain visible to the caller; shared-workspace
+   * fallback would defeat isolation.
    */
-  async acquireWorktree(subagentId: string): Promise<string | null> {
-    try {
-      const wt = await this.worktrees.acquireWorktree(subagentId);
-      return wt.path;
-    } catch {
-      return null;
+  async acquireWorktree(subagentId: string): Promise<string> {
+    const wt = await this.worktrees.acquireWorktree(subagentId);
+    if (!wt?.path) {
+      throw new Error('Worktree manager returned no isolated path');
     }
+    return wt.path;
   }
 
   /**
@@ -583,6 +592,25 @@ export class AgentBrain {
    */
   releaseWorktree(worktreeId: string): void {
     this.worktrees.releaseWorktree(worktreeId);
+  }
+
+  /** Keep a dirty worktree isolated while the user reviews its changes. */
+  markWorktreeAwaitingReview(worktreeId: string): boolean {
+    return this.worktrees.markAwaitingReview(worktreeId);
+  }
+
+  /** Discard an isolated worktree only after an explicit user action. */
+  async discardWorktree(worktreeId: string): Promise<boolean> {
+    return this.worktrees.removeWorktree(worktreeId, { force: true });
+  }
+
+  /** Inspect an isolated worktree without mutating the main workspace. */
+  async getWorktreeChanges(worktreeId: string): Promise<{
+    safe: boolean;
+    filesChanged: string[];
+    reason: string;
+  }> {
+    return this.worktrees.getWorktreeChanges(worktreeId);
   }
 
   /**
@@ -1049,4 +1077,23 @@ export function getAgentBrain(workspaceRoot: string, modelName: string, sessionI
     globalBrain.setModel(modelName, sessionId);
   }
   return globalBrain;
+}
+
+/**
+ * Drop the cached brain after a destructive workspace reset. Clearing the
+ * recovery snapshot before releasing the reset lease prevents a later run
+ * from restoring state that the reset deliberately removed.
+ */
+export async function invalidateAgentBrainCache(workspaceRoot: string): Promise<void> {
+  const normalize = (root: string): string => {
+    const value = root.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:\//.test(value) ? value.toLowerCase() : value;
+  };
+  if (!globalBrain || normalize(globalBrain['workspaceRoot']) !== normalize(workspaceRoot)) return;
+  const brain = globalBrain;
+  try {
+    await brain.clearRecoverableSnapshot();
+  } finally {
+    if (globalBrain === brain) globalBrain = null;
+  }
 }

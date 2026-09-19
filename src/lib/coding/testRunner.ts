@@ -115,9 +115,34 @@ function detectFrameworkFromPackageJson(pkg: PackageJson): TestFramework | null 
   return null;
 }
 
+/** Quote one shell word so model-supplied filter paths cannot inject flags or
+ *  chained commands. `npx jest a; rm -rf ~` becomes a single literal argument. */
+export function shellQuote(word: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
+  const q = String.fromCharCode(39);
+  const windows = word.split(String.fromCharCode(92)).join('/');
+  return q + windows.split(q).join(q + String.fromCharCode(92) + q + q) + q;
+}
+
+/** Allowlist for test subdirectories: simple relative project paths only.
+ *  Anything else (absolute paths, `..`, URLs, flags, command chaining) is
+ *  rejected to ''. */
+const SAFE_SUBDIR_RE = /^[A-Za-z0-9_][A-Za-z0-9_.\-\/]*$/;
+
+/** Reject subdir values that escape the workspace or smuggle shell syntax. */
+export function sanitizeTestSubdir(subdir?: string): string {
+  if (!subdir) return '';
+  const trimmed = subdir.trim().split(String.fromCharCode(92)).join('/');
+  if (!trimmed || trimmed.length > 180) return '';
+  if (!SAFE_SUBDIR_RE.test(trimmed)) return '';
+  if (/(^|\/)\.\.(\/|$)/.test(trimmed)) return '';
+  return trimmed;
+}
+
 export async function buildTestCommand(framework: TestFramework, filter?: string, subdir?: string): Promise<string> {
-  const suffix = filter ? ` ${filter}` : '';
-  const cdPrefix = subdir ? `cd ${subdir} && ` : '';
+  const suffix = filter ? ` ${shellQuote(filter)}` : '';
+  const safeSubdir = sanitizeTestSubdir(subdir);
+  const cdPrefix = safeSubdir ? `cd ${shellQuote(safeSubdir)} && ` : '';
   switch (framework) {
     case 'vitest':
       return `${cdPrefix}npx vitest run${suffix}`;
@@ -128,12 +153,14 @@ export async function buildTestCommand(framework: TestFramework, filter?: string
     case 'playwright':
       return `${cdPrefix}npx playwright test${suffix}`;
     case 'cargo':
-      return filter ? `${cdPrefix}cargo test ${filter}` : `${cdPrefix}cargo test`;
+      return filter ? `${cdPrefix}cargo test ${shellQuote(filter)}` : `${cdPrefix}cargo test`;
     case 'pytest':
-      return `${cdPrefix}python -m pytest${suffix}`;
+      return `${cdPrefix}python -m pytest${filter ? ` ${shellQuote(filter)}` : ''}`;
     case 'unknown':
     default:
-      return `${cdPrefix}npm test${suffix}`;
+      // Unknown framework: refuse to append an unquoted model filter to a raw
+      // `npm test` passthrough. Run the script as-is; surfaced in the result.
+      return `${cdPrefix}npm test`;
   }
 }
 
@@ -170,45 +197,6 @@ export function parseTestSummary(
   return { passed: 0, failed: 0, skipped: 0, summary: firstLines.slice(0, 500) };
 }
 
-async function runWithNodeSpawn(
-  command: string,
-  cwd: string,
-  timeoutSecs?: number
-): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }> {
-  const { spawn } = await import('child_process');
-
-  return new Promise((resolve) => {
-    const proc = spawn(command, [], { cwd, shell: true });
-    let stdout = '';
-    let stderr = '';
-    let killed = false;
-
-    const timer = timeoutSecs ? setTimeout(() => {
-      killed = true;
-      proc.kill('SIGTERM');
-      setTimeout(() => proc.kill('SIGKILL'), 5000);
-    }, timeoutSecs * 1000) : null;
-
-    proc.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString('utf-8');
-    });
-
-    proc.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString('utf-8');
-    });
-
-    proc.on('close', (code) => {
-      if (timer) clearTimeout(timer);
-      resolve({ stdout, stderr, exitCode: code ?? (killed ? 124 : 1), timedOut: killed });
-    });
-
-    proc.on('error', (err) => {
-      if (timer) clearTimeout(timer);
-      resolve({ stdout, stderr: `${stderr}\n${err.message}`, exitCode: 1, timedOut: false });
-    });
-  });
-}
-
 export async function runTests(
   workspaceRoot: string,
   options?: { filter?: string; timeoutSecs?: number }
@@ -229,11 +217,21 @@ export async function runTests(
     exitCode = output.exit_code;
     timedOut = output.timed_out;
   } catch (err) {
-    const fallback = await runWithNodeSpawn(command, workspaceRoot, timeoutSecs);
-    stdout = fallback.stdout;
-    stderr = fallback.stderr;
-    exitCode = fallback.exitCode;
-    timedOut = fallback.timedOut;
+    // No shell:true fallback: the terminal channel enforces the workspace
+    // sandbox + quoting; a raw shell spawn would re-open the injection the
+    // quoting above closed. Surface the transport error instead.
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      command,
+      exitCode: 1,
+      stdout: '',
+      stderr: message,
+      summary: `Test runner unavailable: ${message.slice(0, 300)}`,
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      framework,
+    };
   }
 
   const parsed = parseTestSummary(stdout, framework);

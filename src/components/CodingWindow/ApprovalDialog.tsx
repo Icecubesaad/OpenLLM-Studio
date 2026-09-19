@@ -13,12 +13,25 @@ import React from 'react';
 
 export type ApprovalTier = 'read-only' | 'workspace-write' | 'network' | 'dangerous';
 
+export interface ApprovalPreview {
+  kind: 'content' | 'replacement' | 'patch';
+  path?: string;
+  content?: string;
+  before?: string;
+  after?: string;
+  patch?: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   tier: ApprovalTier;
   title: string;
   description: string;
   command?: string;
+  /** Human-readable preview; command remains an internal replay token. */
+  displayCommand?: string;
+  /** The actual proposed workspace content/diff, when the action is a mutation. */
+  preview?: ApprovalPreview;
 }
 
 /** The resolution the user chose for an approval request. */
@@ -91,6 +104,7 @@ function getCommandPrefix(command?: string): string {
 export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): React.ReactElement {
   const style = TIER_STYLES[request.tier];
   const prefix = getCommandPrefix(request.command);
+  const preview = request.preview;
   return (
     <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden" data-testid="approval-dialog">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
@@ -101,8 +115,31 @@ export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): Rea
       <div className="px-3 py-2 bg-[#141413] space-y-1">
         <p className="text-[12px] text-[#e8e4dc]">{request.title}</p>
         <p className="text-[11px] text-[#B1ADA1]">{request.description}</p>
-        {request.command && (
-          <code className="block mt-1 text-[11px] text-[#e8e4dc] font-mono break-all">{request.command}</code>
+        {(request.displayCommand || request.command) && (
+          <code className="block mt-1 text-[11px] text-[#e8e4dc] font-mono break-all">
+            {request.displayCommand || request.command}
+          </code>
+        )}
+        {preview && (
+          <div className="mt-2 rounded-lg border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden">
+            <div className="px-2.5 py-1.5 text-[10px] uppercase tracking-[0.12em] text-[#8e8a82] border-b border-[rgba(250,249,245,0.06)]">
+              Proposed {preview.path ? `change · ${preview.path}` : 'change'}
+            </div>
+            {preview.kind === 'replacement' ? (
+              <div className="max-h-48 overflow-auto text-[11px] font-mono leading-relaxed">
+                <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(224,112,112,0.08)] px-2.5 py-2 text-[#e7aaaa]">
+                  {preview.before ? `- ${preview.before}` : '- (empty)'}
+                </pre>
+                <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(122,192,144,0.08)] px-2.5 py-2 text-[#a8d8b8]">
+                  {preview.after ? `+ ${preview.after}` : '+ (empty)'}
+                </pre>
+              </div>
+            ) : (
+              <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-[11px] leading-relaxed text-[#d8d3ca]">
+                {preview.kind === 'content' ? preview.content : preview.patch}
+              </pre>
+            )}
+          </div>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">

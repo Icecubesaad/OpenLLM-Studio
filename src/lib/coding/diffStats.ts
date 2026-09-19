@@ -20,6 +20,21 @@ export function calculateLineDiffStats(original: string, proposed: string): Line
 
   const rows = before.length;
   const cols = after.length;
+  // Cap the O(m*n) table like DiffViewer: stats are display-only, so fall back
+  // to a linear prefix/suffix count on huge files instead of allocating GBs.
+  if (rows * cols > 4_000_000) {
+    let prefix = 0;
+    while (prefix < rows && prefix < cols && before[prefix] === after[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < rows - prefix &&
+      suffix < cols - prefix &&
+      before[rows - 1 - suffix] === after[cols - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    return { added: cols - prefix - suffix, removed: rows - prefix - suffix };
+  }
   const lcs: number[][] = Array.from({ length: rows + 1 }, () => Array(cols + 1).fill(0));
 
   for (let i = rows - 1; i >= 0; i--) {

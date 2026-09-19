@@ -13,6 +13,10 @@ function formatTokens(n: number): string {
 /**
  * Circular context-usage dial. Fills clockwise from the top; turns amber at
  * >=70% and red at >=85% so the user sees compaction pressure before it hits.
+ *
+ * The value is an estimate (message chars ≈ tokens + injected-context floor),
+ * not a model-reported count — except right after /compact, when the parent
+ * passes the model-facing size. Labelled as such so it never reads as exact.
  */
 export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
   const safeBudget = budget > 0 ? budget : 1;
@@ -30,7 +34,7 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
     <div
       className="relative flex-shrink-0"
       style={{ width: size, height: size }}
-      title={`Context: ≈${used.toLocaleString()} / ${budget.toLocaleString()} tokens · ${Math.round(pct)}%`}
+      title={`Context (estimate): ≈${used.toLocaleString()} / ${budget.toLocaleString()} tokens · ${Math.round(pct)}%`}
     >
       <svg width={size} height={size} className="-rotate-90">
         <circle

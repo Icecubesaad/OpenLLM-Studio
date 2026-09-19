@@ -26,6 +26,50 @@ import { AgentRunner, type AgentRunnerCallbacks, type AgentRunResult } from './a
 import type { AgentMode } from './tools';
 import type { AgentToolEvent } from './agentRunner';
 
+/** Minimal JSON Schema check: required keys + property types. Returns an
+ *  error string when the summary fails, null when it passes. Only the
+ *  subset evals/CI actually use (object/required/properties/type) is
+ *  supported — anything else is ignored, never silently passed. */
+export function validateAgainstSchema(
+  summary: string | undefined,
+  schema: Record<string, unknown>,
+): string | null {
+  if (summary == null || summary.trim().length === 0) return 'summary is empty';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(summary);
+  } catch {
+    return 'summary is not valid JSON';
+  }
+  const type = (schema as { type?: unknown }).type;
+  if (type === 'object' && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
+    return 'summary is not a JSON object';
+  }
+  const required = (schema as { required?: unknown }).required;
+  if (Array.isArray(required)) {
+    const obj = parsed as Record<string, unknown>;
+    for (const key of required) {
+      if (typeof key !== 'string' || obj[key] === undefined) {
+        return `missing required key "${String(key)}"`;
+      }
+    }
+  }
+  const properties = (schema as { properties?: unknown }).properties;
+  if (properties && typeof properties === 'object' && parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    for (const [key, def] of Object.entries(properties as Record<string, unknown>)) {
+      const expected = (def as { type?: unknown } | null)?.type;
+      const value = obj[key];
+      if (value === undefined || expected == null) continue;
+      const actual = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
+      if (actual !== expected) {
+        return `key "${key}" should be ${String(expected)} but is ${actual}`;
+      }
+    }
+  }
+  return null;
+}
+
 // ── JSONL event types ──
 
 export type CliEvent =
@@ -57,7 +101,10 @@ export interface RunOptions {
   json?: boolean;
   /** Maximum agent steps. */
   maxSteps?: number;
-  /** JSON Schema for structured output (future: constrains final answer). */
+  /** JSON Schema the final summary must satisfy. When provided, the summary
+   *  is parsed as JSON and minimally validated (required keys, property
+   *  types). A run whose summary fails validation reports completed:false
+   *  with a schema error — the schema is enforced, not decorative. */
   outputSchema?: Record<string, unknown>;
   /** Callback for JSONL events. */
   onEvent?: (event: CliEvent) => void;
@@ -69,6 +116,8 @@ export interface RunOptions {
 
 export interface CliResult {
   completed: boolean;
+  /** AgentRunner owner ID for correlating background process cleanup. */
+  runId?: string;
   summary?: string;
   steps: number;
   /** Total prompt tokens used across all steps. */
@@ -96,6 +145,11 @@ export class AgentCli {
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
     const editedFiles = new Set<string>();
+    // Runner phase notifications can arrive once during setup, before the
+    // first loop iteration. CLI telemetry is 1-based, so that setup event is
+    // attributed to the first step rather than emitting an invalid step 0.
+    let currentStep = 1;
+    let currentPhase = 'prep';
 
     const emit = (event: CliEvent) => {
       if (json && onEvent) {
@@ -105,10 +159,12 @@ export class AgentCli {
 
     const callbacks: AgentRunnerCallbacks = {
       onStep: (_step) => {
-        // Step events are emitted via onPhase for richer context.
+        currentStep = _step;
+        emit({ type: 'step', step: currentStep, phase: currentPhase });
       },
       onPhase: (phase) => {
-        emit({ type: 'step', step: 0, phase });
+        currentPhase = phase;
+        emit({ type: 'step', step: currentStep, phase: currentPhase });
       },
       onUsage: (usage) => {
         totalPromptTokens += usage.promptTokens;
@@ -121,7 +177,12 @@ export class AgentCli {
       onToolEvent: (event: AgentToolEvent) => {
         if (event.type === 'edit') {
           editedFiles.add(event.path);
-          emit({ type: 'edit', path: event.path, added: 0, removed: 0 });
+          emit({
+            type: 'edit',
+            path: event.path,
+            added: event.added,
+            removed: event.removed,
+          });
         }
       },
       onStreaming: (_streaming, content) => {
@@ -166,12 +227,21 @@ export class AgentCli {
 
     const cliResult: CliResult = {
       completed: result.completed,
+      runId: result.runId,
       summary: result.summary,
       steps: result.steps,
       totalPromptTokens,
       totalCompletionTokens,
       editedFiles: Array.from(editedFiles),
     };
+
+    if (cliResult.completed && runOptions.outputSchema) {
+      const schemaError = validateAgainstSchema(cliResult.summary, runOptions.outputSchema);
+      if (schemaError) {
+        cliResult.completed = false;
+        cliResult.summary = `Error: final summary failed outputSchema validation: ${schemaError}`;
+      }
+    }
 
     emit({
       type: 'result',

@@ -102,6 +102,7 @@ describe('getToolAllowlist', () => {
     expect(tools).toContain('undo_checkpoint');
     expect(tools).toContain('skill');
     expect(tools).toContain('search_mcp_tools');
+    expect(tools).toContain('glob');
   });
 
   it('allows cloud models to use LSP and web tools', () => {

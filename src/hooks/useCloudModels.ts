@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { NINEROUTER_PROXY_BASE_URL } from '../lib/coding/ninerouterKey';
 
 export interface CloudModelInfo {
   id: string;
@@ -6,8 +7,8 @@ export interface CloudModelInfo {
   provider: 'openrouter' | 'openai' | 'claude' | 'ninerouter';
 }
 
-/** Local OpenAI-compatible proxy (9router). Override via env at build time. */
-export const NINEROUTER_BASE_URL = 'http://localhost:20128/v1';
+/** Local OpenAI-compatible proxy (9router). Single source: ninerouterKey.ts. */
+export const NINEROUTER_BASE_URL = NINEROUTER_PROXY_BASE_URL;
 
 export interface CategorizedModels {
   local: string[];
@@ -30,24 +31,30 @@ export function useCloudModels(
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     let cancelled = false;
+    // Catalog fetches must never hang the composer: cap the whole batch.
+    // Offline proxy / slow networks settle via abort → helpers return [].
+    const timer = setTimeout(() => ctrl.abort(), 15000);
 
     const fetchAll = async () => {
       setLoading(true);
+      const signal = ctrl.signal;
 
       const promises: Promise<void>[] = [
-        fetchOpenRouterModels().then((models) => {
+        fetchOpenRouterModels(signal).then((models) => {
           if (!cancelled) setOpenRouterModels(models);
         }),
         // 9router is a local proxy — always probe it, no key required.
-        fetchNineRouterModels().then((models) => {
+        // Offline → [] (section stays empty, not an error).
+        fetchNineRouterModels(signal).then((models) => {
           if (!cancelled) setNineRouterModels(models);
         }),
       ];
 
       if (openAiKey) {
         promises.push(
-          fetchOpenAiModels(openAiKey).then((models) => {
+          fetchOpenAiModels(openAiKey, signal).then((models) => {
             if (!cancelled) setOpenAiModels(models);
           })
         );
@@ -57,7 +64,7 @@ export function useCloudModels(
 
       if (claudeKey) {
         promises.push(
-          fetchClaudeModels(claudeKey).then((models) => {
+          fetchClaudeModels(claudeKey, signal).then((models) => {
             if (!cancelled) setClaudeModels(models);
           })
         );
@@ -66,12 +73,13 @@ export function useCloudModels(
       }
 
       await Promise.allSettled(promises);
+      clearTimeout(timer);
       if (!cancelled) setLoading(false);
     };
 
     fetchAll();
 
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearTimeout(timer); ctrl.abort(); };
   }, [openRouterKey, openAiKey, claudeKey]);
 
   // Stabilize the returned object so components like AgentTab don't re-render
@@ -94,9 +102,9 @@ export function useCloudModels(
   };
 }
 
-async function fetchNineRouterModels(): Promise<CloudModelInfo[]> {
+async function fetchNineRouterModels(signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
-    const res = await fetch(`${NINEROUTER_BASE_URL}/models`);
+    const res = await fetch(`${NINEROUTER_BASE_URL}/models`, { signal });
     if (!res.ok) return [];
     const data = await res.json();
     return (data.data || []).map((m: { id: string; name?: string }) => ({
@@ -105,14 +113,15 @@ async function fetchNineRouterModels(): Promise<CloudModelInfo[]> {
       provider: 'ninerouter' as const,
     }));
   } catch {
-    // Proxy offline — the section just stays empty.
+    // Proxy offline / aborted — the section just stays empty.
     return [];
   }
 }
 
-async function fetchOpenRouterModels(): Promise<CloudModelInfo[]> {
+async function fetchOpenRouterModels(signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
-    const res = await fetch('https://openrouter.ai/api/v1/models');
+    // Public catalog endpoint — no key required (key only gates inference).
+    const res = await fetch('https://openrouter.ai/api/v1/models', { signal });
     if (!res.ok) return [];
     const data = await res.json();
     return (data.data || []).map((m: { id: string; name?: string }) => ({
@@ -125,10 +134,11 @@ async function fetchOpenRouterModels(): Promise<CloudModelInfo[]> {
   }
 }
 
-async function fetchOpenAiModels(apiKey: string): Promise<CloudModelInfo[]> {
+async function fetchOpenAiModels(apiKey: string, signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
     const res = await fetch('https://api.openai.com/v1/models', {
       headers: { Authorization: `Bearer ${apiKey}` },
+      signal,
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -146,13 +156,14 @@ async function fetchOpenAiModels(apiKey: string): Promise<CloudModelInfo[]> {
   }
 }
 
-async function fetchClaudeModels(apiKey: string): Promise<CloudModelInfo[]> {
+async function fetchClaudeModels(apiKey: string, signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
     const res = await fetch('https://api.anthropic.com/v1/models', {
       headers: {
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
       },
+      signal,
     });
     if (!res.ok) return [];
     const data = await res.json();

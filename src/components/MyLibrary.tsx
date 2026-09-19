@@ -127,10 +127,26 @@ export function MyLibrary() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
               </svg>
             </div>
-            <h3 className="text-[#e8e4dc] font-semibold text-base mb-1.5">No models yet</h3>
-            <p className="text-[#a09d96] text-sm max-w-sm mx-auto">
-              Head to the <span className="text-[#C15F3C] font-medium">Search</span> tab or open the <span className="text-[#C15F3C] font-medium">Model Wizard</span> to install your first GGUF model.
+            <h3 className="text-[#e8e4dc] font-semibold text-base mb-1.5">Get your first model</h3>
+            <p className="text-[#a09d96] text-sm max-w-sm mx-auto mb-5">
+              The <span className="text-[#C15F3C] font-medium">Search</span> tab has free models ready to download, or let the <span className="text-[#C15F3C] font-medium">Model Wizard</span> pick one for your hardware.
             </p>
+            <div className="flex items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-search'))}
+                className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+              >
+                Search models
+              </button>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('openllm:show-model-wizard'))}
+                className="px-5 py-2.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+              >
+                Model Wizard
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

@@ -10,6 +10,10 @@
 export interface ParsedToolCall {
   tool: string;
   args: Record<string, unknown>;
+  /** True when the call was guessed from prose (generic code fence), not an
+   *  explicit tool-call syntax. Recovered write_file calls must go through
+   *  the approval gate even when writes are otherwise allowed. */
+  recovered?: boolean;
 }
 
 /** Try to parse JSON, with fallback for unescaped newlines in string values */
@@ -340,6 +344,7 @@ function extractGenericCodeBlockToolCalls(content: string): ParsedToolCall[] {
     calls.push({
       tool: 'write_file',
       args: { path, content: body },
+      recovered: true,
     });
   }
   return calls;
@@ -426,7 +431,11 @@ function extractTruncatedToolCalls(content: string): ParsedToolCall[] {
 
   // Only add if we got at least a meaningful argument
   if (args.path || args.command || args.query || args.summary || args.content) {
-    calls.push({ tool: toolName, args });
+    calls.push({
+      tool: toolName,
+      args,
+      recovered: toolName === 'write_file',
+    });
   }
 
   return calls;

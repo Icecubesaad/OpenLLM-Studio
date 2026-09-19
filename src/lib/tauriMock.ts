@@ -75,6 +75,18 @@ interface MockStore {
 }
 
 const STORAGE_KEY = 'openllm-studio-mock';
+const MOCK_SECRET_STORAGE_KEY = 'openllm-studio-mock-vault-v1';
+export const MOCK_ENCRYPTED_PREFIX = '__OPENLLM_MOCK_ENC__:';
+const MOCK_SECRET_NAMES = new Set([
+  'openrouter',
+  'claude',
+  'openai',
+  'huggingface',
+  'brave',
+  'tavily',
+  'tinyfish',
+  'firecrawl',
+]);
 
 function isBrowser(): boolean {
   return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
@@ -102,6 +114,73 @@ function saveStore(store: MockStore): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * The browser implementation is an isolated mock vault, not a security
+ * boundary. It still stores tagged tokens and rejects arbitrary plaintext so
+ * browser tests do not accidentally model native vault behavior incorrectly.
+ */
+function encodeMockSecret(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `${MOCK_ENCRYPTED_PREFIX}${window.btoa(binary)}`;
+}
+
+function decodeMockSecret(token: string): string {
+  if (!token.startsWith(MOCK_ENCRYPTED_PREFIX)) {
+    throw new Error('Mock vault value is not an encrypted token');
+  }
+  const encoded = token.slice(MOCK_ENCRYPTED_PREFIX.length);
+  if (!encoded || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 !== 0) {
+    throw new Error('Mock vault value is malformed');
+  }
+  try {
+    const binary = window.atob(encoded);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('Mock vault value is not valid UTF-8');
+  }
+}
+
+function validateMockSecretName(name: string): void {
+  if (!MOCK_SECRET_NAMES.has(name)) {
+    throw new Error(`Unsupported mock application secret: ${name}`);
+  }
+}
+
+function loadMockSecretVault(): Record<string, string> {
+  if (!isBrowser()) return {};
+  const raw = window.localStorage.getItem(MOCK_SECRET_STORAGE_KEY);
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Mock vault is not valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Mock vault must be an object');
+  }
+  const vault: Record<string, string> = {};
+  for (const [name, token] of Object.entries(parsed)) {
+    validateMockSecretName(name);
+    if (typeof token !== 'string') throw new Error(`Mock vault value for ${name} is invalid`);
+    decodeMockSecret(token);
+    vault[name] = token;
+  }
+  return vault;
+}
+
+function saveMockSecretVault(vault: Record<string, string>): void {
+  if (!isBrowser()) return;
+  if (Object.keys(vault).length === 0) {
+    window.localStorage.removeItem(MOCK_SECRET_STORAGE_KEY);
+    return;
+  }
+  window.localStorage.setItem(MOCK_SECRET_STORAGE_KEY, JSON.stringify(vault));
 }
 
 function uuid(): string {
@@ -419,6 +498,11 @@ export const mockHandlers: Record<
   }),
   set_clipboard_text: async () => undefined,
 
+  terminal_create: async () => undefined,
+  terminal_write: async () => undefined,
+  terminal_resize: async () => undefined,
+  terminal_kill: async () => undefined,
+
   run_git_command: async (args: Record<string, unknown>) => {
     const gitArgs = (args.args ?? []) as string[];
     const command = gitArgs.join(' ');
@@ -517,9 +601,28 @@ export const mockHandlers: Record<
 
   // No-op in browser dev: the backend scope guard only exists in the Tauri build.
   set_workspace_root: async () => undefined,
+  clear_workspace_root: async () => undefined,
 
-  sandbox_status: async () => ({ active: false, profile: 'none' }),
-  sandbox_apply: async () => ({ applied: true, profile: 'workspace' }),
+  sandbox_status: async () => ({
+    active: false,
+    policy_active: false,
+    degraded: false,
+    profile: 'none',
+    child_enforcement: { available: false, backend: 'none', reason: null },
+  }),
+  sandbox_apply: async () => ({
+    applied: true,
+    active: false,
+    policy_active: true,
+    degraded: true,
+    profile: 'workspace',
+    child_enforcement: {
+      available: false,
+      backend: 'browser-mock',
+      reason: 'The browser mock does not provide OS child containment',
+    },
+  }),
+  sandbox_clear: async () => undefined,
   sandbox_validate_path: async () => undefined,
 
   get_crash_log: async () => 'No crash log available (browser mock).',
@@ -662,14 +765,50 @@ export const mockHandlers: Record<
   mcp_test_connection: async () => undefined,
   mcp_call_tool: async () => '',
 
+  get_app_secrets: async () => {
+    const vault = loadMockSecretVault();
+    const secrets: Record<string, string> = {};
+    for (const [name, token] of Object.entries(vault)) {
+      secrets[name] = decodeMockSecret(token);
+    }
+    return secrets;
+  },
+  set_app_secret: async (args: Record<string, unknown>) => {
+    const name = String(args.name ?? '');
+    validateMockSecretName(name);
+    if (typeof args.value !== 'string') throw new Error('Mock application secret must be a string');
+    const value = args.value;
+    const vault = loadMockSecretVault();
+    if (value) vault[name] = encodeMockSecret(value);
+    else delete vault[name];
+    saveMockSecretVault(vault);
+  },
+  delete_app_secret: async (args: Record<string, unknown>) => {
+    const name = String(args.name ?? '');
+    validateMockSecretName(name);
+    const vault = loadMockSecretVault();
+    delete vault[name];
+    saveMockSecretVault(vault);
+  },
+
   runtime_bench: async () => ({ prompt_tok_s: 0, model_tok_s: 0, raw: '' }),
   runtime_version: async () => 'mock-0.0.0',
 
   git_checkpoint: async () => undefined,
-  git_undo_checkpoint: async () => undefined,
 
   create_workspace_directory: async () => undefined,
-  delete_workspace_path: async () => undefined,
+  delete_workspace_path: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const target = normalizePath(String(args.path ?? '')).replace(/^\.\//, '').replace(/\/$/, '');
+    const files = ensureFiles(workspaceRoot);
+    for (const filePath of Object.keys(files)) {
+      if (filePath === target || filePath.startsWith(`${target}/`)) {
+        delete files[filePath];
+      }
+    }
+    saveStore(store);
+    return undefined;
+  },
   rename_workspace_path: async () => undefined,
   duplicate_workspace_path: async (args: Record<string, unknown>) =>
     `${args.path ?? ''}.copy`,

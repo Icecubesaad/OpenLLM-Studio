@@ -43,7 +43,7 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
   // Uses marketplace_id first (for precise matching), falls back to name.
   const refreshInstalledNames = useCallback(async () => {
     try {
-      const cfg = await mcpGetConfig();
+      const cfg = await mcpGetConfig(workspaceRoot);
       const names = new Set<string>();
       for (const s of cfg?.servers || []) {
         names.add(s.marketplace_id ?? s.name);
@@ -52,7 +52,7 @@ export function McpPage({ onClose, initialTab = 'installed' }: McpPageProps) {
     } catch {
       // ignore — best effort
     }
-  }, []);
+  }, [workspaceRoot]);
 
   useEffect(() => {
     refreshInstalledNames();

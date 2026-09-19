@@ -17,7 +17,7 @@ export function CodingPage() {
   // or by openllm-last-workspace-root hydration in the store.
 
   const localModels = installedModels.map((m) => m.name);
-  const { models } = useCloudModels(openRouterApiKey, openAiApiKey, claudeApiKey, localModels);
+  const { models, loading: modelsLoading } = useCloudModels(openRouterApiKey, openAiApiKey, claudeApiKey, localModels);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">
@@ -26,7 +26,7 @@ export function CodingPage() {
           CodingWindow (hidden) for future reuse. */}
       <CustomTitleBar />
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <CodingWindow categorizedModels={models} />
+        <CodingWindow categorizedModels={models} modelsLoading={modelsLoading} />
       </div>
     </div>
   );

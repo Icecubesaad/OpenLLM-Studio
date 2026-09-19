@@ -18,6 +18,7 @@
 
 import { createCheckpoint, undoCheckpoint, type Checkpoint } from './checkpoint';
 import { logFlow } from './tauri';
+import { hasActiveWorkspaceRun } from './workspaceLease';
 
 export interface RewindPoint {
   id: string;
@@ -150,6 +151,12 @@ export async function rewindToPoint(
   const point = points.find((p) => p.id === pointId);
   if (!point) {
     return { success: false, error: 'Checkpoint not found — it may belong to a different session.' };
+  }
+
+  // Stop is asynchronous at the UI boundary. Refuse to restore while an
+  // agent still owns the workspace rather than racing its final tool write.
+  if (hasActiveWorkspaceRun(workspaceRoot)) {
+    return { success: false, error: 'The agent is still stopping. Try rewind again after the run has fully stopped.' };
   }
 
   logFlow('rewind', 'restore requested', { sessionId, pointId, stashRef: point.checkpoint.stashRef.slice(0, 12) });

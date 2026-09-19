@@ -4,8 +4,11 @@ interface SessionTokenBadgeProps {
   session: ChatSession | undefined;
   /** Tokens currently in the context window (already shown by ContextStatusBar). */
   contextTokens: number;
-  /** Rough per-token cost in USD — used to display an estimated spend. */
+  /** Rough per-token cost in USD. Only shown for metered (cloud) models —
+   *  local runs cost nothing to execute, so no spend figure is displayed. */
   costPerKToken?: number;
+  /** True when the active model is billed per token. Local models omit cost. */
+  metered?: boolean;
 }
 
 /**
@@ -26,7 +29,7 @@ interface SessionTokenBadgeProps {
  *     costPerKToken={0.002}
  *   />
  */
-export function SessionTokenBadge({ session, contextTokens, costPerKToken = 0.002 }: SessionTokenBadgeProps) {
+export function SessionTokenBadge({ session, contextTokens, costPerKToken = 0.002, metered = false }: SessionTokenBadgeProps) {
   const cumulative = session?.cumulativeTokens ?? 0;
   const cost = (cumulative / 1000) * costPerKToken;
 
@@ -41,7 +44,7 @@ export function SessionTokenBadge({ session, contextTokens, costPerKToken = 0.00
         <span className="text-[#6c6a64]">sess</span>
         <span>{cumulative.toLocaleString()}</span>
       </span>
-      {cumulative > 0 && (
+      {metered && cumulative > 0 && (
         <>
           <span className="text-[#2A2A28]">·</span>
           <span className="flex items-center gap-1" title="Rough spend estimate at default $/1K — not a bill">

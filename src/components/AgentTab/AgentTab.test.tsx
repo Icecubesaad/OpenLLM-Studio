@@ -14,6 +14,7 @@ const categorizedModels: CategorizedModels = {
 
 const mockStore = vi.hoisted(() => {
   const state: Record<string, unknown> = {
+    workspaceReady: true,
     setWorkspaceRoot: vi.fn(),
     setActiveMainTab: vi.fn(),
     addToast: vi.fn(),
@@ -41,6 +42,17 @@ const mockStore = vi.hoisted(() => {
     setAgentContextFiles: vi.fn((value: unknown) => {
       state.agentContextFiles = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentContextFiles) : value;
     }),
+    agentTurnChanges: [],
+    clearAgentTurnChanges: vi.fn(() => {
+      state.agentTurnChanges = [];
+    }),
+    recordAgentTurnChanges: vi.fn((value: unknown) => {
+      state.agentTurnChanges = [...(state.agentTurnChanges as unknown[]), ...(Array.isArray(value) ? value : [value])];
+    }),
+    setAgentTurnChanges: vi.fn((value: unknown) => {
+      state.agentTurnChanges = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentTurnChanges) : value;
+    }),
+    agentRefreshNonce: 0,
     agentCommandHistory: [],
     setAgentCommandHistory: vi.fn((value: unknown) => {
       state.agentCommandHistory = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentCommandHistory) : value;
@@ -463,6 +475,34 @@ describe('AgentTab inspector width persistence', () => {
       expect(indicator).toBeInTheDocument();
       expect(indicator.textContent).toBe('Planning');
     });
+  });
+
+  it('does not cover an in-flight reply with a history-loading overlay when a draft is promoted', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(String(agentChatPanelProps.activeSessionId)).toMatch(/^temp-/);
+    });
+    const panel = screen.getByTestId('agent-chat-panel');
+    const draft = (agentChatPanelProps.sessions as Array<Record<string, unknown>>)[0];
+
+    act(() => {
+      (agentChatPanelProps.onRunningChange as (running: boolean) => void)(true);
+      (agentChatPanelProps.onHasMessagesChange as (hasMessages: boolean) => void)(true);
+    });
+    act(() => {
+      (agentChatPanelProps.onSessionsChange as (sessions: unknown[]) => void)([
+        { ...draft, id: 'promoted-session', messages: [{ id: 'user-1', role: 'user', content: 'hello' }] },
+      ]);
+      (agentChatPanelProps.onActiveSessionChange as (id: string) => void)('promoted-session');
+    });
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.activeSessionId).toBe('promoted-session');
+    });
+    expect(screen.getByTestId('agent-chat-panel')).toBe(panel);
+    expect(screen.queryByTestId('chat-loading-overlay')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-load-error')).not.toBeInTheDocument();
   });
 
   it('renders AgentChatPanel in controlled session mode', async () => {

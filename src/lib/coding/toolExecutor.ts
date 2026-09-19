@@ -42,8 +42,7 @@ import type { AgentDefinition } from './agents';
 import { SessionFileRegistry } from './sessionFileRegistry';
 import type { Skill } from './skills';
 import { parseGitStatus, formatGitStatus, formatGitDiff, sanitizeCommitMessage } from './gitTools';
-import { clearSearchCodebase } from './codebaseIndex';
-import { getHybridIndex, clearHybridIndex } from './hybridIndex';
+import { getHybridIndex, invalidateHybridIndex } from './hybridIndex';
 import { runTests } from './testRunner';
 import { searchMcpTools } from './tools';
 import { createCheckpoint, undoCheckpoint } from './checkpoint';
@@ -55,6 +54,7 @@ import { MemoryStore, getMemoryStore } from './memoryStore';
 import { autoModeFastPath, type ClassifierContext } from './permissionClassifier';
 import { HunkTracker, getHunkTracker } from './hunkTracker';
 import { getAgentBrain } from './agentBrain';
+import type { ToolApprovalHandler, ToolApprovalScope } from './approval';
 import { AGENT_ROLES, type AgentRole } from './agentTeam';
 import {
   isPlanMarkdownPath,
@@ -63,6 +63,58 @@ import {
   OPENLLM_PLANS_DIR,
 } from './planPaths';
 export { parseToolCallsFromResponse, tryParseJSON, repairTruncatedToolCallJson } from './toolCallParser';
+
+/** MCP's public namespace uses UTF-8 hex escapes for ambiguous components. */
+export function encodeMcpNamespaceComponent(value: string): string {
+  if (!value.includes('__') && !value.includes('~')) return value;
+  const bytes = new TextEncoder().encode(value);
+  return `~${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export function decodeMcpNamespaceComponent(value: string): string {
+  if (!value.startsWith('~')) {
+    if (value.includes('__')) throw new Error('MCP namespace component contains an unescaped separator');
+    return value;
+  }
+  const encoded = value.slice(1);
+  if (!encoded || encoded.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(encoded)) {
+    throw new Error('Invalid MCP namespace escape');
+  }
+  const bytes = new Uint8Array(encoded.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(encoded.slice(i * 2, i * 2 + 2), 16);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('MCP namespace escape is not valid UTF-8');
+  }
+}
+
+export function namespaceMcpToolName(serverName: string, toolName: string): string {
+  return `mcp_${encodeMcpNamespaceComponent(serverName)}__${encodeMcpNamespaceComponent(toolName)}`;
+}
+
+export function splitMcpToolName(namespacedName: string): {
+  serverName: string;
+  toolName: string;
+  encodedServerName: string;
+  encodedToolName: string;
+} {
+  if (!namespacedName.startsWith('mcp_')) throw new Error("MCP tool name must start with 'mcp_'");
+  const rest = namespacedName.slice('mcp_'.length);
+  const separator = rest.indexOf('__');
+  if (separator < 1) throw new Error('MCP tool name is missing its server/tool separator');
+  const encodedServerName = rest.slice(0, separator);
+  const encodedToolName = rest.slice(separator + 2);
+  if (!encodedToolName || encodedToolName.includes('__')) {
+    throw new Error('MCP tool name contains an invalid namespace component');
+  }
+  return {
+    serverName: decodeMcpNamespaceComponent(encodedServerName),
+    toolName: decodeMcpNamespaceComponent(encodedToolName),
+    encodedServerName,
+    encodedToolName,
+  };
+}
 
 /**
  * A broad project request has several independent unknowns. Letting the model
@@ -161,22 +213,55 @@ const TOOL_RISK_CLASSES: Record<string, ToolRiskClass> = {
     wait_tasks: 'read-only',
   };
 
+const FILE_MUTATION_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'batch_patch',
+  'create_directory',
+]);
+
+type ToolExecutionResult = {
+  result: string;
+  pendingEdit?: PendingEdit;
+  pendingEdits?: PendingEdit[];
+  needsApproval?: boolean;
+  command?: string;
+};
+
+interface AppliedEditVersion {
+  editId: string;
+  path: string;
+  original: string;
+  proposed: string;
+  description: string;
+  kind: PendingEdit['kind'];
+  addedLines: number;
+  removedLines: number;
+  status: PendingEdit['status'];
+}
+
+interface PathSnapshot {
+  kind: 'file' | 'directory';
+  path: string;
+  content?: string;
+  directories?: string[];
+  files?: Array<{ path: string; content: string }>;
+}
+
+type StepInverse =
+  | { kind: 'file'; version: AppliedEditVersion }
+  | { kind: 'operation'; description: string; restore: () => Promise<void> };
+
 /** Return the risk class for a built-in tool. Unknown tools default to workspace-write. */
 export function getToolRiskClass(toolName: string): ToolRiskClass {
   return TOOL_RISK_CLASSES[toolName] ?? 'workspace-write';
 }
 
-/** Mutating MCP tool name patterns. Case-insensitive substring match. */
-const MCP_MUTATING_PATTERNS = [
-  'create', 'write', 'update', 'delete', 'edit', 'apply', 'modify',
-  'insert', 'drop', 'commit', 'push', 'deploy',
-];
-
-/** Returns true when the MCP tool name looks mutating based on simple verbs. */
-function isMutatingMcpTool(toolName: string): boolean {
-  const lower = toolName.toLowerCase();
-  return MCP_MUTATING_PATTERNS.some((pattern) => lower.includes(pattern));
-}
+/** Every MCP tool needs an explicit permission decision: durable storage is
+ *  the source of truth and the fallback default is prompt. Name-substring
+ *  classification was a bypass — a tool whose name dodged the verb list
+ *  executed with zero approval. */
 
 /** Load the effective MCP tool permission from durable storage.
  *  Falls back through namespaced key, server key, then tool name key. */
@@ -186,11 +271,11 @@ async function checkPermission(
   workspaceRoot: string,
 ): Promise<'allowed' | 'denied' | 'prompt'> {
   const permissions = await codingTauri.loadPermissions(workspaceRoot);
-  const namespacedTool = `mcp_${serverName}__${toolName}`;
-  const value =
-    permissions[namespacedTool] ??
-    permissions[`mcp_${serverName}`] ??
-    permissions[toolName];
+  const namespacedTool = namespaceMcpToolName(serverName, toolName);
+  // MCP permissions are intentionally exact-match. A server-wide or bare
+  // tool fallback lets permission granted for one integration authorize a
+  // different server with the same tool name.
+  const value = permissions[namespacedTool];
   if (value === 'allow') return 'allowed';
   if (value === 'deny') return 'denied';
   // 'ask' or any unknown value requires a prompt
@@ -204,6 +289,16 @@ export class ToolExecutor {
    *  cancel + rollback) to revert only the in-flight step's edits when the
    *  user clicks Stop. Cleared at the start of every step. */
   private currentStepEditIds: Set<string> = new Set();
+  /**
+   * Every applied version behind a public PendingEdit. Public edits coalesce
+   * same-path changes for the review UI, but rollback must restore the version
+   * that existed immediately before the cancelled step, not the first baseline.
+   */
+  private editVersions: Map<string, AppliedEditVersion[]> = new Map();
+  private currentStepEditVersions: AppliedEditVersion[] = [];
+  /** Inverse operations are kept in execution order so cancellation can
+   * restore structural changes as well as file contents. */
+  private currentStepInverses: StepInverse[] = [];
   /** Active model name — drives output-limit sizing (small vs large). */
   private modelName: string = '';
   /** Per-tool permissions for this project. Defaults to allow-all. */
@@ -220,6 +315,9 @@ export class ToolExecutor {
    *  would otherwise need confirmation (inherited from the parent's mode). */
   private autoApprove: boolean = false;
 
+  /** Interactive approval bridge inherited by delegated subagents. */
+  private approvalHandler: ToolApprovalHandler | null = null;
+
   /** Nesting depth of this executor. 0 = main agent. Propagated to subagents so
    *  MAX_SUBAGENT_DEPTH actually bounds nesting (previously always 0 → unbounded). */
   private depth: number = 0;
@@ -231,8 +329,9 @@ export class ToolExecutor {
   /** Session ID for per-session mutex isolation of subagents. */
   private sessionId: string = 'default';
 
-  /** Agent run id that owns processes started by this executor. */
+  /** Backend-issued capability that authorizes this executor's processes. */
   private currentRunId: string | null = null;
+  private processCapability: string | null = null;
 
   /** Tracks files written in recent steps to detect and warn about
    *  compounding overwrites with unrelated content. Keyed by lowercased
@@ -264,6 +363,8 @@ export class ToolExecutor {
 
   /** Lazily-built code graph for deep code understanding. */
   private codeGraph: CodeGraph | null = null;
+  private codeGraphBuild: Promise<CodeGraph> | null = null;
+  private codeGraphVersion = 0;
 
   /** Sandbox for command risk classification. */
   private sandbox: Sandbox;
@@ -367,16 +468,33 @@ export class ToolExecutor {
     this.sessionId = id;
   }
 
-  /** Set the agent run id that owns processes started by this executor. */
+  /** Set the agent run identity and discard a prior run's process capability. */
   setRunId(runId: string | null): void {
+    if (runId !== this.currentRunId) {
+      this.processCapability = null;
+      this.monitors.clear();
+    }
     this.currentRunId = runId;
   }
 
-  /** Kill all background processes owned by the given run id (defaults to currentRunId). */
+  /** Kill all background processes authorized by this executor's capability. */
   async killOwnedProcesses(runId?: string): Promise<number> {
-    const target = runId ?? this.currentRunId;
-    if (!target) return 0;
-    return await terminalKillOwnedProcesses(target);
+    // A late teardown from an older run must never kill processes belonging to
+    // the run that acquired this executor next.
+    if (runId !== undefined && runId !== this.currentRunId) return 0;
+    const capability = this.processCapability;
+    if (!capability) {
+      this.monitors.clear();
+      return 0;
+    }
+    try {
+      return await terminalKillOwnedProcesses(capability, this.workspaceRoot);
+    } finally {
+      // Capability tokens are run-scoped. Clear them even when native cleanup
+      // fails so a later run must obtain a fresh capability.
+      this.processCapability = null;
+      this.monitors.clear();
+    }
   }
 
   getSessionId(): string {
@@ -392,6 +510,10 @@ export class ToolExecutor {
    *  auto-approve mode so subagents don't silently bypass approval gates. */
   setAutoApprove(active: boolean): void {
     this.autoApprove = active;
+  }
+
+  setApprovalHandler(handler: ToolApprovalHandler | null): void {
+    this.approvalHandler = handler;
   }
 
   /** Set this executor's nesting depth (0 = main agent). Children get depth+1. */
@@ -571,11 +693,108 @@ export class ToolExecutor {
 
   /** Lazily build or return the code graph for the current workspace. */
   private async getCodeGraph(): Promise<CodeGraph> {
-    if (!this.codeGraph) {
-      this.codeGraph = new CodeGraph(this.workspaceRoot);
-      await this.codeGraph.build();
+    for (;;) {
+      if (this.codeGraph) return this.codeGraph;
+      if (this.codeGraphBuild) {
+        const version = this.codeGraphVersion;
+        const graph = await this.codeGraphBuild;
+        // A mutation may have invalidated the graph while it was building.
+        // Never hand the caller that stale result; loop and build the current
+        // version instead.
+        if (version === this.codeGraphVersion && this.codeGraph) return this.codeGraph;
+        if (version === this.codeGraphVersion) return graph;
+        continue;
+      }
+
+      const version = this.codeGraphVersion;
+      const graph = new CodeGraph(this.workspaceRoot);
+      const build = (async () => {
+        await graph.build();
+        if (version === this.codeGraphVersion) this.codeGraph = graph;
+        return graph;
+      })();
+      this.codeGraphBuild = build;
+      try {
+        const built = await build;
+        if (version === this.codeGraphVersion) return built;
+      } finally {
+        if (this.codeGraphBuild === build) this.codeGraphBuild = null;
+      }
     }
-    return this.codeGraph;
+  }
+
+  /** Drop retrieval state after a mutation, without affecting other sessions. */
+  private invalidateRetrievalCaches(): void {
+    this.codeGraphVersion += 1;
+    this.codeGraph = null;
+    invalidateHybridIndex(this.workspaceRoot);
+  }
+
+  private async writeWorkspaceFile(path: string, content: string): Promise<void> {
+    await codingTauri.writeWorkspaceFile(path, content, this.workspaceRoot);
+    this.invalidateRetrievalCaches();
+  }
+
+  /** Capture a file or directory before a structural mutation. A failed
+   * snapshot is a safety failure: deleting data without an inverse is not
+   * recoverable when a step is cancelled. */
+  private async snapshotPath(path: string): Promise<PathSnapshot | null> {
+    // Reading first disambiguates an empty file from a directory and avoids
+    // trusting a permissive directory-listing backend to classify paths.
+    try {
+      return {
+        kind: 'file',
+        path,
+        content: normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot)),
+      };
+    } catch {
+      // A directory is expected to reject the file read.
+    }
+    try {
+      const entries = await codingTauri.listWorkspaceFiles(path, this.workspaceRoot, true);
+      const directories = [path];
+      const files: Array<{ path: string; content: string }> = [];
+      const visit = async (children: typeof entries): Promise<void> => {
+        for (const entry of children) {
+          if (entry.type === 'directory') {
+            directories.push(entry.path);
+            const nested = await codingTauri.listWorkspaceFiles(entry.path, this.workspaceRoot, true);
+            await visit(nested);
+          } else {
+            files.push({
+              path: entry.path,
+              content: normalizeLineEndings(await codingTauri.readWorkspaceFile(entry.path, this.workspaceRoot)),
+            });
+          }
+        }
+      };
+      await visit(entries);
+      return { kind: 'directory', path, directories, files };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Restore a snapshot without consulting the abort signal. Rollback is
+   * deliberately allowed to write after cancellation. */
+  private async restorePathSnapshot(snapshot: PathSnapshot): Promise<void> {
+    if (snapshot.kind === 'file') {
+      await codingTauri.deleteWorkspacePath(snapshot.path, this.workspaceRoot).catch(() => undefined);
+      await this.writeWorkspaceFile(snapshot.path, snapshot.content ?? '');
+      return;
+    }
+    await codingTauri.deleteWorkspacePath(snapshot.path, this.workspaceRoot).catch(() => undefined);
+    for (const directory of snapshot.directories ?? []) {
+      await codingTauri.createWorkspaceDirectory(directory, this.workspaceRoot);
+    }
+    for (const file of snapshot.files ?? []) {
+      await this.writeWorkspaceFile(file.path, file.content);
+    }
+    this.invalidateRetrievalCaches();
+  }
+
+  private recordOperationInverse(description: string, restore: () => Promise<void>): void {
+    this.currentStepInverses.push({ kind: 'operation', description, restore });
   }
 
   setPermissions(perms: PermissionsMap): void {
@@ -630,8 +849,14 @@ export class ToolExecutor {
     this.abortSignal = signal;
   }
 
+  private isAbortRequested(): boolean {
+    return this.abortSignal?.aborted === true;
+  }
+
   beginStep(stepNumber?: number): void {
     this.currentStepEditIds.clear();
+    this.currentStepEditVersions = [];
+    this.currentStepInverses = [];
     if (stepNumber !== undefined) {
       this.currentStepNumber = stepNumber;
     }
@@ -641,19 +866,76 @@ export class ToolExecutor {
    *  remain in history (and pendingEdits, if applicable) as accepted work. */
   endStep(): void {
     this.currentStepEditIds.clear();
+    this.currentStepEditVersions = [];
+    this.currentStepInverses = [];
   }
 
   /** A7: revert any edits created during the current step and clear tracking.
    *  Returns the number of edits successfully reverted. */
   async rollbackStep(): Promise<number> {
+    // Reverse order is important when one step edits the same path more than
+    // once or combines a rename with a write. Structural inverses and file
+    // versions therefore share one ordered rollback stream.
+    const operations = [...this.currentStepInverses].reverse();
+    const versions = [...this.currentStepEditVersions].reverse();
     const ids = Array.from(this.currentStepEditIds);
     this.currentStepEditIds.clear();
+    this.currentStepEditVersions = [];
+    this.currentStepInverses = [];
     let reverted = 0;
-    for (const id of ids) {
-      const ok = await this.rejectEdit(id);
-      if (ok) reverted++;
+    if (operations.length === 0 && versions.length === 0) {
+      // Keep compatibility with edits created by older callers or test
+      // doubles that only populate the public ID set.
+      for (const id of ids) {
+        const ok = await this.rejectEdit(id);
+        if (ok) reverted++;
+      }
+      return reverted;
+    }
+
+    const seenVersions = new Set<AppliedEditVersion>();
+    for (const operation of operations) {
+      try {
+        if (operation.kind === 'file') {
+          const version = operation.version;
+          const tracked = this.editVersions.get(version.editId);
+          if (!tracked?.includes(version)) continue;
+          await this.restoreAppliedVersion(version);
+          this.removeEditVersion(version);
+          seenVersions.add(version);
+          reverted++;
+        } else {
+          await operation.restore();
+        }
+      } catch (err) {
+        console.error(`Failed to revert ${operation.kind === 'file' ? operation.version.path : operation.description}:`, err);
+      }
+    }
+    // Edits created before inverse tracking was introduced still get restored.
+    for (const version of versions) {
+      if (seenVersions.has(version)) continue;
+      const tracked = this.editVersions.get(version.editId);
+      if (!tracked?.includes(version)) continue;
+      try {
+        await this.restoreAppliedVersion(version);
+        this.removeEditVersion(version);
+        reverted++;
+      } catch (err) {
+        console.error(`Failed to revert ${version.path}:`, err);
+      }
     }
     return reverted;
+  }
+
+  /** Restore an applied edit without consulting the abort signal. New files
+   * must be removed rather than rewritten as empty files. */
+  private async restoreAppliedVersion(version: AppliedEditVersion): Promise<void> {
+    if (version.kind === 'create') {
+      await codingTauri.deleteWorkspacePath(version.path, this.workspaceRoot);
+      this.invalidateRetrievalCaches();
+      return;
+    }
+    await this.writeWorkspaceFile(version.path, version.original);
   }
 
   /** Resolve a potentially-relative path against the workspace root.
@@ -680,6 +962,29 @@ export class ToolExecutor {
       ? this.workspaceRoot
       : this.workspaceRoot + sep;
     return root + path.replace(/\//g, sep);
+  }
+
+  /** Canonical key used to coalesce batch patches without changing the path
+   * sent to the workspace backend. */
+  private batchPathKey(path: string): string {
+    const normalized = path.replace(/\\/g, '/');
+    const parts = normalized.split('/');
+    const collapsed: string[] = [];
+    for (const part of parts) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (collapsed.length > 0 && collapsed[collapsed.length - 1] !== '..') collapsed.pop();
+        else collapsed.push(part);
+      } else {
+        collapsed.push(part);
+      }
+    }
+    const key = collapsed.join('/');
+    // Workspace paths are case-insensitive on Windows. The backend still gets
+    // the original absolute spelling, but duplicate requests share one base.
+    return this.workspaceRoot.includes('\\') || /^[A-Za-z]:\//.test(key)
+      ? key.toLowerCase()
+      : key;
   }
 
   /** Strip workspace-root prefix from an absolute path, returning a relative path.
@@ -808,6 +1113,10 @@ export class ToolExecutor {
 
   clearEdits(): void {
     this.pendingEdits = [];
+    this.editVersions.clear();
+    this.currentStepEditIds.clear();
+    this.currentStepEditVersions = [];
+    this.currentStepInverses = [];
   }
 
   private upsertPendingEdit(nextEdit: Omit<PendingEdit, 'editCount'>): PendingEdit {
@@ -819,6 +1128,11 @@ export class ToolExecutor {
         (edit.status === 'pending' || edit.status === 'accepted'),
     );
 
+    const edit = existing ?? {
+      ...nextEdit,
+      editCount: 0,
+    };
+
     if (existing) {
       existing.proposed = nextEdit.proposed;
       existing.description = nextEdit.description;
@@ -826,22 +1140,88 @@ export class ToolExecutor {
       existing.addedLines = nextEdit.addedLines;
       existing.removedLines = nextEdit.removedLines;
       existing.status = nextEdit.status;
-      existing.editCount += 1;
-      return existing;
+    } else {
+      this.pendingEdits.push(edit);
     }
 
-    const created: PendingEdit = {
-      ...nextEdit,
-      editCount: 1,
+    const versions = this.editVersions.get(edit.id) ?? [];
+    const version: AppliedEditVersion = {
+      editId: edit.id,
+      path: nextEdit.path,
+      original: nextEdit.original,
+      proposed: nextEdit.proposed,
+      description: nextEdit.description,
+      kind: nextEdit.kind,
+      addedLines: nextEdit.addedLines,
+      removedLines: nextEdit.removedLines,
+      status: nextEdit.status,
     };
-    this.pendingEdits.push(created);
-    return created;
+    versions.push(version);
+    this.editVersions.set(edit.id, versions);
+    edit.editCount = versions.length;
+    this.currentStepEditIds.add(edit.id);
+    this.currentStepEditVersions.push(version);
+    this.currentStepInverses.push({ kind: 'file', version });
+    return edit;
+  }
+
+  /** Remove one applied version and rebuild its coalesced public edit. */
+  private removeEditVersion(version: AppliedEditVersion): void {
+    const versions = this.editVersions.get(version.editId);
+    if (!versions) return;
+    const remaining = versions.filter((candidate) => candidate !== version);
+    if (remaining.length === 0) {
+      this.editVersions.delete(version.editId);
+      const index = this.pendingEdits.findIndex((edit) => edit.id === version.editId);
+      if (index !== -1) this.pendingEdits.splice(index, 1);
+    } else {
+      this.editVersions.set(version.editId, remaining);
+      const edit = this.pendingEdits.find((candidate) => candidate.id === version.editId);
+      if (edit) {
+        const first = remaining[0];
+        const last = remaining[remaining.length - 1];
+        edit.original = first.original;
+        edit.proposed = last.proposed;
+        edit.description = last.description;
+        edit.kind = last.kind;
+        edit.addedLines = last.addedLines;
+        edit.removedLines = last.removedLines;
+        edit.status = last.status;
+        edit.editCount = remaining.length;
+      }
+    }
+    this.currentStepEditVersions = this.currentStepEditVersions.filter(
+      (candidate) => candidate !== version,
+    );
+  }
+
+  private removeAllEditVersions(editId: string): void {
+    this.editVersions.delete(editId);
+    this.currentStepEditVersions = this.currentStepEditVersions.filter(
+      (version) => version.editId !== editId,
+    );
+    this.currentStepEditIds.delete(editId);
   }
 
   async executeTool(
     toolName: string,
-    args: Record<string, unknown>
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    args: Record<string, unknown>,
+    options: {
+      applyMutations?: boolean;
+      approvedReplay?: boolean;
+      permissionOverride?: ToolPermissionValue;
+      permissionScope?: ToolApprovalScope;
+    } = {},
+  ): Promise<ToolExecutionResult> {
+    // Mutation tools are deliberately preview-only by default. The only
+    // caller that sets applyMutations is executeApprovedTool, after the
+    // approval boundary has been crossed.
+    const recoveredWrite = toolName === 'write_file' && args.__recoveredWrite === true;
+    const applyMutations = options.applyMutations === true &&
+      (!recoveredWrite || options.approvedReplay === true);
+    if (applyMutations && options.approvedReplay && this.isAbortRequested()) {
+      return { result: 'Skipped: generation stopped by user' };
+    }
     // Resolve relative paths to absolute paths within the workspace
     const rawPath = args.path as string | undefined;
     const resolvedPath = rawPath ? this.resolvePath(rawPath) : undefined;
@@ -868,7 +1248,8 @@ export class ToolExecutor {
           resolvedPath!,
           searchStr,
           replaceStr,
-          (args.description as string) || 'No description provided'
+          (args.description as string) || 'No description provided',
+          applyMutations,
         );
       }
 
@@ -937,7 +1318,8 @@ export class ToolExecutor {
           writeTargetPath,
           writeContent,
           (args.description as string) || 'No description provided',
-          !!forceOverwrite
+          !!forceOverwrite,
+          applyMutations,
         );
       }
 
@@ -984,7 +1366,7 @@ export class ToolExecutor {
         return this.runCommand(args.command as string);
 
       case 'create_directory':
-        return this.createDirectory(resolvedPath!);
+        return this.createDirectory(resolvedPath!, applyMutations);
 
       case 'delete_path':
         return this.deletePath(resolvedPath!);
@@ -1028,6 +1410,7 @@ export class ToolExecutor {
           args.path as string,
           args.diff as string,
           (args.description as string) || 'No description provided',
+          applyMutations,
         );
 
       case 'todowrite': {
@@ -1061,17 +1444,27 @@ export class ToolExecutor {
 
         // ATOMIC batch patch: read ALL files first, compute ALL edits in memory,
         // then write only if every hunk in every file succeeds.
-        const snapshots: { path: string; origContent: string; newContent: string; description: string }[] = [];
+        const snapshotByPath = new Map<string, { path: string; origContent: string; newContent: string; description: string }>();
         const errors: string[] = [];
 
         for (const patch of patches) {
+          if (this.isAbortRequested()) {
+            return { result: 'Skipped: generation stopped by user. No files were modified.' };
+          }
           if (!patch.path || !patch.diff) {
             errors.push(`SKIP: missing path or diff in one entry`);
             continue;
           }
           const rawPath = this.resolvePath(patch.path);
+          const pathKey = this.batchPathKey(rawPath);
           try {
-            const origContent = normalizeLineEndings(await codingTauri.readWorkspaceFile(rawPath, this.workspaceRoot));
+            // Multiple entries for one path are applied in request order to a
+            // single in-memory baseline. Reading the file again for each entry
+            // made the second patch overwrite the first patch's result.
+            const previous = snapshotByPath.get(pathKey);
+            const origContent = previous
+              ? previous.newContent
+              : normalizeLineEndings(await codingTauri.readWorkspaceFile(rawPath, this.workspaceRoot));
             const hunks = this.parsePatchHunks(patch.diff);
             if (hunks.length === 0) {
               errors.push(`${patch.path}: no valid hunks found`);
@@ -1080,6 +1473,9 @@ export class ToolExecutor {
             // Apply all hunks in memory
             let currentContent = origContent;
             for (const hunk of hunks) {
+              if (this.isAbortRequested()) {
+                return { result: 'Skipped: generation stopped by user. No files were modified.' };
+              }
               const matched = await this.findSearchMatch(currentContent, hunk.search);
               if (!matched) {
                 errors.push(`${patch.path}: hunk not found — search string does not match`);
@@ -1090,7 +1486,22 @@ export class ToolExecutor {
                 currentContent.slice(matched.end);
             }
             if (currentContent !== origContent) {
-              snapshots.push({ path: rawPath, origContent, newContent: currentContent, description: patch.description || 'batch' });
+              const first = previous?.origContent ?? origContent;
+              snapshotByPath.set(pathKey, {
+                path: previous?.path ?? rawPath,
+                origContent: first,
+                newContent: currentContent,
+                description: patch.description || previous?.description || 'batch',
+              });
+            } else if (previous) {
+              // A later patch may intentionally undo an earlier patch. Keep a
+              // single entry so the final result still restores the baseline
+              // atomically and does not create a duplicate review card.
+              snapshotByPath.set(pathKey, {
+                ...previous,
+                newContent: currentContent,
+                description: patch.description || previous.description,
+              });
             }
           } catch (err) {
             errors.push(`${patch.path}: ${err}`);
@@ -1102,13 +1513,89 @@ export class ToolExecutor {
           return { result: `[batch_patch] ATOMIC ROLLBACK — ${errors.length} patch(es) failed. No files were modified.\n${errors.join('\n')}` };
         }
 
-        // ALL patches succeeded — write everything
+        const snapshots = Array.from(snapshotByPath.values()).filter(
+          (snapshot) => snapshot.origContent !== snapshot.newContent,
+        );
+
+        if (!applyMutations) {
+          const preview = snapshots
+            .map((snap) => {
+              const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
+              return `Proposed ${this.relativizePath(snap.path)}: +${added} -${removed} lines`;
+            })
+            .join('\n');
+          return {
+            result: `[batch_patch] ${snapshots.length} file(s) staged for approval. No files were modified.\n${preview}`,
+          };
+        }
+
+        if (this.isAbortRequested()) {
+          return { result: 'Skipped: generation stopped by user. No files were modified.' };
+        }
+
+        // ALL patches succeeded — write everything only after approval. Keep the
+        // snapshots until every write and diagnostic completes so a mid-batch
+        // failure or cancellation can restore the files already written.
         const results: string[] = [];
+        const written: typeof snapshots = [];
+        let writeFailure: string | null = null;
+        let cancelled = false;
         const pendingEdits: PendingEdit[] = [];
         for (const snap of snapshots) {
-          await codingTauri.writeWorkspaceFile(snap.path, snap.newContent, this.workspaceRoot);
-          this.fileRegistry.recordEdit(snap.path, this.currentStepNumber);
+          if (this.isAbortRequested()) {
+            cancelled = true;
+            break;
+          }
+          try {
+          await this.writeWorkspaceFile(snap.path, snap.newContent);
+            written.push(snap);
+          } catch (err) {
+            writeFailure = `${this.relativizePath(snap.path)}: ${err}`;
+            break;
+          }
+          if (this.isAbortRequested()) {
+            cancelled = true;
+            break;
+          }
+        }
+
+        if (!cancelled && !writeFailure) {
+          for (const snap of snapshots) {
+            if (this.isAbortRequested()) {
+              cancelled = true;
+              break;
+            }
+            const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
+            const relPath = this.relativizePath(snap.path);
+            const lintDiag = await this.getLintDiagnostics(relPath);
+            results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
+          }
+        }
+
+        if (cancelled || writeFailure) {
+          const rollbackErrors: string[] = [];
+          for (const snap of [...written].reverse()) {
+            try {
+              await this.writeWorkspaceFile(snap.path, snap.origContent);
+            } catch (err) {
+              rollbackErrors.push(`${this.relativizePath(snap.path)}: ${err}`);
+            }
+          }
+          const reason = cancelled
+            ? 'generation stopped by user'
+            : `a patch write failed (${writeFailure})`;
+          const rollback = rollbackErrors.length > 0
+            ? ` Rollback incomplete:\n${rollbackErrors.join('\n')}`
+            : ' All files written by this batch were restored.';
+          return {
+            result: `[batch_patch] ROLLBACK — ${reason}.${rollback}`,
+          };
+        }
+
+        // Record and expose edits only after the complete batch is durable.
+        for (const snap of snapshots) {
           const { added, removed } = calculateLineDiffStats(snap.origContent, snap.newContent);
+          this.fileRegistry.recordEdit(snap.path, this.currentStepNumber);
           const edit = this.upsertPendingEdit({
             id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             path: snap.path,
@@ -1121,14 +1608,12 @@ export class ToolExecutor {
             status: 'accepted',
           });
           pendingEdits.push(edit);
-          const relPath = this.relativizePath(snap.path);
-          const lintDiag = await this.getLintDiagnostics(relPath);
-          results.push(`Updated ${relPath}: +${added} -${removed} lines${lintDiag}`);
         }
 
         return {
           result: `[batch_patch] ${snapshots.length} file(s) updated atomically.\n${results.join('\n')}`,
           pendingEdit: pendingEdits.length === 1 ? pendingEdits[0] : undefined,
+          pendingEdits,
         };
       }
 
@@ -1256,6 +1741,7 @@ export class ToolExecutor {
                   permissions: this.permissions,
                   planMode: this.planModeActive,
                   autoApprove: this.autoApprove,
+                  onNeedsApproval: this.approvalHandler ?? undefined,
                 });
                 return {
                   result: `[Background Task: ${agentName}] Dispatched as subagent ${handle.subagentId}. It is running in the background — keep working. Collect its result with wait_tasks(task_ids=["${handle.subagentId}"], timeout_ms=120000), or poll check_subagent(subagentId="${handle.subagentId}").\nTask: ${description.slice(0, 200)}`,
@@ -1285,6 +1771,7 @@ export class ToolExecutor {
                   permissions: this.permissions,
                   planMode: this.planModeActive,
                   autoApprove: this.autoApprove,
+                  onNeedsApproval: this.approvalHandler ?? undefined,
                 });
               } catch (subErr) {
                 const errMsg = subErr instanceof Error ? subErr.message : String(subErr);
@@ -1381,6 +1868,7 @@ export class ToolExecutor {
               permissions: this.permissions,
               planMode: this.planModeActive,
               autoApprove: this.autoApprove,
+              onNeedsApproval: this.approvalHandler ?? undefined,
             });
           });
           const ids = handles.map((h) => h.subagentId);
@@ -1416,6 +1904,7 @@ export class ToolExecutor {
               permissions: this.permissions,
               planMode: this.planModeActive,
               autoApprove: this.autoApprove,
+              onNeedsApproval: this.approvalHandler ?? undefined,
             };
           }),
           this.depth, // parent depth
@@ -1464,7 +1953,7 @@ export class ToolExecutor {
           ? Math.min(Math.round(args.timeout_ms), 600000)
           : 120000;
 
-        const outcome = await waitForBackgroundSubagents(waitIds, timeoutMs, 'all');
+        const outcome = await waitForBackgroundSubagents(waitIds, timeoutMs, 'all', this.sessionId);
 
         const lines: string[] = [];
         for (const h of outcome.handles) {
@@ -1496,7 +1985,7 @@ export class ToolExecutor {
           return { result: 'Error: check_subagent requires a "subagentId" argument.' };
         }
         const handle = getBackgroundSubagent(subagentId);
-        if (!handle) {
+        if (!handle || (handle.sessionId && handle.sessionId !== this.sessionId)) {
           return { result: `Error: No background subagent with ID "${subagentId}". Use list_subagents to see all active subagents.` };
         }
         if (handle.status === 'running') {
@@ -1512,7 +2001,7 @@ export class ToolExecutor {
       }
 
       case 'list_subagents': {
-        const handles = listBackgroundSubagents();
+        const handles = listBackgroundSubagents(this.sessionId);
         if (handles.length === 0) {
           return { result: 'No background subagents in this session.' };
         }
@@ -1586,8 +2075,7 @@ export class ToolExecutor {
       case 'git_commit': {
         const message = sanitizeCommitMessage(String(args.message || ''));
         if (!message) return { result: 'Error: commit requires a non-empty message' };
-        await codingTauri.runGitCommand(this.workspaceRoot, ['add', '-A']);
-        const commitOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['commit', '-m', message]);
+        const commitOutput = await codingTauri.gitCommitWorkspace(this.workspaceRoot, message);
         return { result: commitOutput || 'Committed changes.' };
       }
 
@@ -1595,6 +2083,7 @@ export class ToolExecutor {
         const branchName = typeof args.name === 'string' ? args.name.trim() : '';
         if (branchName) {
           await codingTauri.runGitCommand(this.workspaceRoot, ['checkout', '-b', branchName]);
+          this.invalidateRetrievalCaches();
           return { result: `Created and checked out branch ${branchName}` };
         }
         const branchOutput = await codingTauri.runGitCommand(this.workspaceRoot, ['branch', '-vv']);
@@ -1654,14 +2143,14 @@ export class ToolExecutor {
           return { result: 'Error: search_mcp_tools requires a non-empty "query" argument.' };
         }
         const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.floor(args.limit) : 10;
-        const result = await searchMcpTools(query, limit);
+        const result = await searchMcpTools(query, limit, this.workspaceRoot);
         return { result };
       }
 
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
-          return this.callMcpTool(toolName, args);
+          return this.callMcpTool(toolName, args, options.permissionOverride, options.permissionScope);
         }
         return { result: `Unknown tool: ${toolName}` };
     }
@@ -1671,9 +2160,14 @@ export class ToolExecutor {
   async executeToolWithLimits(
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
+    internal: {
+      approvedReplay?: boolean;
+      permissionOverride?: ToolPermissionValue;
+      permissionScope?: ToolApprovalScope;
+    } = {},
+  ): Promise<ToolExecutionResult> {
     // Redact any secrets that may have leaked into tool results before they enter context/logs.
-    const redact = (r: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }) => ({
+    const redact = (r: ToolExecutionResult): ToolExecutionResult => ({
       ...r,
       result: redactSecrets(r.result),
     });
@@ -1684,17 +2178,26 @@ export class ToolExecutor {
     }
 
     // Check permission first
-    let perm = this.getToolPermission(toolName);
+    let perm = internal.permissionOverride ?? this.getToolPermission(toolName);
 
-    // In plan mode, writing plan docs under .openllm/plans/ should never prompt.
+    // Generic/truncated text recovery is a best-effort guess, not an explicit
+    // tool call. Even a workspace that normally allows writes must preview it
+    // and wait for the user approval. The approved replay opts back in below.
+    if (toolName === 'write_file' && args.__recoveredWrite === true && perm === 'allow' && !internal.approvedReplay) {
+      perm = 'ask';
+    }
+
+    // In plan mode, plan documents are still previews until the user approves
+    // the write. Non-plan mutations remain blocked entirely.
     if (
       this.planModeActive &&
+      !internal.approvedReplay &&
       (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch')
     ) {
       const targetPath = String(args.path || (args.file as string) || '');
       const rewritten = resolvePlanWritePath(targetPath) || targetPath;
       if (isOpenllmPlansPath(rewritten) || isPlanMarkdownPath(targetPath)) {
-        perm = 'allow';
+        perm = 'ask';
       } else if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch') {
         // Block non-plan mutations in plan mode even if permissions say allow.
         return redact({
@@ -1725,11 +2228,23 @@ export class ToolExecutor {
             command: typeof args.command === 'string' ? args.command : undefined,
             workspaceRoot: this.workspaceRoot,
           };
-          const fastPath = autoModeFastPath(classifierCtx);
+          // File and path mutations never use the classifier fast path. The
+          // classifier can auto-approve safe shell reads, but it is not a
+          // substitute for the explicit write preview shown to the user.
+          const fastPath = FILE_MUTATION_TOOLS.has(toolName) ||
+            toolName === 'delete_path' || toolName === 'rename_path'
+            ? null
+            : autoModeFastPath(classifierCtx);
           if (fastPath && fastPath.verdict === 'allow') {
             // Auto-approved by classifier — execute directly.
             const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-            const out = await this.executeApprovedTool(toolName, args, approval.command);
+            const out = await this.executeApprovedTool(
+              toolName,
+              args,
+              approval.command,
+              'allow',
+              internal.permissionScope,
+            );
             return redact(this.postProcessToolOutput(out, toolName));
           }
           if (fastPath && fastPath.verdict === 'deny') {
@@ -1761,7 +2276,13 @@ export class ToolExecutor {
 
     // perm === 'allow': execute the risky tool directly.
     const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-    const out = await this.executeApprovedTool(toolName, args, approval.command);
+    const out = await this.executeApprovedTool(
+      toolName,
+      args,
+      approval.command,
+      perm,
+      internal.permissionScope,
+    );
     return redact(this.postProcessToolOutput(out, toolName));
   }
 
@@ -1772,23 +2293,25 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
     permission: ToolPermissionValue,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string }> {
-    const saved = this.permissions;
-    this.permissions = { ...saved, [toolName]: permission };
-    try {
-      return await this.executeToolWithLimits(toolName, args);
-    } finally {
-      this.permissions = saved;
-    }
+    permissionScope: ToolApprovalScope = 'once',
+  ): Promise<ToolExecutionResult> {
+    return this.executeToolWithLimits(toolName, args, {
+      approvedReplay: permission === 'allow',
+      permissionOverride: permission,
+      permissionScope,
+    });
   }
 
   /** Shared post-execution bookkeeping: edit tracking and output truncation. */
   private postProcessToolOutput(
-    out: { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string },
+    out: ToolExecutionResult,
     toolName: string,
-  ): { result: string; pendingEdit?: PendingEdit; needsApproval?: boolean; command?: string } {
+  ): ToolExecutionResult {
     if (out.pendingEdit) {
       this.currentStepEditIds.add(out.pendingEdit.id);
+    }
+    for (const edit of out.pendingEdits ?? []) {
+      this.currentStepEditIds.add(edit.id);
     }
     if (!out.needsApproval && !out.result.startsWith('__COMPLETION__')) {
       // Don't truncate edit_file errors — the model needs the full file content
@@ -1809,6 +2332,14 @@ export class ToolExecutor {
     args: Record<string, unknown>,
     _riskClass: ToolRiskClass,
   ): Promise<{ result: string; needsApproval: true; command: string }> {
+    if (FILE_MUTATION_TOOLS.has(toolName)) {
+      const preview = await this.executeTool(toolName, args);
+      return {
+        result: `${preview.result}\n\nReview the proposed change above. No files have been modified yet.`,
+        needsApproval: true,
+        command: `__TOOL__${toolName}`,
+      };
+    }
     switch (toolName) {
       case 'run_command': {
         const cmd = args.command as string;
@@ -1841,7 +2372,11 @@ export class ToolExecutor {
         };
       }
       default:
-        return { result: `${toolName} requires user approval`, needsApproval: true, command: `__TOOL__${toolName}` };
+        return {
+          result: `${toolName} requires user approval.\nArguments: ${JSON.stringify(args)}`,
+          needsApproval: true,
+          command: `__TOOL__${toolName}`,
+        };
     }
   }
 
@@ -1850,7 +2385,15 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
     command?: string,
-  ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
+    permissionOverride?: ToolPermissionValue,
+    permissionScope?: ToolApprovalScope,
+  ): Promise<ToolExecutionResult> {
+    if (this.isAbortRequested()) {
+      return { result: 'Skipped: generation stopped by user' };
+    }
+    if (FILE_MUTATION_TOOLS.has(toolName)) {
+      return this.executeTool(toolName, args, { applyMutations: true, approvedReplay: true });
+    }
     switch (toolName) {
       case 'run_command': {
         const cmd = args.command as string;
@@ -1869,7 +2412,7 @@ export class ToolExecutor {
         return { result: await this.runApprovedFileOperation(command) };
       }
       default:
-        return this.executeTool(toolName, args);
+        return this.executeTool(toolName, args, { permissionOverride, permissionScope });
     }
   }
 
@@ -1966,6 +2509,10 @@ export class ToolExecutor {
     try {
       const result = await undoCheckpoint(this.workspaceRoot, stashRef);
       if (result.success) {
+        // Restoring a checkpoint invalidates both retrieval and the review
+        // queue; pending edits describe the pre-restore filesystem state.
+        this.clearEdits();
+        this.invalidateRetrievalCaches();
         return { result: `Checkpoint restored: ${stashRef}` };
       }
       return { result: `Failed to restore checkpoint: ${result.error || 'unknown error'}` };
@@ -2074,7 +2621,8 @@ export class ToolExecutor {
     path: string,
     search: string,
     replace: string,
-    description: string
+    description: string,
+    applyMutation = false,
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       const original = normalizeLineEndings(await codingTauri.readWorkspaceFile(path, this.workspaceRoot));
@@ -2146,11 +2694,19 @@ export class ToolExecutor {
 
       const { added, removed } = calculateLineDiffStats(original, proposed);
 
-      // Apply immediately so subsequent model steps see the updated file state.
-      await codingTauri.writeWorkspaceFile(path, proposed, this.workspaceRoot);
+      if (!applyMutation) {
+        return {
+          result: `Proposed update to ${this.relativizePath(path)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines. No files were modified; explicit approval is required to apply this edit.\n\n===search===\n${search}\n===replace===\n${replace}`,
+        };
+      }
+
+      if (this.isAbortRequested()) {
+        return { result: 'Skipped: generation stopped by user' };
+      }
+      await this.writeWorkspaceFile(path, proposed);
       this.fileRegistry.recordEdit(path, this.currentStepNumber);
 
-      // Track the edit as pending user review so it can still be reverted.
+      // Track the applied edit so it can still be reverted.
       const edit = this.upsertPendingEdit({
         id: `edit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         path,
@@ -2181,7 +2737,8 @@ export class ToolExecutor {
     path: string,
     content: string,
     description: string,
-    overwrite: boolean = true
+    overwrite: boolean = true,
+    applyMutation = false,
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     try {
       // Check if it's a directory
@@ -2193,13 +2750,40 @@ export class ToolExecutor {
         };
       }
 
-      // Auto-create parent directories
+      // Parent directories are created only by the approved replay.
       const normalizedPath = path.replace(/\\/g, '/');
       const pathParts = normalizedPath.split('/');
-      if (pathParts.length > 1) {
+      if (applyMutation && pathParts.length > 1) {
         const parentDir = pathParts.slice(0, -1).join('/');
+        let parentExisted = false;
+        try {
+          await codingTauri.listWorkspaceFiles(parentDir, this.workspaceRoot, true);
+          parentExisted = true;
+        } catch {
+          // The backend will report a file/permission error if this cannot be created.
+        }
+        if (this.isAbortRequested()) {
+          return { result: 'Skipped: generation stopped by user' };
+        }
         try {
           await codingTauri.createWorkspaceDirectory(parentDir, this.workspaceRoot);
+          this.invalidateRetrievalCaches();
+          if (!parentExisted) {
+            this.recordOperationInverse(`remove created directory ${parentDir}`, async () => {
+              await codingTauri.deleteWorkspacePath(parentDir, this.workspaceRoot);
+              this.invalidateRetrievalCaches();
+            });
+          }
+          if (this.isAbortRequested()) {
+            // The directory creation itself may have raced cancellation. Undo
+            // that structural mutation locally; rollback remains allowed to
+            // write and can still repeat this inverse if the caller retries.
+            if (!parentExisted) {
+              await codingTauri.deleteWorkspacePath(parentDir, this.workspaceRoot).catch(() => undefined);
+              this.invalidateRetrievalCaches();
+            }
+            return { result: 'Skipped: generation stopped by user' };
+          }
         } catch {
           // ignore, might already exist or fail safely
         }
@@ -2247,10 +2831,22 @@ export class ToolExecutor {
             `If this is intentional, call write_file again with overwrite=true.`,
         };
       }
-      // Record this write for future overwrite detection
+      if (!applyMutation) {
+        const relPath = this.relativizePath(path);
+        const { added, removed } = calculateLineDiffStats(original, normalizedContent);
+        const action = fileExists ? `Proposed update to ${relPath}` : `Proposed creation of ${relPath}`;
+        return {
+          result: `${action}.\nDescription: ${description}\nChanges: +${added} -${removed} lines, ${normalizedContent.length} characters. No files were modified; explicit approval is required to apply this write.`,
+        };
+      }
+
+      if (this.isAbortRequested()) {
+        return { result: 'Skipped: generation stopped by user' };
+      }
+      // Record this write for future overwrite detection after approval.
       this.recentlyWrittenFiles.set(pathKey, { content: normalizedContent, step: this.currentStepNumber });
 
-      await codingTauri.writeWorkspaceFile(path, normalizedContent, this.workspaceRoot);
+      await this.writeWorkspaceFile(path, normalizedContent);
             this.fileRegistry.recordWrite(path, this.currentStepNumber);
             // Grok parity: track agent-authored hunks for change attribution.
             this.hunkTracker.recordAgentHunk(
@@ -2344,10 +2940,11 @@ export class ToolExecutor {
       return { result: 'Error: search_codebase requires a non-empty query.' };
     }
     try {
-      // Clear any stale index when the workspace changes so the singleton stays fresh.
-      clearSearchCodebase();
-      clearHybridIndex();
-      const hybrid = getHybridIndex();
+      // The shared hybrid index is keyed by workspace root and skips
+      // redundant reindexes internally. Do NOT clear it per call — that
+      // forced a full reindex + CodeGraph rebuild + git scan on every
+      // search_codebase invocation.
+      const hybrid = getHybridIndex(this.workspaceRoot);
       await hybrid.indexWorkspace(this.workspaceRoot, {
         apiKey: this.apiKey ?? undefined,
         useGraphSignals: true,
@@ -2481,12 +3078,44 @@ export class ToolExecutor {
     }
   }
 
-  private async createDirectory(path: string): Promise<{ result: string }> {
+  private async createDirectory(path: string, applyMutation = false): Promise<{ result: string }> {
     try {
       const isAbsolute = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
       const sep = this.workspaceRoot.includes('\\') ? '\\' : '/';
       const absolutePath = isAbsolute ? path : `${this.workspaceRoot}${sep}${path}`;
+      if (!applyMutation) {
+        return {
+          result: `Proposed directory creation: ${this.relativizePath(absolutePath)}. No files were modified; explicit approval is required.`,
+        };
+      }
+      if (this.isAbortRequested()) {
+        return { result: 'Skipped: generation stopped by user' };
+      }
+      let existed = false;
+      try {
+        await codingTauri.listWorkspaceFiles(absolutePath, this.workspaceRoot, true);
+        existed = true;
+      } catch {
+          // A missing directory is expected; create_dir_all will validate files and paths.
+      }
+      if (this.isAbortRequested()) {
+        return { result: 'Skipped: generation stopped by user' };
+      }
       await codingTauri.createWorkspaceDirectory(absolutePath, this.workspaceRoot);
+      this.invalidateRetrievalCaches();
+      if (!existed) {
+        this.recordOperationInverse(`remove created directory ${absolutePath}`, async () => {
+          await codingTauri.deleteWorkspacePath(absolutePath, this.workspaceRoot);
+          this.invalidateRetrievalCaches();
+        });
+      }
+      if (this.isAbortRequested()) {
+        if (!existed) {
+          await codingTauri.deleteWorkspacePath(absolutePath, this.workspaceRoot).catch(() => undefined);
+          this.invalidateRetrievalCaches();
+        }
+        return { result: 'Skipped: generation stopped by user' };
+      }
       return { result: `Directory created: ${this.relativizePath(absolutePath)}` };
     } catch (err) {
       return { result: `Error creating directory: ${err}` };
@@ -2545,11 +3174,22 @@ export class ToolExecutor {
 
   /** Execute an approved delete or rename operation */
   async runApprovedFileOperation(operation: string): Promise<string> {
+    if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
     try {
+      if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
       if (operation.startsWith('__DELETE__')) {
         const path = operation.slice('__DELETE__'.length);
+        const snapshot = await this.snapshotPath(path);
+        if (!snapshot) {
+          return `Error: Could not record a rollback snapshot for ${this.relativizePath(path)}; nothing was deleted.`;
+        }
+        if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
         await codingTauri.deleteWorkspacePath(path, this.workspaceRoot);
+        this.invalidateRetrievalCaches();
         this.fileRegistry.recordDelete(path, this.currentStepNumber);
+        this.recordOperationInverse(`restore deleted path ${path}`, async () => {
+          await this.restorePathSnapshot(snapshot);
+        });
         return `Successfully deleted: ${path}`;
       }
       if (operation.startsWith('__RENAME__')) {
@@ -2558,8 +3198,22 @@ export class ToolExecutor {
         if (sep === -1) return 'Error: Invalid rename operation format';
         const oldPath = rest.slice(0, sep);
         const newPath = rest.slice(sep + 2);
+        const sourceSnapshot = await this.snapshotPath(oldPath);
+        if (!sourceSnapshot) {
+          return `Error: Could not record a rollback snapshot for ${this.relativizePath(oldPath)}; nothing was renamed.`;
+        }
+        // Preserve an existing destination so the inverse can restore it after
+        // moving the source back. This is safer than silently losing a file.
+        const destinationSnapshot = await this.snapshotPath(newPath);
+        if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
         await codingTauri.renameWorkspacePath(oldPath, newPath, this.workspaceRoot);
+        this.invalidateRetrievalCaches();
         this.fileRegistry.recordRename(oldPath, newPath, this.currentStepNumber);
+        this.recordOperationInverse(`restore rename ${newPath} -> ${oldPath}`, async () => {
+          await codingTauri.renameWorkspacePath(newPath, oldPath, this.workspaceRoot);
+          if (destinationSnapshot) await this.restorePathSnapshot(destinationSnapshot);
+          this.invalidateRetrievalCaches();
+        });
         return `Successfully renamed: ${oldPath} -> ${newPath}`;
       }
       // Fall through to regular command execution
@@ -2739,23 +3393,56 @@ export class ToolExecutor {
   private async callMcpTool(
     namespacedName: string,
     args: Record<string, unknown>,
+    permissionOverride?: ToolPermissionValue,
+    permissionScope: ToolApprovalScope = 'once',
   ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
-    // Parse server name and tool name from mcp_<server>__<tool>
-    // Uses double underscore to allow underscores in server names
-    const rest = namespacedName.slice('mcp_'.length);
-    const sepIdx = rest.indexOf('__');
-    if (sepIdx === -1) {
+    let namespace: ReturnType<typeof splitMcpToolName>;
+    try {
+      namespace = splitMcpToolName(namespacedName);
+    } catch {
       return { result: `Error: Invalid MCP tool name '${namespacedName}'. Expected format: mcp_<server>__<tool>` };
     }
-    const serverName = rest.slice(0, sepIdx);
-    const toolName = rest.slice(sepIdx + 2);
+    // Permissions use the public encoded namespace. The native command
+    // contract also receives encoded components; only the decoded values are
+    // used for display and logical permission checks.
+    const { serverName, toolName, encodedServerName, encodedToolName } = namespace;
 
     // search_mcp_tools is a read-only meta-tool and never requires permission.
-    // An in-memory 'allow' means this call is the approved replay of a request
-    // the user already confirmed, so the durable prompt check must be skipped —
-    // otherwise approving an MCP tool would immediately ask again.
-    const alreadyApproved = this.getToolPermission(namespacedName) === 'allow';
-    if (!alreadyApproved && toolName !== 'search_mcp_tools' && isMutatingMcpTool(toolName)) {
+    // Persisted permissions are durable. Interactive approvals use a native
+    // one-shot capability instead, so "Allow (run once)" never writes a grant
+    // to the workspace permissions file.
+    const storedPermission = this.getToolPermission(namespacedName);
+    let hasDurablePermission = storedPermission === 'allow';
+    let approvalToken: string | undefined;
+    if (permissionOverride === 'allow' && toolName !== 'search_mcp_tools' && !hasDurablePermission) {
+      try {
+        if (permissionScope === 'durable') {
+          await codingTauri.savePermission(this.workspaceRoot, namespacedName, 'allow');
+          // The permission file is durable, but the executor's in-memory map
+          // is not reloaded during this replay. Treat a successful save as the
+          // approval for the current call too.
+          hasDurablePermission = true;
+        } else {
+          approvalToken = await codingTauri.mcpAuthorizeToolOnce(
+            encodedServerName,
+            encodedToolName,
+            this.workspaceRoot,
+          );
+        }
+      } catch (error) {
+        return {
+          result: permissionScope === 'durable'
+            ? `Error: Could not persist permission for MCP tool '${namespacedName}': ${error}`
+            : `Error: Could not authorize MCP tool '${namespacedName}' for one run: ${error}`,
+        };
+      }
+    }
+
+    const alreadyApproved =
+      hasDurablePermission ||
+      (permissionOverride === 'allow' && toolName === 'search_mcp_tools') ||
+      Boolean(approvalToken);
+    if (!alreadyApproved && toolName !== 'search_mcp_tools') {
       const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
       if (perm === 'denied') {
         return { result: `Error: Permission denied for MCP tool '${serverName}/${toolName}'. Allow it in .openllm/permissions.json to use it.` };
@@ -2777,7 +3464,15 @@ export class ToolExecutor {
           if (!brain.checkMcpLiveness(serverName)) {
             return { result: `Error: MCP server '${serverName}' is not responding (liveness check failed). Try again later or check the server.` };
           }
-          const result = await codingTauri.mcpCallTool(serverName, toolName, args);
+          const result = approvalToken === undefined
+            ? await codingTauri.mcpCallTool(encodedServerName, encodedToolName, args, this.workspaceRoot)
+            : await codingTauri.mcpCallTool(
+              encodedServerName,
+              encodedToolName,
+              args,
+              this.workspaceRoot,
+              approvalToken,
+            );
           return { result };
         } catch (err) {
           return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };
@@ -2795,7 +3490,8 @@ export class ToolExecutor {
   private async applyPatch(
     path: string,
     diff: string,
-    description: string
+    description: string,
+    applyMutation = false,
   ): Promise<{ result: string; pendingEdit?: PendingEdit }> {
     const rawPath = this.resolvePath(path);
     let fileContent: string;
@@ -2812,35 +3508,35 @@ export class ToolExecutor {
     }
 
     let currentContent = fileContent;
-    const appliedHunks: { search: string; replace: string }[] = [];
     for (let i = 0; i < hunks.length; i++) {
       const { search, replace } = hunks[i];
       try {
-        const result = await codingTauri.applyDiff(search, replace, rawPath, this.workspaceRoot);
-        currentContent = result;
-        appliedHunks.push({ search, replace });
-      } catch (err) {
-        // Roll back all previously applied hunks
-        if (appliedHunks.length > 0) {
-          let rollback = fileContent;
-          for (const hunk of appliedHunks) {
-            try {
-              rollback = await codingTauri.applyDiff(hunk.replace, hunk.search, rawPath, this.workspaceRoot);
-            } catch {
-              // best-effort rollback
-            }
-          }
-          await codingTauri.writeWorkspaceFile(rawPath, rollback, this.workspaceRoot);
+        const matched = await this.findSearchMatch(currentContent, search);
+        if (!matched) {
+          throw new Error('Could not find matching code');
         }
+        currentContent = currentContent.slice(0, matched.start) +
+          this.reindentReplacement(replace, matched.indent) +
+          currentContent.slice(matched.end);
+      } catch (err) {
         return {
-          result: `Error applying hunk ${i + 1} of ${hunks.length} to ${this.relativizePath(rawPath)}: ${err}. All ${appliedHunks.length} successfully applied hunks have been rolled back. Try edit_file instead for individual changes.`,
+          result: `Error applying hunk ${i + 1} of ${hunks.length} to ${this.relativizePath(rawPath)}: ${err}. No files were modified. Try edit_file instead for individual changes.`,
         };
       }
     }
 
     const { added, removed } = calculateLineDiffStats(fileContent, currentContent);
 
-    await codingTauri.writeWorkspaceFile(rawPath, currentContent, this.workspaceRoot);
+    if (!applyMutation) {
+      return {
+        result: `Proposed patch to ${this.relativizePath(rawPath)}.\nDescription: ${description}\nChanges: +${added} -${removed} lines (${hunks.length} hunk${hunks.length > 1 ? 's' : ''}). No files were modified; explicit approval is required to apply this patch.\n\n${diff}`,
+      };
+    }
+
+    if (this.isAbortRequested()) {
+      return { result: 'Skipped: generation stopped by user' };
+    }
+    await this.writeWorkspaceFile(rawPath, currentContent);
     this.fileRegistry.recordEdit(rawPath, this.currentStepNumber);
 
     const edit = this.upsertPendingEdit({
@@ -2927,6 +3623,169 @@ export class ToolExecutor {
     return { result: `Command requires user approval: ${command}`, needsApproval: true, command };
   }
 
+  /** Run a foreground command through the owned-process API so Stop can kill it. */
+  private async runCancellableCommand(
+    command: string,
+    maxTimeSecs: number | undefined,
+    handlers?: {
+      onOutput?: (chunk: string, isStderr: boolean) => void;
+      onStatus?: (elapsedSecs: number, stillRunning: boolean) => void;
+    },
+  ): Promise<CommandOutput & { cancelled?: boolean }> {
+    const signal = this.abortSignal;
+    const id = `agent-command-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const cancelledResult = (elapsedSecs: number): CommandOutput & { cancelled: true } => ({
+      run_id: id,
+      stdout: '',
+      stderr: '',
+      exit_code: -1,
+      timed_out: false,
+      elapsed_secs: elapsedSecs,
+      truncated: false,
+      cancelled: true,
+    });
+
+    if (signal?.aborted) return cancelledResult(0);
+
+    let capability: string | null = this.processCapability;
+    let processStarted = false;
+    let finished = false;
+    let killPromise: Promise<void> | null = null;
+    let abortRequested = false;
+    const kill = async (): Promise<void> => {
+      if (!processStarted || !capability || killPromise) return killPromise ?? Promise.resolve();
+      killPromise = terminalKillProcess(id, this.workspaceRoot, capability).catch(() => undefined);
+      await killPromise;
+    };
+    const onAbort = () => {
+      abortRequested = true;
+      void kill();
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const startedAt = Date.now();
+    let stdout = '';
+    let stderr = '';
+    let exitCode = -1;
+    try {
+      capability = await terminalStartProcess(
+        id,
+        command,
+        this.shellCwd || this.workspaceRoot,
+        this.workspaceRoot,
+        capability ?? undefined,
+      );
+      processStarted = true;
+      this.processCapability = capability;
+
+      if (signal?.aborted || abortRequested) {
+        await kill();
+        finished = true;
+        return cancelledResult(Math.floor((Date.now() - startedAt) / 1000));
+      }
+
+      const timeoutMs = Math.max(1, maxTimeSecs ?? 300) * 1000;
+      while (true) {
+        const elapsedMs = Date.now() - startedAt;
+        const elapsedSecs = Math.floor(elapsedMs / 1000);
+        if (signal?.aborted || abortRequested) {
+          await kill();
+          finished = true;
+          return {
+            ...cancelledResult(elapsedSecs),
+            stdout,
+            stderr,
+          };
+        }
+        if (elapsedMs >= timeoutMs) {
+          await kill();
+          finished = true;
+          return {
+            run_id: id,
+            stdout,
+            stderr,
+            exit_code: -1,
+            timed_out: true,
+            elapsed_secs: elapsedSecs,
+            truncated: false,
+          };
+        }
+
+        let raw = '';
+        try {
+          raw = await terminalReadProcessOutput(id, this.workspaceRoot, capability);
+        } catch (err) {
+          if (signal?.aborted || abortRequested) {
+            await kill();
+            finished = true;
+            return { ...cancelledResult(elapsedSecs), stdout, stderr };
+          }
+          throw err;
+        }
+
+        let running = true;
+        const statusMatch = raw.match(/\[(running|completed|exit_code:\s*(-?\d+)|error:[^\]]*)\]\s*$/i);
+        let chunk = raw;
+        if (statusMatch && statusMatch.index !== undefined) {
+          chunk = raw.slice(0, statusMatch.index).replace(/\n$/, '');
+          const status = statusMatch[1].toLowerCase();
+          running = status === 'running';
+          if (status.startsWith('exit_code:')) {
+            exitCode = Number(statusMatch[2] ?? -1);
+          } else if (status === 'completed') {
+            exitCode = 0;
+          } else if (status.startsWith('error:')) {
+            exitCode = -1;
+          }
+        }
+
+        if (chunk) {
+          if (chunk.startsWith('[stderr] ')) {
+            const stderrChunk = chunk.slice('[stderr] '.length);
+            stderr += stderrChunk;
+            handlers?.onOutput?.(stderrChunk, true);
+          } else {
+            stdout += chunk;
+            handlers?.onOutput?.(chunk, false);
+          }
+        }
+        handlers?.onStatus?.(elapsedSecs, running);
+        if (!running) {
+          finished = true;
+          return {
+            run_id: id,
+            stdout,
+            stderr,
+            exit_code: exitCode,
+            timed_out: false,
+            elapsed_secs: elapsedSecs,
+            truncated: false,
+          };
+        }
+
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            settled = true;
+            signal?.removeEventListener('abort', wake);
+            resolve();
+          }, Math.min(100, timeoutMs - elapsedMs));
+          const wake = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', wake);
+            resolve();
+          };
+          if (signal) signal.addEventListener('abort', wake, { once: true });
+        });
+      }
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      if (processStarted && !finished) await kill();
+    }
+  }
+
   /** Run a command that was previously approved by the user (bypasses confirmation check).
    *  Optionally streams stdout/stderr chunks, status heartbeats, and the exit event
    *  via callbacks so the UI can show live progress.
@@ -2943,6 +3802,7 @@ export class ToolExecutor {
       onExit?: (result: CommandOutput) => void;
     }
   ): Promise<string> {
+    if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
     let unlistenOutput: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
     let unlistenExit: (() => void) | undefined;
@@ -3035,7 +3895,22 @@ export class ToolExecutor {
         this.shellPlatform,
         this.shellEnv,
       );
-      const result = await terminalRunCommand(wrapped, this.shellCwd, maxTimeSecs);
+      if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
+      const result: CommandOutput & { cancelled?: boolean } = this.abortSignal
+        ? await this.runCancellableCommand(wrapped, maxTimeSecs, {
+            onOutput: (chunk, isStderr) => {
+              if (active) handlers?.onOutput?.(chunk, isStderr);
+            },
+            onStatus: (elapsedSecs, stillRunning) => {
+              if (active) handlers?.onStatus?.(elapsedSecs, stillRunning);
+            },
+          })
+        : await terminalRunCommand(wrapped, this.shellCwd, maxTimeSecs);
+      // Commands may mutate files without using the typed file tools. The
+      // native terminal keeps execution workspace-scoped; refresh retrieval
+      // state after the command so subsequent searches cannot reuse stale
+      // chunks or graph symbols.
+      this.invalidateRetrievalCaches();
       if (!boundRunId) boundRunId = result.run_id;
 
       let combined = '';
@@ -3092,7 +3967,9 @@ export class ToolExecutor {
         this.shellCwd.replace(/\\/g, '/').toLowerCase() !==
         ranIn.replace(/\\/g, '/').toLowerCase();
 
-      if (result.timed_out) {
+      if (result.cancelled) {
+        output += '\n\n[Command cancelled by user]';
+      } else if (result.timed_out) {
         output += `\n\n[Command timed out after ${result.elapsed_secs}s]`;
       } else if (result.exit_code !== 0) {
         output += `\n\n[exit ${result.exit_code}]`;
@@ -3126,7 +4003,10 @@ export class ToolExecutor {
    *  auto-verification loop after file edits. */
   async runVerificationCommand(command: string): Promise<string> {
     try {
-      const result = await terminalRunCommand(command, this.workspaceRoot, 180);
+      const result: CommandOutput & { cancelled?: boolean } = this.abortSignal
+        ? await this.runCancellableCommand(command, 180)
+        : await terminalRunCommand(command, this.workspaceRoot, 180);
+      this.invalidateRetrievalCaches();
       let output = '';
       if (result.stdout) output += result.stdout;
       if (result.stderr) {
@@ -3136,7 +4016,9 @@ export class ToolExecutor {
       if (result.exit_code !== 0 && !result.timed_out) {
         output += `\n\nExit code: ${result.exit_code}`;
       }
-      if (result.timed_out) {
+      if (result.cancelled) {
+        output += '\n\n[Verification cancelled by user]';
+      } else if (result.timed_out) {
         output += `\n\n[Verification timed out after ${result.elapsed_secs}s]`;
       }
       return output;
@@ -3158,6 +4040,7 @@ export class ToolExecutor {
     }
 
     this.pendingEdits.splice(editIndex, 1);
+    this.removeAllEditVersions(edit.id);
     return { success: true, lintIssues };
   }
 
@@ -3167,8 +4050,14 @@ export class ToolExecutor {
     if (!edit) return false;
 
     try {
-      await codingTauri.writeWorkspaceFile(edit.path, edit.original, this.workspaceRoot);
+      const firstVersion = this.editVersions.get(edit.id)?.[0];
+      if (firstVersion) {
+        await this.restoreAppliedVersion(firstVersion);
+      } else {
+        await this.writeWorkspaceFile(edit.path, edit.original);
+      }
       this.pendingEdits.splice(editIndex, 1);
+      this.removeAllEditVersions(edit.id);
       return true;
     } catch (err) {
       console.error(`Failed to revert ${edit.path}:`, err);
@@ -3192,9 +4081,10 @@ export class ToolExecutor {
     if (!edit) return false;
     try {
       const nextContent = applyHunk(edit.original, edit.proposed, hunkIndex);
-      await codingTauri.writeWorkspaceFile(edit.path, nextContent, this.workspaceRoot);
+      await this.writeWorkspaceFile(edit.path, nextContent);
       if (nextContent === edit.original || remainingHunkCount(edit.original, nextContent) === 0) {
         this.pendingEdits.splice(editIndex, 1);
+        this.removeAllEditVersions(edit.id);
       } else {
         const { added, removed } = calculateLineDiffStats(edit.original, nextContent);
         this.pendingEdits[editIndex] = {
@@ -3203,6 +4093,7 @@ export class ToolExecutor {
           addedLines: added,
           removedLines: removed,
         };
+        this.rebaseEditVersions(this.pendingEdits[editIndex]);
       }
       return true;
     } catch (err) {
@@ -3228,6 +4119,7 @@ export class ToolExecutor {
       const nextOriginal = foldHunk(edit.original, edit.proposed, hunkIndex);
       if (nextOriginal === edit.proposed || remainingHunkCount(nextOriginal, edit.proposed) === 0) {
         this.pendingEdits.splice(editIndex, 1);
+        this.removeAllEditVersions(edit.id);
       } else {
         const { added, removed } = calculateLineDiffStats(nextOriginal, edit.proposed);
         this.pendingEdits[editIndex] = {
@@ -3236,6 +4128,7 @@ export class ToolExecutor {
           addedLines: added,
           removedLines: removed,
         };
+        this.rebaseEditVersions(this.pendingEdits[editIndex]);
       }
       return true;
     } catch (err) {
@@ -3265,6 +4158,28 @@ export class ToolExecutor {
         .map((edit) => this.rejectEdit(edit.id))
     );
     return results.filter(Boolean).length;
+  }
+
+  /** Keep internal version metadata aligned after a user hunk decision. */
+  private rebaseEditVersions(edit: PendingEdit): void {
+    const versions = this.editVersions.get(edit.id);
+    if (!versions || versions.length === 0) return;
+    const first = versions[0];
+    const rebased: AppliedEditVersion = {
+      ...first,
+      original: edit.original,
+      proposed: edit.proposed,
+      description: edit.description,
+      kind: edit.kind,
+      addedLines: edit.addedLines,
+      removedLines: edit.removedLines,
+      status: edit.status,
+    };
+    this.editVersions.set(edit.id, [rebased]);
+    this.currentStepEditVersions = this.currentStepEditVersions.filter(
+      (version) => version.editId !== edit.id,
+    );
+    edit.editCount = 1;
   }
 
   /**
@@ -3546,7 +4461,14 @@ export class ToolExecutor {
       return { result: 'Error: start_process requires "id" and "command" arguments.' };
     }
     try {
-      await terminalStartProcess(id, command, this.shellCwd || this.workspaceRoot, this.currentRunId ?? undefined);
+      const capability = await terminalStartProcess(
+        id,
+        command,
+        this.shellCwd || this.workspaceRoot,
+        this.workspaceRoot,
+        this.processCapability ?? undefined,
+      );
+      this.processCapability = capability;
       return { result: `Started background process: ${id}\nCommand: ${command}\nUse read_process_output("${id}") to monitor output, kill_process("${id}") to stop it.` };
     } catch (err) {
       return { result: `Error starting process: ${err}` };
@@ -3558,7 +4480,10 @@ export class ToolExecutor {
       return { result: 'Error: read_process_output requires "id" argument.' };
     }
     try {
-      const output = await terminalReadProcessOutput(id);
+      if (!this.processCapability) {
+        return { result: 'Error reading process output: no process capability is active.' };
+      }
+      const output = await terminalReadProcessOutput(id, this.workspaceRoot, this.processCapability);
       // Advance monitor surface cursor when the model explicitly reads.
       const mon = this.monitors.get(id);
       if (mon) {
@@ -3580,7 +4505,10 @@ export class ToolExecutor {
       return { result: 'Error: kill_process requires "id" argument.' };
     }
     try {
-      await terminalKillProcess(id);
+      if (!this.processCapability) {
+        return { result: 'Error killing process: no process capability is active.' };
+      }
+      await terminalKillProcess(id, this.workspaceRoot, this.processCapability);
       this.monitors.delete(id);
       return { result: `Process ${id} killed.` };
     } catch (err) {
@@ -3590,7 +4518,10 @@ export class ToolExecutor {
 
   private async listProcessesTool(): Promise<{ result: string }> {
     try {
-      const ids = await terminalListProcesses();
+      if (!this.processCapability) {
+        return { result: '[list_processes] No running background processes.' };
+      }
+      const ids = await terminalListProcesses(this.workspaceRoot, this.processCapability);
       if (ids.length === 0) {
         return { result: '[list_processes] No running background processes.' };
       }
@@ -3621,12 +4552,14 @@ export class ToolExecutor {
     this.monitorSeq += 1;
     const id = makeMonitorId(input.description, this.monitorSeq);
     try {
-      await terminalStartProcess(
+      const capability = await terminalStartProcess(
         id,
         input.command,
         this.shellCwd || this.workspaceRoot,
-        this.currentRunId ?? undefined,
+        this.workspaceRoot,
+        this.processCapability ?? undefined,
       );
+      this.processCapability = capability;
       const rec: MonitorRecord = {
         id,
         command: input.command,
@@ -3659,7 +4592,8 @@ export class ToolExecutor {
         continue;
       }
       try {
-        const output = await terminalReadProcessOutput(rec.id);
+        if (!this.processCapability) continue;
+        const output = await terminalReadProcessOutput(rec.id, this.workspaceRoot, this.processCapability);
         const extracted = extractMonitorEvents(output, rec.surfacedChars);
         rec.surfacedChars = extracted.newSurfaced;
         for (const ev of extracted.events) {

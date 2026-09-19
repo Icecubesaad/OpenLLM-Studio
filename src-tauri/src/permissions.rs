@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +32,41 @@ fn permissions_path(workspace_root: &str) -> PathBuf {
     root.join(".openllm").join("permissions.json")
 }
 
+fn safe_permissions_path(workspace_root: &str, create_dir: bool) -> Result<PathBuf, String> {
+    let root = Path::new(workspace_root)
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace root: {}", e))?;
+    let openllm = root.join(".openllm");
+    match std::fs::symlink_metadata(&openllm) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(".openllm symlink is not allowed for permissions".to_string());
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(".openllm is not a directory".to_string());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && create_dir => {
+            std::fs::create_dir(&openllm)
+                .map_err(|e| format!("Failed to create .openllm directory: {}", e))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(openllm.join("permissions.json"));
+        }
+        Err(error) => return Err(format!("Unable to inspect .openllm: {}", error)),
+    }
+
+    let path = openllm.join("permissions.json");
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() {
+            return Err("permissions.json symlink is not allowed".to_string());
+        }
+        if !metadata.is_file() {
+            return Err("permissions.json is not a regular file".to_string());
+        }
+    }
+    Ok(path)
+}
+
 /// Default permission for a given tool name.
 fn default_permission(tool_name: &str) -> &'static str {
     match tool_name {
@@ -44,8 +80,8 @@ fn default_permission(tool_name: &str) -> &'static str {
 /// Load permissions from `<workspace>/.openllm/permissions.json`.
 /// If the file doesn't exist, returns an empty map (caller should use defaults).
 pub fn load_permissions(workspace_root: &str) -> Result<HashMap<String, String>, String> {
-    let path = permissions_path(workspace_root);
-    if !path.exists() {
+    let path = safe_permissions_path(workspace_root, false)?;
+    if std::fs::symlink_metadata(&path).is_err() {
         return Ok(HashMap::new());
     }
     let content = std::fs::read_to_string(&path)
@@ -67,16 +103,10 @@ pub fn save_permission(
         _ => return Err(format!("Invalid permission value: {}. Must be allow, ask, or deny.", permission)),
     }
 
-    let path = permissions_path(workspace_root);
-
-    // Ensure directory exists
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create .openllm directory: {}", e))?;
-    }
+    let path = safe_permissions_path(workspace_root, true)?;
 
     // Load existing or start fresh
-    let mut tools = if path.exists() {
+    let mut tools = if std::fs::symlink_metadata(&path).is_ok() {
         let content = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read permissions file: {}", e))?;
         let parsed: PermissionsFile = serde_json::from_str(&content)
@@ -95,8 +125,23 @@ pub fn save_permission(
 
     let content = serde_json::to_string_pretty(&file)
         .map_err(|e| format!("Failed to serialize permissions: {}", e))?;
-    std::fs::write(&path, content)
-        .map_err(|e| format!("Failed to write permissions file: {}", e))?;
+    // Write beside the destination and rename into place. This avoids a
+    // partially-written policy file and never follows a pre-existing link.
+    let parent = path.parent().ok_or("Invalid permissions path")?;
+    let temp_path = parent.join(format!(".permissions-{}.tmp", uuid::Uuid::new_v4()));
+    let mut temp = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|e| format!("Failed to create permissions temp file: {}", e))?;
+    if let Err(error) = temp.write_all(content.as_bytes()).and_then(|_| temp.sync_all()) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(format!("Failed to write permissions file: {}", error));
+    }
+    if let Err(error) = std::fs::rename(&temp_path, &path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(format!("Failed to replace permissions file: {}", error));
+    }
     Ok(())
 }
 

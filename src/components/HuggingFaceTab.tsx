@@ -36,6 +36,7 @@ function SettingsSelect({ label, value, onChange, options, hint }: { label: stri
 
 export function HuggingFaceTab() {
   const { hfToken } = useAppStore();
+  const addToast = useAppStore((s) => s.addToast);
   const [selectedModel, setSelectedModel] = useState<HfModel | null>(null);
   const [sizeFilter, setSizeFilter] = useState<ModelSize>('all');
   const [quantizationFilter, setQuantizationFilter] = useState<QuantizationType>('all');
@@ -104,7 +105,8 @@ export function HuggingFaceTab() {
     }
 
     if (selectedModel.tags.includes('gated') && !hfToken) {
-      alert('This model requires authentication. Please configure your HuggingFace token in Settings.');
+      addToast('This model needs a HuggingFace token first — add it in Settings, then try again.', 'error');
+      window.dispatchEvent(new CustomEvent('navigate-to-settings'));
       return;
     }
 
@@ -112,7 +114,7 @@ export function HuggingFaceTab() {
       await downloadModel(selectedModel.id, filename, modelName);
     } catch (err) {
       console.error('Failed to start download:', err);
-      alert(`Download failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      addToast(`Could not start the download: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error');
     }
   };
 
@@ -129,10 +131,17 @@ export function HuggingFaceTab() {
           <svg className="w-16 h-16 mx-auto mb-4 text-[#6c6a64] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
           </svg>
-          <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-2">HuggingFace token is missing</h3>
-          <p className="text-sm text-[#a09d96]">
-            Add your HuggingFace token in Settings → Integrations to browse and download models.
+          <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-2">Connect HuggingFace to keep browsing</h3>
+          <p className="text-sm text-[#a09d96] mb-5">
+            Add your free HuggingFace token in Settings — it takes about a minute and unlocks downloads.
           </p>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
+            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+          >
+            Open Settings
+          </button>
         </div>
       </div>
     );
@@ -259,11 +268,27 @@ export function HuggingFaceTab() {
           <div>
             {activeSearchQuery && !isSearching && filteredResults.length === 0 && searchResults.length === 0 ? (
               <div className="text-center py-16 text-[#6c6a64]">
-                <p className="text-sm">No models found for "<span className="text-[#a09d96]">{activeSearchQuery}</span>"</p>
+                <p className="text-sm text-[#e8e4dc] font-medium mb-1">Nothing found for “<span className="text-[#a09d96]">{activeSearchQuery}</span>”</p>
+                <p className="text-xs mb-5">Check the spelling, or try a broader term like “llama” or “qwen”.</p>
+                <button
+                  type="button"
+                  onClick={() => { setQuery(''); searchModels(''); }}
+                  className="px-4 py-2 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+                >
+                  Clear search
+                </button>
               </div>
             ) : activeSearchQuery && !isSearching && filteredResults.length === 0 && searchResults.length > 0 ? (
               <div className="text-center py-16 text-[#6c6a64]">
-                <p className="text-sm">No models match the selected filters</p>
+                <p className="text-sm text-[#e8e4dc] font-medium mb-1">These results are hidden by your filters</p>
+                <p className="text-xs mb-5">Try widening the size, quantization, or family filters.</p>
+                <button
+                  type="button"
+                  onClick={() => { setSizeFilter('all'); setQuantizationFilter('all'); setFamilyFilter('all'); }}
+                  className="px-4 py-2 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+                >
+                  Clear filters
+                </button>
               </div>
             ) : filteredResults.length > 0 ? (
               <>
@@ -294,9 +319,9 @@ export function HuggingFaceTab() {
                 <svg className="w-12 h-12 mx-auto mb-4 text-[#6c6a64] opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
-                <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-1">Search HuggingFace</h3>
+                <h3 className="font-display text-xl tracking-display text-[#e8e4dc] mb-1">Find your first model</h3>
                 <p className="text-sm text-[#6c6a64] font-mono">
-                  {searchQuery.trim() ? `Press Search to look up "${searchQuery.trim()}"` : 'Enter a query to find GGUF models'}
+                  {searchQuery.trim() ? `Press Search to look up "${searchQuery.trim()}"` : 'Try “llama 3 q4” or “qwen coder” — downloads land in My Library'}
                 </p>
               </div>
             ) : null}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MyLibrary } from './MyLibrary';
 import { HuggingFaceTab } from './HuggingFaceTab';
 
@@ -6,6 +6,12 @@ type Tab = 'my-library' | 'search';
 
 export function ModelLibraryTabs() {
   const [activeTab, setActiveTab] = useState<Tab>('my-library');
+
+  useEffect(() => {
+    const showSearch = () => setActiveTab('search');
+    window.addEventListener('openllm:show-model-search', showSearch);
+    return () => window.removeEventListener('openllm:show-model-search', showSearch);
+  }, []);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'my-library', label: 'My Library' },

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import { CODING_TOOLS } from './tools';
 
 export type TrustLevel = 'low' | 'medium' | 'high';
@@ -195,7 +195,9 @@ export function getPermissionsForTrustLevel(
           tool === 'create_directory' ||
           tool === 'rename_path'
         ) {
-          map[tool] = allowAll(tool, false);
+          // Workspace mutations are previews until the user explicitly
+          // approves the replay. Never let the normal "ask" tier write first.
+          map[tool] = ask(tool);
         } else if (
           tool === 'run_command' ||
           tool === 'run_tests' ||
@@ -305,7 +307,12 @@ export function checkPermission(
   toolName: string,
   permissions: PermissionsMap,
 ): ToolPermissionValue {
-  return permissions[toolName] ?? DEFAULT_PERMISSIONS[toolName] ?? 'ask';
+  // SEC (B4): a freshly constructed ToolExecutor starts with permissions={}
+  // and fills it async via loadPermissions. Falling back to the permissive
+  // DEFAULT_PERMISSIONS ('allow' for writes) in that window silently ran
+  // write_file/edit_file/apply_patch without approval. A missing entry means
+  // "not yet resolved" — treat it as ask, never allow.
+  return permissions[toolName] ?? 'ask';
 }
 
 /**

@@ -23,7 +23,11 @@ const mockedRunGitCommand = vi.mocked(runGitCommand);
 
 vi.mock('../../lib/coding/mentions', () => ({
   expandMentions: vi.fn((message: string) =>
-    Promise.resolve(message.replace('@folder/src', '(folder src: a.ts, b.ts)')),
+    Promise.resolve(
+      message
+        .replace('@folder/src', '(folder src: a.ts, b.ts)')
+        .replace('@src/file.ts', '<file path="src/file.ts">content</file>'),
+    ),
   ),
   // The composer imports the full mentions API; stub the remainder so the
   // mock factory matches the module's real exports.
@@ -94,6 +98,21 @@ describe('AgentComposer mention expansion', () => {
     await waitFor(() => {
       expect(mockedExpandMentions).toHaveBeenCalledWith('look at @folder/src', '/ws');
       expect(onSend).toHaveBeenCalledWith('look at (folder src: a.ts, b.ts)', undefined);
+    });
+  });
+
+  it('does not drop an @file expansion before sending', async () => {
+    const user = userEvent.setup();
+    const { onSend } = renderComposer({ workspaceRoot: '/ws' });
+
+    await user.type(screen.getByPlaceholderText(/Do anything/), 'review @src/file.ts');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith(
+        'review <file path="src/file.ts">content</file>',
+        undefined,
+      );
     });
   });
 });

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import { basename, configDir, dirname, join } from '@tauri-apps/api/path';
 import { parseAgentsMd, type AgentSafetyPolicy, defaultSafetyPolicy } from './safety';
 import { isNode, join as pathJoin } from './path';
@@ -133,13 +133,20 @@ export async function resolveProjectRules(
   if (totalTokens > tokenBudget) {
     truncated = true;
 
-    const maxWorkspaceTokens = tokenBudget - estimateTokens(globalRules);
+    // Floor each share at zero: when one side alone exceeds the budget the
+    // other side's allowance must clamp to 0, never go negative (truncate
+    // already treats <=0 as empty, but the explicit clamp documents intent and
+    // survives any helper change). Workspace rules win the remaining budget.
+    const maxWorkspaceTokens = Math.max(0, tokenBudget - estimateTokens(globalRules));
     workspaceRules = truncateToTokens(workspaceRules, maxWorkspaceTokens);
 
     // Global rules are supplemental; cap them at half the budget so workspace
     // rules are never completely starved by a large global ruleset.
     const remainingTokens = tokenBudget - estimateTokens(workspaceRules);
-    const maxGlobalTokens = Math.min(remainingTokens, Math.floor(tokenBudget / 2));
+    const maxGlobalTokens = Math.max(
+      0,
+      Math.min(remainingTokens, Math.floor(tokenBudget / 2)),
+    );
     globalRules = truncateToTokens(globalRules, maxGlobalTokens);
   }
 

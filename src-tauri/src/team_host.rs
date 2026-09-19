@@ -14,6 +14,8 @@ use std::sync::Arc;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
+pub(crate) use crate::db::open_native_connection;
+
 // ---------------------------------------------------------------------------
 // Shared state for axum handlers
 // ---------------------------------------------------------------------------
@@ -22,6 +24,12 @@ use uuid::Uuid;
 pub struct AppState {
     pub db_path: PathBuf,
     pub auth_token: Arc<String>,
+}
+
+fn open_team_database(path: &std::path::Path) -> Result<Connection, String> {
+    let conn = open_native_connection(path).map_err(|e| format!("DB error: {e}"))?;
+    ensure_team_schema(&conn)?;
+    Ok(conn)
 }
 
 // ---------------------------------------------------------------------------
@@ -50,6 +58,8 @@ impl TeamHost {
     /// Start the axum server on the given port.
     /// Returns the auth token that clients need to connect.
     pub async fn start(&mut self, port: u16) -> Result<String, String> {
+        ensure_tables(&self.db_path)?;
+
         let token = Uuid::new_v4().to_string();
         self.port = port;
         self.token = token.clone();
@@ -186,7 +196,7 @@ pub struct SharedModel {
     pub name: String,
     pub path: String,
     pub published_by: Option<String>,
-    pub published_at: i64,
+    pub published_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,7 +206,7 @@ pub struct SharedSession {
     pub owner_id: String,
     pub title: String,
     pub permission: String,
-    pub shared_at: i64,
+    pub shared_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,13 +278,14 @@ async fn health_check() -> &'static str {
 }
 
 async fn list_models(State(state): State<AppState>) -> Json<Vec<SharedModel>> {
-    let conn = match Connection::open(&state.db_path) {
+    let conn = match open_team_database(&state.db_path) {
         Ok(c) => c,
         Err(_) => return Json(vec![]),
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT id, name, path, published_by, published_at FROM shared_models ORDER BY published_at DESC",
+        "SELECT id, name, path, published_by, CAST(published_at AS TEXT)
+         FROM shared_models ORDER BY published_at DESC",
     ) {
         Ok(s) => s,
         Err(_) => return Json(vec![]),
@@ -301,9 +312,9 @@ async fn publish_model(
     State(state): State<AppState>,
     Json(req): Json<PublishModelRequest>,
 ) -> Result<Json<SharedModel>, StatusCode> {
-    let conn = Connection::open(&state.db_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let conn = open_team_database(&state.db_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let id = Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().to_rfc3339();
 
     conn.execute(
         "INSERT INTO shared_models (id, name, path, published_by, published_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -320,16 +331,15 @@ async fn publish_model(
     }))
 }
 
-async fn list_shared_sessions(
-    State(state): State<AppState>,
-) -> Json<Vec<SharedSession>> {
-    let conn = match Connection::open(&state.db_path) {
+async fn list_shared_sessions(State(state): State<AppState>) -> Json<Vec<SharedSession>> {
+    let conn = match open_team_database(&state.db_path) {
         Ok(c) => c,
         Err(_) => return Json(vec![]),
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT id, session_id, owner_id, title, permission, shared_at FROM shared_sessions ORDER BY shared_at DESC",
+        "SELECT id, session_id, owner_id, title, permission, CAST(shared_at AS TEXT)
+         FROM shared_sessions ORDER BY shared_at DESC",
     ) {
         Ok(s) => s,
         Err(_) => return Json(vec![]),
@@ -357,9 +367,9 @@ async fn share_session(
     State(state): State<AppState>,
     Json(req): Json<ShareSessionRequest>,
 ) -> Result<Json<SharedSession>, StatusCode> {
-    let conn = Connection::open(&state.db_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let conn = open_team_database(&state.db_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let id = Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().to_rfc3339();
 
     conn.execute(
         "INSERT INTO shared_sessions (id, session_id, owner_id, title, permission, shared_at)
@@ -379,7 +389,7 @@ async fn share_session(
 }
 
 async fn list_prompts(State(state): State<AppState>) -> Json<Vec<PromptTemplate>> {
-    let conn = match Connection::open(&state.db_path) {
+    let conn = match open_team_database(&state.db_path) {
         Ok(c) => c,
         Err(_) => return Json(vec![]),
     };
@@ -415,12 +425,16 @@ async fn validate_token(
     let valid = req.token == *state.auth_token;
     Json(ValidateTokenResponse {
         valid,
-        team_id: if valid { Some("default-team".to_string()) } else { None },
+        team_id: if valid {
+            Some("default-team".to_string())
+        } else {
+            None
+        },
     })
 }
 
 async fn get_team_config(State(state): State<AppState>) -> Json<TeamConfigResponse> {
-    let conn = match Connection::open(&state.db_path) {
+    let conn = match open_team_database(&state.db_path) {
         Ok(c) => c,
         Err(_) => {
             return Json(TeamConfigResponse {
@@ -461,7 +475,7 @@ async fn push_team_config(
     State(state): State<AppState>,
     Json(req): Json<PushConfigRequest>,
 ) -> StatusCode {
-    let conn = match Connection::open(&state.db_path) {
+    let conn = match open_team_database(&state.db_path) {
         Ok(c) => c,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -488,7 +502,7 @@ async fn push_team_config(
 }
 
 async fn get_usage_report(State(state): State<AppState>) -> Json<UsageReport> {
-    let conn = match Connection::open(&state.db_path) {
+    let conn = match open_team_database(&state.db_path) {
         Ok(c) => c,
         Err(_) => {
             return Json(UsageReport {
@@ -549,35 +563,56 @@ async fn get_usage_report(State(state): State<AppState>) -> Json<UsageReport> {
 // Migration helper
 // ---------------------------------------------------------------------------
 
-pub fn ensure_tables(db_path: &PathBuf) -> Result<(), String> {
-    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+/// Ensure the team tables contain the columns used by both the
+/// native IPC commands and the team-host HTTP API.
+pub(crate) fn ensure_team_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS shared_models (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             path TEXT NOT NULL,
             published_by TEXT,
-            published_at INTEGER NOT NULL
+            published_at TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS shared_sessions (
             id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL,
-            owner_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL DEFAULT 'admin',
             title TEXT NOT NULL,
             permission TEXT NOT NULL DEFAULT 'view',
-            shared_at INTEGER NOT NULL
-        );
+            owner_name TEXT NOT NULL DEFAULT 'admin',
+            model_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'waiting',
+            shared_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+        );",
+    )
+    .map_err(|e| format!("Migration error: {e}"))?;
 
-        CREATE TABLE IF NOT EXISTS prompt_library (
+    ensure_shared_model_schema(conn)?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS prompt_library (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             content TEXT NOT NULL,
             category TEXT NOT NULL DEFAULT 'system_prompt',
             created_by TEXT,
             version INTEGER NOT NULL DEFAULT 1,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS team_members (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            status TEXT NOT NULL DEFAULT 'active',
+            invite_token TEXT,
+            joined_at TEXT NOT NULL,
+            last_active TEXT
         );
 
         CREATE TABLE IF NOT EXISTS enterprise_config (
@@ -587,6 +622,251 @@ pub fn ensure_tables(db_path: &PathBuf) -> Result<(), String> {
             applied_at INTEGER NOT NULL
         );",
     )
-    .map_err(|e| format!("Migration error: {e}"))?;
+    .map_err(|e| format!("Team schema migration error: {e}"))?;
+
+    for (table, columns) in [
+        (
+            "prompt_library",
+            vec![
+                ("name", "TEXT NOT NULL DEFAULT ''"),
+                ("content", "TEXT NOT NULL DEFAULT ''"),
+                ("category", "TEXT NOT NULL DEFAULT 'system_prompt'"),
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("created_at", "TEXT NOT NULL DEFAULT ''"),
+                ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+            ],
+        ),
+        (
+            "team_members",
+            vec![
+                ("email", "TEXT NOT NULL DEFAULT ''"),
+                ("name", "TEXT NOT NULL DEFAULT ''"),
+                ("role", "TEXT NOT NULL DEFAULT 'member'"),
+                ("status", "TEXT NOT NULL DEFAULT 'active'"),
+                ("invite_token", "TEXT"),
+                ("joined_at", "TEXT NOT NULL DEFAULT ''"),
+                ("last_active", "TEXT"),
+            ],
+        ),
+        (
+            "enterprise_config",
+            vec![
+                ("key", "TEXT NOT NULL DEFAULT ''"),
+                ("value", "TEXT NOT NULL DEFAULT ''"),
+                ("applied_at", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+        ),
+    ] {
+        for (column, definition) in columns {
+            crate::commands::ensure_table_column(conn, table, column, definition)?;
+        }
+    }
+
+    ensure_shared_sessions_schema(conn)
+}
+
+fn ensure_shared_model_schema(conn: &Connection) -> Result<(), String> {
+    for (column, definition) in [
+        ("name", "TEXT NOT NULL DEFAULT ''"),
+        ("path", "TEXT NOT NULL DEFAULT ''"),
+        ("published_by", "TEXT"),
+        // Keep the canonical representation textual. SQLite's dynamic typing
+        // lets older integer timestamps remain readable through CAST queries.
+        ("published_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "shared_models", column, definition)?;
+    }
+
     Ok(())
+}
+
+/// Ensure the shared-session table contains the columns used by both the
+/// native IPC commands and the team-host HTTP API.
+pub(crate) fn ensure_shared_sessions_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("Enable shared-session foreign keys error: {e}"))?;
+    // This helper is also called defensively by IPC commands, so do not rely
+    // solely on startup ordering for the parent table.
+    crate::coding_commands::ensure_agent_tables(conn)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shared_sessions (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL DEFAULT 'admin',
+            title TEXT NOT NULL,
+            permission TEXT NOT NULL DEFAULT 'view',
+            owner_name TEXT NOT NULL DEFAULT 'admin',
+            model_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'waiting',
+            shared_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+        );",
+    )
+    .map_err(|e| format!("Migration error: {e}"))?;
+
+    for (column, definition) in [
+        ("session_id", "TEXT NOT NULL DEFAULT ''"),
+        ("owner_id", "TEXT NOT NULL DEFAULT 'admin'"),
+        ("title", "TEXT NOT NULL DEFAULT ''"),
+        ("permission", "TEXT NOT NULL DEFAULT 'view'"),
+        ("owner_name", "TEXT NOT NULL DEFAULT 'admin'"),
+        ("model_name", "TEXT NOT NULL DEFAULT ''"),
+        ("status", "TEXT NOT NULL DEFAULT 'waiting'"),
+        ("shared_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "shared_sessions", column, definition)?;
+    }
+
+    let has_cascading_session_fk = conn
+        .prepare("PRAGMA foreign_key_list(shared_sessions)")
+        .map_err(|e| format!("Inspect shared-session foreign keys error: {e}"))?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|e| format!("Read shared-session foreign keys error: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Parse shared-session foreign keys error: {e}"))?
+        .iter()
+        .any(|(table, from, to, action)| {
+            table == "agent_sessions"
+                && from == "session_id"
+                && to == "id"
+                && action.eq_ignore_ascii_case("CASCADE")
+        });
+
+    // Always clean orphans. For older tables without a FK, rebuild the table
+    // so future session deletes cascade at the database level as well.
+    conn.execute(
+        "DELETE FROM shared_sessions
+         WHERE NOT EXISTS (
+             SELECT 1 FROM agent_sessions
+             WHERE agent_sessions.id = shared_sessions.session_id
+         )",
+        [],
+    )
+    .map_err(|e| format!("Clean orphan shared sessions error: {e}"))?;
+
+    if !has_cascading_session_fk {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("Begin shared-session FK repair error: {e}"))?;
+        tx.execute_batch(
+            "CREATE TABLE shared_sessions_repaired (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                owner_id TEXT NOT NULL DEFAULT 'admin',
+                title TEXT NOT NULL,
+                permission TEXT NOT NULL DEFAULT 'view',
+                owner_name TEXT NOT NULL DEFAULT 'admin',
+                model_name TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'waiting',
+                shared_at TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+            );
+            INSERT OR IGNORE INTO shared_sessions_repaired
+                (id, session_id, owner_id, title, permission, owner_name, model_name, status, shared_at)
+            SELECT id, session_id, owner_id, title, permission, owner_name, model_name, status, shared_at
+            FROM shared_sessions;
+            DROP TABLE shared_sessions;
+            ALTER TABLE shared_sessions_repaired RENAME TO shared_sessions;
+            CREATE INDEX idx_shared_sessions_session_id ON shared_sessions(session_id);",
+        )
+        .map_err(|e| format!("Repair shared-session foreign key error: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Commit shared-session FK repair error: {e}"))?;
+    } else {
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_shared_sessions_session_id
+             ON shared_sessions(session_id)",
+            [],
+        )
+        .map_err(|e| format!("Index shared sessions error: {e}"))?;
+    }
+
+    Ok(())
+}
+
+pub fn ensure_tables(db_path: &PathBuf) -> Result<(), String> {
+    let conn = open_native_connection(db_path).map_err(|e| format!("DB error: {e}"))?;
+    crate::db::ensure_complete_schema(&conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_sessions_repair_orphans_and_cascade_on_session_delete() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        conn.execute_batch(
+            "CREATE TABLE agent_sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                model_name TEXT,
+                workspace_root TEXT,
+                created_at TEXT,
+                updated_at TEXT
+            );
+            CREATE TABLE shared_sessions (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                owner_id TEXT,
+                title TEXT,
+                shared_at TEXT
+            );
+            INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at)
+                VALUES ('session-1', 'Session', 'model', '/workspace', '1', '1');
+            INSERT INTO shared_sessions (id, session_id, owner_id, title, shared_at)
+                VALUES ('orphan-share', 'missing-session', 'owner', 'Orphan', '1');",
+        )
+        .expect("legacy team schema");
+
+        ensure_shared_sessions_schema(&conn).expect("shared-session repair");
+
+        let orphan_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM shared_sessions WHERE id = 'orphan-share'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("orphan count");
+        assert_eq!(orphan_count, 0);
+        let has_cascade: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_foreign_key_list('shared_sessions')
+                    WHERE \"table\" = 'agent_sessions'
+                      AND \"from\" = 'session_id'
+                      AND \"to\" = 'id'
+                      AND on_delete = 'CASCADE'
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .expect("shared-session foreign key");
+        assert!(has_cascade);
+
+        conn.execute(
+            "INSERT INTO shared_sessions
+                (id, session_id, owner_id, title, permission, shared_at)
+             VALUES ('share-1', 'session-1', 'owner', 'Shared', 'view', '1')",
+            [],
+        )
+        .expect("shared session");
+        conn.execute("DELETE FROM agent_sessions WHERE id = 'session-1'", [])
+            .expect("session delete");
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM shared_sessions WHERE id = 'share-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("cascade count");
+        assert_eq!(remaining, 0);
+    }
 }

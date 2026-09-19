@@ -3,11 +3,22 @@ import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
 import { getAgent, SUBAGENT_RESTRICTED_TOOLS, SUBAGENT_REQUIRED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
 import type { AgentDefinition } from './agents';
-import { applyOutputLimit, COMPLETION_PATTERNS, MAX_RATE_LIMIT_RETRIES } from './agentConstants';
+import { applyOutputLimit, COMPLETION_PATTERNS, MAX_RATE_LIMIT_RETRIES, MODEL_TURN_TIMEOUT_MS } from './agentConstants';
 import { isTransientModelError } from './resilience';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
 import type { PermissionsMap } from './permissions';
+import {
+  approvalGranted,
+  approvalScope,
+  type ToolApprovalHandler,
+  type ToolApprovalResult,
+} from './approval';
+import { acquireWorkspaceRunLease } from './workspaceLease';
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 // Compaction: import for local use in runSubagent + re-export for stable API.
 import {
   COMPACTION_TRIGGER_RATIO,
@@ -27,7 +38,12 @@ import {
 // avoid context corruption.
 
 interface MutexState {
-  queue: Array<() => void>;
+  queue: Array<{
+    resolve: () => void;
+    reject: (error: unknown) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+  }>;
   locked: boolean;
   reentrantCount: number;
 }
@@ -50,8 +66,9 @@ function cleanupMutex(sessionId: string): void {
   }
 }
 
-export async function acquireModelMutex(sessionId: string = 'default'): Promise<void> {
+export async function acquireModelMutex(sessionId: string = 'default', signal?: AbortSignal): Promise<void> {
   const mutex = getOrCreateMutex(sessionId);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (mutex.reentrantCount > 0) {
     mutex.reentrantCount++;
     return;
@@ -61,8 +78,29 @@ export async function acquireModelMutex(sessionId: string = 'default'): Promise<
     mutex.reentrantCount = 1;
     return;
   }
-  return new Promise<void>((resolve) => {
-    mutex.queue.push(resolve);
+  return new Promise<void>((resolve, reject) => {
+    let waiter: MutexState['queue'][number];
+    const onAbort = () => {
+      const index = mutex.queue.indexOf(waiter);
+      if (index !== -1) mutex.queue.splice(index, 1);
+      signal?.removeEventListener('abort', onAbort);
+      waiter.reject(new DOMException('Aborted', 'AbortError'));
+      cleanupMutex(sessionId);
+    };
+    waiter = {
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      reject: (error: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+      signal,
+      onAbort,
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    mutex.queue.push(waiter);
   });
 }
 
@@ -75,8 +113,18 @@ export function releaseModelMutex(sessionId: string = 'default'): void {
   }
   mutex.reentrantCount = 0;
   if (mutex.queue.length > 0) {
-    const next = mutex.queue.shift()!;
-    next();
+    let next = mutex.queue.shift();
+    while (next && next.signal?.aborted) {
+      next.onAbort?.();
+      next = mutex.queue.shift();
+    }
+    if (next) {
+      mutex.reentrantCount = 1;
+      next.resolve();
+    } else {
+      mutex.locked = false;
+      cleanupMutex(sessionId);
+    }
   } else {
     mutex.locked = false;
     cleanupMutex(sessionId);
@@ -84,8 +132,12 @@ export function releaseModelMutex(sessionId: string = 'default'): void {
 }
 
 /** Wrap a model API call with mutex acquisition/release for a session. */
-export async function callWithMutex<T>(fn: () => Promise<T>, sessionId: string = 'default'): Promise<T> {
-  await acquireModelMutex(sessionId);
+export async function callWithMutex<T>(
+  fn: () => Promise<T>,
+  sessionId: string = 'default',
+  signal?: AbortSignal,
+): Promise<T> {
+  await acquireModelMutex(sessionId, signal);
   try {
     return await fn();
   } finally {
@@ -102,6 +154,39 @@ const SUBAGENT_REPORT_MIN_CHARS = 80;
 
 const backgroundSubagents = new Map<string, BackgroundSubagentHandle>();
 const sessionSubagentCounts = new Map<string, number>();
+const activeSubagentWorkspaceCounts = new Map<string, number>();
+
+function normalizeWorkspaceRoot(root: string): string {
+  const normalized = root.trim().replace(/\\/g, '/');
+  const trimmed = normalized.replace(/\/+$/, '');
+  const stable = trimmed || (normalized.startsWith('/') ? '/' : normalized);
+  return /^[A-Za-z]:\//.test(stable) ? stable.toLowerCase() : stable;
+}
+
+function sameWorkspaceRoot(left: string | undefined, right: string): boolean {
+  return left != null && normalizeWorkspaceRoot(left) === normalizeWorkspaceRoot(right);
+}
+
+/** True while a subagent (including a background child) owns this workspace. */
+export function hasActiveSubagentForWorkspace(workspaceRoot: string): boolean {
+  if ((activeSubagentWorkspaceCounts.get(normalizeWorkspaceRoot(workspaceRoot)) ?? 0) > 0) {
+    return true;
+  }
+  for (const handle of backgroundSubagents.values()) {
+    if (handle.status === 'running' && sameWorkspaceRoot(handle.workspaceRoot, workspaceRoot)) {
+      return true;
+    }
+  }
+  for (const activity of subagentActivities.values()) {
+    if (
+      (activity.status === 'starting' || activity.status === 'running') &&
+      sameWorkspaceRoot(activity.workspaceRoot, workspaceRoot)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Generate a unique subagent ID. */
 function generateSubagentId(): string {
@@ -154,18 +239,44 @@ function summarizeToolCall(toolName: string, args: Record<string, unknown>): str
 // provider (rate limits, memory, context corruption).
 const MAX_GLOBAL_SUBAGENT_CONCURRENCY = 6;
 let globalSubagentCount = 0;
-const globalSubagentQueue: Array<() => void> = [];
+const globalSubagentQueue: Array<{
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}> = [];
 
 // M4 (fixed): must return a Promise so the caller can `await` the wait. The
 // previous version returned `void` and cast a discarded Promise to `void`,
 // so at-cap callers never actually waited — nothing gated concurrency.
-async function acquireGlobalConcurrency(): Promise<void> {
+async function acquireGlobalConcurrency(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (globalSubagentCount < MAX_GLOBAL_SUBAGENT_CONCURRENCY) {
     globalSubagentCount++;
     return;
   }
-  await new Promise<void>((resolve) => {
-    globalSubagentQueue.push(resolve);
+  await new Promise<void>((resolve, reject) => {
+    let waiter: (typeof globalSubagentQueue)[number];
+    const onAbort = () => {
+      const index = globalSubagentQueue.indexOf(waiter);
+      if (index !== -1) globalSubagentQueue.splice(index, 1);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    waiter = {
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      reject: (error: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+      signal,
+      onAbort,
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    globalSubagentQueue.push(waiter);
   });
   // The resolver was invoked by releaseGlobalConcurrency after incrementing
   // the count, so this caller now holds the slot it was waiting for.
@@ -173,10 +284,14 @@ async function acquireGlobalConcurrency(): Promise<void> {
 
 function releaseGlobalConcurrency(): void {
   globalSubagentCount = Math.max(0, globalSubagentCount - 1);
-  if (globalSubagentQueue.length > 0) {
-    const next = globalSubagentQueue.shift()!;
+  let next = globalSubagentQueue.shift();
+  while (next && next.signal?.aborted) {
+    next.onAbort?.();
+    next = globalSubagentQueue.shift();
+  }
+  if (next) {
     globalSubagentCount++;
-    next();
+    next.resolve();
   }
 }
 
@@ -195,6 +310,18 @@ function decrementSessionCount(sessionId: string): void {
   const current = sessionSubagentCounts.get(sessionId) ?? 0;
   if (current <= 0) return;
   sessionSubagentCounts.set(sessionId, current - 1);
+}
+
+function acquireWorkspaceActivity(workspaceRoot: string): void {
+  const key = normalizeWorkspaceRoot(workspaceRoot);
+  activeSubagentWorkspaceCounts.set(key, (activeSubagentWorkspaceCounts.get(key) ?? 0) + 1);
+}
+
+function releaseWorkspaceActivity(workspaceRoot: string): void {
+  const key = normalizeWorkspaceRoot(workspaceRoot);
+  const current = activeSubagentWorkspaceCounts.get(key) ?? 0;
+  if (current <= 1) activeSubagentWorkspaceCounts.delete(key);
+  else activeSubagentWorkspaceCounts.set(key, current - 1);
 }
 
 /** Check if the session has reached its subagent cap. */
@@ -218,8 +345,10 @@ export function getBackgroundSubagent(subagentId: string): BackgroundSubagentHan
 }
 
 /** List all background subagents, optionally filtered by session. */
-export function listBackgroundSubagents(): BackgroundSubagentHandle[] {
-  return Array.from(backgroundSubagents.values());
+export function listBackgroundSubagents(sessionId?: string): BackgroundSubagentHandle[] {
+  const handles = Array.from(backgroundSubagents.values());
+  if (!sessionId) return handles;
+  return handles.filter((handle) => !handle.sessionId || handle.sessionId === sessionId);
 }
 
 /** Update a background subagent's status/result. */
@@ -257,17 +386,20 @@ export async function waitForBackgroundSubagents(
   taskIds: string[],
   timeoutMs: number,
   mode: 'all' | 'any' = 'all',
+  sessionId?: string,
 ): Promise<WaitTasksResult> {
   const started = Date.now();
   const deadline = started + Math.max(0, timeoutMs);
   // Unknown (never-registered) IDs count as terminal — there is nothing to
   // wait for; the tool formats them as errors. Only a registered-but-running
   // handle actually blocks the wait.
+  const owned = (h?: BackgroundSubagentHandle) =>
+    h && (!sessionId || !h.sessionId || h.sessionId === sessionId) ? h : undefined;
   const isTerminal = (h?: BackgroundSubagentHandle) => !h || h.status !== 'running';
 
   // Poll every 150ms.
   for (;;) {
-    const entries = taskIds.map((id) => ({ id, handle: getBackgroundSubagent(id) }));
+    const entries = taskIds.map((id) => ({ id, handle: owned(getBackgroundSubagent(id)) }));
     const met = mode === 'any'
       ? entries.some((e) => isTerminal(e.handle))
       : entries.every((e) => isTerminal(e.handle));
@@ -279,7 +411,7 @@ export async function waitForBackgroundSubagents(
   const stillRunning: string[] = [];
   const unknown: string[] = [];
   for (const id of taskIds) {
-    const h = getBackgroundSubagent(id);
+    const h = owned(getBackgroundSubagent(id));
     if (!h) unknown.push(id);
     else if (h.status === 'running') stillRunning.push(id);
     else handles.push(h);
@@ -354,8 +486,12 @@ export interface SubagentActivity {
   resultPreview?: string;
   /** Parent session ID (for filtering). */
   sessionId?: string;
+  /** Workspace owned by this run, used to guard destructive project actions. */
+  workspaceRoot?: string;
   /** Shared ID across all subagents in the same batch_task call. */
   batchId?: string;
+  /** Review gate for edits made in an isolated engineer worktree. */
+  worktreeReview?: SubagentWorktreeReview;
 }
 
 const subagentActivities = new Map<string, SubagentActivity>();
@@ -455,6 +591,111 @@ export function listSubagentActivities(sessionId?: string): SubagentActivity[] {
   return all;
 }
 
+interface PendingWorktreeReview {
+  activityId: string;
+  workspaceRoot: string;
+  modelName: string;
+  sessionId?: string;
+  worktreeId: string;
+  review: SubagentWorktreeReview;
+  busy: boolean;
+}
+
+const pendingWorktreeReviews = new Map<string, PendingWorktreeReview>();
+
+/** True while an isolated subagent worktree awaits an explicit merge/discard. */
+export function hasPendingSubagentWorktreeReviewForWorkspace(workspaceRoot: string): boolean {
+  for (const pending of pendingWorktreeReviews.values()) {
+    if (
+      sameWorkspaceRoot(pending.workspaceRoot, workspaceRoot) &&
+      (pending.review.status === 'pending' || pending.review.status === 'blocked')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function updateWorktreeReviewActivity(
+  pending: PendingWorktreeReview,
+  review: SubagentWorktreeReview,
+  suffix: string,
+): void {
+  pending.review = review;
+  const activity = subagentActivities.get(pending.activityId);
+  if (!activity) return;
+  upsertSubagentActivity({
+    ...activity,
+    worktreeReview: review,
+    resultPreview: `${activity.resultPreview || ''}\n${suffix}`.trim().slice(0, 500),
+  });
+}
+
+/** Merge isolated edits only after a user presses the review action in the UI. */
+export async function approveSubagentWorktreeMerge(activityId: string): Promise<SubagentWorktreeReview> {
+  const pending = pendingWorktreeReviews.get(activityId);
+  if (!pending) throw new Error('No pending worktree review for this subagent');
+  if (pending.busy) return pending.review;
+  pending.busy = true;
+  try {
+    const { getAgentBrain } = await import('./agentBrain');
+    const brain = getAgentBrain(pending.workspaceRoot, pending.modelName, pending.sessionId);
+    const merge = await brain.mergeWorktreeBack(pending.worktreeId);
+    if (!merge.merged) {
+      const blocked: SubagentWorktreeReview = {
+        status: 'blocked',
+        filesChanged: pending.review.filesChanged,
+        reason: merge.reason,
+      };
+      updateWorktreeReviewActivity(pending, blocked, `Worktree merge blocked: ${merge.reason}`);
+      return blocked;
+    }
+    brain.releaseWorktree(pending.worktreeId);
+    const merged: SubagentWorktreeReview = {
+      status: 'merged',
+      filesChanged: merge.filesChanged,
+      reason: merge.reason,
+    };
+    pendingWorktreeReviews.delete(activityId);
+    updateWorktreeReviewActivity(pending, merged, `Merged ${merge.filesChanged.length} reviewed file(s) into the workspace.`);
+    return merged;
+  } finally {
+    pending.busy = false;
+  }
+}
+
+/** Discard isolated edits only after a user explicitly chooses to discard them. */
+export async function discardSubagentWorktree(activityId: string): Promise<SubagentWorktreeReview> {
+  const pending = pendingWorktreeReviews.get(activityId);
+  if (!pending) throw new Error('No pending worktree review for this subagent');
+  if (pending.busy) return pending.review;
+  pending.busy = true;
+  try {
+    const { getAgentBrain } = await import('./agentBrain');
+    const brain = getAgentBrain(pending.workspaceRoot, pending.modelName, pending.sessionId);
+    const removed = await brain.discardWorktree(pending.worktreeId);
+    if (!removed) {
+      const blocked: SubagentWorktreeReview = {
+        status: 'blocked',
+        filesChanged: pending.review.filesChanged,
+        reason: 'worktree-discard-failed',
+      };
+      updateWorktreeReviewActivity(pending, blocked, 'Worktree discard failed; changes remain isolated.');
+      return blocked;
+    }
+    const discarded: SubagentWorktreeReview = {
+      status: 'discarded',
+      filesChanged: pending.review.filesChanged,
+      reason: 'discarded-by-user',
+    };
+    pendingWorktreeReviews.delete(activityId);
+    updateWorktreeReviewActivity(pending, discarded, 'Discarded isolated worktree changes.');
+    return discarded;
+  } finally {
+    pending.busy = false;
+  }
+}
+
 /** Clear activities for a session (call on session switch / clear). */
 export function clearSubagentActivities(sessionId?: string): void {
   if (!sessionId) {
@@ -467,6 +708,46 @@ export function clearSubagentActivities(sessionId?: string): void {
   // Notify subscribers so open panels re-read instead of showing stale cards.
   // Neither consumer reads the event detail; they always re-list.
   getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
+}
+
+/** Re-tag activities when a draft `temp-*` session is promoted to its DB id.
+ *  Without this the Subagents panel (filtered by the new id) loses the run's
+ *  earlier cards. Returns the number of activities moved. */
+export function remapSubagentActivities(fromSessionId: string, toSessionId: string): number {
+  if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return 0;
+  let moved = 0;
+  for (const activity of subagentActivities.values()) {
+    if (activity.sessionId === fromSessionId) {
+      activity.sessionId = toSessionId;
+      moved++;
+    }
+  }
+  const count = sessionSubagentCounts.get(fromSessionId);
+  if (count !== undefined) {
+    sessionSubagentCounts.delete(fromSessionId);
+    sessionSubagentCounts.set(toSessionId, (sessionSubagentCounts.get(toSessionId) ?? 0) + count);
+  }
+  if (moved > 0) {
+    getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
+  }
+  return moved;
+}
+
+/** Drop only finished activities, keeping live/background runs intact.
+ *  Prefer this over clearSubagentActivities() on workspace switch: a blanket
+ *  clear wipes cards for runs still going in the background. */
+export function evictFinishedSubagentActivities(): number {
+  let removed = 0;
+  for (const [id, activity] of subagentActivities) {
+    if (activity.status === 'completed' || activity.status === 'failed') {
+      subagentActivities.delete(id);
+      removed++;
+    }
+  }
+  if (removed > 0) {
+    getActivityTarget().dispatchEvent(new CustomEvent(ACTIVITY_EVENT, { detail: undefined }));
+  }
+  return removed;
 }
 
 /** Build a rich context seed from structured parent context. */
@@ -663,6 +944,8 @@ export interface SubagentParams {
   /** Inherit the parent's auto-approve decision. When false, a headless
    *  subagent DENIES tools that would need approval instead of auto-approving. */
   autoApprove?: boolean;
+  /** Resolve approval requests through the owning interactive session. */
+  onNeedsApproval?: ToolApprovalHandler;
   /** Structured parent context: recent searches, plan state, pending edits. */
   parentContext?: ParentContext;
   /** ID of the parent subagent (for nested background subagents). */
@@ -701,6 +984,10 @@ export interface BackgroundSubagentHandle {
   result?: SubagentResult;
   startedAt: number;
   depth: number;
+  /** Workspace locked by this background run. Optional for legacy callers. */
+  workspaceRoot?: string;
+  /** Parent session that owns this handle. */
+  sessionId?: string;
   /** ID of the parent subagent, or null if spawned by the main agent. */
   parentSubagentId?: string;
   /** Optional role label (e.g. "reviewer", "tester") for the agent graph. */
@@ -757,6 +1044,14 @@ export interface SubagentResult {
   /** Full conversation transcript at the end of the run. Captured so a later
    *  run can resume from it via `resumeFrom`/`resumeTranscript` (Grok parity). */
   transcript?: SubagentMessage[];
+  /** Isolated edits are held until the user explicitly merges or discards them. */
+  worktreeReview?: SubagentWorktreeReview;
+}
+
+export interface SubagentWorktreeReview {
+  status: 'pending' | 'blocked' | 'merged' | 'discarded';
+  filesChanged: string[];
+  reason?: string;
 }
 
 function estimateTokenCount(text: string): number {
@@ -786,6 +1081,31 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     return { result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session). Complete remaining work directly.`, stepsUsed: 0, completed: false };
   }
 
+  const releaseWorkspaceRunLease = acquireWorkspaceRunLease(workspaceRoot);
+  if (!releaseWorkspaceRunLease) {
+    decrementSessionCount(countSession);
+    return {
+      result: `Error: Workspace is busy and cannot start subagent "${agentName}" while it is being reset.`,
+      stepsUsed: 0,
+      completed: false,
+    };
+  }
+  acquireWorkspaceActivity(workspaceRoot);
+  let workspaceActivityReleased = false;
+  const releaseWorkspaceActivityOnce = (): void => {
+    if (workspaceActivityReleased) return;
+    workspaceActivityReleased = true;
+    releaseWorkspaceActivity(workspaceRoot);
+  };
+  let workspaceRunLeaseReleased = false;
+
+  if (signal?.aborted) {
+    decrementSessionCount(countSession);
+    releaseWorkspaceActivityOnce();
+    releaseWorkspaceRunLease();
+    return { result: '(stopped: user cancelled)', stepsUsed: 0, completed: false };
+  }
+
   // ── GAP #13: Worktree isolation for parallel subagents ──
   // If the agent definition requests worktree isolation, acquire an isolated
   // worktree so parallel engineers don't conflict on the same files.
@@ -796,12 +1116,21 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const { getAgentBrain } = await import('./agentBrain');
       const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
       const wtPath = await brain.acquireWorktree(`${agentName}-${Date.now().toString(36)}`);
-      if (wtPath) {
-        effectiveWorkspaceRoot = wtPath;
-        worktreeId = wtPath;
-      }
-    } catch {
-      // Worktree acquisition failure is non-fatal — fall back to shared workspace
+      effectiveWorkspaceRoot = wtPath;
+      worktreeId = wtPath;
+    } catch (err) {
+      // Isolation is part of the engineer contract. Never downgrade a failed
+      // acquisition to the shared workspace, where parallel edits can clobber
+      // the parent or another subagent.
+      decrementSessionCount(countSession);
+      releaseWorkspaceActivityOnce();
+      releaseWorkspaceRunLease();
+      workspaceRunLeaseReleased = true;
+      return {
+        result: `Error: Worktree isolation failed for "${agentName}"; refusing to run on the shared workspace: ${err instanceof Error ? err.message : String(err)}`,
+        stepsUsed: 0,
+        completed: false,
+      };
     }
   }
 
@@ -875,7 +1204,16 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   // Create executor with all tools allowed (the restricted set is enforced by
   // the tool definitions sent to the model — the executor handles the full set
   // so that the subagent's tool output processing works for any allowed tool)
-  const executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
+  let executor: ToolExecutor;
+  try {
+    executor = new ToolExecutor(effectiveWorkspaceRoot, effectiveModel);
+  } catch (error) {
+    decrementSessionCount(countSession);
+    releaseWorkspaceActivityOnce();
+    releaseWorkspaceRunLease();
+    workspaceRunLeaseReleased = true;
+    throw error;
+  }
   executor.setModelName(effectiveModel);
   // SEC: inherit the parent's permission map, plan-mode restriction, and
   // auto-approve decision. Without this a subagent starts allow-all and
@@ -884,6 +1222,8 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   if (params.planMode) executor.setPlanMode(true);
   executor.setAutoApprove(!!params.autoApprove);
   executor.setDepth(params.depth ?? 0);
+  executor.setApprovalHandler(params.onNeedsApproval ?? null);
+  executor.setAbortSignal(signal ?? null);
 
   // ─── Live activity registry ───
   const activityId = generateSubagentId();
@@ -902,6 +1242,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     toolCalls: [],
     startedAt: Date.now(),
     sessionId: activitySessionId,
+    workspaceRoot,
     batchId,
   };
   upsertSubagentActivity(activityEntry);
@@ -937,6 +1278,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   let stepsUsed = 0;
   let completed = false;
   let lastResult = '';
+  let worktreeReview: SubagentWorktreeReview | undefined;
   const filesRead = new Set<string>();
   const editedFilesThisSubagent = new Set<string>();
   // ECON-1: normalized edit set for the dedup checker (raw set stays untouched
@@ -956,7 +1298,15 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
   // M4: Acquire global concurrency slot before entering the loop.
   // This prevents all subagents from running simultaneously across batches.
-  await acquireGlobalConcurrency();
+  try {
+    await acquireGlobalConcurrency(signal);
+  } catch (error) {
+    decrementSessionCount(countSession);
+    releaseWorkspaceActivityOnce();
+    releaseWorkspaceRunLease();
+    workspaceRunLeaseReleased = true;
+    throw error;
+  }
   try {
   for (let step = 0; step < maxSteps; step++) {
     executor.beginStep(step + 1);
@@ -1068,12 +1418,18 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const subagentStreamId = `${mutexSessionId}__${activityId}`;
       response = await callWithMutex(async () => {
         if (apiKey) {
-          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId);
+          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
         }
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId);
-      }, mutexSessionId);
+        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
+      }, mutexSessionId, signal);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (signal?.aborted) {
+        await executor.rollbackStep();
+        lastResult = '(stopped: user cancelled)';
+        completed = false;
+        break;
+      }
       // ECON-3: free-tier providers rate-limit aggressively. Retry the same
       // step after an exponential wait instead of dying on the first 429 —
       // the old behavior broke the whole subagent on ANY model error. 5xx and
@@ -1221,23 +1577,68 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         // under a restricted (untrusted/low/medium) parent could run terminal
         // or destructive tools that the user had gated behind confirmation.
         if (execResult.needsApproval) {
+          let approved: ToolApprovalResult = false;
           if (params.autoApprove && execResult.command) {
-            resultContent = await executor.runApprovedCommand(execResult.command);
+            approved = { approved: true, scope: 'session' };
+          } else if (params.onNeedsApproval && !signal?.aborted) {
+            try {
+              approved = await params.onNeedsApproval({
+                sessionId: parentSessionId ?? sessionId,
+                toolName,
+                args,
+                command: execResult.command ?? '',
+                toolCallId: `${activityId}:${tc.id}`,
+              });
+            } catch {
+              approved = false;
+            }
+          }
+
+          // Abort can race the approval callback. Re-check immediately before
+          // replay so a delegated command/write never starts after Stop.
+          if (signal?.aborted) approved = 'skip';
+          if (approvalGranted(approved) && signal?.aborted) approved = 'skip';
+          if (approvalGranted(approved) && execResult.command && !signal?.aborted) {
+            if (execResult.command.startsWith('__TOOL__')) {
+              const approvedTool = execResult.command.slice('__TOOL__'.length);
+              const approvedResult = await executor.executeToolWithPermission(
+                approvedTool,
+                args,
+                'allow',
+                approvalScope(approved),
+              );
+              resultContent = approvedResult.result;
+              if (approvedResult.pendingEdit) {
+                execResult.pendingEdit = approvedResult.pendingEdit;
+              }
+              if (approvedResult.pendingEdits) {
+                execResult.pendingEdits = approvedResult.pendingEdits;
+              }
+            } else if (execResult.command.startsWith('__DELETE__') || execResult.command.startsWith('__RENAME__')) {
+              resultContent = await executor.runApprovedFileOperation(execResult.command);
+            } else {
+              resultContent = await executor.runApprovedCommand(execResult.command);
+            }
+          } else if (approved === 'skip') {
+            resultContent = '[SYSTEM: The user skipped this tool. Do not retry it; continue with the remaining task.]';
           } else {
-            resultContent = 'Error: Tool requires approval but subagents cannot pause for approval.';
+            resultContent = 'Error: Tool approval was denied or unavailable; no action was executed.';
           }
         }
 
         resultContent = applyOutputLimit(resultContent, getOutputCapForModel(effectiveModel));
 
-        // Track pending edits
-        if (execResult.pendingEdit) {
-          resultContent += ` [edit id: ${execResult.pendingEdit.id}]`;
-          // Track edited file paths for the verification gate (SG-2)
-          const editPath = String(args.path || args.file || '');
-          if (editPath) {
-            editedFilesThisSubagent.add(editPath);
-            editedFilesNorm.add(normalizeSubagentPath(editPath, effectiveWorkspaceRoot));
+        // Track every edit, including multi-file batch_patch results.
+        const trackedEdits = execResult.pendingEdits?.length
+          ? execResult.pendingEdits
+          : execResult.pendingEdit
+            ? [execResult.pendingEdit]
+            : [];
+        if (trackedEdits.length > 0) {
+          resultContent += ` [edit ids: ${trackedEdits.map((edit) => edit.id).join(', ')}]`;
+          for (const edit of trackedEdits) {
+            editedFilesThisSubagent.add(edit.path);
+            editedFilesNorm.add(normalizeSubagentPath(edit.path, effectiveWorkspaceRoot));
           }
         }
 
@@ -1402,11 +1803,12 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       break;
     }
 
-    // Guard against empty responses
+    // Guard against empty responses — an empty turn is a model failure,
+    // not a completed task. Never report completed:true for it.
     if (!content && toolCalls.length === 0) {
       await executor.rollbackStep();
-      lastResult = '(empty response)';
-      completed = true;
+      lastResult = '(stopped: empty model response)';
+      completed = false;
       break;
     }
 
@@ -1422,34 +1824,92 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     executor.endStep();
   }
   } finally {
+    // Background processes belong to the subagent run, not to the process
+    // lifetime. Always tear them down before releasing the run lease.
+    try {
+      if (typeof executor.killOwnedProcesses === 'function') {
+        await executor.killOwnedProcesses();
+      }
+    } catch {
+      // Process cleanup is best-effort; preserve the subagent result and finish teardown.
+    }
     // M4: Release global concurrency slot so waiting subagents can proceed.
     releaseGlobalConcurrency();
     // M2 (fixed): decrement MUST run in finally — an exception in the loop
     // (compaction, executor, verification) would otherwise permanently burn
     // a session cap slot. The count is a rolling/concurrent budget.
     decrementSessionCount(countSession);
-    // ── GAP #13: Merge worktree edits back, then release to the pool ──
-    // Moved into finally so a thrown subagent doesn't leak an `active`
-    // worktree that gc() never reaps (gc skips active worktrees).
+    // Keep isolated edits out of the main workspace until the user explicitly
+    // approves a merge. A dirty worktree remains reserved while it is pending
+    // review; this is safer than silently copying model changes into the user's
+    // checkout or releasing a dirty worktree back into the pool.
     if (worktreeId) {
       try {
         const { getAgentBrain } = await import('./agentBrain');
         const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
-        const merge = await brain.mergeWorktreeBack(worktreeId);
-        if (merge.merged && merge.filesChanged.length > 0) {
-          activityEntry.resultPreview = `${activityEntry.resultPreview || ''}\n[merged ${merge.filesChanged.length} file(s) back into workspace]`.slice(0, 500);
+        const changes = await brain.getWorktreeChanges(worktreeId);
+        if (changes.safe && changes.filesChanged.length === 0) {
+          brain.releaseWorktree(worktreeId);
+        } else {
+          brain.markWorktreeAwaitingReview(worktreeId);
+          worktreeReview = {
+            status: 'pending',
+            filesChanged: changes.filesChanged,
+            reason: changes.reason,
+          };
+          pendingWorktreeReviews.set(activityId, {
+            activityId,
+            workspaceRoot,
+            modelName,
+            sessionId,
+            worktreeId,
+            review: worktreeReview,
+            busy: false,
+          });
         }
-        brain.releaseWorktree(worktreeId);
-      } catch {
-        // Worktree merge/release failure is non-fatal — best-effort.
+      } catch (error) {
+        // Preserve the isolated worktree for a later explicit discard/merge
+        // attempt even when status inspection itself fails.
+        try {
+          const { getAgentBrain } = await import('./agentBrain');
+          const brain = getAgentBrain(workspaceRoot, modelName, sessionId);
+          brain.markWorktreeAwaitingReview(worktreeId);
+          worktreeReview = {
+            status: 'blocked',
+            filesChanged: [],
+            reason: `worktree-review-failed:${errorText(error)}`,
+          };
+          pendingWorktreeReviews.set(activityId, {
+            activityId,
+            workspaceRoot,
+            modelName,
+            sessionId,
+            worktreeId,
+            review: worktreeReview,
+            busy: false,
+          });
+        } catch {
+          // The worktree remains isolated; do not risk a shared-workspace merge.
+        }
       }
     }
+    if (!workspaceRunLeaseReleased) {
+      workspaceRunLeaseReleased = true;
+      releaseWorkspaceRunLease();
+    }
+    releaseWorkspaceActivityOnce();
   }
 
   // Emit final activity state
     activityEntry.status = completed ? 'completed' : 'failed';
     activityEntry.endedAt = Date.now();
-    activityEntry.resultPreview = lastResult.slice(0, 300);
+    activityEntry.worktreeReview = worktreeReview;
+    const reviewNotice = worktreeReview
+      ? worktreeReview.status === 'pending'
+        ? `\n[${worktreeReview.filesChanged.length} isolated file(s) await explicit review before merge]`
+        : `\n[isolated worktree requires manual action: ${worktreeReview.reason || worktreeReview.status}]`
+      : '';
+    activityEntry.resultPreview = `${lastResult}${reviewNotice}`.slice(0, 500);
     upsertSubagentActivity({ ...activityEntry });
 
     // Capture the final transcript so a later run can resume from here (Fix 4).
@@ -1466,6 +1926,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       completed,
       filesRead: Array.from(filesRead),
       transcript: capTranscript(apiMessages),
+      worktreeReview,
     };
   }
 
@@ -1483,6 +1944,8 @@ export function runSubagentBackground(params: SubagentParams): BackgroundSubagen
     status: 'running',
     startedAt: Date.now(),
     depth,
+    workspaceRoot: params.workspaceRoot,
+    sessionId: params.parentSessionId ?? params.sessionId,
     parentSubagentId: params.parentSubagentId,
     agentRole: params.agentRole,
     childIds: [],
@@ -1534,19 +1997,16 @@ export async function runBatchSubagents(
     }));
   }
 
-  // Check session capacity
+  // Check session capacity. Over-capacity tasks fail loudly with an error —
+  // never a bare '__PENDING__' sentinel parents could mistake for real output.
   const sessionId = tasks[0]?.sessionId ?? 'default';
   const available = getMaxSubagentsPerSession() - getSessionSubagentCount(sessionId);
   if (available < tasks.length) {
-    return tasks.map((_, i) => i < available ? {
-      result: '__PENDING__',
+    return tasks.map(() => ({
+      result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session). Complete remaining work directly.`,
       stepsUsed: 0,
       completed: false,
-    } : {
-      result: `Error: Subagent spawn limit reached (${getMaxSubagentsPerSession()} per session).`,
-      stepsUsed: 0,
-      completed: false,
-    });
+    }));
   }
 
   // Dispatch all in parallel — each with its own derived session ID so they

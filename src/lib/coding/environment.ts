@@ -3,7 +3,7 @@
 // the model always knows the workspace root, OS, current date, and (when in a
 // git repo) the branch + dirty-file count. Cheap — runs once per user message.
 
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 
 export interface EnvSnapshot {
   cwd: string;

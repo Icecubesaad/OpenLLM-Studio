@@ -1,5 +1,15 @@
 export type ModelCapabilityTier = 'limited' | 'standard' | 'full' | 'cloud';
 
+// 9router local-proxy model ids (oc/* free tier, cl/*, b-prod/*). These are
+// frontier-class cloud models behind the proxy — never "limited", even when
+// the id contains :free or -lite style suffixes.
+const NINEROUTER_PREFIXES = ['oc/', 'cl/', 'b-prod/'];
+
+export function isNinerouterModel(value: string): boolean {
+  const normalized = value.toLowerCase();
+  return NINEROUTER_PREFIXES.some((p) => normalized.includes(p));
+}
+
 const CLOUD_PROVIDERS = new Set(['openai', 'anthropic', 'google']);
 
 /**
@@ -162,6 +172,9 @@ function tierFromBillionCount(billions: number): ModelCapabilityTier {
  */
 export function inferModelTier(selectedModel: unknown): ModelCapabilityTier {
   if (typeof selectedModel === 'string') {
+    // 9router proxy models are full cloud models — classify before the
+    // :free/-lite suffix check below, which would otherwise demote them.
+    if (isNinerouterModel(selectedModel)) return 'cloud';
     if (hasCloudProvider(selectedModel)) return 'cloud';
     const billions = parseBillionCount(selectedModel);
     if (billions !== null) return tierFromBillionCount(billions);
@@ -177,6 +190,10 @@ export function inferModelTier(selectedModel: unknown): ModelCapabilityTier {
 
     const provider = String(modelRecord.provider ?? '');
     if (provider && CLOUD_PROVIDERS.has(provider.toLowerCase())) {
+      return 'cloud';
+    }
+    // 9router catalog entries carry provider: 'ninerouter' — same rule.
+    if (provider && provider.toLowerCase() === 'ninerouter') {
       return 'cloud';
     }
 
@@ -198,6 +215,7 @@ export function inferModelTier(selectedModel: unknown): ModelCapabilityTier {
             : null;
 
     if (modelId) {
+      if (isNinerouterModel(modelId)) return 'cloud';
       if (hasCloudProvider(modelId)) return 'cloud';
       const billions = parseBillionCount(modelId);
       if (billions !== null) {
@@ -289,6 +307,9 @@ export function getToolAllowlist(tier: ModelCapabilityTier): string[] {
     'undo_checkpoint',
     'skill',
     'search_mcp_tools',
+    // glob is in the explore phase set; without it here full-tier local
+    // models never receive the tool even though the runner wants to offer it.
+    'glob',
   ];
 
   const cloud = Array.from(

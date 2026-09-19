@@ -1,5 +1,6 @@
 import type { ProjectContext } from './projectDetector';
 import { terminalRunCommand } from './terminal';
+import { isTauri } from '../tauriInvoke';
 
 export interface VerificationCommand {
   command: string;
@@ -106,6 +107,16 @@ async function runWorkspaceCommand(
       exitCode: output.timed_out ? 124 : (output.exit_code ?? 0),
     };
   } catch {
+    // A failed native command must remain a verification failure. Falling back
+    // to an unrestricted Node child in the desktop runtime would bypass the
+    // workspace sandbox and could turn an unavailable check into a false pass.
+    if (isTauri()) {
+      return {
+        stdout: '',
+        stderr: 'Native workspace verification could not be started.',
+        exitCode: 1,
+      };
+    }
     // Non-Tauri / test environment fallback.
     const { exec } = await import('child_process');
     return await new Promise<{ stdout: string; stderr: string; exitCode: number }>(

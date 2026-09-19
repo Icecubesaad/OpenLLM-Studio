@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+﻿import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
-import { AgentChatPanel } from './AgentChatPanel';
+import { AgentChatPanel, type AgentChatPanelHandle } from './AgentChatPanel';
+import { AgentRunner } from '../../lib/coding/agentRunner';
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { AgentRunnerOptions, ApprovalRequestPayload } from '../../lib/coding/agentRunner';
 import type { AgentMessage, PendingEdit, ChatSession } from '../../lib/coding/types';
@@ -76,8 +77,26 @@ vi.mock('../../lib/tauri', () => ({
   stopChatGeneration: vi.fn().mockResolvedValue(undefined),
 }));
 
+// Capture registered backend-event handlers so tests can drive `agent-token`
+// (and `chat-tool-delta`) into the component the way the Rust side does.
+const mockEventHandlers = vi.hoisted(
+  () => new Map<string, Array<(event: { payload: unknown }) => void>>(),
+);
+
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(() => Promise.resolve(() => {})),
+  listen: vi.fn((eventName: string, handler: (event: { payload: unknown }) => void) => {
+    const handlers = mockEventHandlers.get(eventName) ?? [];
+    handlers.push(handler);
+    mockEventHandlers.set(eventName, handlers);
+    // Faithful unsubscribe: drop this handler so an unmounted listener cannot
+    // receive later events.
+    return Promise.resolve(() => {
+      const current = mockEventHandlers.get(eventName);
+      if (!current) return;
+      const index = current.indexOf(handler);
+      if (index >= 0) current.splice(index, 1);
+    });
+  }),
 }));
 
 vi.mock('streamdown', () => ({
@@ -228,6 +247,7 @@ const capturedCallbacks: { onNeedsApproval?: (request: ApprovalRequestPayload) =
 // The simulated runner records the initialMessages it receives so tests can
 // assert on the exact prompt the real loop would have sent to the model.
 const capturedRuns: Array<unknown[]> = [];
+const capturedRunnerOptions: AgentRunnerOptions[] = [];
 
 // Seeded rewind store for the per-message rewind test: a point for the first
 // user message of session-1, a captured listener list so the test can drive
@@ -269,10 +289,12 @@ vi.mock('../../lib/coding/agentRunner', async () => {
 
       constructor(options: AgentRunnerOptions) {
         this.options = options;
+        capturedRunnerOptions.push(options);
       }
 
       async run(initialMessages: unknown[]): Promise<{ completed: boolean; steps: number; pendingEdits: PendingEdit[]; summary?: string }> {
         capturedRuns.push(initialMessages);
+        const runNumber = capturedRuns.length;
         const { callbacks, executor } = this.options;
 
         callbacks?.onPhase?.('explore');
@@ -302,7 +324,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
         if (approved && executor) {
           const output = await executor.runApprovedCommand('npm test');
           const toolMessage: AgentMessage = {
-            id: 'msg-tool-1',
+            id: `msg-tool-${runNumber}`,
             role: 'tool',
             content: String(output),
             createdAt: new Date().toISOString(),
@@ -311,7 +333,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
           callbacks?.onMessage?.(toolMessage);
         } else {
           const toolMessage: AgentMessage = {
-            id: 'msg-tool-1',
+            id: `msg-tool-${runNumber}`,
             role: 'tool',
             content: 'Command skipped by user',
             createdAt: new Date().toISOString(),
@@ -323,7 +345,7 @@ vi.mock('../../lib/coding/agentRunner', async () => {
         callbacks?.onStreaming?.(false, '');
 
         const assistantMessage: AgentMessage = {
-          id: 'msg-assistant-1',
+          id: `msg-assistant-${runNumber}`,
           role: 'assistant',
           content: 'Done after command',
           createdAt: new Date().toISOString(),
@@ -336,7 +358,10 @@ vi.mock('../../lib/coding/agentRunner', async () => {
   };
 });
 
-function renderPanel(props: Partial<Parameters<typeof AgentChatPanel>[0]> = {}) {
+function renderPanel(
+  props: Partial<Parameters<typeof AgentChatPanel>[0]> = {},
+  ref?: React.Ref<AgentChatPanelHandle>,
+) {
   const defaultProps = {
     workspaceRoot: '/workspace',
     categorizedModels,
@@ -347,7 +372,7 @@ function renderPanel(props: Partial<Parameters<typeof AgentChatPanel>[0]> = {}) 
     onFileSelect: vi.fn(),
     onFileExplorerRefresh: vi.fn(),
   };
-  return render(<AgentChatPanel {...defaultProps} {...props} />);
+  return render(<AgentChatPanel ref={ref} {...defaultProps} {...props} />);
 }
 
 describe('AgentChatPanel controlled sessions', () => {
@@ -400,6 +425,87 @@ describe('AgentChatPanel controlled sessions', () => {
     expect(lastCall[0].title).toBe('New Chat');
   });
 
+  it.each([true, false])('keeps the promoted session and reply when token events arrive: %s', async (streamTokens) => {
+    const ref = React.createRef<AgentChatPanelHandle>();
+    const onReady = vi.fn();
+    let latestSessions: ChatSession[] = [];
+    let finishRun!: () => void;
+    const run = vi.spyOn(AgentRunner.prototype, 'run').mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { finishRun = resolve; });
+      return { completed: true, steps: 1, pendingEdits: [] };
+    });
+    function Harness() {
+      const [sessions, setSessions] = React.useState<ChatSession[]>([{
+        id: 'temp-send', title: 'New Chat', messages: [], modelName: 'qwen2.5-coder',
+        createdAt: new Date().toISOString(), lastActiveAt: new Date().toISOString(),
+      }]);
+      const [activeId, setActiveId] = React.useState<string | null>('temp-send');
+      latestSessions = sessions;
+      return <AgentChatPanel
+        ref={ref}
+        workspaceRoot="/workspace"
+        categorizedModels={categorizedModels}
+        pendingEdits={[]}
+        onAcceptEdit={vi.fn()}
+        onRejectEdit={vi.fn()}
+        onEditsUpdate={vi.fn()}
+        onFileSelect={vi.fn()}
+        onFileExplorerRefresh={vi.fn()}
+        minimal
+        disableInternalSessionLoad
+        sessions={sessions}
+        activeSessionId={activeId}
+        onSessionsChange={setSessions}
+        onActiveSessionChange={setActiveId}
+        selectedModel="qwen2.5-coder"
+        onReady={onReady}
+      />;
+    }
+    try {
+      render(<Harness />);
+      await waitFor(() => expect(onReady).toHaveBeenLastCalledWith(true));
+      const panel = screen.getByTestId('agent-messages');
+      act(() => ref.current?.sendMessage('hello from the composer'));
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      const options = capturedRunnerOptions.at(-1)!;
+      expect(options.sessionId).toBe('session-1');
+      expect(mockCodingTauri.createAgentSession).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('agent-messages')).toBe(panel);
+      expect(screen.getAllByTestId('agent-message-user')).toHaveLength(1);
+
+      act(() => {
+        options.callbacks?.onUsage?.({ promptTokens: 10, completionTokens: 5 });
+        options.callbacks?.onMessage?.({
+          id: 'tool-batched', role: 'tool', content: 'batched tool result',
+          createdAt: new Date().toISOString(),
+        });
+        options.callbacks?.onMessage?.({
+          id: 'tool-batched-2', role: 'tool', content: 'second batched tool result',
+          createdAt: new Date().toISOString(),
+        });
+        options.callbacks?.onStreaming?.(true, streamTokens ? 'partial reply' : '');
+        options.callbacks?.onMessage?.({
+          id: 'assistant-final', role: 'assistant', content: 'reply from the deferred run',
+          createdAt: new Date().toISOString(),
+        });
+        options.callbacks?.onStreaming?.(false, '');
+      });
+      await act(async () => { finishRun(); });
+      await waitFor(() => expect(screen.getByText('reply from the deferred run')).toBeInTheDocument());
+      expect(latestSessions).toHaveLength(1);
+      expect(latestSessions[0].id).toBe('session-1');
+      expect(latestSessions[0].messages.map((message) => message.content)).toEqual([
+        'hello from the composer', 'batched tool result', 'second batched tool result', 'reply from the deferred run',
+      ]);
+      expect(latestSessions[0].cumulativeTokens).toBe(15);
+      expect(mockCodingTauri.getAgentMessages).not.toHaveBeenCalled();
+      expect(options.abortSignal?.aborted).toBe(false);
+    } finally {
+      finishRun?.();
+      run.mockRestore();
+    }
+  });
+
   it('surfaces a license gate error as the upgrade banner, not a session error', async () => {
     const user = userEvent.setup();
     const onDbError = vi.fn();
@@ -412,8 +518,8 @@ describe('AgentChatPanel controlled sessions', () => {
     );
 
     // Uncontrolled mode (same seam as the implicit-skill test): the panel
-    // lazy-materializes a temp session on first send → createAgentSession
-    // rejects with the gate error → setUpgradeBanner must fire.
+    // lazy-materializes a temp session on first send â†’ createAgentSession
+    // rejects with the gate error â†’ setUpgradeBanner must fire.
     renderPanel({
       selectedModel: 'qwen2.5-coder',
       onDbError,
@@ -496,6 +602,95 @@ describe('AgentChatPanel build-mode command approval flow', () => {
       expect(screen.queryByTestId('approval-dialog')).not.toBeInTheDocument();
     });
   });
+
+  it('asks approval by default (no approvalMode prop) in build mode', async () => {
+    const user = userEvent.setup();
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run the tests');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    // Default must be ask, not auto-approve: the dialog appears unprompted.
+    const approvalDialog = await screen.findByTestId('approval-dialog');
+    expect(approvalDialog).toBeInTheDocument();
+  });
+
+  it('keeps auto-approve session state for later turns in the same session', async () => {
+    const user = userEvent.setup();
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+      approvalMode: 'ask',
+    });
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run the first command');
+    await user.click(screen.getByTestId('agent-send-btn'));
+    await screen.findByTestId('approval-dialog');
+    await user.click(screen.getAllByRole('button', { name: /Auto-approve session/i })[0]);
+    await screen.findByText(/Done after command/i);
+
+    await user.type(input, 'run the second command');
+    await user.click(screen.getByTestId('agent-send-btn'));
+
+    await waitFor(() => {
+      expect(mockToolExecutor.runApprovedCommand).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId('approval-dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('AgentChatPanel checkpoint lifecycle guards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+    mockRewind.listeners.length = 0;
+    mockRewind.rewindToPoint.mockReset();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    approvedCommands.length = 0;
+    mockRewind.listeners.length = 0;
+  });
+
+  it('does not checkpoint or rewind while a run owns the workspace', async () => {
+    const user = userEvent.setup();
+    const panelRef = React.createRef<AgentChatPanelHandle>();
+
+    renderPanel({
+      externalAgentMode: 'build',
+      selectedModel: 'qwen2.5-coder',
+      approvalMode: 'ask',
+    }, panelRef);
+
+    const input = await screen.findByPlaceholderText(/Ask the agent/i);
+    await user.type(input, 'run while guarding history');
+    await user.click(screen.getByTestId('agent-send-btn'));
+    await screen.findByTestId('approval-dialog');
+
+    let checkpointCreated: boolean | undefined;
+    let rewindResult: { success: boolean; error?: string } | undefined;
+    await act(async () => {
+      checkpointCreated = await panelRef.current?.createCheckpointNow();
+      rewindResult = await panelRef.current?.rewindTo('rw-1');
+    });
+    expect(checkpointCreated).toBe(false);
+    expect(rewindResult).toEqual({
+      success: false,
+      error: 'Stop the active agent before rewinding or creating a checkpoint.',
+    });
+    expect(mockRewind.rewindToPoint).not.toHaveBeenCalled();
+
+    await user.click(screen.getAllByRole('button', { name: /Skip/i })[0]);
+  });
 });
 
 describe('AgentChatPanel per-message rewind', () => {
@@ -542,7 +737,7 @@ describe('AgentChatPanel per-message rewind', () => {
     await user.click(rewindBtn);
 
     expect(mockRewind.rewindToPoint).toHaveBeenCalledWith('/workspace', 'session-1', 'rw-1');
-    // Conversation truncated back to before the user message — the user
+    // Conversation truncated back to before the user message â€” the user
     // bubble must be gone (the session tab title may still contain the text).
     await waitFor(() => {
       expect(screen.queryByTestId('agent-message-user')).not.toBeInTheDocument();
@@ -562,11 +757,11 @@ describe('AgentChatPanel prep failure recovery', () => {
     approvedCommands.length = 0;
   });
 
-  it('does not stay stuck on "Preparing context…" when prep fails', async () => {
+  it('does not stay stuck on "Preparing contextâ€¦" when prep fails', async () => {
     const user = userEvent.setup();
-    // Rules is the ONE prep leg that used to have no .catch() — a rejection
+    // Rules is the ONE prep leg that used to have no .catch() â€” a rejection
     // there poisoned the whole prep Promise.all, left isStreaming true and
-    // "Preparing context…" pinned forever, and blocked every later send.
+    // "Preparing contextâ€¦" pinned forever, and blocked every later send.
     vi.mocked(resolveProjectRules).mockRejectedValueOnce(new Error('rules read failed'));
 
     renderPanel({
@@ -579,15 +774,15 @@ describe('AgentChatPanel prep failure recovery', () => {
     await user.type(input, 'run the tests');
     await user.click(screen.getByTestId('agent-send-btn'));
 
-    // The request must get PAST prep (a rules failure is non-fatal — the run
+    // The request must get PAST prep (a rules failure is non-fatal â€” the run
     // proceeds without rules) and reach the approval gate. If prep hangs, the
     // approval dialog never appears and this findBy times out.
     const approvalDialog = await screen.findByTestId('approval-dialog', {}, { timeout: 5000 });
     expect(approvalDialog.textContent).toContain('npm test');
     await user.click(screen.getByRole('button', { name: /^Allow once$/i }));
 
-    // The run completes — the streaming indicator goes away instead of
-    // pinning "Preparing context…" forever, and the mock runner's final
+    // The run completes â€” the streaming indicator goes away instead of
+    // pinning "Preparing contextâ€¦" forever, and the mock runner's final
     // assistant message lands in the chat.
     await waitFor(() => {
       expect(screen.queryByTestId('agent-streaming')).not.toBeInTheDocument();
@@ -684,7 +879,7 @@ describe('AgentChatPanel message loading (pagination + error handling)', () => {
     expect(mockCodingTauri.getAgentMessages).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('old 0')).not.toBeInTheDocument();
 
-    // Simulate scrolling to the top → triggers loadOlderMessages.
+    // Simulate scrolling to the top â†’ triggers loadOlderMessages.
     const container = await screen.findByTestId('agent-messages');
     await act(async () => {
       Object.defineProperty(container, 'scrollTop', { value: 0, writable: true, configurable: true });
@@ -722,7 +917,7 @@ describe('AgentChatPanel implicit skill invocation', () => {
       },
     ]);
     // The module-level prep cache can hold a stale (empty) skill list for
-    // /workspace from earlier tests — flush it so this test sees the skill.
+    // /workspace from earlier tests â€” flush it so this test sees the skill.
     const { clearAgentPrepCache } = await import('../../lib/coding/agentPrepCache');
     clearAgentPrepCache('/workspace');
 
@@ -733,7 +928,7 @@ describe('AgentChatPanel implicit skill invocation', () => {
     await user.click(screen.getByTestId('agent-send-btn'));
 
     // The AgentRunner is mocked in this suite, so the real run loop never
-    // reaches the model. The mock captures the initialMessages it received —
+    // reaches the model. The mock captures the initialMessages it received â€”
     // assert the implicit-invocation block is in the user message there.
     await waitFor(() => {
       expect(capturedRuns.length).toBeGreaterThan(0);
@@ -743,10 +938,10 @@ describe('AgentChatPanel implicit skill invocation', () => {
     expect(userMsg?.content).toContain('<implicitly_invoked_skills>');
     expect(userMsg?.content).toContain('Review every diff line.');
 
-    // The skill declares an MCP dependency — the server must be auto-started
+    // The skill declares an MCP dependency â€” the server must be auto-started
     // so its tools are available for the turn.
     await waitFor(() => {
-      expect(mockCodingTauri.mcpStartServer).toHaveBeenCalledWith('filesystem');
+      expect(mockCodingTauri.mcpStartServer).toHaveBeenCalledWith('filesystem', '/workspace');
     });
 
     // Let the simulated run finish so teardown is clean.
@@ -755,5 +950,75 @@ describe('AgentChatPanel implicit skill invocation', () => {
     await screen.findByText(/Done after command/i);
 
     vi.mocked(skillsModule.loadAgentSkills).mockResolvedValue([]);
+  });
+});
+
+// â”€â”€ agent-token seq handling â”€â”€â”€
+// The Rust side restarts `seq` at 1 for every model call, because each agent
+// step is its own `coding_agent_chat` invoke (`coding_commands.rs` resets
+// `token_count` per call). The panel's duplicate-token filter therefore has to
+// reset with it. When it did not, a step that emitted fewer tokens than the
+// previous step's highest seq had *every* token dropped as "stale": the stream
+// silently lost its opening prose and never cleared the waiting indicator.
+describe('AgentChatPanel agent-token seq handling', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEventHandlers.clear();
+    mockCodingTauri.listAgentSessions.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    mockEventHandlers.clear();
+  });
+
+  /** Deliver one backend token, then let the 16ms streaming paint throttle run. */
+  async function emitToken(payload: { content: string; seq?: number; stream_id?: string }) {
+    const handlers = [...(mockEventHandlers.get('agent-token') ?? [])];
+    await act(async () => {
+      for (const handler of handlers) handler({ payload });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+
+  it('keeps tokens from a later model call whose seq restarts at 1', async () => {
+    renderPanel({ selectedModel: 'qwen2.5-coder' });
+    await act(async () => Promise.resolve());
+
+    // Model call 1 â€” seq climbs to 3.
+    await emitToken({ content: 'AAA', seq: 1 });
+    await emitToken({ content: 'BBB', seq: 2 });
+    await emitToken({ content: 'CCC', seq: 3 });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('AAABBBCCC');
+    });
+
+    // Model call 2 â€” the backend restarts seq at 1. These tokens must survive;
+    // treating seq 1 as "stale" against a max of 3 drops the whole step.
+    await emitToken({ content: 'DDD', seq: 1 });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('AAABBBCCCDDD');
+    });
+
+    // Real prose replaces the waiting indicator rather than sitting behind it.
+    expect(screen.queryByTestId('agent-thinking')).not.toBeInTheDocument();
+  });
+
+  it('still drops a genuinely duplicated token within one model call', async () => {
+    renderPanel({ selectedModel: 'qwen2.5-coder' });
+    await act(async () => Promise.resolve());
+
+    await emitToken({ content: 'AAA', seq: 1 });
+    await emitToken({ content: 'BBB', seq: 2 });
+
+    // A repeated seq inside the same call is a duplicate â€” the dedupe intent is
+    // preserved, so it must not append a second time.
+    await emitToken({ content: 'BBB', seq: 2 });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('AAABBB');
+    });
+    expect(document.body.textContent).not.toContain('AAABBBBBB');
   });
 });
