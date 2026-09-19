@@ -54,7 +54,7 @@ import { MemoryStore, getMemoryStore } from './memoryStore';
 import { autoModeFastPath, type ClassifierContext } from './permissionClassifier';
 import { HunkTracker, getHunkTracker } from './hunkTracker';
 import { getAgentBrain } from './agentBrain';
-import type { ToolApprovalHandler } from './approval';
+import type { ToolApprovalHandler, ToolApprovalScope } from './approval';
 import { AGENT_ROLES, type AgentRole } from './agentTeam';
 import {
   isPlanMarkdownPath,
@@ -864,6 +864,7 @@ export class ToolExecutor {
       applyMutations?: boolean;
       approvedReplay?: boolean;
       permissionOverride?: ToolPermissionValue;
+      permissionScope?: ToolApprovalScope;
     } = {},
   ): Promise<ToolExecutionResult> {
     // Mutation tools are deliberately preview-only by default. The only
@@ -1710,7 +1711,7 @@ export class ToolExecutor {
       default:
         // Handle MCP namespaced tools: mcp_<server>_<tool>
         if (toolName.startsWith('mcp_')) {
-        return this.callMcpTool(toolName, args, options.permissionOverride);
+          return this.callMcpTool(toolName, args, options.permissionOverride, options.permissionScope);
         }
         return { result: `Unknown tool: ${toolName}` };
     }
@@ -1720,7 +1721,11 @@ export class ToolExecutor {
   async executeToolWithLimits(
     toolName: string,
     args: Record<string, unknown>,
-    internal: { approvedReplay?: boolean; permissionOverride?: ToolPermissionValue } = {},
+    internal: {
+      approvedReplay?: boolean;
+      permissionOverride?: ToolPermissionValue;
+      permissionScope?: ToolApprovalScope;
+    } = {},
   ): Promise<ToolExecutionResult> {
     // Redact any secrets that may have leaked into tool results before they enter context/logs.
     const redact = (r: ToolExecutionResult): ToolExecutionResult => ({
@@ -1794,7 +1799,13 @@ export class ToolExecutor {
           if (fastPath && fastPath.verdict === 'allow') {
             // Auto-approved by classifier — execute directly.
             const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-            const out = await this.executeApprovedTool(toolName, args, approval.command, 'allow');
+            const out = await this.executeApprovedTool(
+              toolName,
+              args,
+              approval.command,
+              'allow',
+              internal.permissionScope,
+            );
             return redact(this.postProcessToolOutput(out, toolName));
           }
           if (fastPath && fastPath.verdict === 'deny') {
@@ -1826,7 +1837,13 @@ export class ToolExecutor {
 
     // perm === 'allow': execute the risky tool directly.
     const approval = await this.buildApprovalResponse(toolName, args, riskClass);
-    const out = await this.executeApprovedTool(toolName, args, approval.command, perm);
+    const out = await this.executeApprovedTool(
+      toolName,
+      args,
+      approval.command,
+      perm,
+      internal.permissionScope,
+    );
     return redact(this.postProcessToolOutput(out, toolName));
   }
 
@@ -1837,10 +1854,12 @@ export class ToolExecutor {
     toolName: string,
     args: Record<string, unknown>,
     permission: ToolPermissionValue,
+    permissionScope: ToolApprovalScope = 'once',
   ): Promise<ToolExecutionResult> {
     return this.executeToolWithLimits(toolName, args, {
       approvedReplay: permission === 'allow',
       permissionOverride: permission,
+      permissionScope,
     });
   }
 
@@ -1928,6 +1947,7 @@ export class ToolExecutor {
     args: Record<string, unknown>,
     command?: string,
     permissionOverride?: ToolPermissionValue,
+    permissionScope?: ToolApprovalScope,
   ): Promise<ToolExecutionResult> {
     if (FILE_MUTATION_TOOLS.has(toolName)) {
       return this.executeTool(toolName, args, { applyMutations: true, approvedReplay: true });
@@ -1950,7 +1970,7 @@ export class ToolExecutor {
         return { result: await this.runApprovedFileOperation(command) };
       }
       default:
-        return this.executeTool(toolName, args, { permissionOverride });
+        return this.executeTool(toolName, args, { permissionOverride, permissionScope });
     }
   }
 
@@ -2843,6 +2863,7 @@ export class ToolExecutor {
     namespacedName: string,
     args: Record<string, unknown>,
     permissionOverride?: ToolPermissionValue,
+    permissionScope: ToolApprovalScope = 'once',
   ): Promise<{ result: string; needsApproval?: boolean; command?: string }> {
     // Parse server name and tool name from mcp_<server>__<tool>
     // Uses double underscore to allow underscores in server names
@@ -2854,24 +2875,41 @@ export class ToolExecutor {
     const serverName = rest.slice(0, sepIdx);
     const toolName = rest.slice(sepIdx + 2);
 
-    // Rust enforces the exact namespaced permission at the IPC boundary. An
-    // approved replay therefore has to persist the same decision before the
-    // native call; an in-memory UI approval is not sufficient across layers.
-    if (permissionOverride === 'allow' && toolName !== 'search_mcp_tools') {
+    // search_mcp_tools is a read-only meta-tool and never requires permission.
+    // Persisted permissions are durable. Interactive approvals use a native
+    // one-shot capability instead, so "Allow (run once)" never writes a grant
+    // to the workspace permissions file.
+    const storedPermission = this.getToolPermission(namespacedName);
+    let hasDurablePermission = storedPermission === 'allow';
+    let approvalToken: string | undefined;
+    if (permissionOverride === 'allow' && toolName !== 'search_mcp_tools' && !hasDurablePermission) {
       try {
-        await codingTauri.savePermission(this.workspaceRoot, namespacedName, 'allow');
+        if (permissionScope === 'durable') {
+          await codingTauri.savePermission(this.workspaceRoot, namespacedName, 'allow');
+          // The permission file is durable, but the executor's in-memory map
+          // is not reloaded during this replay. Treat a successful save as the
+          // approval for the current call too.
+          hasDurablePermission = true;
+        } else {
+          approvalToken = await codingTauri.mcpAuthorizeToolOnce(
+            serverName,
+            toolName,
+            this.workspaceRoot,
+          );
+        }
       } catch (error) {
         return {
-          result: `Error: Could not persist permission for MCP tool '${namespacedName}': ${error}`,
+          result: permissionScope === 'durable'
+            ? `Error: Could not persist permission for MCP tool '${namespacedName}': ${error}`
+            : `Error: Could not authorize MCP tool '${namespacedName}' for one run: ${error}`,
         };
       }
     }
 
-    // search_mcp_tools is a read-only meta-tool and never requires permission.
-    // An in-memory 'allow' means this call is the approved replay of a request
-    // the user already confirmed, so the durable prompt check must be skipped —
-    // otherwise approving an MCP tool would immediately ask again.
-    const alreadyApproved = permissionOverride === 'allow' || this.getToolPermission(namespacedName) === 'allow';
+    const alreadyApproved =
+      hasDurablePermission ||
+      (permissionOverride === 'allow' && toolName === 'search_mcp_tools') ||
+      Boolean(approvalToken);
     if (!alreadyApproved && toolName !== 'search_mcp_tools') {
       const perm = await checkPermission(serverName, toolName, this.workspaceRoot);
       if (perm === 'denied') {
@@ -2894,7 +2932,15 @@ export class ToolExecutor {
           if (!brain.checkMcpLiveness(serverName)) {
             return { result: `Error: MCP server '${serverName}' is not responding (liveness check failed). Try again later or check the server.` };
           }
-          const result = await codingTauri.mcpCallTool(serverName, toolName, args, this.workspaceRoot);
+          const result = approvalToken === undefined
+            ? await codingTauri.mcpCallTool(serverName, toolName, args, this.workspaceRoot)
+            : await codingTauri.mcpCallTool(
+              serverName,
+              toolName,
+              args,
+              this.workspaceRoot,
+              approvalToken,
+            );
           return { result };
         } catch (err) {
           return { result: `Error calling MCP tool '${serverName}/${toolName}': ${err}` };

@@ -17,6 +17,7 @@ const runGitCommand = vi.fn().mockResolvedValue('');
 const loadPermissions = vi.fn().mockResolvedValue({});
 const savePermission = vi.fn().mockResolvedValue(undefined);
 const mcpCallTool = vi.fn().mockResolvedValue('');
+const mcpAuthorizeToolOnce = vi.fn().mockResolvedValue('approval-token');
 const mcpListTools = vi.fn().mockResolvedValue([]);
 
 vi.mock('./tauri', async (importOriginal) => {
@@ -37,6 +38,7 @@ vi.mock('./tauri', async (importOriginal) => {
     loadPermissions: (...args: unknown[]) => loadPermissions(...args),
     savePermission: (...args: unknown[]) => savePermission(...args),
     mcpCallTool: (...args: unknown[]) => mcpCallTool(...args),
+    mcpAuthorizeToolOnce: (...args: unknown[]) => mcpAuthorizeToolOnce(...args),
     mcpListTools: (...args: unknown[]) => mcpListTools(...args),
   };
 });
@@ -384,6 +386,7 @@ describe('ToolExecutor MCP permission gate', () => {
     loadPermissions.mockResolvedValue({});
     savePermission.mockResolvedValue(undefined);
     mcpCallTool.mockResolvedValue('done');
+    mcpAuthorizeToolOnce.mockResolvedValue('approval-token');
     executor = new ToolExecutor(workspaceRoot);
   });
 
@@ -434,6 +437,7 @@ describe('ToolExecutor MCP permission gate', () => {
       'mcp_server__delete_file',
       { path: 'foo.txt' },
       'allow',
+      'durable',
     );
     expect(savePermission).toHaveBeenCalledWith(
       workspaceRoot,
@@ -451,10 +455,35 @@ describe('ToolExecutor MCP permission gate', () => {
       'mcp_server__delete_file',
       { path: 'foo.txt' },
       'allow',
+      'durable',
     );
 
     expect(mcpCallTool).not.toHaveBeenCalled();
     expect(out.result).toMatch(/Could not persist permission/);
+  });
+
+  it('uses a native one-shot token without persisting a durable permission', async () => {
+    const out = await executor.executeToolWithPermission(
+      'mcp_server__delete_file',
+      { path: 'foo.txt' },
+      'allow',
+      'once',
+    );
+
+    expect(savePermission).not.toHaveBeenCalled();
+    expect(mcpAuthorizeToolOnce).toHaveBeenCalledWith(
+      'server',
+      'delete_file',
+      workspaceRoot,
+    );
+    expect(mcpCallTool).toHaveBeenCalledWith(
+      'server',
+      'delete_file',
+      { path: 'foo.txt' },
+      workspaceRoot,
+      'approval-token',
+    );
+    expect(out.result).toBe('done');
   });
 
   it('allows mutating MCP tools when permission is allow', async () => {

@@ -1548,16 +1548,16 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Idempotent schema safety net. Called once at startup after the
-/// tauri-plugin-sql forward migrations. All statements are CREATE TABLE IF
-/// NOT EXISTS, so this is safe to run repeatedly and never diverges from the
-/// canonical plugin migrations.
+/// Idempotent native schema owner. This runs before any frontend command or
+/// database handle can be used, and is safe to repeat after a manual wipe.
 pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
     // Chat (conversations/messages) first so Chat page never races agent-only bootstrap.
     crate::commands::ensure_chat_schema(conn)?;
+    crate::commands::ensure_hardware_info_schema(conn)?;
     ensure_agent_tables(conn)?;
     crate::commands::ensure_optimization_settings_schema(conn)?;
-    let _ = crate::license_manager::ensure_license_tables(conn);
+    crate::commands::ensure_external_model_paths_schema(conn)?;
+    crate::license_manager::ensure_license_tables(conn)?;
     Ok(())
 }
 
@@ -1565,7 +1565,7 @@ pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
 /// can stand up the schema from a DB path without constructing a `Connection`.
 pub fn ensure_schema_db(db_path: &std::path::Path) -> Result<(), String> {
     let conn = open_db_connection(db_path)?;
-    ensure_agent_tables(&conn)
+    ensure_all_schema(&conn)
 }
 
 /// Open the SQLite database and set a busy timeout for concurrent access.

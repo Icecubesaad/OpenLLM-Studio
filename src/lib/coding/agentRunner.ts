@@ -57,7 +57,13 @@ import { STUCK_RECOVERY_COOLDOWN_STEPS } from './stuckDetection';
 import { runVerificationGate } from './verification';
 import { isPlanMarkdownPath } from './planPaths';
 import { withPersonaExtra } from './personas';
-import type { ToolApprovalHandler, ToolApprovalRequest } from './approval';
+import {
+  approvalGranted,
+  approvalScope,
+  type ToolApprovalHandler,
+  type ToolApprovalRequest,
+  type ToolApprovalResult,
+} from './approval';
 import {
   createReminderRunState,
   DEFAULT_REMINDER_POLICY,
@@ -479,7 +485,7 @@ export interface AgentRunnerCallbacks {
   /** The write_file tool finished streaming. */
   onStreamingWriteDone?: () => void;
   /** Called when a command/file operation needs interactive approval. Return true to approve. */
-  onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<boolean | 'skip'>;
+  onNeedsApproval?: (request: ApprovalRequestPayload) => Promise<ToolApprovalResult>;
   /** Streamed stdout/stderr chunk from an approved command. */
   onCommandOutput?: (chunk: string, isStderr: boolean, toolCallId?: string) => void;
   /** Status heartbeat from an approved command (elapsed seconds). */
@@ -2473,9 +2479,9 @@ export class AgentRunner {
           }
 
           if (needsApproval && cmd) {
-            let approved: boolean | 'skip';
+            let approved: ToolApprovalResult;
             if (this.options.autoApproveCommands) {
-              approved = true;
+              approved = { approved: true, scope: 'session' };
             } else if (callbacks.onNeedsApproval) {
               approved = await callbacks.onNeedsApproval({
                 sessionId: this.options.sessionId,
@@ -2489,21 +2495,26 @@ export class AgentRunner {
             }
             // Stop can race the approval promise. Do not execute a command or
             // destructive file operation that was approved after the run ended.
-            if (approved === true && this.stopRequested) approved = 'skip';
+            if (approvalGranted(approved) && this.stopRequested) approved = 'skip';
             let resultContent: string;
             let approvedPendingEdit: PendingEdit | undefined;
             let approvedPendingEdits: PendingEdit[] | undefined;
             if (approved === 'skip') {
               // User clicked "Skip" — skip THIS command only and continue.
               resultContent = `[SYSTEM: The user skipped this command. Do NOT retry it. Continue with the next task or call attempt_completion if the work is done.]`;
-            } else if (approved) {
+            } else if (approvalGranted(approved)) {
               let output: string;
               if (cmd.startsWith('__DELETE__') || cmd.startsWith('__RENAME__')) {
                 output = await executor.runApprovedFileOperation(cmd);
                 resultContent = output;
               } else if (cmd.startsWith('__TOOL__')) {
                 const approvedTool = cmd.slice('__TOOL__'.length);
-                const approvedOut = await executor.executeToolWithPermission(approvedTool, args, 'allow');
+                const approvedOut = await executor.executeToolWithPermission(
+                  approvedTool,
+                  args,
+                  'allow',
+                  approvalScope(approved),
+                );
                 resultContent = approvedOut.result;
                 approvedPendingEdit = approvedOut.pendingEdit;
                 approvedPendingEdits = approvedOut.pendingEdits;

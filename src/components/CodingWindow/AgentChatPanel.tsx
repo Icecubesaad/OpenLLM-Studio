@@ -21,6 +21,7 @@ import {
   stopAgentGeneration,
 } from '../../lib/coding/tauri';
 import { loadPermissions, READONLY_DENIED_TOOLS, type TrustLevel } from '../../lib/coding/permissions';
+import type { ToolApprovalResult } from '../../lib/coding/approval';
 import {
   buildReplayFromAssistant,
   buildEditFromUser,
@@ -1914,7 +1915,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // ─── Command approval queue ───
   const [pendingApproval, setPendingApproval] = useState<{ request: ApprovalRequest; toolCallId: string } | null>(null);
   const approvalQueueRef = useRef<Array<{
-    resolve: (approved: boolean | 'skip') => void;
+    resolve: (approved: ToolApprovalResult) => void;
     request: ApprovalRequest;
     toolCallId: string;
     generation: number;
@@ -1997,7 +1998,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   const enqueueApprovalRequest = useCallback((
     payload: ApprovalRequestPayload,
     generation = runGenerationRef.current,
-  ): Promise<boolean | 'skip'> => {
+  ): Promise<ToolApprovalResult> => {
     return new Promise((resolve) => {
       // A permission request can finish after Stop or after a newer run has
       // taken over. Never create a promise the stopped runner can wait on.
@@ -2006,7 +2007,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         return;
       }
       if (sessionAutoApproveCommands) {
-        resolve(true);
+        resolve({ approved: true, scope: 'session' });
         return;
       }
       // Check prefix allowlist — if the command's prefix was previously
@@ -2019,7 +2020,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
         prefix = tokens.slice(0, 2).join(' ');
       }
       if (prefix && sessionPrefixAllowlistRef.current.has(prefix)) {
-        resolve(true);
+        resolve({ approved: true, scope: 'prefix' });
         return;
       }
       const request: ApprovalRequest = {
@@ -2082,14 +2083,21 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setSessionAutoApproveCommands(true);
     }
 
-    // Resolve the promise: true for allow variants, false for deny, 'skip' for skip
+    // Preserve the selected scope so MCP replays can use a native one-shot
+    // capability rather than silently creating a durable permission.
     if (resolution === 'skip') {
       entry.resolve('skip');
     } else if (resolution === 'deny') {
       entry.resolve(false);
     } else {
-      // allow, allow-prefix, allow-session
-      entry.resolve(true);
+      entry.resolve({
+        approved: true,
+        scope: resolution === 'allow-prefix'
+          ? 'prefix'
+          : resolution === 'allow-session'
+            ? 'session'
+            : 'once',
+      });
     }
 
     if (resolution === 'skip' || resolution === 'deny') {

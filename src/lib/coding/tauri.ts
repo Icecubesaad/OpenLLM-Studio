@@ -774,13 +774,24 @@ export async function mcpCallTool(
   toolName: string,
   arguments_: Record<string, unknown>,
   workspaceRoot: string,
+  approvalToken?: string,
 ): Promise<string> {
   return await invoke<string>('mcp_call_tool', {
     serverName,
     toolName,
     arguments: arguments_,
     workspaceRoot,
+    approvalToken,
   });
+}
+
+/** Issue a native, single-use MCP capability without changing durable policy. */
+export async function mcpAuthorizeToolOnce(
+  serverName: string,
+  toolName: string,
+  workspaceRoot: string,
+): Promise<string> {
+  return await invoke<string>('mcp_authorize_tool_once', { serverName, toolName, workspaceRoot });
 }
 
 export async function mcpGetConfig(workspaceRoot?: string): Promise<{ servers: McpConfigServer[] }> {

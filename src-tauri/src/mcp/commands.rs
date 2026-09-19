@@ -106,6 +106,7 @@ pub async fn mcp_call_tool(
     tool_name: String,
     arguments: serde_json::Value,
     workspace_root: String,
+    approval_token: Option<String>,
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<String, String> {
     mcp_call_tool_inner(
@@ -114,9 +115,28 @@ pub async fn mcp_call_tool(
         &tool_name,
         arguments,
         &workspace_root,
+        approval_token.as_deref(),
         &workspace_state,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn mcp_authorize_tool_once(
+    manager: tauri::State<'_, McpManager>,
+    server_name: String,
+    tool_name: String,
+    workspace_root: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
+) -> Result<String, String> {
+    let workspace_root = workspace_state.require_workspace(&workspace_root)?;
+    manager
+        .authorize_tool_once(
+            &server_name,
+            &tool_name,
+            &workspace_root.to_string_lossy(),
+        )
+        .await
 }
 
 pub(crate) async fn mcp_call_tool_inner(
@@ -125,6 +145,7 @@ pub(crate) async fn mcp_call_tool_inner(
     tool_name: &str,
     arguments: serde_json::Value,
     workspace_root: &str,
+    approval_token: Option<&str>,
     workspace_state: &WorkspaceState,
 ) -> Result<String, String> {
     // Scope guard: the command's workspace must be within the app's workspace.
@@ -133,9 +154,26 @@ pub(crate) async fn mcp_call_tool_inner(
 
     let policy = crate::policy::Policy::new(&canonical_workspace)?;
     let permission = exact_mcp_permission(&policy, server_name, tool_name)?;
-    if !mcp_permission_allows(permission) {
+    // Consumption happens before discovery or transport invocation. A failed
+    // downstream call therefore cannot be replayed with the token.
+    let one_shot_allowed = match approval_token {
+        Some(token) => {
+            manager
+                .consume_tool_authorization(
+                    token,
+                    server_name,
+                    tool_name,
+                    &canonical_workspace,
+                )
+                .await
+        }
+        None => false,
+    };
+    if permission == Some(Permission::Deny)
+        || (!mcp_permission_allows(permission) && !one_shot_allowed)
+    {
         return Err(format!(
-            "MCP tool 'mcp_{}__{}' requires an exact 'allow' permission in the active workspace.",
+            "MCP tool 'mcp_{}__{}' requires an exact 'allow' permission or a valid one-shot approval in the active workspace.",
             server_name, tool_name
         ));
     }

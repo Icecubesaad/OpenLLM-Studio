@@ -1488,6 +1488,7 @@ describe('AgentRunner', () => {
       'write_file',
       expect.objectContaining({ path: 'src/foo.ts' }),
       'allow',
+      'once',
     );
     expect(result.pendingEdits).toHaveLength(1);
     expect(onFileModified).toHaveBeenCalledTimes(1);

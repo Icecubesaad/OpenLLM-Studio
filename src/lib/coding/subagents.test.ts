@@ -401,6 +401,7 @@ describe('runSubagent permission inheritance (SEC)', () => {
       'write_file',
       { path: 'src/app.ts', content: 'export {};\n' },
       'allow',
+      'session',
     );
     expect(runApprovedCommand).not.toHaveBeenCalled();
   });

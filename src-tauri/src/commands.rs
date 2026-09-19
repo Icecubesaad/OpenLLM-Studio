@@ -74,8 +74,8 @@ pub async fn check_ollama_health(
 /// Get the database path
 #[tauri::command]
 pub async fn get_db_path(app_handle: tauri::AppHandle) -> Result<String, String> {
-    // The SQL plugin uses "sqlite:openllm_studio.db" which resolves to app_data_dir/openllm_studio.db
-    // We need to return the same path that the SQL plugin uses
+    // Native Rust owns the database at this stable app-data path. Keep the
+    // frontend on the same file instead of allowing a relative fallback.
     let db_path = app_handle.path().app_data_dir()
         .map_err(|e| format!("Failed to get app data dir: {}", e))?
         .join("openllm_studio.db");
@@ -134,9 +134,7 @@ fn resolve_default_model_root(app_handle: &tauri::AppHandle) -> PathBuf {
         .join("models")
 }
 
-/// Ensure chat tables exist. After a manual DB wipe, rusqlite `ensure_all_schema`
-/// used to recreate only agent/project tables; tauri-plugin-sql migrations may
-/// not re-run, leaving Chat page queries failing with "no such table: conversations".
+/// Ensure chat tables exist after a fresh launch or manual database wipe.
 pub(crate) fn ensure_chat_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
@@ -168,6 +166,44 @@ pub(crate) fn ensure_chat_schema(conn: &Connection) -> Result<(), String> {
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_name TEXT", []);
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN edited_at TEXT", []);
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN metadata TEXT", []);
+    Ok(())
+}
+
+/// Ensure the cached hardware table used by the startup optimizer exists.
+/// This is native-owned rather than delegated to a lazy frontend database
+/// plugin, so a fresh or manually wiped database is usable on first launch.
+pub(crate) fn ensure_hardware_info_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS hardware_info (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            gpu_name TEXT NOT NULL,
+            gpu_backend TEXT NOT NULL,
+            vram_gb REAL NOT NULL,
+            ram_gb REAL NOT NULL,
+            cpu_cores INTEGER NOT NULL,
+            disk_space_gb REAL,
+            scanned_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hardware_info_scanned_at ON hardware_info(scanned_at);",
+    )
+    .map_err(|e| format!("Failed to ensure hardware info schema: {}", e))?;
+
+    let has_shared_memory = conn
+        .prepare("PRAGMA table_info(hardware_info)")
+        .map_err(|e| format!("Failed to inspect hardware info schema: {}", e))?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read hardware info schema: {}", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to parse hardware info schema: {}", e))?
+        .iter()
+        .any(|name| name == "is_shared_memory");
+    if !has_shared_memory {
+        conn.execute(
+            "ALTER TABLE hardware_info ADD COLUMN is_shared_memory INTEGER",
+            [],
+        )
+        .map_err(|e| format!("Failed to add hardware shared-memory column: {}", e))?;
+    }
     Ok(())
 }
 
@@ -229,7 +265,7 @@ pub(crate) fn ensure_optimization_settings_schema(conn: &Connection) -> Result<(
     Ok(())
 }
 
-fn ensure_external_model_paths_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn ensure_external_model_paths_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(include_str!("../migrations/012_external_model_paths.sql"))
         .map_err(|e| format!("Failed to create external_model_paths table: {}", e))?;
 
@@ -2989,7 +3025,7 @@ pub fn save_personas(
 // stored in <app_data_dir>/backups/. Restore/delete are containment-checked to
 // that folder so an arbitrary file path can never be touched.
 
-/// Resolve the app's SQLite database path (same file the SQL plugin uses).
+/// Resolve the app's canonical native SQLite database path.
 fn resolve_app_db_path(app_handle: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app_handle
         .path()

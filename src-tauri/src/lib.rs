@@ -60,6 +60,52 @@ fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error
     Ok(())
 }
 
+/// Adopt the database written by older SQL-plugin builds without copying a
+/// live WAL file or silently overwriting an existing native database.
+fn adopt_legacy_database(
+    legacy_path: &std::path::Path,
+    canonical_path: &std::path::Path,
+) -> Result<bool, String> {
+    if canonical_path.exists() || !legacy_path.exists() {
+        return Ok(false);
+    }
+    let parent = canonical_path
+        .parent()
+        .ok_or_else(|| "Canonical database path has no parent".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create database directory: {}", e))?;
+    let temporary_path = parent.join(format!(
+        ".{}.migration-{}",
+        canonical_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("openllm_studio.db"),
+        uuid::Uuid::new_v4()
+    ));
+
+    let result = (|| -> Result<(), String> {
+        let source = rusqlite::Connection::open(legacy_path)
+            .map_err(|e| format!("Failed to open legacy database: {}", e))?;
+        let mut destination = rusqlite::Connection::open(&temporary_path)
+            .map_err(|e| format!("Failed to create migrated database: {}", e))?;
+        let mut backup = rusqlite::backup::Backup::new(&source, &mut destination)
+            .map_err(|e| format!("Failed to copy legacy database: {}", e))?;
+        backup
+            .run_to_completion(5, std::time::Duration::from_millis(250), None)
+            .map_err(|e| format!("Failed to finish legacy database copy: {}", e))?;
+        drop(backup);
+        drop(destination);
+        std::fs::rename(&temporary_path, canonical_path)
+            .map_err(|e| format!("Failed to activate migrated database: {}", e))?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary_path);
+    }
+    result.map(|()| true)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -121,159 +167,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(
-            tauri_plugin_sql::Builder::default()
-                .add_migrations(
-                    "sqlite:openllm_studio.db",
-                    vec![
-                        tauri_plugin_sql::Migration {
-                            version: 1,
-                            description: "create initial tables",
-                            sql: include_str!("../migrations/001_initial_schema.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 2,
-                            description: "create optimization settings table",
-                            sql: include_str!("../migrations/002_optimization_settings.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 3,
-                            description: "create licenses table",
-                            sql: include_str!("../migrations/003_licenses.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 4,
-                            description: "create hardware_info table",
-                            sql: include_str!("../migrations/004_hardware_info.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 5,
-                            description: "add is_shared_memory column to hardware_info",
-                            sql: include_str!("../migrations/005_is_shared_memory.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 6,
-                            description: "add selected_gpu_name column to optimization_settings",
-                            sql: include_str!("../migrations/006_selected_gpu_name.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 7,
-                            description: "add gpu_mode column to optimization_settings",
-                            sql: include_str!("../migrations/007_gpu_mode.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 8,
-                            description: "add brave_api_key column to optimization_settings",
-                            sql: include_str!("../migrations/008_brave_api_key.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 9,
-                            description: "add speculative_decoding and prompt_caching columns to optimization_settings",
-                            sql: include_str!("../migrations/009_opt_flags.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 10,
-                            description: "add attachment_name column to messages",
-                            sql: include_str!("../migrations/010_message_attachment.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 11,
-                            description: "add model_download_path column to optimization_settings",
-                            sql: include_str!("../migrations/011_model_download_path.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 12,
-                            description: "create external_model_paths table",
-                            sql: include_str!("../migrations/012_external_model_paths.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 13,
-                            description: "add web search provider and per-provider api key columns to optimization_settings",
-                            sql: include_str!("../migrations/013_web_search_providers.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 14,
-                            description: "create agent_sessions and agent_messages tables",
-                            sql: include_str!("../migrations/014_agent_sessions.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 15,
-                            description: "add edited_at and metadata columns to messages",
-                            sql: include_str!("../migrations/015_message_metadata.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 16,
-                            description: "create licenses_v2 table",
-                            sql: include_str!("../migrations/016_licenses_v2.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 17,
-                            description: "create usage_counts table",
-                            sql: include_str!("../migrations/017_usage_counts.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 18,
-                            description: "create audit_events table",
-                            sql: include_str!("../migrations/018_audit_events.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 19,
-                            description: "create team collaboration tables",
-                            sql: include_str!("../migrations/019_team_tables.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 20,
-                            description: "create enterprise_config table",
-                            sql: include_str!("../migrations/020_enterprise_config.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 21,
-                            description: "create usage_metrics table",
-                            sql: include_str!("../migrations/021_usage_metrics.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 22,
-                            description: "create user_profile table",
-                            sql: include_str!("../migrations/022_user_profile.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 23,
-                            description: "add attachment_name column to agent_messages",
-                            sql: include_str!("../migrations/023_agent_message_attachment.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                        tauri_plugin_sql::Migration {
-                            version: 24,
-                            description: "record idempotent optimization cache, fit, and MoE repair",
-                            sql: include_str!("../migrations/024_l1_kv_fit_moe.sql"),
-                            kind: tauri_plugin_sql::MigrationKind::Up,
-                        },
-                    ],
-                )
-                .build(),
-        )
         .setup(|app| {
             // Get the app data directory
             let app_data_dir = app.path().app_data_dir()
@@ -298,6 +191,17 @@ pub fn run() {
             
             // Store the database path in app state for easy access
             let db_path = app_data_dir.join("openllm_studio.db");
+            if let Ok(config_dir) = app.path().app_config_dir() {
+                let legacy_db_path = config_dir.join("openllm_studio.db");
+                if adopt_legacy_database(&legacy_db_path, &db_path)
+                    .map_err(AppError::RuntimeError)?
+                {
+                    println!(
+                        "[SETUP] Adopted legacy database from {}",
+                        legacy_db_path.to_string_lossy()
+                    );
+                }
+            }
             println!("[SETUP] Database path: {}", db_path.to_string_lossy());
 
             // Pre-migration safety net (P2-2): snapshot the DB once per app
@@ -326,12 +230,16 @@ pub fn run() {
                 }
             }
 
-            // Enable WAL mode for better concurrency and crash resilience
-            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
-                let _ = conn.pragma_update(None, "journal_mode", "WAL");
-                let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
-                let _ = crate::coding_commands::ensure_all_schema(&conn);
-            }
+            // Native Rust owns this database. Migrations and repair run before
+            // any frontend command can open it, including after a manual wipe.
+            let conn = rusqlite::Connection::open(&db_path)
+                .map_err(|e| AppError::RuntimeError(format!("Failed to open database: {}", e)))?;
+            conn.pragma_update(None, "journal_mode", "WAL")
+                .map_err(|e| AppError::RuntimeError(format!("Failed to enable WAL mode: {}", e)))?;
+            conn.busy_timeout(std::time::Duration::from_millis(5000))
+                .map_err(|e| AppError::RuntimeError(format!("Failed to set database timeout: {}", e)))?;
+            crate::coding_commands::ensure_all_schema(&conn)
+                .map_err(AppError::RuntimeError)?;
             
             let model_root = app_data_dir.join("models");
             std::fs::create_dir_all(&model_root)
@@ -366,24 +274,6 @@ pub fn run() {
                 println!("[SETUP] step: opening settings db...");
                 if let Ok(conn) = rusqlite::Connection::open(&db_path) {
                     println!("[SETUP] step: settings db opened");
-                    let _ = conn.execute(
-                        "CREATE TABLE IF NOT EXISTS optimization_settings (
-                            id INTEGER PRIMARY KEY,
-                            num_ctx INTEGER NOT NULL DEFAULT 200000,
-                            num_gpu INTEGER NOT NULL DEFAULT -1,
-                            num_batch INTEGER NOT NULL DEFAULT 512,
-                            num_thread INTEGER NOT NULL DEFAULT 8,
-                            flash_attention INTEGER NOT NULL DEFAULT 1,
-                            speculative_decoding INTEGER NOT NULL DEFAULT 1,
-                            prompt_caching INTEGER NOT NULL DEFAULT 1,
-                            gpu_mode TEXT NOT NULL DEFAULT 'balanced',
-                            selected_gpu_name TEXT,
-                            created_at TEXT,
-                            updated_at TEXT
-                        )",
-                        [],
-                    );
-                    println!("[SETUP] step: optimization table ensured");
                     // Read hardware info and apply user's optimization settings as spawn params
                     if let Ok(hw_info) = conn.query_row(
                         "SELECT gpu_name, gpu_backend, vram_gb, ram_gb, cpu_cores, disk_space_gb, is_shared_memory FROM hardware_info ORDER BY scanned_at DESC LIMIT 1",
@@ -710,6 +600,7 @@ pub fn run() {
             mcp::commands::mcp_test_connection,
             mcp::commands::mcp_list_tools,
             mcp::commands::mcp_call_tool,
+            mcp::commands::mcp_authorize_tool_once,
             mcp::commands::mcp_get_config,
             mcp::commands::mcp_get_project_overrides,
             mcp::commands::mcp_import_from_claude_cursor,

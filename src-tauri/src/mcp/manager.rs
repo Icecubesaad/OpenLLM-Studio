@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerStatus {
@@ -59,12 +60,21 @@ struct McpServerInstance {
 const TOOLS_CACHE_TTL: Duration = Duration::from_secs(60);
 const CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
 const CIRCUIT_OPEN_DURATION: Duration = Duration::from_secs(30);
+const TOOL_AUTHORIZATION_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 struct CircuitState {
     failures: u32,
     last_failure: Option<Instant>,
     open: bool,
+}
+
+#[derive(Debug)]
+struct ToolAuthorization {
+    workspace: PathBuf,
+    server_name: String,
+    tool_name: String,
+    expires_at: Instant,
 }
 
 /// MCP has one active project at a time. Switching it tears down every child
@@ -76,6 +86,7 @@ pub struct McpManager {
     active_workspace: Arc<RwLock<Option<PathBuf>>>,
     circuit_breaker: Arc<RwLock<HashMap<String, CircuitState>>>,
     logs: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    tool_authorizations: Arc<Mutex<HashMap<String, ToolAuthorization>>>,
     operation_lock: Arc<Mutex<()>>,
 }
 
@@ -87,6 +98,7 @@ impl McpManager {
             active_workspace: Arc::new(RwLock::new(None)),
             circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
             logs: Arc::new(RwLock::new(HashMap::new())),
+            tool_authorizations: Arc::new(Mutex::new(HashMap::new())),
             operation_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -101,6 +113,84 @@ impl McpManager {
             .transpose()
     }
 
+    /// Issue a short-lived capability for one exact, already-discovered tool.
+    /// The capability is held only in native memory and is never persisted.
+    pub async fn authorize_tool_once(
+        &self,
+        server_name: &str,
+        tool_name: &str,
+        workspace_root: &str,
+    ) -> Result<String, String> {
+        let _operation = self.operation_lock.lock().await;
+        self.activate_workspace(Some(workspace_root)).await?;
+        let workspace = Self::canonical_workspace(Some(workspace_root))?
+            .ok_or_else(|| "MCP one-shot authorization requires a workspace".to_string())?;
+        let config = load_merged_config(Some(workspace_root))?;
+        self.reconcile_instances(&config).await;
+
+        let server = config
+            .servers
+            .iter()
+            .find(|server| server.name == server_name)
+            .ok_or_else(|| format!("MCP server '{}' is not configured", server_name))?;
+        let instances = self.servers.read().await;
+        let instance = instances.get(server_name).ok_or_else(|| {
+            format!(
+                "MCP server '{}' has not been discovered in the active workspace",
+                server_name
+            )
+        })?;
+        if !instance.tools.iter().any(|tool| tool.name == tool_name) {
+            return Err(format!(
+                "MCP tool '{}.{}' was not returned by tools/list",
+                server_name, tool_name
+            ));
+        }
+        drop(instances);
+
+        let token = Uuid::new_v4().to_string();
+        let mut authorizations = self.tool_authorizations.lock().await;
+        authorizations.retain(|_, authorization| authorization.expires_at > Instant::now());
+        authorizations.insert(
+            token.clone(),
+            ToolAuthorization {
+                workspace,
+                server_name: server.name.clone(),
+                tool_name: tool_name.to_string(),
+                expires_at: Instant::now() + TOOL_AUTHORIZATION_TTL,
+            },
+        );
+        Ok(token)
+    }
+
+    /// Atomically consume a capability only when every scope component matches.
+    /// A successful match removes the token before the transport call begins.
+    pub async fn consume_tool_authorization(
+        &self,
+        token: &str,
+        server_name: &str,
+        tool_name: &str,
+        workspace_root: &str,
+    ) -> bool {
+        let workspace = match Self::canonical_workspace(Some(workspace_root)) {
+            Ok(Some(workspace)) => workspace,
+            _ => return false,
+        };
+        let mut authorizations = self.tool_authorizations.lock().await;
+        let matches = authorizations.get(token).is_some_and(|authorization| {
+            authorization.expires_at > Instant::now()
+                && authorization.workspace == workspace
+                && authorization.server_name == server_name
+                && authorization.tool_name == tool_name
+        });
+        if matches {
+            authorizations.remove(token);
+        } else {
+            authorizations.retain(|_, authorization| authorization.expires_at > Instant::now());
+        }
+        matches
+    }
+
     fn is_project_stdio_server(server: &McpServerConfig, project_servers: &[String]) -> bool {
         server.transport == "stdio" && project_servers.iter().any(|name| name == &server.name)
     }
@@ -109,6 +199,7 @@ impl McpManager {
         *self.tools_cache.write().await = None;
         self.circuit_breaker.write().await.clear();
         self.logs.write().await.clear();
+        self.tool_authorizations.lock().await.clear();
     }
 
     async fn activate_workspace(&self, workspace_root: Option<&str>) -> Result<(), String> {
@@ -878,5 +969,80 @@ mod tests {
         assert!(manager.tools_cache.read().await.is_none());
         assert!(manager.circuit_breaker.read().await.is_empty());
         assert!(manager.logs.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tool_authorization_is_exact_and_single_use() {
+        let workspace = tempdir().unwrap();
+        let manager = McpManager::new();
+        let workspace_path = workspace.path().canonicalize().unwrap();
+        let token = Uuid::new_v4().to_string();
+        manager.tool_authorizations.lock().await.insert(
+            token.clone(),
+            ToolAuthorization {
+                workspace: workspace_path.clone(),
+                server_name: "github".to_string(),
+                tool_name: "create_issue".to_string(),
+                expires_at: Instant::now() + TOOL_AUTHORIZATION_TTL,
+            },
+        );
+
+        assert!(!manager
+            .consume_tool_authorization(
+                &token,
+                "github",
+                "delete_issue",
+                workspace.path().to_str().unwrap(),
+            )
+            .await);
+        assert!(manager
+            .consume_tool_authorization(
+                &token,
+                "github",
+                "create_issue",
+                workspace.path().to_str().unwrap(),
+            )
+            .await);
+        assert!(!manager
+            .consume_tool_authorization(
+                &token,
+                "github",
+                "create_issue",
+                workspace.path().to_str().unwrap(),
+            )
+            .await);
+    }
+
+    #[tokio::test]
+    async fn switching_workspace_revokes_tool_authorizations() {
+        let first = tempdir().unwrap();
+        let second = tempdir().unwrap();
+        let manager = McpManager::new();
+        manager
+            .activate_workspace(Some(first.path().to_str().unwrap()))
+            .await
+            .unwrap();
+        manager.tool_authorizations.lock().await.insert(
+            "token".to_string(),
+            ToolAuthorization {
+                workspace: first.path().canonicalize().unwrap(),
+                server_name: "server".to_string(),
+                tool_name: "tool".to_string(),
+                expires_at: Instant::now() + TOOL_AUTHORIZATION_TTL,
+            },
+        );
+
+        manager
+            .activate_workspace(Some(second.path().to_str().unwrap()))
+            .await
+            .unwrap();
+        assert!(!manager
+            .consume_tool_authorization(
+                "token",
+                "server",
+                "tool",
+                first.path().to_str().unwrap(),
+            )
+            .await);
     }
 }

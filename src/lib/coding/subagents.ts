@@ -8,7 +8,12 @@ import { isTransientModelError } from './resilience';
 import { getSubagentContextBudget, getOutputCapForModel } from './modelTiers';
 import { runVerificationGate } from './verification';
 import type { PermissionsMap } from './permissions';
-import type { ToolApprovalHandler } from './approval';
+import {
+  approvalGranted,
+  approvalScope,
+  type ToolApprovalHandler,
+  type ToolApprovalResult,
+} from './approval';
 import { acquireWorkspaceRunLease } from './workspaceLease';
 
 function errorText(error: unknown): string {
@@ -1108,6 +1113,7 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   executor.setAutoApprove(!!params.autoApprove);
   executor.setDepth(params.depth ?? 0);
   executor.setApprovalHandler(params.onNeedsApproval ?? null);
+  executor.setAbortSignal(signal ?? null);
 
   // ─── Live activity registry ───
   const activityId = generateSubagentId();
@@ -1454,9 +1460,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
         // under a restricted (untrusted/low/medium) parent could run terminal
         // or destructive tools that the user had gated behind confirmation.
         if (execResult.needsApproval) {
-          let approved: boolean | 'skip' = false;
+          let approved: ToolApprovalResult = false;
           if (params.autoApprove && execResult.command) {
-            approved = true;
+            approved = { approved: true, scope: 'session' };
           } else if (params.onNeedsApproval && !signal?.aborted) {
             try {
               approved = await params.onNeedsApproval({
@@ -1472,13 +1478,14 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
           }
 
           if (signal?.aborted) approved = 'skip';
-          if (approved === true && execResult.command) {
+          if (approvalGranted(approved) && execResult.command) {
             if (execResult.command.startsWith('__TOOL__')) {
               const approvedTool = execResult.command.slice('__TOOL__'.length);
               const approvedResult = await executor.executeToolWithPermission(
                 approvedTool,
                 args,
                 'allow',
+                approvalScope(approved),
               );
               resultContent = approvedResult.result;
               if (approvedResult.pendingEdit) {
@@ -1501,14 +1508,17 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
 
         resultContent = applyOutputLimit(resultContent, getOutputCapForModel(effectiveModel));
 
-        // Track pending edits
-        if (execResult.pendingEdit) {
-          resultContent += ` [edit id: ${execResult.pendingEdit.id}]`;
-          // Track edited file paths for the verification gate (SG-2)
-          const editPath = String(args.path || args.file || '');
-          if (editPath) {
-            editedFilesThisSubagent.add(editPath);
-            editedFilesNorm.add(normalizeSubagentPath(editPath, effectiveWorkspaceRoot));
+        // Track every edit, including multi-file batch_patch results.
+        const trackedEdits = execResult.pendingEdits?.length
+          ? execResult.pendingEdits
+          : execResult.pendingEdit
+            ? [execResult.pendingEdit]
+            : [];
+        if (trackedEdits.length > 0) {
+          resultContent += ` [edit ids: ${trackedEdits.map((edit) => edit.id).join(', ')}]`;
+          for (const edit of trackedEdits) {
+            editedFilesThisSubagent.add(edit.path);
+            editedFilesNorm.add(normalizeSubagentPath(edit.path, effectiveWorkspaceRoot));
           }
         }
 
