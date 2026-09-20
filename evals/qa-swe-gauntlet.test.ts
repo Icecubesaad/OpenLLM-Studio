@@ -7,7 +7,7 @@
  *
  * Run: npx vitest run evals/qa-swe-gauntlet.test.ts
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { execSync } from 'node:child_process';
 
@@ -42,7 +42,9 @@ const WS = join(process.cwd(), '.qa-swe');
  * of two real bugs in src/util.js. The agent may only fix files under src/.
  */
 function setupFixture(): void {
-  if (existsSync(join(WS, 'tests', 'index.test.js'))) return;
+  // Always rebuild: a previous run's FIX (or a stale fixture) would flip the
+  // red-baseline precondition and grade a phantom.
+  rmSync(WS, { recursive: true, force: true });
   mkdirSync(join(WS, 'src'), { recursive: true });
   mkdirSync(join(WS, 'tests'), { recursive: true });
   writeFileSync(join(WS, 'package.json'), JSON.stringify({ name: 'qa-swe', version: '1.0.0', type: 'commonjs' }, null, 2));

@@ -1931,7 +1931,15 @@ export class ToolExecutor {
       }
 
       case 'wait_tasks': {
-        const rawIds = (args.task_ids as string) || '';
+        // Providers may send task_ids as a real JSON array rather than a
+        // string — `.split` on an array crashed the tool call entirely.
+        const rawIds = Array.isArray(args.task_ids)
+          ? args.task_ids.map(String).join(',')
+          : typeof args.task_ids === 'string'
+            ? args.task_ids
+            : args.task_ids != null
+              ? JSON.stringify(args.task_ids)
+              : '';
         if (!rawIds) {
           return { result: 'Error: wait_tasks requires a "task_ids" argument (JSON array of subagent IDs, e.g. ["sub-123","sub-456"]).' };
         }
@@ -3903,9 +3911,15 @@ export class ToolExecutor {
         this.shellPlatform,
         this.shellEnv,
       );
+      // Package installs are legitimately slow; a model that omits
+      // max_time_secs otherwise sees the install killed mid-flight and
+      // retries into the same wall.
+      const effectiveMaxTimeSecs =
+        maxTimeSecs ??
+        (/(^|[\s&;])(npm|pnpm|yarn|bun)\s+(install|i|ci)(\s|$)/.test(command) ? 900 : undefined);
       if (this.isAbortRequested()) return 'Skipped: generation stopped by user';
       const result: CommandOutput & { cancelled?: boolean } = this.abortSignal
-        ? await this.runCancellableCommand(wrapped, maxTimeSecs, {
+        ? await this.runCancellableCommand(wrapped, effectiveMaxTimeSecs, {
             onOutput: (chunk, isStderr) => {
               if (active) handlers?.onOutput?.(chunk, isStderr);
             },
@@ -3913,7 +3927,7 @@ export class ToolExecutor {
               if (active) handlers?.onStatus?.(elapsedSecs, stillRunning);
             },
           })
-        : await terminalRunCommand(wrapped, this.shellCwd, maxTimeSecs);
+        : await terminalRunCommand(wrapped, this.shellCwd, effectiveMaxTimeSecs);
       // Commands may mutate files without using the typed file tools. The
       // native terminal keeps execution workspace-scoped; refresh retrieval
       // state after the command so subsequent searches cannot reuse stale

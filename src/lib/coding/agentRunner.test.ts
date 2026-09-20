@@ -1974,6 +1974,20 @@ describe('AgentRunner', () => {
       expect(result.loop).toBe(false);
     });
 
+    it('flags one target hammered 4+ times even when interleaved with other work', () => {
+      const result = isToolLoop([
+        { name: 'list_directory', args: JSON.stringify({ path: 'src' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'src/a.ts' }) },
+        { name: 'list_directory', args: JSON.stringify({ path: 'src' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'src/b.ts' }) },
+        { name: 'list_directory', args: JSON.stringify({ path: 'src' }) },
+        { name: 'read_file', args: JSON.stringify({ path: 'src/c.ts' }) },
+        { name: 'list_directory', args: JSON.stringify({ path: 'src' }) },
+      ]);
+      expect(result.loop).toBe(true);
+      expect(result.reason).toContain('list_directory');
+    });
+
     // Regression (QA 2026-08-21): under sustained tool failure the model
     // retried write_file with near-identical content — same tool, same path,
     // a few characters different — which evaded exact-match loop detection

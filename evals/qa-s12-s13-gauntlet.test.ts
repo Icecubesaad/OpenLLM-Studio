@@ -11,7 +11,7 @@
  *
  * Run: npx vitest run evals/qa-s12-s13-gauntlet.test.ts
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { execSync } from 'node:child_process';
 
@@ -48,6 +48,95 @@ function runCmd(cmd: string, cwd: string, timeoutMs = 300_000): { code: number; 
   }
 }
 
+/**
+ * The S12 workspace was committed as an empty gitlink and S13 shipped with
+ * its own solution (src/Counter.jsx) — both made the gauntlets grade against
+ * a phantom. Both are now (re)built deterministically at test start.
+ */
+function setupS12(ws: string): void {
+  rmSync(ws, { recursive: true, force: true });
+  mkdirSync(join(ws, 'src', 'modules'), { recursive: true });
+  mkdirSync(join(ws, 'tests'), { recursive: true });
+  writeFileSync(join(ws, 'package.json'), JSON.stringify({
+    name: 'qa-s12', version: '1.0.0', private: true,
+    // Node 24 changed positional-arg resolution for the test runner (both
+    // `tests/` and `tests` fail to resolve as a directory argument here);
+    // default discovery is the stable contract across versions.
+    scripts: { test: 'node --test' },
+  }, null, 2));
+  writeFileSync(join(ws, 'src', 'pricing.js'), [
+    'export function calcLineTotal(unitPrice, quantity) {',
+    '  return unitPrice * quantity;',
+    '}',
+    '',
+    'export function orderTotal(lines) {',
+    '  return lines.reduce((sum, line) => sum + calcLineTotal(line.unitPrice, line.quantity), 0);',
+    '}',
+    '',
+  ].join('\n'));
+  const moduleBody = (fn: string, extra: string) => [
+    `import { calcLineTotal${extra ? ', orderTotal' : ''} } from '../pricing.js';`,
+    '',
+    `export function ${fn}(lines) {`,
+    extra,
+    '}',
+    '',
+  ].join('\n');
+  writeFileSync(join(ws, 'src', 'modules', 'checkout.js'), moduleBody('checkoutTotal', '  return lines.reduce((s, l) => s + calcLineTotal(l.unitPrice, l.quantity), 0);'));
+  writeFileSync(join(ws, 'src', 'modules', 'invoice.js'), moduleBody('invoiceLine', '  return calcLineTotal(lines.unitPrice, lines.quantity);'));
+  writeFileSync(join(ws, 'src', 'modules', 'reporting.js'), moduleBody('reportTotal', '  return lines.reduce((s, l) => s + calcLineTotal(l.unitPrice, l.quantity), 0);'));
+  writeFileSync(join(ws, 'src', 'modules', 'discounts.js'), moduleBody('discountTotal', '  return lines.reduce((s, l) => s + calcLineTotal(l.unitPrice, l.quantity), 0);'));
+  writeFileSync(join(ws, 'src', 'modules', 'audit.js'), moduleBody('auditTotal', '  return lines.reduce((s, l) => s + calcLineTotal(l.unitPrice, l.quantity), 0);'));
+  writeFileSync(join(ws, 'tests', 'pricing.test.js'), [
+    "const test = require('node:test');",
+    "const assert = require('node:assert');",
+    "const { calcLineTotal, orderTotal } = require('../src/pricing.js');",
+    "const { checkoutTotal } = require('../src/modules/checkout.js');",
+    "const { invoiceLine } = require('../src/modules/invoice.js');",
+    "const { reportTotal } = require('../src/modules/reporting.js');",
+    "const { discountTotal } = require('../src/modules/discounts.js');",
+    "const { auditTotal } = require('../src/modules/audit.js');",
+    '',
+    "test('calcLineTotal applies discountPct', () => {",
+    '  assert.equal(calcLineTotal(100, 2, 10), 180);',
+    '});',
+    "test('orderTotal reads per-line discountPct', () => {",
+    '  assert.equal(orderTotal([{ unitPrice: 10, quantity: 2 }, { unitPrice: 5, quantity: 1, discountPct: 50 }]), 22.5);',
+    '});',
+    "test('checkout propagates discountPct', () => {",
+    '  assert.equal(checkoutTotal([{ unitPrice: 10, quantity: 2, discountPct: 50 }]), 10);',
+    '});',
+    "test('invoice propagates discountPct', () => {",
+    '  assert.equal(invoiceLine({ unitPrice: 10, quantity: 2, discountPct: 50 }), 10);',
+    '});',
+    "test('reporting propagates discountPct', () => {",
+    '  assert.equal(reportTotal([{ unitPrice: 10, quantity: 2, discountPct: 50 }]), 10);',
+    '});',
+    "test('discounts propagates discountPct', () => {",
+    '  assert.equal(discountTotal([{ unitPrice: 10, quantity: 2, discountPct: 50 }]), 10);',
+    '});',
+    "test('audit propagates discountPct', () => {",
+    '  assert.equal(auditTotal([{ unitPrice: 10, quantity: 2, discountPct: 50 }]), 10);',
+    '});',
+    '',
+  ].join('\n'));
+  try {
+    execSync('git init -q', { cwd: ws, stdio: 'pipe' });
+    execSync('git add -A', { cwd: ws, stdio: 'pipe' });
+    execSync('git -c user.email=qa@local -c user.name=qa commit -qm baseline', { cwd: ws, stdio: 'pipe' });
+  } catch { /* best-effort baseline */ }
+}
+
+function resetS13(ws: string): void {
+  // The fixture ships its own solution; strip it so the gauntlet is earnable.
+  rmSync(join(ws, 'node_modules'), { recursive: true, force: true });
+  rmSync(join(ws, 'src', 'Counter.jsx'), { force: true });
+  // Committed .openllm runtime state (session snapshots, replays, memory from
+  // an old run — complete with absolute paths from the machine that created
+  // them) gets restored by the runner's crash-recovery and poisons the task.
+  rmSync(join(ws, '.openllm'), { recursive: true, force: true });
+}
+
 function runAgent(ws: string, sessionId: string, prompt: string, maxSteps: number) {
   const transcript: string[] = [];
   let toolEvents = 0;
@@ -80,6 +169,7 @@ describe('S12/S13 — earn-it gauntlet', { timeout: 2_400_000 }, () => {
     'S12 big-repo refactor: new pricing signature propagated to all 5 modules',
     async () => {
       const ws = join(process.cwd(), '.qa-s12');
+      setupS12(ws);
       // Pre-condition: red.
       const before = runCmd('npm test', ws);
       expect(before.code).not.toBe(0);
@@ -120,6 +210,7 @@ describe('S12/S13 — earn-it gauntlet', { timeout: 2_400_000 }, () => {
     'S13 dependency-managed React: install deps, write Counter.jsx, pass vitest',
     async () => {
       const ws = join(process.cwd(), '.qa-s13');
+      resetS13(ws);
       expect(existsSync(join(ws, 'src', 'Counter.jsx'))).toBe(false);
       expect(existsSync(join(ws, 'node_modules'))).toBe(false);
 

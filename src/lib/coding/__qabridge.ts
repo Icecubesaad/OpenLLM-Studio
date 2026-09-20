@@ -24,6 +24,13 @@ vi.mock('@tauri-apps/api/core', () => {
   const path2 = (globalThis as Record<string, unknown>).__qaPath as typeof import('node:path') | undefined;
   const cp2 = (globalThis as Record<string, unknown>).__qaCp as typeof import('node:child_process') | undefined;
   const wsRoot = () => String((globalThis as Record<string, unknown>).__qaWsRoot ?? process.cwd());
+  interface QaProcess {
+    child: import('node:child_process').ChildProcess;
+    pending: { out: string; err: string };
+    status: 'running' | 'done';
+    exitCode: number | null;
+  }
+  const qaProcesses = new Map<string, QaProcess>();
   return {
     // Must report true: tauriInvoke routes to the real @tauri-apps/core
     // invoke only when isTauri() — with false, terminal_run_command never
@@ -57,8 +64,95 @@ vi.mock('@tauri-apps/api/core', () => {
           };
         }
       }
-      if (cmd === 'terminal_start_process' || cmd === 'terminal_kill_process' || cmd === 'terminal_list_processes') {
-        throw new Error(`QA bridge: ${cmd} not supported`);
+      // Owned-process API: the executor runs every approved command through
+      // start → poll read → kill. Without this, every run_command "failed
+      // with a bridge error" and terminal gauntlets graded nothing.
+      if (cmd === 'terminal_start_process' && fsSync2 && path2 && cp2) {
+        const procId = String(args?.id ?? `qa-proc-${Date.now()}`);
+        const command = String(args?.command ?? '');
+        const cwd = String(args?.cwd ?? wsRoot());
+        const shell = process.platform === 'win32' ? 'cmd' : '/bin/sh';
+        const shellArgs = process.platform === 'win32' ? ['/c', command] : ['-c', command];
+        const child = cp2.spawn(shell, shellArgs, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+        qaProcesses.set(procId, {
+          child,
+          pending: { out: '', err: '' },
+          status: 'running' as 'running' | 'done',
+          exitCode: null as number | null,
+        });
+        child.stdout?.on('data', (d: Buffer) => {
+          const p = qaProcesses.get(procId);
+          if (p) p.pending.out += String(d);
+        });
+        child.stderr?.on('data', (d: Buffer) => {
+          const p = qaProcesses.get(procId);
+          if (p) p.pending.err += String(d);
+        });
+        child.on('close', (code: number | null) => {
+          const p = qaProcesses.get(procId);
+          if (p) {
+            p.status = 'done';
+            p.exitCode = code ?? 0;
+          }
+        });
+        child.on('error', () => {
+          const p = qaProcesses.get(procId);
+          if (p) {
+            p.status = 'done';
+            p.exitCode = -1;
+          }
+        });
+        return `qa-cap-${Date.now()}`;
+      }
+      if (cmd === 'terminal_read_process_output' && qaProcesses.size >= 0) {
+        const procId = String(args?.id ?? '');
+        const p = qaProcesses.get(procId);
+        if (!p) return '[error: unknown process]';
+        let out = '';
+        if (p.pending.out) out += p.pending.out;
+        if (p.pending.err) {
+          if (out) out += '\n';
+          out += `[stderr] ${p.pending.err}`;
+        }
+        p.pending.out = '';
+        p.pending.err = '';
+        if (p.status === 'done') {
+          if (out) out += '\n';
+          out += `[exit_code: ${p.exitCode ?? 0}]`;
+        } else {
+          if (out) out += '\n';
+          out += '[running]';
+        }
+        return out;
+      }
+      if (cmd === 'terminal_kill_process') {
+        const procId = String(args?.id ?? '');
+        const p = qaProcesses.get(procId);
+        if (p && p.status === 'running') {
+          try { p.child.kill('SIGTERM'); } catch { /* already dead */ }
+          p.status = 'done';
+          p.exitCode = -1;
+        }
+        return null;
+      }
+      if (cmd === 'terminal_kill_owned_processes') {
+        let killed = 0;
+        for (const p of qaProcesses.values()) {
+          if (p.status === 'running') {
+            try { p.child.kill('SIGTERM'); } catch { /* already dead */ }
+            p.status = 'done';
+            p.exitCode = -1;
+            killed++;
+          }
+        }
+        return killed;
+      }
+      if (cmd === 'terminal_list_processes') {
+        const ids: string[] = [];
+        for (const [id, p] of qaProcesses) {
+          if (p.status === 'running') ids.push(id);
+        }
+        return ids;
       }
       // Session/DB commands — real persistence is not needed for widget QA;
       // serve minimal in-memory shapes so the tab's session layer works.

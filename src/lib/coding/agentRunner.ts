@@ -446,6 +446,24 @@ export function isToolLoop(
     }
   }
 
+  // Frequency-based: the same tool hammering the same target 4+ times inside
+  // the window, even when interleaved with other work. Exact/near/cycle
+  // matching above only fires on consecutive or alternating patterns; a model
+  // that re-lists the same directory between every other action burns the
+  // budget just as dead.
+  const freq = new Map<string, number>();
+  for (const key of keys) {
+    freq.set(key, (freq.get(key) ?? 0) + 1);
+  }
+  for (const [key, count] of freq) {
+    if (count >= 4) {
+      return {
+        loop: true,
+        reason: `${key.split(':')[0]} targeted the same thing ${count} times in the last ${recent.length} calls — act on what you already learned instead of re-checking`,
+      };
+    }
+  }
+
   return { loop: false, reason: '' };
 }
 
@@ -1815,15 +1833,22 @@ export class AgentRunner {
               rateLimitRetries,
               circuitRetries,
             });
-            if (err instanceof DOMException && err.name === 'AbortError') {
+            // Only a genuine stop (user Stop or the run's own abort signal)
+            // may end the run silently. Providers and intermediaries also
+            // throw abort-flavored errors for THEIR connection teardown —
+            // treating those as user stops killed runs with zero feedback.
+            const genuineStop =
+              this.stopRequested ||
+              (abortSignal?.aborted ?? false);
+            if (genuineStop) {
               this.stopRequested = true;
               break;
             }
             // Also treat generic abort messages as stop (some polyfills differ).
-            if (
+            if (genuineStop && (
               err instanceof Error &&
               (/aborted|aborterror/i.test(err.name) || /aborted|aborterror/i.test(err.message))
-            ) {
+            )) {
               this.stopRequested = true;
               break;
             }
