@@ -1642,6 +1642,20 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("Create agent_messages index error: {}", e))?;
 
+    // Orphan cleanup, legacy FK rebuild, and the workspace-roots migration
+    // scan table data and scaled with row count — they stalled every send
+    // on mature databases. They live in repair_agent_data_schema(), which
+    // runs once per process at startup instead of per command.
+    // Enforce FKs for this connection (SQLite defaults them off).
+    let _ = conn.execute("PRAGMA foreign_keys = ON", []);
+    Ok(())
+}
+
+
+/// Data-dependent schema repair: orphan cleanup, legacy FK rebuild, and the
+/// workspace-roots migration. These scan table data, so they run ONCE per
+/// process at startup — never in the per-command path.
+pub(crate) fn repair_agent_data_schema(conn: &Connection) -> Result<(), String> {
     // Remove rows left behind by connections that did not have foreign keys
     // enabled, then rebuild legacy agent_messages tables that lack the
     // canonical cascading FK. SQLite cannot add a FK with ALTER TABLE.
@@ -1701,15 +1715,15 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("Commit agent message FK repair error: {e}"))?;
     }
     migrate_workspace_roots(conn)?;
-    // Enforce FKs for this connection (SQLite defaults them off).
-    let _ = conn.execute("PRAGMA foreign_keys = ON", []);
     Ok(())
 }
 
 /// Idempotent native schema owner. This runs before any frontend command or
 /// database handle can be used, and is safe to repeat after a manual wipe.
 pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
-    crate::db::ensure_complete_schema(conn)
+    crate::db::ensure_complete_schema(conn)?;
+    ensure_agent_tables(conn)?;
+    repair_agent_data_schema(conn)
 }
 
 /// Convenience wrapper so non-command callers (e.g. verification harnesses)
@@ -2310,6 +2324,29 @@ fn stage_safe_workspace(cwd: &Path) -> Result<(), String> {
         "--".to_string(),
         ".".to_string(),
         ":(exclude).openllm".to_string(),
+        // Mirror the frontend checkpoint exclusions: secret material must
+        // never ride an auto-commit. Glob excludes cover key/cert suffixes a
+        // name list cannot enumerate.
+        ":(exclude).env".to_string(),
+        ":(exclude).env.*".to_string(),
+        ":(exclude)*.pem".to_string(),
+        ":(exclude)*.key".to_string(),
+        ":(exclude)*.p12".to_string(),
+        ":(exclude)*.pfx".to_string(),
+        ":(exclude)*.keystore".to_string(),
+        ":(exclude)*.jks".to_string(),
+        ":(exclude)id_rsa*".to_string(),
+        ":(exclude)id_dsa*".to_string(),
+        ":(exclude)id_ecdsa*".to_string(),
+        ":(exclude)id_ed25519*".to_string(),
+        ":(exclude)credentials.json".to_string(),
+        ":(exclude).npmrc".to_string(),
+        ":(exclude).pypirc".to_string(),
+        ":(exclude).netrc".to_string(),
+        ":(exclude).htpasswd".to_string(),
+        ":(exclude)secrets.yaml".to_string(),
+        ":(exclude)secrets.yml".to_string(),
+        ":(exclude)secrets.json".to_string(),
     ];
     let wrapped = crate::sandbox::wrap_child_command("git", &add_args, cwd)?;
     let mut add = std::process::Command::new(&wrapped.program);
@@ -2355,6 +2392,13 @@ fn stage_safe_workspace(cwd: &Path) -> Result<(), String> {
     {
         return Err("Refusing to commit staged .openllm runtime or audit data".to_string());
     }
+    if String::from_utf8_lossy(&staged.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .any(is_secret_workspace_file)
+    {
+        return Err("Refusing to commit staged secret material (.env, keys, credentials)".to_string());
+    }
     Ok(())
 }
 
@@ -2369,6 +2413,38 @@ fn is_sensitive_workspace_path(path: &str) -> bool {
             part == ".openllm"
         }
     })
+}
+
+/// Names and suffixes whose staged presence means secret material, mirroring
+/// the checkpoint exclusion list in the frontend (`checkpoint.ts`).
+fn is_secret_workspace_file(path: &str) -> bool {
+    let name = path
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        ".env"
+            | ".env.local"
+            | ".env.development"
+            | ".env.production"
+            | ".env.test"
+            | "credentials.json"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | ".htpasswd"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.json"
+    ) {
+        return true;
+    }
+    [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 /// Validate a path argument that Git will resolve from `workspace_root`.
@@ -3278,6 +3354,102 @@ mod tests {
         assert!(require_agent_session_workspace(&conn, &session.id, &empty_state).is_err());
 
         std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_file(&db).ok();
+    }
+
+    /// The user-facing symptom: sending the first message times out at 15s
+    /// ("Creating chat session timed out"). Every agent command re-runs
+    /// ensure_agent_tables, which historically included a full anti-join
+    /// DELETE over agent_messages plus a workspace-roots migration. On a
+    /// mature database that stalls every send/save/list. This loop goes red
+    /// when the per-command schema path is slow, green once it is cheap.
+    #[test]
+    fn agent_commands_stay_fast_on_a_mature_database() {
+        let db = std::env::temp_dir().join(format!("openllm-perf-{}.db", uuid::Uuid::new_v4()));
+        let conn = open_db_connection(&db).unwrap();
+        ensure_agent_tables(&conn).unwrap();
+
+        // Simulate a mature workspace: 50 sessions, 200k messages.
+        {
+            let mut sess = conn.prepare(
+                "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at)
+                 VALUES (?1, 's', 'm', '/ws', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            ).unwrap();
+            for i in 0..50 {
+                sess.execute(rusqlite::params![format!("sess-{i}")]).unwrap();
+            }
+            let mut msg = conn.prepare(
+                "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+                 VALUES (?1, ?2, 'assistant', 'x', '2026-01-01T00:00:00Z')",
+            ).unwrap();
+            for i in 0..200_000u64 {
+                msg.execute(rusqlite::params![format!("m-{i}"), format!("sess-{}", i % 50)])
+                    .unwrap();
+            }
+        }
+
+        // The exact per-command sequence the send flow executes:
+        // list -> create -> save -> get, each opening its own connection and
+        // running the schema path.
+        // Phase-isolate the schema work so the O(N) component is visible
+        // even on fast Linux I/O (the user's Windows box pays 5-20x more).
+        let schema_started = std::time::Instant::now();
+        for round in 0..3 {
+            let c = open_db_connection(&db).unwrap();
+            ensure_agent_tables(&c).unwrap();
+        }
+        let schema_elapsed = schema_started.elapsed();
+
+        let flow_started = std::time::Instant::now();
+        for round in 0..3 {
+            let _ = list_agent_sessions_db(&db, "/ws".into()).unwrap();
+            let _ = list_agent_sessions_db(&db, "/ws".into()).unwrap();
+            let session = create_agent_session_db(
+                &db,
+                format!("perf-{round}"),
+                "m".into(),
+                "/ws".into(),
+            ).unwrap();
+            let save_conn = open_db_connection(&db).unwrap();
+            ensure_agent_tables(&save_conn).unwrap();
+            save_conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+                 VALUES (?1, ?2, 'user', 'hi', '2026-01-02T00:00:00Z')",
+                rusqlite::params![format!("pm-{round}"), session.id]
+            ).unwrap();
+            let mut stmt = save_conn
+                .prepare(
+                    "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name
+                     FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC",
+                )
+                .unwrap();
+            let _rows: Vec<AgentMessageRow> = stmt
+                .query_map(rusqlite::params![session.id], |row| {
+                    Ok(AgentMessageRow {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        role: row.get(2)?,
+                        content: row.get(3)?,
+                        tool_calls_json: row.get(4)?,
+                        created_at: row.get(5)?,
+                        attachment_name: row.get(6)?,
+                    })
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+        }
+        let flow_elapsed = flow_started.elapsed();
+        println!(
+            "[perf] 3x ensure_agent_tables: {:?} | 3x list+create+save+get: {:?}",
+            schema_elapsed, flow_elapsed
+        );
+        assert!(
+            schema_elapsed.as_millis() < 900,
+            "ensure_agent_tables took {:?} for 3 opens on a 200k-message database — per-command schema work scales with data size",
+            schema_elapsed
+        );
+
         std::fs::remove_file(&db).ok();
     }
 
