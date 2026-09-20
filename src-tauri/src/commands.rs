@@ -3187,6 +3187,15 @@ pub fn get_usage_by_model(
     crate::usage_tracker::UsageTracker::get_by_model(db_path.as_path())
 }
 
+/// Recent per-turn inference records for the metrics chart.
+#[tauri::command]
+pub fn get_usage_recent(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    limit: Option<i64>,
+) -> Result<Vec<crate::usage_tracker::UsageRecentRecord>, String> {
+    crate::usage_tracker::UsageTracker::get_recent(db_path.as_path(), limit.unwrap_or(50))
+}
+
 // ---------------------------------------------------------------------------
 // User Profile (Local Identity)
 // ---------------------------------------------------------------------------

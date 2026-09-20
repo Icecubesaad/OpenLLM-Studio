@@ -3227,6 +3227,60 @@ fn compute_char_ranges(
 mod tests {
     use super::*;
 
+    /// Regression guard for the Agent-tab save flow: pin → create session →
+    /// save message → read back. Every message mutation is workspace-guarded,
+    /// so a pin/canonicalization mismatch surfaces as "messages aren't being
+    /// saved" in the UI.
+    #[test]
+    fn agent_session_save_roundtrip_is_workspace_guarded() {
+        let root = std::env::temp_dir().join(format!(
+            "openllm-agent-flow-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+
+        let state = crate::policy::WorkspaceState::new();
+        state.set(&canonical).unwrap();
+
+        let db = std::env::temp_dir().join(format!("{}.db", uuid::Uuid::new_v4()));
+        let conn = open_db_connection(&db).unwrap();
+        ensure_agent_tables(&conn).unwrap();
+
+        let session = create_agent_session_db(
+            &db,
+            "qa session".into(),
+            "test-model".into(),
+            canonical.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+
+        require_agent_session_workspace(&conn, &session.id, &state).unwrap();
+
+        conn.execute(
+            "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+             VALUES ('m1', ?1, 'user', 'hello', '2026-01-01T00:00:00Z')",
+            rusqlite::params![session.id],
+        )
+        .unwrap();
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?1",
+                rusqlite::params![session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // An unpinned workspace must fail closed (never silently save).
+        let empty_state = crate::policy::WorkspaceState::new();
+        assert!(require_agent_session_workspace(&conn, &session.id, &empty_state).is_err());
+
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_file(&db).ok();
+    }
+
     #[test]
     fn test_exact_match() {
         let original = "fn main() {\n    println!(\"hello\");\n}";

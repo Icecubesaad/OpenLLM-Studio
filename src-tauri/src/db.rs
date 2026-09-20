@@ -759,6 +759,8 @@ pub fn get_external_model_paths(
 mod tests {
     use super::*;
 
+
+
     fn setup_test_db() -> Result<Connection, AppError> {
         let conn = Connection::open_in_memory()
             .map_err(|e| AppError::DatabaseError(format!("Failed to open test db: {}", e)))?;
@@ -999,11 +1001,16 @@ mod tests {
     #[test]
     fn chat_schema_repairs_orphans_and_delete_is_transactional() -> Result<(), AppError> {
         let mut conn = setup_test_db()?;
+        // This build enables foreign keys by default, so simulate the legacy
+        // (pre-FK) state explicitly: the orphan must be insertable, then the
+        // schema repair must remove it.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         conn.execute(
             "INSERT INTO messages (id, conversation_id, role, content, created_at)
              VALUES ('orphan', 'missing-conversation', 'user', 'orphan', '1')",
             [],
         )?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
         crate::commands::ensure_chat_schema(&conn).map_err(AppError::DatabaseError)?;
         let orphan_count: i64 = conn.query_row(

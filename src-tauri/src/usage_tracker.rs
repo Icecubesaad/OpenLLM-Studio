@@ -49,6 +49,14 @@ pub struct UsageByModel {
     pub total_cost_cents: f64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UsageRecentRecord {
+    pub model_name: String,
+    pub completion_tokens: i64,
+    pub duration_ms: Option<i64>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UsageQuery {
     pub user_id: Option<String>,
@@ -207,6 +215,32 @@ impl UsageTracker {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Row error: {e}"))?;
 
+        Ok(rows)
+    }
+
+    /// Newest `limit` inference records (ascending by time) for the metrics
+    /// chart. Rows without a duration still chart as token volume.
+    pub fn get_recent(db_path: &Path, limit: i64) -> Result<Vec<UsageRecentRecord>, String> {
+        let conn = Self::open_connection(db_path)?;
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(model_name, 'unknown'), completion_tokens, duration_ms, created_at
+             FROM usage_metrics
+             ORDER BY created_at DESC LIMIT ?1"
+        ).map_err(|e| format!("Query error: {e}"))?;
+
+        let mut rows = stmt
+            .query_map([limit.clamp(1, 500)], |row| {
+                Ok(UsageRecentRecord {
+                    model_name: row.get(0)?,
+                    completion_tokens: row.get(1)?,
+                    duration_ms: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("Query error: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row error: {e}"))?;
+        rows.reverse();
         Ok(rows)
     }
 }

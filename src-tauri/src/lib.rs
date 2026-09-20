@@ -1182,6 +1182,7 @@ pub fn run() {
             commands::get_usage_stats,
             commands::get_usage_by_member,
             commands::get_usage_by_model,
+            commands::get_usage_recent,
             // User profile
             commands::get_user_profile,
             commands::set_user_profile,

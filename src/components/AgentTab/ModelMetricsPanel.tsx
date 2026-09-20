@@ -17,6 +17,13 @@ interface UsageByModel {
   total_cost_cents: number;
 }
 
+interface UsageRecentRecord {
+  model_name: string;
+  completion_tokens: number;
+  duration_ms: number | null;
+  created_at: string;
+}
+
 function fmtInt(n: number): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
@@ -43,19 +50,22 @@ export function MetricsIcon({ className }: { className?: string }) {
 export function ModelMetricsPanel({ dbPath }: { dbPath?: string | null }) {
   const [stats, setStats] = useState<UsageStats | null>(null);
   const [byModel, setByModel] = useState<UsageByModel[]>([]);
+  const [recent, setRecent] = useState<UsageRecentRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [stats, byModel] = await Promise.all([
+        const [stats, byModel, recent] = await Promise.all([
           invoke<UsageStats>('get_usage_stats', { query: null }),
           invoke<UsageByModel[]>('get_usage_by_model', {}),
+          invoke<UsageRecentRecord[]>('get_usage_recent', { limit: 40 }),
         ]);
         if (cancelled) return;
         setStats(stats);
         setByModel(byModel);
+        setRecent(recent);
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -116,6 +126,13 @@ export function ModelMetricsPanel({ dbPath }: { dbPath?: string | null }) {
         {stats.total_completions} turn{stats.total_completions === 1 ? '' : 's'} · {fmtInt(stats.total_tokens)} tokens total
       </div>
 
+      {recent.some((r) => r.duration_ms && r.duration_ms > 0) && (
+        <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#161614] p-3">
+          <div className="text-[11px] text-[#6c6a64] mb-2">Generation speed — last {recent.length} turns (tok/s)</div>
+          <ThroughputChart records={recent} />
+        </div>
+      )}
+
       {byModel.length > 0 && (
         <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden">
           <table className="w-full text-[12px]">
@@ -140,8 +157,43 @@ export function ModelMetricsPanel({ dbPath }: { dbPath?: string | null }) {
       )}
 
       <div className="text-[11px] text-[#6c6a64]">
-        Every token was generated on your hardware — no requests left this machine.
+        Local-model turns run entirely on your hardware — nothing leaves this machine.
       </div>
     </div>
+  );
+}
+
+/** Pure-SVG bar chart of per-turn generation speed. No chart dependency —
+ *  the bundle stays lean and the graph works offline. */
+function ThroughputChart({ records }: { records: UsageRecentRecord[] }) {
+  const bars = records
+    .map((r) => ({
+      tokS: r.duration_ms && r.duration_ms > 0 ? r.completion_tokens / (r.duration_ms / 1000) : 0,
+      label: r.model_name,
+    }))
+    .slice(-40);
+  const max = Math.max(...bars.map((b) => b.tokS), 0.0001);
+  const W = 100;
+  const H = 48;
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-16" preserveAspectRatio="none" role="img" aria-label="Tokens per second per turn">
+      {bars.map((b, i) => {
+        const h = Math.max(1, (b.tokS / max) * (H - 4));
+        return (
+          <rect
+            key={i}
+            x={i * (W / bars.length) + 0.5}
+            y={H - h}
+            width={Math.max(0.8, W / bars.length - 1)}
+            height={h}
+            rx={0.8}
+            className="fill-[#C15F3C]"
+          >
+            <title>{`${b.label}: ${b.tokS.toFixed(1)} tok/s`}</title>
+          </rect>
+        );
+      })}
+    </svg>
   );
 }

@@ -3281,6 +3281,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // Client message id is always supplied so upserts are idempotent.
   const dbSaveMessage = useCallback(async (sessionId: string, msg: AgentMessage) => {
     try {
+      // Self-heal stale ids: a save racing the temp→real promotion can still
+      // carry the temp id. Resolve it through the same map the send flow
+      // maintains. A still-unresolved temp id has NO database row yet — its
+      // messages are persisted by the materialization step, so persisting
+      // here would only produce a confusing "session does not exist" error.
+      const resolvedId = resolveSessionId(sessionId);
+      if (resolvedId.startsWith('temp-')) return;
       const hasStructured =
         msg.toolCalls || msg.toolResults || msg.pendingEdits || msg.editSummary || msg.fileSnapshots;
       const toolCallsJson = hasStructured
@@ -3292,17 +3299,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             fileSnapshots: msg.fileSnapshots,
           })
         : undefined;
-      await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson, {
+      await saveAgentMessage(resolvedId, msg.role, msg.content, toolCallsJson, {
         id: msg.id,
         createdAt: msg.createdAt,
         attachmentName: msg.attachmentName ?? null,
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      console.error('[AgentChatPanel] dbSaveMessage failed:', message);
+      console.error('[AgentChatPanel] dbSaveMessage failed:', message, { sessionId });
       onDbError?.(message);
     }
-  }, [onDbError]);
+  }, [onDbError, resolveSessionId]);
 
   const persistStoppedPartial = useCallback((sessionId: string) => {
     const partial = streamingContentRef.current.trim();

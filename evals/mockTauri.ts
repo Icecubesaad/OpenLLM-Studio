@@ -173,7 +173,10 @@ vi.mock('../src/lib/coding/tauri', async (importOriginal) => {
       messages,
       tools,
       temperature: 0.7,
-      max_tokens: 2048,
+      // Reasoning models spend tokens on invisible thinking before any
+      // visible content — a 2k cap exhausts mid-reasoning and yields a null
+      // content field.
+      max_tokens: 16384,
     };
 
     const controller = new AbortController();
@@ -204,12 +207,18 @@ vi.mock('../src/lib/coding/tauri', async (importOriginal) => {
           message?: {
             content?: string | null;
             tool_calls?: ToolCallResult[];
+            reasoning?: string | null;
           };
         }>;
       };
 
       const message = data.choices?.[0]?.message;
-      const content = message?.content ?? '';
+      // Reasoning models (e.g. deepseek-v4-flash-0731) may return content:null
+      // with the turn's thinking in `reasoning`. Promote it so the agent loop
+      // sees a real reply instead of failing on an "empty response".
+      const content = message?.content?.trim()
+        ? message.content
+        : (message?.reasoning ?? '');
       const tool_calls = message?.tool_calls ?? [];
 
       return { content, tool_calls };

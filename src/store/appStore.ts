@@ -270,17 +270,26 @@ async function applyWorkspacePin(root: string | null): Promise<void> {
 
   try {
     await invokeUnpinned('set_workspace_root', { workspaceRoot: root });
-    await invokeUnpinned('sandbox_apply', {
-      workspaceRoot: root,
-      profile: 'workspace',
-      allowedRead: [],
-      allowedWrite: [],
-      // Child processes are network-denied by default. The model/runtime
-      // connection is separate from shell/MCP capabilities.
-      networkEnabled: false,
-    });
+    try {
+      await invokeUnpinned('sandbox_apply', {
+        workspaceRoot: root,
+        profile: 'workspace',
+        allowedRead: [],
+        allowedWrite: [],
+        // Child processes are network-denied by default. The model/runtime
+        // connection is separate from shell/MCP capabilities.
+        networkEnabled: false,
+      });
+    } catch (sandboxError) {
+      // A sandbox setup failure must NOT clear the workspace pin: every
+      // guarded DB command (agent sessions, message saves) requires the pin,
+      // and dropping it turned a sandbox problem into "messages aren't being
+      // saved" across the whole app. The sandbox stays off for this run;
+      // child-process containment degrades to policy logging in Rust.
+      console.error('[workspace] sandbox_apply failed — continuing without child sandbox:', sandboxError);
+    }
   } catch (error) {
-    // Do not leave a partially applied root available after sandbox setup fails.
+    // Only a failed PIN itself (not the sandbox) invalidates the root.
     await invokeUnpinned('clear_workspace_root').catch(() => undefined);
     await invokeUnpinned('sandbox_clear').catch(() => undefined);
     throw error;

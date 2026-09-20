@@ -25,7 +25,10 @@ vi.mock('@tauri-apps/api/core', () => {
   const cp2 = (globalThis as Record<string, unknown>).__qaCp as typeof import('node:child_process') | undefined;
   const wsRoot = () => String((globalThis as Record<string, unknown>).__qaWsRoot ?? process.cwd());
   return {
-    isTauri: () => false,
+    // Must report true: tauriInvoke routes to the real @tauri-apps/core
+    // invoke only when isTauri() — with false, terminal_run_command never
+    // reached this bridge and every run_command failed inside the harness.
+    isTauri: () => true,
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
       // Terminal commands run for real via child_process — this is how the
       // executor's run_command tool executes in the QA harness.
