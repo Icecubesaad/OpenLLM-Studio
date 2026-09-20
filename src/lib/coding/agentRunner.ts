@@ -3270,6 +3270,15 @@ export class AgentRunner {
             continue;
           }
 
+          // Exhausted prose-only turns with no tool calls and no edits.
+          // Historically this broke silently — the UI showed a run that
+          // "did nothing" with no explanation. Make the stop visible.
+          sendMessage({
+            id: `msg-${Date.now()}-textonly-stop`,
+            role: 'assistant',
+            content: `Stopped after ${MAX_TEXT_RETRIES} replies with no tool actions — I described work but did not perform it. Send another message to retry with explicit tool use.`,
+            createdAt: new Date().toISOString(),
+          });
           await rollbackCurrentStep();
           break;
         } else if (toolCalls.length > 0) {
