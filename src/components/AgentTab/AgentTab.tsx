@@ -412,8 +412,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   // composer is never stuck with an invalid selection. Gated on the catalog
   // finishing its first load — otherwise an empty mid-fetch list triggers a
   // snap to '' and the composer flashes "no models" on every cold start.
+  const prevAllModelIdsRef = useRef<string>('');
   useEffect(() => {
     if (modelsLoading) return;
+    const joined = allModelIds.join(',');
+    if (joined === prevAllModelIdsRef.current) return;
+    prevAllModelIdsRef.current = joined;
     if (hasModels && !allModelIds.includes(selectedModel)) {
       setSelectedModel(allModelIds[0]);
     }
@@ -1417,7 +1421,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
         return next;
       });
     }
-  }, [workspaceRoot, setSessions, projectSessions]);
+  }, [workspaceRoot, setSessions]);
 
   // Fetch the real git branch whenever the workspace changes.
   // A non-git workspace is normal: we silently fall back to 'main' and let

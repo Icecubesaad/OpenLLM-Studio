@@ -876,12 +876,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // functional state updates always operate on the current session list.
   const controlledSessionsRef = useRef(controlledSessions);
   controlledSessionsRef.current = controlledSessions;
+  // Track when THIS instance initiates a session write via onSessionsChange so
+  // the version-bump effect below doesn't invalidate its own cache (feedback loop:
+  // setSessions → store version++ → version effect invalidates cache → re-fetch → setSessions).
+  const selfInitiatedSessionWriteRef = useRef(false);
   const setSessions = useCallback((value: React.SetStateAction<ChatSession[]>) => {
     if (isControlled) {
       const next = typeof value === 'function'
         ? (value as (prev: ChatSession[]) => ChatSession[])(controlledSessionsRef.current ?? [])
         : value;
       controlledSessionsRef.current = next;
+      selfInitiatedSessionWriteRef.current = true;
       onSessionsChange?.(next);
     } else {
       setLocalSessions(value);
@@ -1407,10 +1412,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
   // When the shared store's session messages change (other tab wrote), invalidate
   // hydration cache so both editor + agentic panels re-sync from freshest source.
+  // Skip if this instance just wrote (self-initiated) — otherwise the version
+  // bump from our own setSessions invalidates the cache we just hydrated,
+  // causing: setSessions → version++ → cache invalidation → re-fetch → setSessions.
   const lastMessagesVersionRef = useRef(agentSessionMessagesVersion);
   useEffect(() => {
     if (lastMessagesVersionRef.current === agentSessionMessagesVersion) return;
     lastMessagesVersionRef.current = agentSessionMessagesVersion;
+    if (selfInitiatedSessionWriteRef.current) {
+      selfInitiatedSessionWriteRef.current = false;
+      return;
+    }
     const resolvedId = activeSessionId ? resolveSessionId(activeSessionId) : null;
     if (resolvedId) fetchedSessionIdsRef.current.delete(resolvedId);
     setRefreshNonce((n) => n + 1);
@@ -3228,7 +3240,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     for (const m of (categorizedModels.ninerouter ?? [])) ids.push(m.id);
     return ids;
   }, [categorizedModels]);
+  const prevPanelModelIdsRef = useRef<string>('');
   useEffect(() => {
+    const joined = allModelIds.join(',');
+    if (joined === prevPanelModelIdsRef.current) return;
+    prevPanelModelIdsRef.current = joined;
     if (allModelIds.length > 0 && !selectedModel) {
       setSelectedModel(allModelIds[0]);
     }

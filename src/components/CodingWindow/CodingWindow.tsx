@@ -41,16 +41,14 @@ export function CodingWindow({ categorizedModels, modelsLoading }: CodingWindowP
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
-  const configuredModels = useAppStore((s) => ({
-    openRouter: s.openRouterModel,
-    claude: s.claudeModel,
-    openAi: s.openAiModel,
-  }));
+  const openRouterModel = useAppStore((s) => s.openRouterModel);
+  const claudeModel = useAppStore((s) => s.claudeModel);
+  const openAiModel = useAppStore((s) => s.openAiModel);
   const providerModel = wizardProvider === 'openrouter'
-    ? configuredModels.openRouter
+    ? openRouterModel
     : wizardProvider === 'claude'
-      ? configuredModels.claude
-      : configuredModels.openAi;
+      ? claudeModel
+      : openAiModel;
   const [editorAgentModel, setEditorAgentModel] = useState(providerModel);
   const activeFile = useAppStore((s) => s.activeFile);
   const setActiveFile = useAppStore((s) => s.setActiveFile);

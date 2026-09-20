@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { HardwareInfoSection } from '../components/HardwareInfoSection';
 import { OptimizationSettingsSection } from '../components/OptimizationSettingsSection';
@@ -251,8 +251,12 @@ export function SettingsPage() {
     }
   }, [activeTab, addToast]);
 
+  const hasSeededPendingRef = useRef(false);
   useEffect(() => {
-    if (settings && !pendingSettings) setPendingSettings(settings);
+    if (settings && !hasSeededPendingRef.current) {
+      hasSeededPendingRef.current = true;
+      setPendingSettings(settings);
+    }
   }, [settings]);
 
   const handleSettingsChange = (newSettings: OptimizationSettings) => setPendingSettings(newSettings);
