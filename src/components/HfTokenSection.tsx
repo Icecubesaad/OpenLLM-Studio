@@ -27,7 +27,10 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
           <svg className="w-5 h-5 text-[#ffcc00]" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm-.5 4.5h1v7h-1v-7zm0 9h1v2h-1v-2z" /></svg>
         </div>
         <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">HuggingFace</h3>
+          <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">integrations</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">HuggingFace</h3>
+          </>
           <p className="text-xs text-[#a09d96] mt-0.5">Connect to download models</p>
         </div>
       </div>

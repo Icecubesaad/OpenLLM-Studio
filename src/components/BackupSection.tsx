@@ -95,7 +95,10 @@ export function BackupSection() {
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <div className="flex items-center justify-between mb-2">
         <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">Backup & restore</h3>
+          <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">backup</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Backup & restore</h3>
+          </>
           <p className="text-xs text-[#6c6a64] mt-0.5">
             Snapshot your conversations, sessions and settings. A safety backup is taken
             automatically before every app-version migration.

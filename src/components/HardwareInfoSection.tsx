@@ -12,7 +12,7 @@ interface HardwareInfoSectionProps {
 
 function StatCard({ icon, label, value, barWidth, barColor }: { icon: React.ReactNode; label: string; value: React.ReactNode; barWidth?: number; barColor?: string }) {
   return (
-    <div className="bg-[#252320] rounded-xl p-4 border border-[rgba(250,249,245,0.05)]">
+    <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
       <div className="flex items-center gap-3 mb-3">
         <div className="w-9 h-9 rounded-lg bg-[#1a1a18] flex items-center justify-center border border-[rgba(250,249,245,0.05)]">
           {icon}
@@ -46,7 +46,10 @@ export function HardwareInfoSection({
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">Hardware Information</h3>
+          <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">hardware</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Hardware Information</h3>
+          </>
           <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">System specifications detected</p>
         </div>
         <button
