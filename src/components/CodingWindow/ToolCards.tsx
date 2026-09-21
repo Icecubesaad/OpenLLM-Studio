@@ -204,7 +204,7 @@ export function SubagentToolCard({
         className={cn(
           'border rounded-lg px-2.5 py-2 cursor-pointer transition-colors',
           isInProgress
-            ? 'border-[rgba(193,95,60,0.30)] bg-[rgba(193,95,60,0.03)] hover:bg-[rgba(193,95,60,0.06)]'
+            ? 'border-[rgba(250,249,245,0.12)] bg-[rgba(250,249,245,0.03)] hover:bg-[rgba(250,249,245,0.06)]'
             : isFailed
             ? 'border-red-500/20 bg-red-500/[0.02] hover:bg-red-500/[0.05]'
             : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)]',
@@ -213,13 +213,13 @@ export function SubagentToolCard({
       >
         {/* Header row */}
         <div className="flex items-center gap-1.5 text-[13px]">
-          <svg className="w-3.5 h-3.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3.5 h-3.5 flex-shrink-0 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
           <span className={cn(
             'font-medium',
-            isInProgress ? 'text-[#D38A70]' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
+            isInProgress ? 'text-[#a09d96]' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
           )}>
             {isBatch
               ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
@@ -227,7 +227,7 @@ export function SubagentToolCard({
           </span>
           {/* Status indicator */}
           {isInProgress && (
-            <span className="flex items-center gap-1 text-[12px] text-[#D38A70]">
+            <span className="flex items-center gap-1 text-[12px] text-[#a09d96]">
               <Spinner className="w-3 h-3" />
               {runningCount > 0 ? `running ${runningCount}…` : 'starting…'}
             </span>
@@ -257,7 +257,7 @@ export function SubagentToolCard({
                 <span className={cn(
                   'flex-shrink-0 px-1.5 py-0.5 rounded text-[11px] font-mono font-medium',
                   isInProgress
-                    ? 'bg-[rgba(193,95,60,0.15)] text-[#D38A70]'
+                    ? 'bg-[rgba(250,249,245,0.07)] text-[#a09d96]'
                     : isFailed
                     ? 'bg-red-500/10 text-red-400/70'
                     : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]',
@@ -700,7 +700,7 @@ export function UnifiedToolCard({
         className={cn(
           'flex items-center gap-1.5 text-[13px] cursor-pointer w-full max-w-full transition-colors',
           isInProgress
-            ? 'text-[#D38A70] animate-pulse'
+            ? 'text-[#a09d96] animate-pulse'
             : 'text-[#8a8a8a] hover:text-[#a09d96]',
         )}
         onClick={() => setExpanded(!expanded)}
@@ -787,7 +787,7 @@ export function UnifiedToolCard({
         </svg>
 
         {/* Always pulse when in-flight; spinner when we have no line progress yet */}
-        {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-[#D38A70] ml-0.5 flex-shrink-0" />}
+        {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-[#a09d96] ml-0.5 flex-shrink-0" />}
         {isInProgress && lineBadge && (
           <span className="w-1.5 h-1.5 rounded-full bg-[#D38A70] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
         )}
@@ -998,7 +998,7 @@ export function CommandRunCard({
     ? 'text-[#E07070] bg-[rgba(224,112,112,0.1)]'
     : isDone
       ? 'text-[#7AC090] bg-[rgba(122,192,144,0.1)]'
-      : 'text-[#D38A70] bg-[rgba(193,95,60,0.12)]';
+      : 'text-[#a09d96] bg-[rgba(250,249,245,0.07)]';
 
   return (
     <div
@@ -1044,7 +1044,7 @@ export function CommandRunCard({
         >
           {statusLabel}
         </span>
-        {isInProgress && <Spinner className="w-3 h-3 text-[#C15F3C] flex-shrink-0" />}
+        {isInProgress && <Spinner className="w-3 h-3 text-[#a09d96] flex-shrink-0" />}
         <button
           type="button"
           onClick={handleCopyCmd}
@@ -1210,7 +1210,7 @@ export function TurnToolGroup({
         aria-expanded={open}
       >
         {live ? (
-          <Spinner className="h-3 w-3 text-[#C15F3C]" />
+          <Spinner className="h-3 w-3 text-[#a09d96]" />
         ) : (
           <svg className="h-3 w-3 text-[#7bbf7b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
             <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
