@@ -1166,3 +1166,60 @@ export function CommandRunCard({
     </div>
   );
 }
+
+/**
+ * Codex-style turn activity group: one subtle collapsed row per turn that
+ * expands into the individual tool cards. Work tools (reads, greps, commands,
+ * edits) collapse; widget cards (todos, plan docs) stay outside the group.
+ */
+export function TurnToolGroup({
+  count,
+  live,
+  defaultOpen = false,
+  children,
+}: {
+  count: number;
+  live?: boolean;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen || Boolean(live));
+
+  // While the turn is live, keep the group open so the user watches work
+  // happen; once it completes, collapse to the single summary row.
+  const [wasLive, setWasLive] = useState(Boolean(live));
+  if (live && !wasLive) setWasLive(true);
+  if (!live && wasLive && open) setOpen(false);
+
+  const verb = count === 1 ? 'Ran 1 tool call' : `Ran ${count} tool calls`;
+
+  return (
+    <div className="mt-1 rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614]/60 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[rgba(250,249,245,0.03)] transition-colors"
+        aria-expanded={open}
+      >
+        {live ? (
+          <Spinner className="h-3 w-3 text-[#C15F3C]" />
+        ) : (
+          <svg className="h-3 w-3 text-[#7bbf7b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+            <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        )}
+        <span className="text-[11px] text-[#a09d96]">{live ? 'Working…' : verb}</span>
+        <svg
+          className={`ml-auto h-3.5 w-3.5 text-[#6c6a64] transition-transform ${open ? 'rotate-90' : ''}`}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+        >
+          <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && <div className="space-y-1 px-2 pb-2">{children}</div>}
+    </div>
+  );
+}

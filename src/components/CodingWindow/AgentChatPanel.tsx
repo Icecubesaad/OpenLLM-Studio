@@ -94,7 +94,7 @@ import {
   type MentionSuggestion,
 } from '../../lib/coding/mentions';
 import { runSubagent } from '../../lib/coding/subagents';
-import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
+import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult, ToolResultItem } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
 import { ApprovalDialog, type ApprovalPreview, type ApprovalRequest } from './ApprovalDialog';
@@ -300,6 +300,7 @@ import {
   Spinner,
   UnifiedToolCard,
   CommandRunCard,
+  TurnToolGroup,
   isCommandOutputFailed,
 } from './ToolCards';
 import { SessionTokenBadge } from './SessionTokenBadge';
@@ -5598,6 +5599,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           // in; pre-existing backlog stays static so loading a chat doesn't
           // jitter as every bubble replays the rise-in animation at once.
           const isSettled = settledIdsRef.current[activeResolvedId]?.has(msg.id);
+          const isLiveTurn = isStreaming && index === activeMessages.length - 1;
           const attachmentLabel = resolveAttachmentName(msg);
           // Image attachments: pull the persisted data URL out of the content
           // markers so the transcript can render the actual image.
@@ -5736,79 +5738,74 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   </div>
                   );
                 })()}
-                {msg.toolResults && msg.toolResults.length > 0 && (
-                  <div className="space-y-1 mt-1">
-                    {msg.toolResults.map((tr) =>
-                      tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
-                        <CommandRunCard
-                          key={tr.toolCallId}
-                          command={
-                            String(
-                              tr.args?.command ||
-                                (tr.toolName === 'run_tests' ? 'run_tests' : '') ||
-                                '',
-                            )
-                          }
-                          workspaceRoot={workspaceRoot}
-                          status={isCommandOutputFailed(tr.content) ? 'failed' : 'completed'}
-                          output={tr.content}
-                          onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
-                          defaultCollapsed={true}
-                        />
-                      ) : tr.toolName === 'todowrite' ? (
-                        // Historical cards MUST use only this tool result's args/content.
-                        // Never inject livePlanState — that rewrites old todo cards when a
-                        // later todowrite runs (todo leak / flash of previous lists).
-                        lastTodoToolCallId && tr.toolCallId !== lastTodoToolCallId ? (
-                          <div
-                            key={tr.toolCallId}
-                            className="text-[11px] text-[#6c6a64] px-1 py-0.5"
-                          >
-                            Todos updated
-                          </div>
-                        ) : (
-                          <PlanTodoCard
-                            key={tr.toolCallId}
-                            rawArgs={tr.args || {}}
-                            status="completed"
-                            resultContent={tr.content}
-                            onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
-                          />
-                        )
-                      ) : tr.toolName === 'write_file' &&
-                        isPlanMarkdownPath(String(tr.args?.path || '')) ? (
-                        <PlanMarkdownCard
-                          key={tr.toolCallId}
-                          content={
-                            String(tr.args?.content || '') ||
-                            livePlanState?.documentContent ||
-                            tr.content
-                          }
-                          status={livePlanState?.status}
-                          onClick={() => onOpenInspectorView?.({ type: 'plan' })}
-                        />
+                {(() => {
+                  const trs = msg.toolResults ?? [];
+                  if (trs.length === 0) return null;
+                  const isPlanDoc = (tr: ToolResultItem) =>
+                    tr.toolName === 'write_file' && isPlanMarkdownPath(String(tr.args?.path || ''));
+                  const widgets = trs.filter((tr) => tr.toolName === 'todowrite' || isPlanDoc(tr));
+                  const work = trs.filter((tr) => !isWidget(tr) && !(
+                    (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'apply_patch' || tr.toolName === 'batch_patch') &&
+                    (msg.editSummary?.length || msg.fileSnapshots?.length || msg.pendingEdits?.length)
+                  ));
+                  const isWidget = (tr: ToolResultItem) => tr.toolName === 'todowrite' || isPlanDoc(tr);
+                  const renderWidget = (tr: ToolResultItem) => {
+                    if (tr.toolName === 'todowrite') {
+                      return lastTodoToolCallId && tr.toolCallId !== lastTodoToolCallId ? (
+                        <div key={tr.toolCallId} className="text-[11px] text-[#6c6a64] px-1 py-0.5">Todos updated</div>
                       ) : (
-                        // Skip inline tool cards for write/edit tools when we have an editSummary
-                        // to avoid duplicate rendering (the FileEditSummaryCard below handles these)
-                        (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'apply_patch' || tr.toolName === 'batch_patch') &&
-                        (msg.editSummary?.length || msg.fileSnapshots?.length || msg.pendingEdits?.length) ? (
-                          null
-                        ) : (
-                          <UnifiedToolCard
-                            key={tr.toolCallId}
-                            toolName={tr.toolName}
-                            args={tr.args || {}}
-                            status="completed"
-                            resultContent={tr.content}
-                            onOpenFile={handleOpenToolFile}
-                            onSelect={handleOpenToolFile}
-                            defaultCollapsed={true}
-                          />
-                        )
-                      )
-                    )}
-                  </div>
-                )}
+                        <PlanTodoCard
+                          key={tr.toolCallId}
+                          rawArgs={tr.args || {}}
+                          status="completed"
+                          resultContent={tr.content}
+                          onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
+                        />
+                      );
+                    }
+                    return (
+                      <PlanMarkdownCard
+                        key={tr.toolCallId}
+                        content={String(tr.args?.content || '') || livePlanState?.documentContent || tr.content}
+                        status={livePlanState?.status}
+                        onClick={() => onOpenInspectorView?.({ type: 'plan' })}
+                      />
+                    );
+                  };
+                  return (
+                    <>
+                      {widgets.map(renderWidget)}
+                      {work.length > 0 && (
+                        <TurnToolGroup count={work.length} live={isLiveTurn && index === activeMessages.length - 1}>
+                          {work.map((tr) =>
+                            tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
+                              <CommandRunCard
+                                key={tr.toolCallId}
+                                command={String(tr.args?.command || (tr.toolName === 'run_tests' ? 'run_tests' : '') || '')}
+                                workspaceRoot={workspaceRoot}
+                                status={isCommandOutputFailed(tr.content) ? 'failed' : 'completed'}
+                                output={tr.content}
+                                onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
+                                defaultCollapsed={true}
+                              />
+                            ) : (
+                              <UnifiedToolCard
+                                key={tr.toolCallId}
+                                toolName={tr.toolName}
+                                args={tr.args || {}}
+                                status="completed"
+                                resultContent={tr.content}
+                                onOpenFile={handleOpenToolFile}
+                                onSelect={handleOpenToolFile}
+                                defaultCollapsed={true}
+                              />
+                            )
+                          )}
+                        </TurnToolGroup>
+                      )}
+                    </>
+                  );
+                })()}
                 {/* Consolidated edit summary card — rendered AFTER all tool results
                     so it appears at the end of the response as a single summary. */}
                 {(() => {
