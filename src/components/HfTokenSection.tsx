@@ -23,8 +23,8 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
   return (
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <div className="flex items-center gap-4 mb-6">
-        <div className="w-10 h-10 rounded-xl bg-[#252320] flex items-center justify-center border border-[rgba(250,249,245,0.07)]">
-          <svg className="w-5 h-5 text-[#ffcc00]" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm-.5 4.5h1v7h-1v-7zm0 9h1v2h-1v-2z" /></svg>
+        <div className="w-10 h-10 rounded-xl bg-[#252320] flex items-center justify-center border border-[rgba(250,249,245,0.07)] text-lg">
+          🤗
         </div>
         <div>
           <>
