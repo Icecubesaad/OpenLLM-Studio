@@ -1047,6 +1047,17 @@ export function AgentComposer({
             )}
           </div>
 
+          {/* Context fill — hairline meter across the top of the footer.
+              Quieter than the old boxed counter; turns amber near the limit. */}
+          <div className="h-px w-full bg-white/[0.04] overflow-hidden" aria-hidden="true">
+            <div
+              className={`h-full transition-all duration-300 ${
+                usedTokens / budget > 0.85 ? 'bg-[#E07070]' : usedTokens / budget > 0.6 ? 'bg-[#e8a05a]' : 'bg-white/[0.14]'
+              }`}
+              style={{ width: `${Math.min(100, (usedTokens / Math.max(1, budget)) * 100)}%` }}
+            />
+          </div>
+
           {/* Footer — single calm bar: add · mode · queue hint · spacer · persona · model · ctx · send */}
           <div className={`flex items-center gap-1 px-2 py-1.5 ${
             variant === 'inline' ? '' : 'border-t border-white/[0.05]'
