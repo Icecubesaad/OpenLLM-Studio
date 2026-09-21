@@ -869,6 +869,25 @@ pub fn run() {
             app.manage(db_path);
             println!("[SETUP] step: db managed");
 
+            // Prove the database actually works before the first send can
+            // fail: open, schema, and a real write — with timings the user
+            // can paste when something is slow.
+            println!("[SETUP] step: db vitals...");
+            let vitals = crate::commands::collect_db_vitals(&db_path_clone);
+            println!(
+                "[SETUP] db vitals: ok={} open={}ms schema={}ms write={}ms total={}ms journal={} version={} sessions={} messages={} error={:?}",
+                vitals.ok,
+                vitals.open_ms,
+                vitals.schema_ms,
+                vitals.write_ms,
+                vitals.total_ms,
+                vitals.journal_mode,
+                vitals.user_version,
+                vitals.agent_sessions,
+                vitals.agent_messages,
+                vitals.error
+            );
+
             // Create and register LicenseManager for B2B feature gating
             println!("[SETUP] step: LicenseManager::new...");
             let license_manager = crate::license_manager::LicenseManager::new(db_path_clone);
@@ -1011,6 +1030,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             commands::get_db_path,
+            commands::db_vitals,
             commands::set_clipboard_text,
             commands::check_ollama_health,
             commands::fetch_release_manifest,

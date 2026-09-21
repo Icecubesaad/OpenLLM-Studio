@@ -9,6 +9,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
 import { invoke, invokeUnpinned } from './lib/tauriInvoke';
+import { Onboarding, onboardingDone } from './components/Onboarding';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
@@ -32,6 +33,15 @@ function App() {
   const [dbPath, setDbPath] = useState<string>('');
   const [dbPathError, setDbPathError] = useState<string | null>(null);
   const [dbPathRetry, setDbPathRetry] = useState(0);
+  const [dbVitals, setDbVitals] = useState<{
+    ok: boolean;
+    open_ms: number; schema_ms: number; write_ms: number; total_ms: number;
+    journal_mode: string; user_version: number; agent_sessions: number; agent_messages: number;
+    error: string | null;
+  } | null>(null);
+  const [vitalsRetry, setVitalsRetry] = useState(0);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const openRouterKey = useAppStore((s) => s.openRouterApiKey);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,6 +96,16 @@ function App() {
         const path = await invoke<string>('get_db_path');
         console.log('[App] Database path:', path);
         setDbPath(path);
+        // Prove the DB actually works before anything can fail at first send:
+        // open + schema + a real write, with timings shown on the load screen.
+        try {
+          const vitals = await invoke<{ ok: boolean; open_ms: number; schema_ms: number; write_ms: number; total_ms: number; journal_mode: string; user_version: number; agent_sessions: number; agent_messages: number; error: string | null }>('db_vitals');
+          console.log('[App] DB vitals:', JSON.stringify(vitals));
+          setDbVitals(vitals);
+        } catch (err) {
+          console.error('[App] DB vitals failed:', err);
+          setDbVitals({ ok: false, open_ms: 0, schema_ms: 0, write_ms: 0, total_ms: 0, journal_mode: '', user_version: 0, agent_sessions: 0, agent_messages: 0, error: err instanceof Error ? err.message : String(err) });
+        }
       } catch (err) {
         // No silent split-brain fallback: a relative './openllm_studio.db' would
         // fork chat history away from the real app-data DB. Stay on the loading
@@ -96,7 +116,16 @@ function App() {
     };
     
     getDbPath();
-  }, [dbPathRetry]);
+  }, [dbPathRetry, vitalsRetry]);
+
+  // First-run onboarding: once the environment is ready, show it until a
+  // provider is connected or the user dismisses it.
+  useEffect(() => {
+    if (dbPath && !onboardingDone()) {
+      const t = setTimeout(() => setShowOnboarding(true), 400);
+      return () => clearTimeout(t);
+    }
+  }, [dbPath]);
 
   // Load optimization settings (incl. num_ctx) at app start so the agent
   // context dial / budget use Settings → Context Length everywhere — not only
@@ -224,6 +253,21 @@ function App() {
           <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
           <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
+          {dbVitals && (
+            <div className="mt-2 flex flex-col items-center gap-1 font-mono text-[11px]">
+              <span className={dbVitals.ok ? 'text-[#7bbf7b]' : 'text-[#E07070]'}>
+                {dbVitals.ok ? '✓' : '✗'} database {' '}
+                <span className="text-[#6c6a64]">
+                  open {dbVitals.open_ms}ms · schema {dbVitals.schema_ms}ms · write {dbVitals.write_ms}ms
+                </span>
+              </span>
+              {dbVitals.ok && (
+                <span className="text-[#4a4843]">
+                  journal {dbVitals.journal_mode || '?'} · v{dbVitals.user_version} · {dbVitals.agent_sessions} sessions · {dbVitals.agent_messages} messages
+                </span>
+              )}
+            </div>
+          )}
           {dbPathError && (
             <>
               <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
@@ -242,6 +286,20 @@ function App() {
               </button>
             </>
           )}
+          {dbVitals && !dbVitals.ok && (
+            <>
+              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+                Database check failed: {dbVitals.error}
+              </p>
+              <button
+                type="button"
+                onClick={() => { setDbVitals(null); setVitalsRetry((n) => n + 1); }}
+                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+              >
+                Run database check again
+              </button>
+            </>
+          )}
         </div>
       </div>
     );
@@ -252,6 +310,12 @@ function App() {
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
+      {showOnboarding && (
+        <Onboarding
+          hasProviderKey={Boolean(openRouterKey)}
+          onFinished={() => setShowOnboarding(false)}
+        />
+      )}
       {safePage === 'landing' ? (
         <ErrorBoundary label="Landing" compact>
           <LandingPage onNavigate={setCurrentPage} />

@@ -662,6 +662,108 @@ fn invalidate_probe_caches() {
     if let Ok(mut c) = hardware_cache().lock() { *c = None; }
 }
 
+/// Startup + settings-facing database health report. Proves the three things
+/// a first send needs: the file opens, the schema stands, and WRITES commit.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DbVitals {
+    pub ok: bool,
+    pub path: String,
+    pub open_ms: u128,
+    pub schema_ms: u128,
+    pub write_ms: u128,
+    pub total_ms: u128,
+    pub journal_mode: String,
+    pub user_version: i64,
+    pub agent_sessions: i64,
+    pub agent_messages: i64,
+    pub error: Option<String>,
+}
+
+pub fn collect_db_vitals(db_path: &std::path::Path) -> DbVitals {
+    let started = std::time::Instant::now();
+    let mut vitals = DbVitals {
+        ok: false,
+        path: db_path.to_string_lossy().into_owned(),
+        open_ms: 0,
+        schema_ms: 0,
+        write_ms: 0,
+        total_ms: 0,
+        journal_mode: String::new(),
+        user_version: 0,
+        agent_sessions: 0,
+        agent_messages: 0,
+        error: None,
+    };
+
+    let open_started = std::time::Instant::now();
+    let conn = match crate::db::open_native_connection(db_path) {
+        Ok(conn) => conn,
+        Err(err) => {
+            vitals.error = Some(format!("open failed: {err}"));
+            vitals.total_ms = started.elapsed().as_millis();
+            return vitals;
+        }
+    };
+    vitals.open_ms = open_started.elapsed().as_millis();
+
+    let schema_started = std::time::Instant::now();
+    if let Err(err) = crate::db::ensure_complete_schema(&conn) {
+        vitals.error = Some(format!("schema failed: {err}"));
+        vitals.total_ms = started.elapsed().as_millis();
+        return vitals;
+    }
+    if let Err(err) = crate::coding_commands::ensure_agent_tables(db_path, &conn) {
+        vitals.error = Some(format!("agent schema failed: {err}"));
+        vitals.total_ms = started.elapsed().as_millis();
+        return vitals;
+    }
+    vitals.schema_ms = schema_started.elapsed().as_millis();
+
+    // A real write + delete: proves the filesystem accepts transactions
+    // (AV/file locks on Windows block writes long before queries fail).
+    let write_started = std::time::Instant::now();
+    let write_result = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS app_vitals (
+             key TEXT PRIMARY KEY,
+             at  TEXT NOT NULL
+         );
+         INSERT OR REPLACE INTO app_vitals (key, at)
+         VALUES ('last-vitals-check', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+         DELETE FROM app_vitals WHERE key = 'last-vitals-check';",
+    );
+    if let Err(err) = write_result {
+        vitals.error = Some(format!("write test failed: {err}"));
+        vitals.total_ms = started.elapsed().as_millis();
+        return vitals;
+    }
+    vitals.write_ms = write_started.elapsed().as_millis();
+
+    vitals.journal_mode = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+        .unwrap_or_default();
+    vitals.user_version = conn
+        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        .unwrap_or(0);
+    vitals.agent_sessions = conn
+        .query_row("SELECT COUNT(*) FROM agent_sessions", [], |row| row.get(0))
+        .unwrap_or(0);
+    vitals.agent_messages = conn
+        .query_row("SELECT COUNT(*) FROM agent_messages", [], |row| row.get(0))
+        .unwrap_or(0);
+
+    vitals.ok = true;
+    vitals.total_ms = started.elapsed().as_millis();
+    vitals
+}
+
+#[tauri::command]
+pub async fn db_vitals(db_path: tauri::State<'_, std::path::PathBuf>) -> Result<DbVitals, String> {
+    let path = db_path.inner().clone();
+    tokio::task::spawn_blocking(move || Ok(collect_db_vitals(&path)))
+        .await
+        .map_err(|e| format!("vitals task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn list_models(app_handle: tauri::AppHandle) -> Result<Vec<Model>, String> {
     // Serve repeat calls (settings mount, model picker, StrictMode remount)
