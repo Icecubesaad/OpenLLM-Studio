@@ -16,9 +16,24 @@ import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
 import { APP_VERSION } from '../lib/release';
 import { useAppStore } from '../store/appStore';
+import { invoke } from '../lib/tauriInvoke';
 import type { OptimizationSettings } from '../lib/types';
 
 type SettingsTab = 'general' | 'integrations' | 'about';
+
+interface DbVitals {
+  ok: boolean;
+  path: string;
+  open_ms: number;
+  schema_ms: number;
+  write_ms: number;
+  total_ms: number;
+  journal_mode: string;
+  user_version: number;
+  agent_sessions: number;
+  agent_messages: number;
+  error: string | null;
+}
 
 interface OpenRouterModel {
   id: string;
@@ -299,6 +314,28 @@ export function SettingsPage() {
   };
 
   const currentSettings = pendingSettings || settings;
+  const [dbVitals, setDbVitals] = useState<DbVitals | null>(null);
+  const [vitalsChecking, setVitalsChecking] = useState(false);
+
+  const runVitalsCheck = async () => {
+    setVitalsChecking(true);
+    try {
+      setDbVitals(await invoke<DbVitals>('db_vitals'));
+    } catch (err) {
+      setDbVitals({
+        ok: false, path: '', open_ms: 0, schema_ms: 0, write_ms: 0, total_ms: 0,
+        journal_mode: '', user_version: 0, agent_sessions: 0, agent_messages: 0,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setVitalsChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    void runVitalsCheck();
+  }, []);
+
   const openRouterModelOptions = useMemo(() => {
     const freeModels = openRouterModels.filter(m => m.id.includes(':free'));
     const paidModels = openRouterModels.filter(m => !m.id.includes(':free')).slice(0, 20);
@@ -324,7 +361,11 @@ export function SettingsPage() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all ${active ? 'bg-[#1f1e1b] text-[#faf9f5]' : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'}`}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] transition-all ${
+                    active
+                      ? 'bg-[rgba(193,95,60,0.1)] text-[#faf9f5] shadow-[inset_2px_0_0_0_#C15F3C]'
+                      : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'
+                  }`}
                 >
                   <svg className={`w-4 h-4 ${active ? 'text-[#C15F3C]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
@@ -336,6 +377,12 @@ export function SettingsPage() {
           </nav>
 
           <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
+            <div className="flex items-center gap-2 font-mono text-[11px] mb-1">
+              <span className={`h-1.5 w-1.5 rounded-full ${dbVitals?.ok ? 'bg-[#7bbf7b]' : dbVitals && !dbVitals.ok ? 'bg-[#E07070]' : 'bg-[#6c6a64]'}`} />
+              <span className="text-[#6c6a64]">
+                {dbVitals ? (dbVitals.ok ? `database ready · ${dbVitals.total_ms}ms` : 'database check failed') : 'checking database…'}
+              </span>
+            </div>
             <p className="text-[10px] text-[#4a4844] uppercase tracking-widest font-semibold">OpenLLM Studio</p>
             <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
           </div>
@@ -346,10 +393,53 @@ export function SettingsPage() {
           <div className="p-8 space-y-8">
             {activeTab === 'general' && (
               <>
-                <div>
-                  <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
-                  <p className="text-sm text-[#a09d96] mt-1">Hardware, runtime, and performance settings</p>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">system</div>
+                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
+                  <p className="mt-1 text-sm text-[#a09d96]">Hardware, runtime, and performance settings</p>
                 </div>
+                {dbVitals && (
+                  <div className="max-w-4xl rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-6">
+                    <div className="flex items-start justify-between mb-4">
+                      <div>
+                        <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">database</div>
+                        <h3 className="mt-1.5 font-display text-lg tracking-display text-[#faf9f5]">
+                          {dbVitals.ok ? 'Healthy' : 'Check failed'}
+                        </h3>
+                      </div>
+                      <button
+                        onClick={() => void runVitalsCheck()}
+                        disabled={vitalsChecking}
+                        className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29] transition-colors disabled:opacity-50"
+                      >
+                        {vitalsChecking ? 'Checking…' : 'Run check'}
+                      </button>
+                    </div>
+                    {dbVitals.ok ? (
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                        {[
+                          ['Open', `${dbVitals.open_ms}ms`],
+                          ['Schema', `${dbVitals.schema_ms}ms`],
+                          ['Write test', `${dbVitals.write_ms}ms`],
+                          ['Total', `${dbVitals.total_ms}ms`],
+                        ].map(([label, value]) => (
+                          <div key={label} className="rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#161614] p-3">
+                            <div className="text-[11px] text-[#6c6a64]">{label}</div>
+                            <div className="mt-0.5 font-mono text-[15px] text-[#faf9f5]">{value}</div>
+                          </div>
+                        ))}
+                        <div className="col-span-2 md:col-span-4 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11px] text-[#6c6a64]">
+                          <span>journal {dbVitals.journal_mode || '?'}</span>
+                          <span>schema v{dbVitals.user_version}</span>
+                          <span>{dbVitals.agent_sessions} sessions</span>
+                          <span>{dbVitals.agent_messages} messages</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[12px] text-[#E07070] font-mono">{dbVitals.error}</p>
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <HardwareInfoSection
                     hardwareInfo={hardwareInfo}
@@ -424,9 +514,10 @@ export function SettingsPage() {
 
             {activeTab === 'integrations' && (
               <>
-                <div>
-                  <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
-                  <p className="text-sm text-[#a09d96] mt-1">Connect cloud providers and external services</p>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">connections</div>
+                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
+                  <p className="mt-1 text-sm text-[#a09d96]">Connect cloud providers and external services</p>
                 </div>
 
                 {/* HuggingFace — full width */}
@@ -440,7 +531,8 @@ export function SettingsPage() {
                     <div className="space-y-4">
                       <div className="flex items-baseline justify-between">
                         <h4 className="text-sm font-medium text-[#e8e4dc]">OpenRouter</h4>
-                        <span className={`text-[10px] uppercase tracking-widest font-semibold ${openRouterApiKey ? 'text-[#5a9a6e]' : 'text-[#6c6a64]'}`}>
+                        <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest font-semibold ${openRouterApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full ${openRouterApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
                           {openRouterApiKey ? 'Connected' : 'Not set'}
                         </span>
                       </div>
@@ -463,7 +555,8 @@ export function SettingsPage() {
                     <div className="space-y-4">
                       <div className="flex items-baseline justify-between">
                         <h4 className="text-sm font-medium text-[#e8e4dc]">Anthropic Claude</h4>
-                        <span className={`text-[10px] uppercase tracking-widest font-semibold ${claudeApiKey ? 'text-[#5a9a6e]' : 'text-[#6c6a64]'}`}>
+                        <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest font-semibold ${claudeApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full ${claudeApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
                           {claudeApiKey ? 'Connected' : 'Not set'}
                         </span>
                       </div>
@@ -481,7 +574,8 @@ export function SettingsPage() {
                     <div className="space-y-4">
                       <div className="flex items-baseline justify-between">
                         <h4 className="text-sm font-medium text-[#e8e4dc]">OpenAI</h4>
-                        <span className={`text-[10px] uppercase tracking-widest font-semibold ${openAiApiKey ? 'text-[#5a9a6e]' : 'text-[#6c6a64]'}`}>
+                        <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest font-semibold ${openAiApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full ${openAiApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
                           {openAiApiKey ? 'Connected' : 'Not set'}
                         </span>
                       </div>
@@ -526,7 +620,8 @@ export function SettingsPage() {
 
             {activeTab === 'about' && (
               <>
-                <div>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">about</div>
                   <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">About</h2>
                   <p className="text-sm text-[#a09d96] mt-1">OpenLLM Studio</p>
                 </div>
