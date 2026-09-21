@@ -3311,6 +3311,31 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     }
   }, [onDbError, resolveSessionId]);
 
+  // Append an assistant error message, but collapse consecutive identical
+  // errors into the previous one. Provider 429s used to spam the transcript
+  // when every retry/queued send surfaced the same failure verbatim.
+  const pushAssistantError = useCallback((sessionId: string, content: string) => {
+    const message: AgentMessage = {
+      id: `msg-${Date.now()}-error`,
+      role: 'assistant',
+      content,
+      createdAt: new Date().toISOString(),
+    };
+    updateSessionMessages(sessionId, (prev) => {
+      const last = prev[prev.length - 1];
+      if (last?.role === 'assistant' && last.content === content) {
+        const repeatCount = Number(last.id.split('-rep-')[1] ?? 1) + 1;
+        return prev.map((m, i) =>
+          i === prev.length - 1
+            ? { ...m, id: `msg-${Date.now()}-error-rep-${repeatCount}` }
+            : m,
+        );
+      }
+      return [...prev, message];
+    });
+    dbSaveMessage(sessionId, message);
+  }, [dbSaveMessage, updateSessionMessages]);
+
   const persistStoppedPartial = useCallback((sessionId: string) => {
     const partial = streamingContentRef.current.trim();
     if (!partial) return false;
@@ -4783,14 +4808,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setRunningSessionId(null);
       onRunningChange?.(false);
       onRunningSessionChange?.(null);
-      const prepErrorMsg: AgentMessage = {
-        id: `msg-${Date.now()}-prep-error`,
-        role: 'assistant',
-        content: `Failed to prepare context: ${prepErr}`,
-        createdAt: new Date().toISOString(),
-      };
-      updateSessionMessages(targetSessionId, (prev) => [...prev, prepErrorMsg]);
-      dbSaveMessage(targetSessionId, prepErrorMsg);
+      pushAssistantError(targetSessionId, `Failed to prepare context: ${prepErr}`);
       return;
     }
     if (!isOwnerCurrent()) {
@@ -5013,14 +5031,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const runErr = err instanceof Error ? err.message : String(err);
       logFlow('run', 'runAgentLoop REJECTED', { error: runErr });
       try {
-        const runErrMsg: AgentMessage = {
-          id: `msg-${Date.now()}-run-error`,
-          role: 'assistant',
-          content: `Error: ${classifyGenerationError(runErr)}`,
-          createdAt: new Date().toISOString(),
-        };
-        updateSessionMessages(targetSessionId, (prev) => [...prev, runErrMsg]);
-        dbSaveMessage(targetSessionId, runErrMsg);
+        pushAssistantError(targetSessionId, `Error: ${classifyGenerationError(runErr)}`);
       } catch {
         // best effort — never throw out of the catch
       }

@@ -65,13 +65,73 @@ const STEPS: Array<{ id: StepId; label: string; hint: string }> = [
 
 export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: OnboardingProps) {
   const setOpenRouterApiKey = useAppStore((s) => s.setOpenRouterApiKey);
+  const setClaudeApiKey = useAppStore((s) => s.setClaudeApiKey);
+  const setOpenAiApiKey = useAppStore((s) => s.setOpenAiApiKey);
+  const [chosenProvider, setChosenProvider] = useState<'openrouter' | 'claude' | 'openai' | null>(null);
+  const [providerKey, setProviderKey] = useState('');
+  const [savedProviders, setSavedProviders] = useState<Set<string>>(
+    () => new Set(hasProviderKey ? ['openrouter'] : []),
+  );
+
+  const PROVIDERS = [
+    {
+      id: 'openrouter' as const,
+      name: 'OpenRouter',
+      blurb: '400+ models behind one key — including our certified DeepSeek pick.',
+      keyLabel: 'OpenRouter API key',
+      placeholder: 'sk-or-v1-...',
+    },
+    {
+      id: 'claude' as const,
+      name: 'Anthropic',
+      blurb: 'Claude Sonnet and Opus — frontier quality on hard tasks.',
+      keyLabel: 'Anthropic API key',
+      placeholder: 'sk-ant-...',
+    },
+    {
+      id: 'openai' as const,
+      name: 'OpenAI',
+      blurb: 'GPT-5 family — strong agentic coding.',
+      keyLabel: 'OpenAI API key',
+      placeholder: 'sk-...',
+    },
+  ];
+
+  const saveProviderKey = async () => {
+    const trimmed = providerKey.trim();
+    if (!trimmed || !chosenProvider) {
+      setError('Paste the API key for the selected provider first.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await invokeUnpinned('set_app_secret', { name: chosenProvider, value: trimmed });
+      if (chosenProvider === 'openrouter') {
+        setOpenRouterApiKey(trimmed);
+        setWizardProvider('openrouter');
+        setOpenRouterModel('deepseek/deepseek-v4-flash-0731');
+      } else if (chosenProvider === 'claude') {
+        setClaudeApiKey(trimmed);
+        setWizardProvider('claude');
+      } else {
+        setOpenAiApiKey(trimmed);
+        setWizardProvider('openai');
+      }
+      setSavedProviders((prev) => new Set(prev).add(chosenProvider));
+      setProviderKey('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const setWizardProvider = useAppStore((s) => s.setWizardProvider);
   const setOpenRouterModel = useAppStore((s) => s.setOpenRouterModel);
 
   const [step, setStep] = useState<StepId>(0);
-  const [key, setKey] = useState('');
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(hasProviderKey);
   const [error, setError] = useState<string | null>(null);
   const [pickedModel, setPickedModel] = useState<string | null>(null);
 
@@ -83,28 +143,7 @@ export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: Onboa
   const next = () => setStep((s) => Math.min(3, s + 1) as StepId);
   const back = () => setStep((s) => Math.max(0, s - 1) as StepId);
 
-  const saveKey = async () => {
-    const trimmed = key.trim();
-    if (!trimmed) {
-      setError('Paste your OpenRouter key first (it starts with sk-or-).');
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      await invokeUnpinned('set_app_secret', { name: 'openrouter', value: trimmed });
-      // Seed the store so the model picker lights up without waiting for the
-      // next vault hydration pass.
-      setOpenRouterApiKey(trimmed);
-      setWizardProvider('openrouter');
-      setSaved(true);
- next();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+
 
   const pickModel = (id: string) => {
     setPickedModel(id);
@@ -229,36 +268,72 @@ export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: Onboa
               <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">step 2</div>
               <h1 className="mt-3 font-display text-[32px] tracking-display">Connect your models</h1>
               <p className="mt-3 max-w-[520px] text-[14px] leading-relaxed text-[#a09d96]">
-                One OpenRouter key unlocks every cloud model. It is stored in the encrypted
-                vault on this machine — never in the repo, never in plaintext.
+                Optional — connect any provider you like, or skip entirely and use a local
+                runtime. Keys are stored in the encrypted vault on this machine.
               </p>
-              <input
-                type="password"
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(); }}
-                placeholder="sk-or-v1-..."
-                autoFocus
-                className="mt-6 w-full max-w-[520px] rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#111110] px-4 py-3 font-mono text-[13px] text-[#e8e4dc] placeholder-[#4a4843] outline-none focus:border-[#C15F3C]/60"
-              />
-              {error && <p className="mt-2 text-[12px] text-[#E07070]">{error}</p>}
-              {saved && <p className="mt-2 text-[12px] text-[#7bbf7b]">✓ Key saved to the encrypted vault — cloud models are live.</p>}
+              <div className="mt-6 grid grid-cols-2 gap-3">
+                {PROVIDERS.map((p) => {
+                  const active = chosenProvider === p.id;
+                  const connected = savedProviders.has(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => { setChosenProvider(p.id); setProviderKey(''); setError(null); }}
+                      className={"rounded-xl border px-4 py-3 text-left transition-colors " +
+                        (active
+                          ? 'border-[#C15F3C] bg-[#C15F3C]/10'
+                          : connected
+                            ? 'border-[#7bbf7b]/40 bg-[#1a1917]'
+                            : 'border-[rgba(250,249,245,0.08)] bg-[#1a1917] hover:border-[rgba(250,249,245,0.2)]')}
+                    >
+                      <span className="flex items-center justify-between text-[13px] text-[#e8e4dc]">
+                        {p.name}
+                        {connected && <span className="text-[10px] font-mono text-[#7bbf7b]">connected</span>}
+                      </span>
+                      <span className="mt-1 block text-[11px] text-[#6c6a64]">{p.blurb}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {chosenProvider && (
+                <div className="mt-5 max-w-[520px]">
+                  <label className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#6c6a64]">
+                    {PROVIDERS.find((p) => p.id === chosenProvider)?.keyLabel}
+                  </label>
+                  <input
+                    type="password"
+                    value={providerKey}
+                    onChange={(e) => setProviderKey(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void saveProviderKey(); }}
+                    placeholder={PROVIDERS.find((p) => p.id === chosenProvider)?.placeholder}
+                    autoFocus
+                    className="mt-2 w-full rounded-xl border border-[rgba(250,249,245,0.1)] bg-[#111110] px-4 py-3 font-mono text-[13px] text-[#e8e4dc] placeholder-[#4a4843] outline-none focus:border-[#C15F3C]/60"
+                  />
+                  {error && <p className="mt-2 text-[12px] text-[#E07070]">{error}</p>}
+                </div>
+              )}
+
               <div className="mt-6 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => void saveKey()}
-                  disabled={saving}
-                  className="rounded-xl bg-[#C15F3C] px-6 py-2.5 text-[13px] font-medium text-white hover:bg-[#A84E2F] transition-colors disabled:opacity-50"
-                >
-                  {saving ? 'Saving…' : saved ? 'Key saved ✓' : 'Save key'}
-                </button>
+                {chosenProvider && !savedProviders.has(chosenProvider) && (
+                  <button
+                    type="button"
+                    onClick={() => void saveProviderKey()}
+                    disabled={saving}
+                    className="rounded-xl bg-[#C15F3C] px-6 py-2.5 text-[13px] font-medium text-white hover:bg-[#A84E2F] transition-colors disabled:opacity-50"
+                  >
+                    {saving ? 'Saving…' : 'Connect'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={next}
                   className="rounded-xl border border-[rgba(250,249,245,0.12)] px-6 py-2.5 text-[13px] text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.05)] transition-colors"
                 >
-                  {saved ? 'Choose a model →' : 'Skip — decide later'}
+                  Continue →
                 </button>
+                <span className="font-mono text-[11px] text-[#6c6a64]">optional — skip anytime</span>
               </div>
               <p className="mt-5 max-w-[520px] font-mono text-[11px] leading-relaxed text-[#6c6a64]">
                 prefer fully local? install a llama.cpp runtime from Models → binaries,
@@ -272,7 +347,7 @@ export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: Onboa
               <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">step 3</div>
               <h1 className="mt-3 font-display text-[32px] tracking-display">Pick a starting model</h1>
               <p className="mt-3 max-w-[520px] text-[14px] leading-relaxed text-[#a09d96]">
-                You can switch any time from the model picker. {saved ? 'These use your OpenRouter key.' : 'Connect a key first to use cloud models.'}
+                You can switch any time from the model picker. {savedProviders.size > 0 ? 'These use your connected provider key(s).' : 'Connect a provider key first to use cloud models — or skip and pick later.'}
               </p>
               <div className="mt-6 space-y-3">
                 {RECOMMENDED_MODELS.map((m) => {
@@ -282,7 +357,7 @@ export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: Onboa
                       key={m.id}
                       type="button"
                       onClick={() => pickModel(m.id)}
-                      disabled={!saved}
+                      disabled={savedProviders.size === 0}
                       className={`flex w-full items-center justify-between rounded-xl border px-5 py-4 text-left transition-colors disabled:opacity-40 ${
                         selected
                           ? 'border-[#C15F3C] bg-[#C15F3C]/10'
@@ -340,7 +415,7 @@ export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: Onboa
               </p>
               <div className="mt-8 space-y-2 font-mono text-[12px] text-[#6c6a64]">
                 <div><span className="text-[#a09d96]">model</span> — {pickedModel ?? 'choose one in the picker'}</div>
-                <div><span className="text-[#a09d96]">key</span> — {saved ? 'saved to encrypted vault' : 'not set (local runtime still works)'}</div>
+                <div><span className="text-[#a09d96]">key</span> — {savedProviders.size > 0 ? 'saved to encrypted vault' : 'not set (local runtime still works)'}</div>
                 <div><span className="text-[#a09d96]">database</span> — {dbReady ? 'ready' : 'checking…'}</div>
               </div>
               <button

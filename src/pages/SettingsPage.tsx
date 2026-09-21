@@ -37,7 +37,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
 
 function SectionCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
+    <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-6">
       {children}
     </div>
   );
@@ -46,8 +46,9 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
-      {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
+      <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">settings</div>
+      <h3 className="mt-1.5 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
+      {hint && <p className="mt-1 text-xs leading-relaxed text-[#6c6a64]">{hint}</p>}
     </div>
   );
 }
@@ -311,7 +312,8 @@ export function SettingsPage() {
         {/* Sidebar */}
         <div className="w-56 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#1a1a18]">
           <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
-            <h1 className="font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">studio</div>
+            <h1 className="mt-1 font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
             <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">Configure OpenLLM Studio</p>
           </div>
 

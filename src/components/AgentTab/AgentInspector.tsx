@@ -911,7 +911,7 @@ function AgentInspectorCards({
       {/* ─── Card 1: Git tools (Real Data) ─── */}
       <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden p-3 shadow-sm">
         <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2">
-          <span className="text-[12px] font-semibold text-[#e8e4dc]">Git tools</span>
+          <span className="flex items-center gap-2"><span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#C15F3C]">git</span><span className="text-[12px] font-semibold text-[#e8e4dc]">Git tools</span></span>
           <div className="flex items-center gap-1 text-[#6c6a64]">
             <button
               type="button"
@@ -1027,7 +1027,7 @@ function AgentInspectorCards({
       <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden p-3 shadow-sm">
         <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-[12px] font-semibold text-[#e8e4dc]">Goal</span>
+            <span className="flex items-center gap-2"><span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#C15F3C]">plan</span><span className="text-[12px] font-semibold text-[#e8e4dc]">Goal</span></span>
             {totalStepsCount > 0 && (
               <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded ${
                 isGoalCompleted
@@ -1120,7 +1120,7 @@ function AgentInspectorCards({
       {/* ─── Card 3: Progress (Real Data) ─── */}
       <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden p-3 shadow-sm">
         <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2">
-          <span className="text-[12px] font-semibold text-[#e8e4dc]">Progress</span>
+          <span className="flex items-center gap-2"><span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#C15F3C]">todo</span><span className="text-[12px] font-semibold text-[#e8e4dc]">Progress</span></span>
           <span className="text-[11px] font-mono text-[#8a8880]">
             {completedCount}/{totalStepsCount}
           </span>
