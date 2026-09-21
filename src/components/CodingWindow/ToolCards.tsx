@@ -1175,11 +1175,13 @@ export function CommandRunCard({
 export function TurnToolGroup({
   count,
   live,
+  durationMs = null,
   defaultOpen = false,
   children,
 }: {
   count: number;
   live?: boolean;
+  durationMs?: number | null;
   defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
@@ -1191,7 +1193,13 @@ export function TurnToolGroup({
   if (live && !wasLive) setWasLive(true);
   if (!live && wasLive && open) setOpen(false);
 
-  const verb = count === 1 ? 'Ran 1 tool call' : `Ran ${count} tool calls`;
+  const durationLabel =
+    durationMs && durationMs >= 1_000
+      ? durationMs >= 60_000
+        ? `Worked for ${Math.floor(durationMs / 60_000)}m ${Math.round((durationMs % 60_000) / 1_000)}s`
+        : `Worked for ${Math.round(durationMs / 1_000)}s`
+      : null;
+  const verb = durationLabel ?? (count === 1 ? 'Ran 1 tool call' : `Ran ${count} tool calls`);
 
   return (
     <div className="mt-1 rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614]/60 overflow-hidden">

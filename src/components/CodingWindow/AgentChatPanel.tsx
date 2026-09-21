@@ -5600,6 +5600,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           // jitter as every bubble replays the rise-in animation at once.
           const isSettled = settledIdsRef.current[activeResolvedId]?.has(msg.id);
           const isLiveTurn = isStreaming && index === activeMessages.length - 1;
+          // Turn duration for the Codex-style header: from the nearest
+          // preceding user message to this one.
+          let turnDurationMs: number | null = null;
+          for (let i = index - 1; i >= 0; i--) {
+            if (activeMessages[i].role === 'user') {
+              const t0 = Date.parse(activeMessages[i].createdAt);
+              const t1 = Date.parse(msg.createdAt);
+              if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) turnDurationMs = t1 - t0;
+              break;
+            }
+          }
           const attachmentLabel = resolveAttachmentName(msg);
           // Image attachments: pull the persisted data URL out of the content
           // markers so the transcript can render the actual image.
@@ -5743,12 +5754,12 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   if (trs.length === 0) return null;
                   const isPlanDoc = (tr: ToolResultItem) =>
                     tr.toolName === 'write_file' && isPlanMarkdownPath(String(tr.args?.path || ''));
+                  const isWidget = (tr: ToolResultItem) => tr.toolName === 'todowrite' || isPlanDoc(tr);
                   const widgets = trs.filter((tr) => tr.toolName === 'todowrite' || isPlanDoc(tr));
                   const work = trs.filter((tr) => !isWidget(tr) && !(
                     (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'apply_patch' || tr.toolName === 'batch_patch') &&
                     (msg.editSummary?.length || msg.fileSnapshots?.length || msg.pendingEdits?.length)
                   ));
-                  const isWidget = (tr: ToolResultItem) => tr.toolName === 'todowrite' || isPlanDoc(tr);
                   const renderWidget = (tr: ToolResultItem) => {
                     if (tr.toolName === 'todowrite') {
                       return lastTodoToolCallId && tr.toolCallId !== lastTodoToolCallId ? (
@@ -5776,7 +5787,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                     <>
                       {widgets.map(renderWidget)}
                       {work.length > 0 && (
-                        <TurnToolGroup count={work.length} live={isLiveTurn && index === activeMessages.length - 1}>
+                        <TurnToolGroup count={work.length} live={isLiveTurn && index === activeMessages.length - 1} durationMs={turnDurationMs}>
                           {work.map((tr) =>
                             tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
                               <CommandRunCard

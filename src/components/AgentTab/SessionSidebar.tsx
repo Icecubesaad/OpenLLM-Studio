@@ -393,7 +393,7 @@ export const SessionSidebar = memo(function SessionSidebar({
       {/* Projects section */}
       <div className="flex-1 overflow-y-auto px-2.5 py-2.5">
         <div className="flex items-center justify-between mb-1.5 px-1">
-          <div className="text-[10px] font-semibold text-[#6c6a64] uppercase tracking-[0.08em]">
+          <div className="text-[10px] font-semibold text-[#a09d96] uppercase tracking-[0.14em]">
             Projects
           </div>
           <button
@@ -750,7 +750,7 @@ function SessionList({
             key={thread.id}
             className={`group/session w-full flex items-center justify-between gap-2 pl-8 pr-2 py-[5px] rounded-lg text-left transition-colors duration-100 ${
               isActive
-                ? 'bg-[rgba(250,249,245,0.06)] text-[#e8e4dc]'
+                ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc] shadow-[inset_2px_0_0_0_#C15F3C]'
                 : 'text-[#6c6a64] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#c0bdb6]'
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}
