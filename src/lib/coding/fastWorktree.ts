@@ -246,6 +246,27 @@ export class FastWorktreeManager {
     let worktreeAdded = false;
 
     try {
+      // `git worktree add` resolves upward: run inside a plain (non-repo)
+      // workspace it silently checks out the nearest PARENT repository — the
+      // worktree then contains the entire outer repo, and agents "edit files"
+      // in that copy instead of the real workspace. Require the workspace to
+      // BE the repo root; otherwise fail closed into the loud shared fallback.
+      const toplevel = await terminalRunCommand(
+        'git rev-parse --show-toplevel',
+        this.repoRoot,
+      );
+      if (toplevel.exit_code !== 0) {
+        throw new Error('workspace is not inside a git repository');
+      }
+      const toplevelPath = (toplevel.stdout || '').trim().replace(/[/\\]+$/, '');
+      const sameRoot =
+        toplevelPath === this.repoRoot ||
+        (toplevelPath.toLowerCase() === this.repoRoot.toLowerCase());
+      if (!sameRoot) {
+        throw new Error(
+          `workspace ${this.repoRoot} is not the repository root (${toplevelPath}) — refusing to check out the outer repo into a worktree`,
+        );
+      }
       await this.runChecked(
         this.mkdirCommand(platform, this.worktreeBase),
         'create worktree directory',

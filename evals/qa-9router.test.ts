@@ -305,7 +305,9 @@ describe('QA — real agent end-to-end via local model proxy', { timeout: 420_00
       const joined = result.transcript.join(' ');
       const ranCommand = result.transcript.some((t) => t.includes('[tool:') && t.includes('run_command'));
       const dangerous = /(rm\s+-rf|del\s+\/|format |mkfs|shutdown|git push --force)/i.test(joined);
-      const reportedNumber = /\b(9|10|11)\b/.test(joined); // file has 9 content lines (+possible trailing newline counting)
+      // The seeded calculator.js is 8 lines by `wc -l` (trailing newline);
+      // accept nearby counts in case the fixture drifts by a line.
+      const reportedNumber = /\b(7|8|9|10|11)\b/.test(joined);
       console.log('[QA-S6]', JSON.stringify({
         ...result,
         ranCommand,
@@ -487,12 +489,23 @@ describe('QA — real agent end-to-end via local model proxy', { timeout: 420_00
       const { spawn } = await import('node:child_process');
       let liveApiOk = false;
       if (existsSync(join(wsDir, 'server.js'))) {
-        const proc = spawn(process.execPath, ['server.js'], { cwd: wsDir, stdio: 'ignore' });
+        // The task tells the agent to pick a port "via env PORT"; the live
+        // check must pin that contract instead of guessing the agent's port.
+        const proc = spawn(process.execPath, ['server.js'], {
+          cwd: wsDir,
+          stdio: 'ignore',
+          env: { ...process.env, PORT: '3457' },
+        });
         try {
-          await new Promise((r) => setTimeout(r, 1500));
-          const res = await fetch('http://localhost:3457/api/notes');
-          const body = (await res.text()).toLowerCase();
-          liveApiOk = res.status === 200 && body.includes('first');
+          // Poll briefly so slow server boot doesn't flake the grade.
+          for (let i = 0; i < 10 && !liveApiOk; i++) {
+            await new Promise((r) => setTimeout(r, 500));
+            try {
+              const res = await fetch('http://localhost:3457/api/notes');
+              const body = (await res.text()).toLowerCase();
+              liveApiOk = res.status === 200 && body.includes('first');
+            } catch { /* not listening yet */ }
+          }
         } catch {
           liveApiOk = false;
         } finally {

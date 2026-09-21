@@ -267,7 +267,10 @@ export function ChatInterface({
           modelName,
           outgoingMessages,
           {
-            num_predict: 16384,
+            // Mirror the coding-agent policy: scale the prediction budget with
+            // the configured context window instead of always asking the
+            // runtime for a 16k ceiling it may not have memory for.
+            num_predict: Math.min(16384, Math.max(2048, Math.round((useAppStore.getState().optimizationSettings?.num_ctx ?? 20480) / 8))),
           },
           {
             openRouterKey,

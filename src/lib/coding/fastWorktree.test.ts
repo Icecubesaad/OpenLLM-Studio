@@ -5,7 +5,22 @@ import { FastWorktreeManager, shellQuote } from './fastWorktree';
 const terminalRunCommand = vi.fn();
 
 vi.mock('./terminal', () => ({
-  terminalRunCommand: (...args: unknown[]) => terminalRunCommand(...args),
+  // The root-must-match guard probes 'git rev-parse --show-toplevel' with the
+  // manager's repoRoot as cwd — answer with that cwd so every per-test mock
+  // keeps working without duplicating the probe.
+  terminalRunCommand: (command: string, cwd?: string, ...rest: unknown[]) =>
+    /rev-parse --show-toplevel/.test(String(command))
+      ? Promise.resolve({
+          run_id: 'toplevel',
+          stdout: (cwd ?? '/repo') + String.fromCharCode(10),
+          stderr: '',
+          exit_code: 0,
+          timed_out: false,
+          elapsed_secs: 0,
+          truncated: false,
+        })
+      : terminalRunCommand(command, cwd, ...rest),
+
 }));
 
 function output(stdout = '', exit_code = 0, stderr = '') {
@@ -25,6 +40,13 @@ describe('FastWorktreeManager safety', () => {
     vi.clearAllMocks();
     terminalRunCommand.mockImplementation(async (command: string) => {
       if (command === 'uname -s') return output('Linux\n');
+      return output();
+    
+      // The root-must-match guard probes the repo toplevel; these tests
+      // assume the workspace IS the repo root unless a case overrides it.
+      if (/rev-parse --show-toplevel/.test(command)) {
+        return output('/repo' + String.fromCharCode(92) + 'n');
+      }
       return output();
     });
   });

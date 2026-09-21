@@ -19,8 +19,54 @@ const CHECKPOINT_DIR = '.openllm/checkpoints';
 
 /** Checkpoint refs are capabilities, not arbitrary git object IDs. Keep the
  * issued set per workspace so undo_checkpoint cannot restore an unrelated
- * commit supplied by the model. */
+ * commit supplied by the model. The set is mirrored to localStorage so
+ * persisted rewind points stay usable after an app restart. */
 const issuedCheckpointRefs = new Map<string, Set<string>>();
+
+const CHECKPOINT_REF_STORE_PREFIX = 'openllm.checkpoint-refs.';
+const MAX_PERSISTED_CHECKPOINT_REFS = 200;
+
+function loadPersistedRefs(key: string): Set<string> {
+  const refs = new Set<string>();
+  if (typeof localStorage === 'undefined') return refs;
+  try {
+    const raw = localStorage.getItem(`${CHECKPOINT_REF_STORE_PREFIX}${key}`);
+    if (!raw) return refs;
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      for (const ref of parsed) {
+        if (typeof ref === 'string' && ref) refs.add(ref);
+      }
+    }
+  } catch {
+    // Corrupt store — start from an empty set.
+  }
+  return refs;
+}
+
+function persistRefs(key: string, refs: Set<string>): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    // Bound growth: drop oldest (insertion order) beyond the cap.
+    const values = Array.from(refs);
+    const trimmed = values.length > MAX_PERSISTED_CHECKPOINT_REFS
+      ? values.slice(values.length - MAX_PERSISTED_CHECKPOINT_REFS)
+      : values;
+    localStorage.setItem(`${CHECKPOINT_REF_STORE_PREFIX}${key}`, JSON.stringify(trimmed));
+  } catch {
+    // Storage unavailable — in-memory capability checks still apply.
+  }
+}
+
+function refsForWorkspace(workspaceRoot: string): Set<string> {
+  const key = checkpointWorkspaceKey(workspaceRoot);
+  let refs = issuedCheckpointRefs.get(key);
+  if (!refs) {
+    refs = loadPersistedRefs(key);
+    issuedCheckpointRefs.set(key, refs);
+  }
+  return refs;
+}
 
 function checkpointWorkspaceKey(workspaceRoot: string): string {
   return workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
@@ -28,20 +74,22 @@ function checkpointWorkspaceKey(workspaceRoot: string): string {
 
 function issueCheckpointRef(workspaceRoot: string, ref: string): void {
   const key = checkpointWorkspaceKey(workspaceRoot);
-  const refs = issuedCheckpointRefs.get(key) ?? new Set<string>();
+  const refs = refsForWorkspace(workspaceRoot);
   refs.add(ref);
   issuedCheckpointRefs.set(key, refs);
+  persistRefs(key, refs);
 }
 
 function wasCheckpointRefIssued(workspaceRoot: string, ref: string): boolean {
-  return issuedCheckpointRefs.get(checkpointWorkspaceKey(workspaceRoot))?.has(ref) === true;
+  return refsForWorkspace(workspaceRoot).has(ref);
 }
 
 function consumeCheckpointRef(workspaceRoot: string, ref: string): void {
   const key = checkpointWorkspaceKey(workspaceRoot);
-  const refs = issuedCheckpointRefs.get(key);
+  const refs = refsForWorkspace(workspaceRoot);
   if (!refs) return;
   refs.delete(ref);
+  persistRefs(key, refs);
   if (refs.size === 0) issuedCheckpointRefs.delete(key);
 }
 
@@ -85,7 +133,35 @@ const EXCLUDED_NAMES = new Set([
   '.venv',
   'venv',
   '__pycache__',
+  // Secret material must never enter a snapshot or an auto-stage: a checkpoint
+  // restore (or a `git add --all`) would otherwise copy/stage it verbatim.
+  '.env',
+  '.env.local',
+  '.env.development',
+  '.env.production',
+  '.env.test',
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  'credentials.json',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.htpasswd',
+  'secrets.yaml',
+  'secrets.yml',
+  'secrets.json',
 ]);
+
+/** Glob-style secret suffixes a name-set cannot cover (e.g. `*.pem`). */
+const EXCLUDED_SUFFIXES = ['.pem', '.key', '.p12', '.pfx', '.keystore', '.jks'];
+
+function isExcludedName(name: string): boolean {
+  if (EXCLUDED_NAMES.has(name)) return true;
+  const lower = name.toLowerCase();
+  return EXCLUDED_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
 
 /** Detect whether we are running in a Node-like environment (vitest, tests). */
 function isNode(): boolean {
@@ -247,7 +323,7 @@ async function copyDirectoryContents(src: string, dst: string): Promise<void> {
   await fs.mkdir(dst, { recursive: true });
   const entries = await fs.readdir(src, { withFileTypes: true });
   for (const entry of entries) {
-    if (EXCLUDED_NAMES.has(entry.name)) continue;
+    if (isExcludedName(entry.name)) continue;
     const srcPath = path.join(src, entry.name);
     const dstPath = path.join(dst, entry.name);
     if (entry.isDirectory()) {
@@ -274,7 +350,7 @@ async function syncDirectory(src: string, dst: string): Promise<void> {
   const srcNames = new Set(srcEntries.map((e) => e.name));
 
   for (const entry of srcEntries) {
-    if (EXCLUDED_NAMES.has(entry.name)) continue;
+    if (isExcludedName(entry.name)) continue;
     const srcPath = path.join(src, entry.name);
     const dstPath = path.join(dst, entry.name);
     if (entry.isDirectory()) {
@@ -299,7 +375,7 @@ async function syncDirectory(src: string, dst: string): Promise<void> {
   }
 
   for (const entry of dstEntries) {
-    if (EXCLUDED_NAMES.has(entry.name)) continue;
+    if (isExcludedName(entry.name)) continue;
     if (!srcNames.has(entry.name)) {
       const dstPath = path.join(dst, entry.name);
       await fs.rm(dstPath, { recursive: true, force: true });
@@ -308,10 +384,11 @@ async function syncDirectory(src: string, dst: string): Promise<void> {
 }
 
 function gitPathIsExcluded(filePath: string): boolean {
-  return filePath
+  const parts = filePath
     .replace(/\\/g, '/')
     .split('/')
-    .some((part) => EXCLUDED_NAMES.has(part));
+    .filter(Boolean);
+  return parts.some((part) => isExcludedName(part));
 }
 
 function splitGitPaths(output: string): string[] {
@@ -322,6 +399,7 @@ function gitPathspecArgs(): string[] {
   return [
     '.',
     ...Array.from(EXCLUDED_NAMES).map((name) => `:(exclude)${name}`),
+    ...EXCLUDED_SUFFIXES.map((suffix) => `:(exclude)*${suffix}`),
   ];
 }
 
@@ -330,6 +408,7 @@ function gitCleanArgs(): string[] {
     'clean',
     '-fd',
     ...Array.from(EXCLUDED_NAMES).flatMap((name) => ['-e', name]),
+    ...EXCLUDED_SUFFIXES.flatMap((suffix) => ['-e', `*${suffix}`]),
   ];
 }
 

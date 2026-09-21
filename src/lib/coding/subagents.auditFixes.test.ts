@@ -32,7 +32,20 @@ vi.mock('./tauri', () => ({
 }));
 
 vi.mock('./terminal', () => ({
-  terminalRunCommand: (...args: unknown[]) => terminalRunCommand(...args),
+  // The worktree root-must-match guard probes 'git rev-parse --show-toplevel'
+  // with the manager's repoRoot as cwd — answer with that cwd.
+  terminalRunCommand: (command: string, cwd?: string, ...rest: unknown[]) =>
+    /rev-parse --show-toplevel/.test(String(command))
+      ? Promise.resolve({
+          run_id: 'toplevel',
+          stdout: (cwd ?? '/repo-root-fake') + String.fromCharCode(10),
+          stderr: '',
+          exit_code: 0,
+          timed_out: false,
+          elapsed_secs: 0,
+          truncated: false,
+        })
+      : terminalRunCommand(command, cwd, ...rest),
 }));
 
 vi.mock('./toolExecutor', () => ({
@@ -45,6 +58,7 @@ vi.mock('./toolExecutor', () => ({
       setPermissions: vi.fn(),
       setPlanMode: vi.fn(),
       setAutoApprove: vi.fn(),
+      setApprovalHandler: vi.fn(),
       setDepth: vi.fn(),
       executeToolWithLimits: (...args: unknown[]) => executeToolWithLimits(...args),
       runApprovedCommand: vi.fn().mockResolvedValue('approved'),

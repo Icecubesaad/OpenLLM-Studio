@@ -446,6 +446,24 @@ export function isToolLoop(
     }
   }
 
+  // Frequency-based: the same tool hammering the same target 4+ times inside
+  // the window, even when interleaved with other work. Exact/near/cycle
+  // matching above only fires on consecutive or alternating patterns; a model
+  // that re-lists the same directory between every other action burns the
+  // budget just as dead.
+  const freq = new Map<string, number>();
+  for (const key of keys) {
+    freq.set(key, (freq.get(key) ?? 0) + 1);
+  }
+  for (const [key, count] of freq) {
+    if (count >= 4) {
+      return {
+        loop: true,
+        reason: `${key.split(':')[0]} targeted the same thing ${count} times in the last ${recent.length} calls — act on what you already learned instead of re-checking`,
+      };
+    }
+  }
+
   return { loop: false, reason: '' };
 }
 
@@ -578,6 +596,8 @@ export interface AgentRunResult {
   steps: number;
   /** Pending edits remaining at the end of the run. */
   pendingEdits: PendingEdit[];
+  /** Why the run ended without attempt_completion, when it did. */
+  stopReason?: 'stopped' | 'aborted' | 'max-steps' | 'verification-failed' | 'error';
 }
 
 /**
@@ -1813,15 +1833,22 @@ export class AgentRunner {
               rateLimitRetries,
               circuitRetries,
             });
-            if (err instanceof DOMException && err.name === 'AbortError') {
+            // Only a genuine stop (user Stop or the run's own abort signal)
+            // may end the run silently. Providers and intermediaries also
+            // throw abort-flavored errors for THEIR connection teardown —
+            // treating those as user stops killed runs with zero feedback.
+            const genuineStop =
+              this.stopRequested ||
+              (abortSignal?.aborted ?? false);
+            if (genuineStop) {
               this.stopRequested = true;
               break;
             }
             // Also treat generic abort messages as stop (some polyfills differ).
-            if (
+            if (genuineStop && (
               err instanceof Error &&
               (/aborted|aborterror/i.test(err.name) || /aborted|aborterror/i.test(err.message))
-            ) {
+            )) {
               this.stopRequested = true;
               break;
             }
@@ -2604,7 +2631,9 @@ export class AgentRunner {
                 ? 'Deletion skipped by user'
                 : cmd.startsWith('__RENAME__')
                 ? 'Rename skipped by user'
-                : `Command skipped by user: ${cmd}`;
+                : callbacks.onNeedsApproval
+                  ? `Command skipped by user: ${cmd}`
+                  : `[SYSTEM: Approval required, but no approval handler is configured (headless run). The command was not executed. Do NOT retry it — either re-run with autoApprove enabled or complete this task without the command.] ${cmd}`;
             }
             const appliedApprovedEdits = approvedPendingEdits && approvedPendingEdits.length > 0
               ? approvedPendingEdits
@@ -3241,6 +3270,15 @@ export class AgentRunner {
             continue;
           }
 
+          // Exhausted prose-only turns with no tool calls and no edits.
+          // Historically this broke silently — the UI showed a run that
+          // "did nothing" with no explanation. Make the stop visible.
+          sendMessage({
+            id: `msg-${Date.now()}-textonly-stop`,
+            role: 'assistant',
+            content: `Stopped after ${MAX_TEXT_RETRIES} replies with no tool actions — I described work but did not perform it. Send another message to retry with explicit tool use.`,
+            createdAt: new Date().toISOString(),
+          });
           await rollbackCurrentStep();
           break;
         } else if (toolCalls.length > 0) {
@@ -3310,7 +3348,9 @@ export class AgentRunner {
           emitStreaming(false, '');
           sendMessage(emptyMessage);
           if (successfulEdits > 0) {
-            const autoSummary = `Task complete. I have successfully made ${successfulEdits} edit(s) to your project.`;
+            // The run is ending because the model stopped responding — do not
+            // announce success on the model's behalf.
+            const autoSummary = `Run ended early: the model returned empty responses after ${emptyResponseRetries} retries. ${successfulEdits} edit(s) were applied before this. Send another message to continue.`;
             const doneMessage: AgentMessage = {
               id: `msg-${Date.now()}-autocomplete`,
               role: 'assistant',
@@ -3582,13 +3622,28 @@ export class AgentRunner {
     }
 
     logFlow('run', 'AgentRunner.run() finished', {
-      completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
+      completed: completionSignaled && !verificationHardStop,
       steps: step,
       stopped: this.stopRequested,
       edits: allEditsThisRun.length,
     });
     return {
-      completed: (completionSignaled || allEditsThisRun.length > 0) && !verificationHardStop,
+      // Edits alone are not completion: a run that hit max-steps or was
+      // stopped mid-task must report completed:false even though files were
+      // modified, so callers (evals, CI, subagent parents) cannot mistake
+      // partial work for a finished task.
+      completed: completionSignaled && !verificationHardStop,
+      stopReason: verificationHardStop
+        ? 'verification-failed'
+        : completionSignaled
+          ? undefined
+          : this.stopRequested
+            ? 'stopped'
+            : abortSignal?.aborted
+              ? 'aborted'
+              : step >= maxSteps
+                ? 'max-steps'
+                : 'error',
       runId,
       summary: completionSummary || undefined,
       steps: step,

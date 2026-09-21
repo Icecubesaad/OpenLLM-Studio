@@ -30,7 +30,10 @@ import { AgentTab } from '../src/components/AgentTab/AgentTab';
 
 const BASE_URL = process.env.QA_BASE_URL ?? '';
 const API_KEY = process.env.QA_API_KEY ?? '';
-const MODEL = 'oc/x-preview-f-free'; // HARD REQUIREMENT: this model only
+// Model is env-configurable so the suite can certify any provider; the
+// 9router free model remains the default for its original contract.
+const MODEL = process.env.QA_MODEL || 'oc/x-preview-f-free';
+const MODEL_LABEL = process.env.QA_MODEL_LABEL || MODEL;
 // Real-model evaluations are intentionally opt-in: local .env.qa credentials must
 // not turn the deterministic unit-test suite into a networked, mutable-workspace run.
 const HAS_CFG = process.env.RUN_QA_LLM_EVALS === '1' && Boolean(BASE_URL && API_KEY);
@@ -56,7 +59,7 @@ const categorizedModels = {
   openrouter: [],
   openai: [],
   claude: [],
-  ninerouter: [{ id: MODEL, name: 'ox-alpha preview (free)' }],
+  ninerouter: [{ id: MODEL, name: MODEL_LABEL }],
 };
 
 interface Finding { id: string; name: string; pass: boolean; detail: string }
@@ -112,7 +115,7 @@ describe.skipIf(!HAS_CFG)('FULL E2E — Agentic Tab on 9Router oc/x-preview-f-fr
     const input = await screen.findByPlaceholderText(/\+ Start with a goal/i, {}, { timeout: 30_000 });
     record('T1', 'composer ready', Boolean(input));
     await waitFor(() => {
-      expect(screen.getAllByText(/ox-alpha preview \(free\)|oc\/x-preview-f-free/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(new RegExp(MODEL_LABEL.replace(/[.*+?^${}()|[\]\\]/g, '\\&'))).length).toBeGreaterThan(0);
     }, { timeout: 10_000 }).then(
       () => record('T2', 'model pill shows oc/x-preview-f-free', true),
       () => record('T2', 'model pill shows oc/x-preview-f-free', false, bodyText().slice(0, 300)),
@@ -120,11 +123,11 @@ describe.skipIf(!HAS_CFG)('FULL E2E — Agentic Tab on 9Router oc/x-preview-f-fr
 
     // ── T3: model dropdown lists the 9Router section and re-picking keeps selection (no snap-back) ──
     try {
-      await user.click(screen.getByRole('button', { name: /ox-alpha preview|oc\/x-preview-f-free/i }));
-      const option = await screen.findByRole('option', { name: /ox-alpha preview \(free\)/i }, { timeout: 5000 });
+      await user.click(screen.getByRole('button', { name: new RegExp(MODEL_LABEL.replace(/[.*+?^${}()|[\]\\]/g, '\\&'), 'i') }));
+      const option = await screen.findByRole('option', { name: new RegExp(MODEL_LABEL.replace(/[.*+?^${}()|[\]\\]/g, '\\&'), 'i') }, { timeout: 5000 });
       await user.click(option);
       await new Promise((r) => setTimeout(r, 800)); // snap-back window (old bug reset instantly)
-      const stillSelected = screen.getAllByText(/ox-alpha preview \(free\)/i).length > 0;
+      const stillSelected = screen.getAllByText(new RegExp(MODEL_LABEL.replace(/[.*+?^${}()|[\]\\]/g, '\\&'), 'i')).length > 0;
       record('T3', 'model selection sticks after re-pick (no snap-back)', stillSelected);
     } catch (e) {
       record('T3', 'model selection sticks after re-pick (no snap-back)', false, String(e).slice(0, 200));

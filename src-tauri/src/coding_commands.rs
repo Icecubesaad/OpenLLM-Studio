@@ -1568,80 +1568,60 @@ fn migrate_workspace_roots(conn: &Connection) -> Result<(), String> {
 }
 
 /// Ensure agent_sessions, agent_messages, and projects tables exist
-pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
+/// Per-process cache of databases whose agent schema has been verified.
+/// Steady-state commands then skip all DDL: on Windows every CREATE TABLE /
+/// PRAGMA takes database write locks that contend with concurrent connections
+/// and stalled sends inside the 15s frontend timeout.
+fn agent_schema_verified_paths() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Best-effort canonical key for the cache. Falls back to the raw path string
+/// when canonicalization fails (fresh file in a pending directory).
+fn schema_cache_key(db_path: &std::path::Path) -> String {
+    db_path
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| db_path.to_string_lossy().into_owned())
+}
+
+pub fn ensure_agent_tables(db_path: &std::path::Path, conn: &Connection) -> Result<(), String> {
+    {
+        let key = schema_cache_key(db_path);
+        let verified = agent_schema_verified_paths().lock().map(|c| c.contains(&key)).unwrap_or(false);
+        if verified {
+            // Steady state: schema confirmed for this process. FKs still must
+            // be enabled per connection (SQLite default is off).
+            let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+            return Ok(());
+        }
+    }
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|e| format!("Enable agent foreign keys error: {e}"))?;
-    // Match migration 014: FK + role CHECK so the startup safety net never
-    // diverges from the canonical plugin migration schema.
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS agent_sessions (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            model_name TEXT NOT NULL,
-            workspace_root TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )",
-        [],
-    )
-    .map_err(|e| format!("Create agent_sessions error: {}", e))?;
-    for (column, definition) in [
-        ("title", "TEXT NOT NULL DEFAULT ''"),
-        ("model_name", "TEXT NOT NULL DEFAULT ''"),
-        ("workspace_root", "TEXT NOT NULL DEFAULT ''"),
-        ("created_at", "TEXT NOT NULL DEFAULT ''"),
-        ("updated_at", "TEXT NOT NULL DEFAULT ''"),
-    ] {
-        crate::commands::ensure_table_column(conn, "agent_sessions", column, definition)?;
-    }
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS agent_messages (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'tool')),
-            content TEXT NOT NULL,
-            tool_calls_json TEXT,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
-        )",
-        [],
-    )
-    .map_err(|e| format!("Create agent_messages error: {}", e))?;
-    for (column, definition) in [
-        ("session_id", "TEXT NOT NULL DEFAULT ''"),
-        ("role", "TEXT NOT NULL DEFAULT 'assistant'"),
-        ("content", "TEXT NOT NULL DEFAULT ''"),
-        ("tool_calls_json", "TEXT"),
-        ("created_at", "TEXT NOT NULL DEFAULT ''"),
-    ] {
-        crate::commands::ensure_table_column(conn, "agent_messages", column, definition)?;
-    }
-    // Attachments: add the column if it wasn't present (idempotent; safe if
-    // the forward migration hasn't run yet on an existing DB).
-    crate::commands::ensure_table_column(conn, "agent_messages", "attachment_name", "TEXT")?;
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS projects (
-            workspace_root TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            last_opened_at TEXT NOT NULL
-        )",
-        [],
-    )
-    .map_err(|e| format!("Create projects error: {}", e))?;
-    for (column, definition) in [
-        ("workspace_root", "TEXT NOT NULL DEFAULT ''"),
-        ("name", "TEXT NOT NULL DEFAULT ''"),
-        ("last_opened_at", "TEXT NOT NULL DEFAULT ''"),
-    ] {
-        crate::commands::ensure_table_column(conn, "projects", column, definition)?;
-    }
+    crate::db::create_agent_tables_ddl(conn)?;
 
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
-        [],
-    )
-    .map_err(|e| format!("Create agent_messages index error: {}", e))?;
+    // Orphan cleanup, legacy FK rebuild, and the workspace-roots migration
+    // scan table data and scaled with row count — they stalled every send
+    // on mature databases. They live in repair_agent_data_schema(), which
+    // runs once per process at startup instead of per command.
+    // Enforce FKs for this connection (SQLite defaults them off).
+    // DDL completed for this database this process — skip it on every
+    // subsequent command (Windows: each DDL takes write locks that contend
+    // with concurrent connections and stalled sends).
+    if let Ok(mut cache) = agent_schema_verified_paths().lock() {
+        cache.insert(schema_cache_key(db_path));
+    }
+    let _ = conn.execute("PRAGMA foreign_keys = ON", []);
+    Ok(())
+}
 
+
+/// Data-dependent schema repair: orphan cleanup, legacy FK rebuild, and the
+/// workspace-roots migration. These scan table data, so they run ONCE per
+/// process at startup — never in the per-command path.
+pub(crate) fn repair_agent_data_schema(conn: &Connection) -> Result<(), String> {
     // Remove rows left behind by connections that did not have foreign keys
     // enabled, then rebuild legacy agent_messages tables that lack the
     // canonical cascading FK. SQLite cannot add a FK with ALTER TABLE.
@@ -1701,7 +1681,16 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("Commit agent message FK repair error: {e}"))?;
     }
     migrate_workspace_roots(conn)?;
-    // Enforce FKs for this connection (SQLite defaults them off).
+    Ok(())
+}
+
+/// Conn-only variant for startup/verification paths where the db file path
+/// is not at hand: DDL always runs (no per-process cache). The cached path
+/// (`ensure_agent_tables(db_path, ...)`) is what per-command callers use.
+pub fn ensure_agent_tables_unconditional(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("Enable agent foreign keys error: {e}"))?;
+    crate::db::create_agent_tables_ddl(conn)?;
     let _ = conn.execute("PRAGMA foreign_keys = ON", []);
     Ok(())
 }
@@ -1709,7 +1698,11 @@ pub fn ensure_agent_tables(conn: &Connection) -> Result<(), String> {
 /// Idempotent native schema owner. This runs before any frontend command or
 /// database handle can be used, and is safe to repeat after a manual wipe.
 pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
-    crate::db::ensure_complete_schema(conn)
+    crate::db::ensure_complete_schema(conn)?;
+    // Startup/verification path: conn-only, so run the DDL unconditionally
+    // (the per-process cache path needs the db file path).
+    ensure_agent_tables_unconditional(conn)?;
+    repair_agent_data_schema(conn)
 }
 
 /// Convenience wrapper so non-command callers (e.g. verification harnesses)
@@ -1728,7 +1721,7 @@ pub(crate) fn open_db_connection(db_path: &std::path::Path) -> Result<Connection
 
 pub fn list_projects_db(db_path: &std::path::Path) -> Result<Vec<Project>, String> {
     let conn = open_db_connection(db_path)?;
-    ensure_agent_tables(&conn)?;
+    ensure_agent_tables(db_path, &conn)?;
     let mut stmt = conn.prepare(
         "SELECT workspace_root, name, last_opened_at FROM projects ORDER BY last_opened_at DESC"
     ).map_err(|e| format!("Query error: {}", e))?;
@@ -1758,7 +1751,7 @@ pub fn upsert_project_db(
     name: String,
 ) -> Result<Project, String> {
     let conn = open_db_connection(db_path)?;
-    ensure_agent_tables(&conn)?;
+    ensure_agent_tables(db_path, &conn)?;
     let workspace_root = normalize_workspace_root(&workspace_root);
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -1790,7 +1783,7 @@ pub async fn upsert_project(
 
 pub fn delete_project_db(db_path: &std::path::Path, workspace_root: String) -> Result<(), String> {
     let mut conn = open_db_connection(db_path)?;
-    ensure_agent_tables(&conn)?;
+    ensure_agent_tables(db_path, &conn)?;
     let workspace_root = normalize_workspace_root(&workspace_root);
     let tx = conn
         .transaction()
@@ -1892,8 +1885,12 @@ pub fn create_agent_session_db(
     model_name: String,
     workspace_root: String,
 ) -> Result<AgentSession, String> {
+    let timing = std::time::Instant::now();
     let conn = open_db_connection(db_path)?;
-    ensure_agent_tables(&conn)?;
+    let open_ms = timing.elapsed().as_millis();
+    let schema_start = std::time::Instant::now();
+    ensure_agent_tables(db_path, &conn)?;
+    let schema_ms = schema_start.elapsed().as_millis();
     let workspace_root = normalize_workspace_root(&workspace_root);
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -1901,7 +1898,11 @@ pub fn create_agent_session_db(
         "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![id, title, model_name, workspace_root, now, now],
     ).map_err(|e| format!("Insert error: {}", e))?;
-    Ok(AgentSession {
+        eprintln!(
+        "[DB-TIMING] create_agent_session open={open_ms}ms schema={schema_ms}ms total={}ms",
+        timing.elapsed().as_millis()
+    );
+Ok(AgentSession {
         id,
         title,
         model_name,
@@ -1920,16 +1921,33 @@ pub async fn create_agent_session(
     workspace_root: String,
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<AgentSession, String> {
+    // Per-phase timing: a 15s frontend timeout needs the terminal to name
+    // which phase ate it (license / workspace / db open / schema / insert).
+    let t0 = std::time::Instant::now();
+    eprintln!("[DB-TIMING] create_agent_session invoked");
     // Subscription gating: enforced in Rust only when gating_enabled() is on.
     license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
     license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
+    eprintln!("[DB-TIMING]   license ok at {}ms", t0.elapsed().as_millis());
     let canonical = workspace_state.require_workspace(&workspace_root)?;
+    eprintln!(
+        "[DB-TIMING]   workspace ok at {}ms ({})",
+        t0.elapsed().as_millis(),
+        canonical.to_string_lossy()
+    );
     create_agent_session_db(
         db_path.as_path(),
         title,
         model_name,
         canonical.to_string_lossy().into_owned(),
     )
+    .map(|session| {
+        eprintln!(
+            "[DB-TIMING]   session created at {}ms",
+            t0.elapsed().as_millis()
+        );
+        session
+    })
 }
 
 pub fn list_agent_sessions_db(
@@ -1937,7 +1955,7 @@ pub fn list_agent_sessions_db(
     workspace_root: String,
 ) -> Result<Vec<AgentSession>, String> {
     let conn = open_db_connection(db_path)?;
-    ensure_agent_tables(&conn)?;
+    ensure_agent_tables(db_path, &conn)?;
     let workspace_root = normalize_workspace_root(&workspace_root);
     let mut stmt = conn.prepare(
         "SELECT id, title, model_name, workspace_root, created_at, updated_at FROM agent_sessions WHERE workspace_root = ?1 ORDER BY updated_at DESC"
@@ -2310,6 +2328,29 @@ fn stage_safe_workspace(cwd: &Path) -> Result<(), String> {
         "--".to_string(),
         ".".to_string(),
         ":(exclude).openllm".to_string(),
+        // Mirror the frontend checkpoint exclusions: secret material must
+        // never ride an auto-commit. Glob excludes cover key/cert suffixes a
+        // name list cannot enumerate.
+        ":(exclude).env".to_string(),
+        ":(exclude).env.*".to_string(),
+        ":(exclude)*.pem".to_string(),
+        ":(exclude)*.key".to_string(),
+        ":(exclude)*.p12".to_string(),
+        ":(exclude)*.pfx".to_string(),
+        ":(exclude)*.keystore".to_string(),
+        ":(exclude)*.jks".to_string(),
+        ":(exclude)id_rsa*".to_string(),
+        ":(exclude)id_dsa*".to_string(),
+        ":(exclude)id_ecdsa*".to_string(),
+        ":(exclude)id_ed25519*".to_string(),
+        ":(exclude)credentials.json".to_string(),
+        ":(exclude).npmrc".to_string(),
+        ":(exclude).pypirc".to_string(),
+        ":(exclude).netrc".to_string(),
+        ":(exclude).htpasswd".to_string(),
+        ":(exclude)secrets.yaml".to_string(),
+        ":(exclude)secrets.yml".to_string(),
+        ":(exclude)secrets.json".to_string(),
     ];
     let wrapped = crate::sandbox::wrap_child_command("git", &add_args, cwd)?;
     let mut add = std::process::Command::new(&wrapped.program);
@@ -2355,6 +2396,13 @@ fn stage_safe_workspace(cwd: &Path) -> Result<(), String> {
     {
         return Err("Refusing to commit staged .openllm runtime or audit data".to_string());
     }
+    if String::from_utf8_lossy(&staged.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .any(is_secret_workspace_file)
+    {
+        return Err("Refusing to commit staged secret material (.env, keys, credentials)".to_string());
+    }
     Ok(())
 }
 
@@ -2369,6 +2417,38 @@ fn is_sensitive_workspace_path(path: &str) -> bool {
             part == ".openllm"
         }
     })
+}
+
+/// Names and suffixes whose staged presence means secret material, mirroring
+/// the checkpoint exclusion list in the frontend (`checkpoint.ts`).
+fn is_secret_workspace_file(path: &str) -> bool {
+    let name = path
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        ".env"
+            | ".env.local"
+            | ".env.development"
+            | ".env.production"
+            | ".env.test"
+            | "credentials.json"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | ".htpasswd"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.json"
+    ) {
+        return true;
+    }
+    [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 /// Validate a path argument that Git will resolve from `workspace_root`.
@@ -3226,6 +3306,217 @@ fn compute_char_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression guard for the Agent-tab save flow: pin → create session →
+    /// save message → read back. Every message mutation is workspace-guarded,
+    /// so a pin/canonicalization mismatch surfaces as "messages aren't being
+    /// saved" in the UI.
+    #[test]
+    fn agent_session_save_roundtrip_is_workspace_guarded() {
+        let root = std::env::temp_dir().join(format!(
+            "openllm-agent-flow-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+
+        let state = crate::policy::WorkspaceState::new();
+        state.set(&canonical).unwrap();
+
+        let db = std::env::temp_dir().join(format!("{}.db", uuid::Uuid::new_v4()));
+        let conn = open_db_connection(&db).unwrap();
+        ensure_agent_tables(std::path::Path::new("/tmp/openllm-test-schema.db"), &conn).unwrap();
+
+        let session = create_agent_session_db(
+            &db,
+            "qa session".into(),
+            "test-model".into(),
+            canonical.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+
+        require_agent_session_workspace(&conn, &session.id, &state).unwrap();
+
+        conn.execute(
+            "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+             VALUES ('m1', ?1, 'user', 'hello', '2026-01-01T00:00:00Z')",
+            rusqlite::params![session.id],
+        )
+        .unwrap();
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?1",
+                rusqlite::params![session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // An unpinned workspace must fail closed (never silently save).
+        let empty_state = crate::policy::WorkspaceState::new();
+        assert!(require_agent_session_workspace(&conn, &session.id, &empty_state).is_err());
+
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_file(&db).ok();
+    }
+
+    /// The user-facing symptom: sending the first message times out at 15s
+    /// ("Creating chat session timed out"). Every agent command re-runs
+    /// ensure_agent_tables, which historically included a full anti-join
+    /// DELETE over agent_messages plus a workspace-roots migration. On a
+    /// mature database that stalls every send/save/list. This loop goes red
+    /// when the per-command schema path is slow, green once it is cheap.
+    #[test]
+    fn agent_commands_stay_fast_on_a_mature_database() {
+        let db = std::env::temp_dir().join(format!("openllm-perf-{}.db", uuid::Uuid::new_v4()));
+        let conn = open_db_connection(&db).unwrap();
+        ensure_agent_tables(std::path::Path::new("/tmp/openllm-test-schema.db"), &conn).unwrap();
+
+        // Simulate a mature workspace: 50 sessions, 200k messages.
+        {
+            let mut sess = conn.prepare(
+                "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at)
+                 VALUES (?1, 's', 'm', '/ws', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            ).unwrap();
+            for i in 0..50 {
+                sess.execute(rusqlite::params![format!("sess-{i}")]).unwrap();
+            }
+            let mut msg = conn.prepare(
+                "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+                 VALUES (?1, ?2, 'assistant', 'x', '2026-01-01T00:00:00Z')",
+            ).unwrap();
+            for i in 0..200_000u64 {
+                msg.execute(rusqlite::params![format!("m-{i}"), format!("sess-{}", i % 50)])
+                    .unwrap();
+            }
+        }
+
+        // The exact per-command sequence the send flow executes:
+        // list -> create -> save -> get, each opening its own connection and
+        // running the schema path.
+        // Phase-isolate the schema work so the O(N) component is visible
+        // even on fast Linux I/O (the user's Windows box pays 5-20x more).
+        let schema_started = std::time::Instant::now();
+        for round in 0..3 {
+            let c = open_db_connection(&db).unwrap();
+            ensure_agent_tables(&db, &c).unwrap();
+        }
+        let schema_elapsed = schema_started.elapsed();
+
+        let flow_started = std::time::Instant::now();
+        for round in 0..3 {
+            let _ = list_agent_sessions_db(&db, "/ws".into()).unwrap();
+            let _ = list_agent_sessions_db(&db, "/ws".into()).unwrap();
+            let session = create_agent_session_db(
+                &db,
+                format!("perf-{round}"),
+                "m".into(),
+                "/ws".into(),
+            ).unwrap();
+            let save_conn = open_db_connection(&db).unwrap();
+            ensure_agent_tables(&db, &save_conn).unwrap();
+            save_conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+                 VALUES (?1, ?2, 'user', 'hi', '2026-01-02T00:00:00Z')",
+                rusqlite::params![format!("pm-{round}"), session.id]
+            ).unwrap();
+            let mut stmt = save_conn
+                .prepare(
+                    "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name
+                     FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC",
+                )
+                .unwrap();
+            let _rows: Vec<AgentMessageRow> = stmt
+                .query_map(rusqlite::params![session.id], |row| {
+                    Ok(AgentMessageRow {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        role: row.get(2)?,
+                        content: row.get(3)?,
+                        tool_calls_json: row.get(4)?,
+                        created_at: row.get(5)?,
+                        attachment_name: row.get(6)?,
+                    })
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+        }
+        let flow_elapsed = flow_started.elapsed();
+        println!(
+            "[perf] 3x ensure_agent_tables: {:?} | 3x list+create+save+get: {:?}",
+            schema_elapsed, flow_elapsed
+        );
+        assert!(
+            schema_elapsed.as_millis() < 900,
+            "ensure_agent_tables took {:?} for 3 opens on a 200k-message database — per-command schema work scales with data size",
+            schema_elapsed
+        );
+
+        std::fs::remove_file(&db).ok();
+    }
+
+    /// The user's machine runs many DB connections concurrently (main state,
+    /// license, usage tracking, chat, agent commands). A send must complete
+    /// even while other connections hold locks — busy-timeout errors, not
+    /// 15s hangs, are the acceptable failure mode under contention.
+    #[test]
+    fn agent_send_path_survives_concurrent_db_contention() {
+        let db = std::env::temp_dir().join(format!("openllm-contend-{}.db", uuid::Uuid::new_v4()));
+        {
+            let setup = open_db_connection(&db).unwrap();
+            ensure_agent_tables(&db, &setup).unwrap();
+        }
+
+        // 4 background connections doing interleaved writes (usage/chat-like).
+        let db_for_workers = db.clone();
+        let workers: Vec<_> = (0..4)
+            .map(|w| {
+                let db_path = db_for_workers.clone();
+                std::thread::spawn(move || {
+                    let conn = open_db_connection(&db_path).unwrap();
+                    for i in 0..50u64 {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at)
+                             VALUES (?1, 'worker', 'm', '/ws', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                            rusqlite::params![format!("worker-{w}-{i}")],
+                        ).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                })
+            })
+            .collect();
+
+        // Meanwhile the send path runs: create + save, 5 times.
+        let started = std::time::Instant::now();
+        for round in 0..5 {
+            let t0 = std::time::Instant::now();
+            let session = create_agent_session_db(
+                &db,
+                format!("contend-{round}"),
+                "m".into(),
+                "/ws".into(),
+            ).unwrap();
+            let save_conn = open_db_connection(&db).unwrap();
+            save_conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+                 VALUES (?1, ?2, 'user', 'hi', '2026-01-02T00:00:00Z')",
+                rusqlite::params![format!("cm-{round}"), session.id],
+            ).unwrap();
+            let elapsed = t0.elapsed();
+            assert!(
+                elapsed.as_millis() < 1_500,
+                "send round {round} took {elapsed:?} under concurrent contention",
+            );
+        }
+        for w in workers {
+            w.join().unwrap();
+        }
+        println!("[perf] 5 contended send rounds in {:?}", started.elapsed());
+
+        std::fs::remove_file(&db).ok();
+    }
 
     #[test]
     fn test_exact_match() {

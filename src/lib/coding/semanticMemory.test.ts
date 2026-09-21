@@ -66,8 +66,11 @@ describe('cosineSimilarity', () => {
     expect(cosineSimilarity([1, 0], [0, 1])).toBeCloseTo(0, 5);
   });
 
-  it('returns 0 for mismatched lengths and zero vectors', () => {
-    expect(cosineSimilarity([1], [1, 2])).toBe(0);
+  it('zero-pads mismatched lengths and returns 0 for zero vectors', () => {
+    // Mismatched dimensions are padded with zeros, not scored as 0 — that
+    // zeroed out all cross-provider retrieval (768-dim server vs 256-dim
+    // TF-IDF fallback). [1] vs [1,2] shares direction on axis 0.
+    expect(cosineSimilarity([1], [1, 2])).toBeCloseTo(1 / Math.sqrt(5));
     expect(cosineSimilarity([0, 0], [1, 1])).toBe(0);
   });
 });

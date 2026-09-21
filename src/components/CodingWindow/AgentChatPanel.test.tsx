@@ -209,6 +209,7 @@ const mockToolExecutor = vi.hoisted(() => {
     setTrustLevel: vi.fn(),
     setSessionId: vi.fn(),
     setCustomAgents: vi.fn(),
+    setRuntimeCtx: vi.fn(),
     setModelName: vi.fn(),
     setApiKey: vi.fn(),
     setAbortSignal: vi.fn(),

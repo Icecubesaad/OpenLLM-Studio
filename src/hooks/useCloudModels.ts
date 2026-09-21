@@ -104,18 +104,38 @@ export function useCloudModels(
 
 async function fetchNineRouterModels(signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
+    // The proxy is optional (local dev tool). When it is down, Chrome logs a
+    // red ERR_CONNECTION_REFUSED for every probe — back off so the console
+    // stays readable and the network sees one attempt per minute at most.
+    const downUntil = nineRouterDownUntil();
+    if (Date.now() < downUntil) return [];
     const res = await fetch(`${NINEROUTER_BASE_URL}/models`, { signal });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      markNineRouterDown();
+      return [];
+    }
     const data = await res.json();
+    markNineRouterUp();
     return (data.data || []).map((m: { id: string; name?: string }) => ({
       id: m.id,
       name: m.name || m.id,
       provider: 'ninerouter' as const,
     }));
   } catch {
-    // Proxy offline / aborted — the section just stays empty.
+    markNineRouterDown();
     return [];
   }
+}
+
+let nineRouterCooldownUntil = 0;
+function nineRouterDownUntil(): number {
+  return nineRouterCooldownUntil;
+}
+function markNineRouterDown(): void {
+  nineRouterCooldownUntil = Date.now() + 60_000;
+}
+function markNineRouterUp(): void {
+  nineRouterCooldownUntil = 0;
 }
 
 async function fetchOpenRouterModels(signal: AbortSignal): Promise<CloudModelInfo[]> {

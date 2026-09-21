@@ -632,8 +632,150 @@ pub async fn detect_hardware_cached(
 /// - `Err(String)` if the request fails or the response cannot be parsed
 ///
 /// **Validates: Requirements 3.1, 3.2**
+/// Short-TTL in-process caches for the expensive settings-page probes.
+/// The frontend mounts those panels repeatedly (StrictMode doubles it) and
+/// every call used to rescan the filesystem and spawn GPU-detection
+/// processes, freezing the settings page on Windows.
+const PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn list_models_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, Vec<Model>)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, Vec<Model>)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn binary_status_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, Vec<crate::llama_binaries::BinaryStatus>)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, Vec<crate::llama_binaries::BinaryStatus>)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn hardware_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, crate::models::HardwareInfo)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, crate::models::HardwareInfo)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn invalidate_probe_caches() {
+    if let Ok(mut c) = list_models_cache().lock() { *c = None; }
+    if let Ok(mut c) = binary_status_cache().lock() { *c = None; }
+    if let Ok(mut c) = hardware_cache().lock() { *c = None; }
+}
+
+/// Startup + settings-facing database health report. Proves the three things
+/// a first send needs: the file opens, the schema stands, and WRITES commit.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DbVitals {
+    pub ok: bool,
+    pub path: String,
+    pub open_ms: u128,
+    pub schema_ms: u128,
+    pub write_ms: u128,
+    pub total_ms: u128,
+    pub journal_mode: String,
+    pub user_version: i64,
+    pub agent_sessions: i64,
+    pub agent_messages: i64,
+    pub error: Option<String>,
+}
+
+pub fn collect_db_vitals(db_path: &std::path::Path) -> DbVitals {
+    let started = std::time::Instant::now();
+    let mut vitals = DbVitals {
+        ok: false,
+        path: db_path.to_string_lossy().into_owned(),
+        open_ms: 0,
+        schema_ms: 0,
+        write_ms: 0,
+        total_ms: 0,
+        journal_mode: String::new(),
+        user_version: 0,
+        agent_sessions: 0,
+        agent_messages: 0,
+        error: None,
+    };
+
+    let open_started = std::time::Instant::now();
+    let conn = match crate::db::open_native_connection(db_path) {
+        Ok(conn) => conn,
+        Err(err) => {
+            vitals.error = Some(format!("open failed: {err}"));
+            vitals.total_ms = started.elapsed().as_millis();
+            return vitals;
+        }
+    };
+    vitals.open_ms = open_started.elapsed().as_millis();
+
+    let schema_started = std::time::Instant::now();
+    if let Err(err) = crate::db::ensure_complete_schema(&conn) {
+        vitals.error = Some(format!("schema failed: {err}"));
+        vitals.total_ms = started.elapsed().as_millis();
+        return vitals;
+    }
+    if let Err(err) = crate::coding_commands::ensure_agent_tables(db_path, &conn) {
+        vitals.error = Some(format!("agent schema failed: {err}"));
+        vitals.total_ms = started.elapsed().as_millis();
+        return vitals;
+    }
+    vitals.schema_ms = schema_started.elapsed().as_millis();
+
+    // A real write + delete: proves the filesystem accepts transactions
+    // (AV/file locks on Windows block writes long before queries fail).
+    let write_started = std::time::Instant::now();
+    let write_result = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS app_vitals (
+             key TEXT PRIMARY KEY,
+             at  TEXT NOT NULL
+         );
+         INSERT OR REPLACE INTO app_vitals (key, at)
+         VALUES ('last-vitals-check', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+         DELETE FROM app_vitals WHERE key = 'last-vitals-check';",
+    );
+    if let Err(err) = write_result {
+        vitals.error = Some(format!("write test failed: {err}"));
+        vitals.total_ms = started.elapsed().as_millis();
+        return vitals;
+    }
+    vitals.write_ms = write_started.elapsed().as_millis();
+
+    vitals.journal_mode = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+        .unwrap_or_default();
+    vitals.user_version = conn
+        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        .unwrap_or(0);
+    vitals.agent_sessions = conn
+        .query_row("SELECT COUNT(*) FROM agent_sessions", [], |row| row.get(0))
+        .unwrap_or(0);
+    vitals.agent_messages = conn
+        .query_row("SELECT COUNT(*) FROM agent_messages", [], |row| row.get(0))
+        .unwrap_or(0);
+
+    vitals.ok = true;
+    vitals.total_ms = started.elapsed().as_millis();
+    vitals
+}
+
+#[tauri::command]
+pub async fn db_vitals(db_path: tauri::State<'_, std::path::PathBuf>) -> Result<DbVitals, String> {
+    let path = db_path.inner().clone();
+    tokio::task::spawn_blocking(move || Ok(collect_db_vitals(&path)))
+        .await
+        .map_err(|e| format!("vitals task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn list_models(app_handle: tauri::AppHandle) -> Result<Vec<Model>, String> {
+    // Serve repeat calls (settings mount, model picker, StrictMode remount)
+    // from a short-lived cache instead of rescanning the filesystem.
+    if let Ok(guard) = list_models_cache().lock() {
+        if let Some((at, models)) = guard.as_ref() {
+            if at.elapsed() < PROBE_TTL {
+                return Ok(models.clone());
+            }
+        }
+    }
+
     let default_root = resolve_default_model_root(&app_handle);
     let custom_root = resolve_models_root(&app_handle);
 
@@ -672,6 +814,9 @@ pub async fn list_models(app_handle: tauri::AppHandle) -> Result<Vec<Model>, Str
     }
 
     all_models.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    if let Ok(mut guard) = list_models_cache().lock() {
+        *guard = Some((std::time::Instant::now(), all_models.clone()));
+    }
     Ok(all_models)
 }
 
@@ -1353,6 +1498,8 @@ pub async fn delete_model(
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
     model_name: String,
 ) -> Result<(), String> {
+    invalidate_probe_caches();
+
     // Check if this is an external model first
     if let Ok(app_data) = app_handle.path().app_data_dir() {
         let db_path = db::canonical_database_path(&app_data);
@@ -1788,6 +1935,14 @@ pub async fn detect_hardware(
     app_handle: tauri::AppHandle,
     runtime_manager: tauri::State<'_, crate::local_runtime::RuntimeManager>,
 ) -> Result<crate::models::HardwareInfo, String> {
+    if let Ok(guard) = hardware_cache().lock() {
+        if let Some((at, info)) = guard.as_ref() {
+            if at.elapsed() < PROBE_TTL {
+                return Ok(info.clone());
+            }
+        }
+    }
+
     let db_path = db::canonical_database_path(
         app_handle
             .path()
@@ -1803,6 +1958,9 @@ pub async fn detect_hardware(
         .detect_with_preference(selected_gpu_name.as_deref())
         .await
         .map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = hardware_cache().lock() {
+        *guard = Some((std::time::Instant::now(), info.clone()));
+    }
 
     // Seed optimization settings only when none exist yet. Never overwrite a
     // user's Context Length / GPU Mode / Flash Attention choices on redetect.
@@ -2460,6 +2618,14 @@ pub async fn get_recommended_binary() -> Result<crate::llama_binaries::BinaryVar
 pub async fn get_binary_statuses(
     app_handle: tauri::AppHandle,
 ) -> Result<Vec<crate::llama_binaries::BinaryStatus>, String> {
+    if let Ok(guard) = binary_status_cache().lock() {
+        if let Some((at, statuses)) = guard.as_ref() {
+            if at.elapsed() < PROBE_TTL {
+                return Ok(statuses.clone());
+            }
+        }
+    }
+
     let app_data_dir = app_handle
         .path()
         .app_data_dir()
@@ -2480,6 +2646,9 @@ pub async fn get_binary_statuses(
         );
     }
 
+    if let Ok(mut guard) = binary_status_cache().lock() {
+        *guard = Some((std::time::Instant::now(), statuses.clone()));
+    }
     Ok(statuses)
 }
 
@@ -2489,6 +2658,8 @@ pub async fn download_binary(
     app_handle: tauri::AppHandle,
     variant: crate::llama_binaries::BinaryVariant,
 ) -> Result<String, String> {
+    invalidate_probe_caches();
+
     let app_data_dir = app_handle
         .path()
         .app_data_dir()
@@ -3185,6 +3356,15 @@ pub fn get_usage_by_model(
     db_path: tauri::State<'_, std::path::PathBuf>,
 ) -> Result<Vec<crate::usage_tracker::UsageByModel>, String> {
     crate::usage_tracker::UsageTracker::get_by_model(db_path.as_path())
+}
+
+/// Recent per-turn inference records for the metrics chart.
+#[tauri::command]
+pub fn get_usage_recent(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    limit: Option<i64>,
+) -> Result<Vec<crate::usage_tracker::UsageRecentRecord>, String> {
+    crate::usage_tracker::UsageTracker::get_recent(db_path.as_path(), limit.unwrap_or(50))
 }
 
 // ---------------------------------------------------------------------------

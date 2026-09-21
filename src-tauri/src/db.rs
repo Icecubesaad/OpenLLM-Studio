@@ -74,6 +74,82 @@ pub fn validate_canonical_database_path(
 /// Open a database for native callers and apply the settings every runtime
 /// connection needs. This helper accepts fixture paths; IPC callers should use
 /// `open_canonical_connection` instead.
+/// Canonical agent tables DDL shared by the cached per-command path and the
+/// unconditional startup path.
+pub fn create_agent_tables_ddl(conn: &Connection) -> Result<(), String> {
+    // Match migration 014: FK + role CHECK so the startup safety net never
+    // diverges from the canonical plugin migration schema.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS agent_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+        [],
+    )
+    .map_err(|e| format!("Create agent_sessions error: {}", e))?;
+    for (column, definition) in [
+        ("title", "TEXT NOT NULL DEFAULT ''"),
+        ("model_name", "TEXT NOT NULL DEFAULT ''"),
+        ("workspace_root", "TEXT NOT NULL DEFAULT ''"),
+        ("created_at", "TEXT NOT NULL DEFAULT ''"),
+        ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "agent_sessions", column, definition)?;
+    }
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS agent_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'tool')),
+            content TEXT NOT NULL,
+            tool_calls_json TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+        )",
+        [],
+    )
+    .map_err(|e| format!("Create agent_messages error: {}", e))?;
+    for (column, definition) in [
+        ("session_id", "TEXT NOT NULL DEFAULT ''"),
+        ("role", "TEXT NOT NULL DEFAULT 'assistant'"),
+        ("content", "TEXT NOT NULL DEFAULT ''"),
+        ("tool_calls_json", "TEXT"),
+        ("created_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "agent_messages", column, definition)?;
+    }
+    // Attachments: add the column if it wasn't present (idempotent; safe if
+    // the forward migration hasn't run yet on an existing DB).
+    crate::commands::ensure_table_column(conn, "agent_messages", "attachment_name", "TEXT")?;
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS projects (
+            workspace_root TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            last_opened_at TEXT NOT NULL
+        )",
+        [],
+    )
+    .map_err(|e| format!("Create projects error: {}", e))?;
+    for (column, definition) in [
+        ("workspace_root", "TEXT NOT NULL DEFAULT ''"),
+        ("name", "TEXT NOT NULL DEFAULT ''"),
+        ("last_opened_at", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        crate::commands::ensure_table_column(conn, "projects", column, definition)?;
+    }
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_messages_session_id ON agent_messages(session_id)",
+        [],
+    )
+    .map_err(|e| format!("Create agent_messages index error: {}", e))?;
+    Ok(())
+}
+
 pub fn open_native_connection(path: impl AsRef<Path>) -> rusqlite::Result<Connection> {
     let path = path.as_ref();
     validate_regular_database_path(path)
@@ -115,7 +191,7 @@ pub fn ensure_complete_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("Failed to enable database foreign keys: {e}"))?;
     crate::commands::ensure_chat_schema(conn)?;
     crate::commands::ensure_hardware_info_schema(conn)?;
-    crate::coding_commands::ensure_agent_tables(conn)?;
+    crate::coding_commands::ensure_agent_tables_unconditional(conn)?;
     crate::commands::ensure_optimization_settings_schema(conn)?;
     crate::commands::ensure_external_model_paths_schema(conn)?;
     // Repair pre-existing license tables before the license helper creates
@@ -759,6 +835,8 @@ pub fn get_external_model_paths(
 mod tests {
     use super::*;
 
+
+
     fn setup_test_db() -> Result<Connection, AppError> {
         let conn = Connection::open_in_memory()
             .map_err(|e| AppError::DatabaseError(format!("Failed to open test db: {}", e)))?;
@@ -999,11 +1077,16 @@ mod tests {
     #[test]
     fn chat_schema_repairs_orphans_and_delete_is_transactional() -> Result<(), AppError> {
         let mut conn = setup_test_db()?;
+        // This build enables foreign keys by default, so simulate the legacy
+        // (pre-FK) state explicitly: the orphan must be insertable, then the
+        // schema repair must remove it.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         conn.execute(
             "INSERT INTO messages (id, conversation_id, role, content, created_at)
              VALUES ('orphan', 'missing-conversation', 'user', 'orphan', '1')",
             [],
         )?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
         crate::commands::ensure_chat_schema(&conn).map_err(AppError::DatabaseError)?;
         let orphan_count: i64 = conn.query_row(

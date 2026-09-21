@@ -94,7 +94,7 @@ import {
   type MentionSuggestion,
 } from '../../lib/coding/mentions';
 import { runSubagent } from '../../lib/coding/subagents';
-import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult } from '../../lib/coding/types';
+import type { PendingEdit, AgentMessage, ChatSession, ToolCallResult, ToolResultItem } from '../../lib/coding/types';
 import { FileIcon } from '../../lib/coding/fileIcons';
 import { DiffViewer } from './DiffViewer';
 import { ApprovalDialog, type ApprovalPreview, type ApprovalRequest } from './ApprovalDialog';
@@ -300,6 +300,7 @@ import {
   Spinner,
   UnifiedToolCard,
   CommandRunCard,
+  TurnToolGroup,
   isCommandOutputFailed,
 } from './ToolCards';
 import { SessionTokenBadge } from './SessionTokenBadge';
@@ -876,12 +877,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // functional state updates always operate on the current session list.
   const controlledSessionsRef = useRef(controlledSessions);
   controlledSessionsRef.current = controlledSessions;
+  // Track when THIS instance initiates a session write via onSessionsChange so
+  // the version-bump effect below doesn't invalidate its own cache (feedback loop:
+  // setSessions → store version++ → version effect invalidates cache → re-fetch → setSessions).
+  const selfInitiatedSessionWriteRef = useRef(false);
   const setSessions = useCallback((value: React.SetStateAction<ChatSession[]>) => {
     if (isControlled) {
       const next = typeof value === 'function'
         ? (value as (prev: ChatSession[]) => ChatSession[])(controlledSessionsRef.current ?? [])
         : value;
       controlledSessionsRef.current = next;
+      selfInitiatedSessionWriteRef.current = true;
       onSessionsChange?.(next);
     } else {
       setLocalSessions(value);
@@ -1407,10 +1413,17 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
 
   // When the shared store's session messages change (other tab wrote), invalidate
   // hydration cache so both editor + agentic panels re-sync from freshest source.
+  // Skip if this instance just wrote (self-initiated) — otherwise the version
+  // bump from our own setSessions invalidates the cache we just hydrated,
+  // causing: setSessions → version++ → cache invalidation → re-fetch → setSessions.
   const lastMessagesVersionRef = useRef(agentSessionMessagesVersion);
   useEffect(() => {
     if (lastMessagesVersionRef.current === agentSessionMessagesVersion) return;
     lastMessagesVersionRef.current = agentSessionMessagesVersion;
+    if (selfInitiatedSessionWriteRef.current) {
+      selfInitiatedSessionWriteRef.current = false;
+      return;
+    }
     const resolvedId = activeSessionId ? resolveSessionId(activeSessionId) : null;
     if (resolvedId) fetchedSessionIdsRef.current.delete(resolvedId);
     setRefreshNonce((n) => n + 1);
@@ -2291,7 +2304,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
               : s,
           ),
         );
-        truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {});
+        const preRunMessages = session?.messages ?? [];
+        truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {
+          // A failed DB write must not leave the UI showing a shorter history
+          // than the database holds — restore and surface the failure.
+          setSessions((prev) =>
+            prev.map((s) => (s.id === sessionId ? { ...s, messages: preRunMessages } : s)),
+          );
+          setRewindNotice({ tone: 'error', text: 'Failed to trim history in the database — original messages were restored.' });
+        });
       }
       setRewindNotice({ tone: 'ok', text: 'Re-running from this point…' });
       // Defer so React commits the truncated state before the send flow reads it.
@@ -2344,7 +2365,15 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             : s,
         ),
       );
-      truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {});
+      const preTruncateMessages = session?.messages ?? [];
+      truncateAgentSessionMessages(sessionId, payload.keepCount).catch(() => {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId ? { ...s, messages: preTruncateMessages } : s,
+          ),
+        );
+        setRewindNotice({ tone: 'error', text: 'Failed to remove later messages from the database — history was restored. The edited text is in the composer.' });
+      });
       setInput(stripAttachmentMarker(payload.prompt));
       setRewindNotice({ tone: 'ok', text: 'Editing this message — later replies were removed. Update the text and send.' });
       // Defer so React commits the truncated state before the composer focuses.
@@ -2462,6 +2491,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const executor = new ToolExecutor(workspaceRoot, selectedModel);
       executor.setSessionId(sessionId);
       executor.setCustomAgents(customAgents);
+      executor.setRuntimeCtx(optimizationSettings?.num_ctx ?? undefined);
       executor.setTrustLevel(_trustLevel);
       executor.setPlanMode(agentMode === 'plan');
       void applyAccessPermissions(executor, _trustLevel);
@@ -2469,6 +2499,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     } else {
       // Keep custom agents in sync when definitions change
       toolExecutorsRef.current[sessionId].setCustomAgents(customAgents);
+      toolExecutorsRef.current[sessionId].setRuntimeCtx(optimizationSettings?.num_ctx ?? undefined);
       // Keep model name in sync so §4.3 truncation picks the right cap
       toolExecutorsRef.current[sessionId].setModelName(selectedModel);
       // Keep trust tier + permissions in sync when access/agent mode changes
@@ -2496,7 +2527,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     // Keep LSP diagnostics toggle in sync with the store
     toolExecutorsRef.current[sessionId].setLspEnabled(lspEnabled);
     return toolExecutorsRef.current[sessionId];
-  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, resolveTrustLevel, applyAccessPermissions, agentMode, lspEnabled]);
+  }, [workspaceRoot, selectedModel, openRouterApiKey, claudeApiKey, openAiApiKey, customAgents, resolveTrustLevel, applyAccessPermissions, agentMode, lspEnabled, optimizationSettings?.num_ctx]);
 
   // Reset executors, compact overrides, prep caches, and plan/todo UI when the
   // workspace changes so a previous project's checklist never sticks.
@@ -3210,7 +3241,11 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
     for (const m of (categorizedModels.ninerouter ?? [])) ids.push(m.id);
     return ids;
   }, [categorizedModels]);
+  const prevPanelModelIdsRef = useRef<string>('');
   useEffect(() => {
+    const joined = allModelIds.join(',');
+    if (joined === prevPanelModelIdsRef.current) return;
+    prevPanelModelIdsRef.current = joined;
     if (allModelIds.length > 0 && !selectedModel) {
       setSelectedModel(allModelIds[0]);
     }
@@ -3247,6 +3282,13 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
   // Client message id is always supplied so upserts are idempotent.
   const dbSaveMessage = useCallback(async (sessionId: string, msg: AgentMessage) => {
     try {
+      // Self-heal stale ids: a save racing the temp→real promotion can still
+      // carry the temp id. Resolve it through the same map the send flow
+      // maintains. A still-unresolved temp id has NO database row yet — its
+      // messages are persisted by the materialization step, so persisting
+      // here would only produce a confusing "session does not exist" error.
+      const resolvedId = resolveSessionId(sessionId);
+      if (resolvedId.startsWith('temp-')) return;
       const hasStructured =
         msg.toolCalls || msg.toolResults || msg.pendingEdits || msg.editSummary || msg.fileSnapshots;
       const toolCallsJson = hasStructured
@@ -3258,17 +3300,42 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
             fileSnapshots: msg.fileSnapshots,
           })
         : undefined;
-      await saveAgentMessage(sessionId, msg.role, msg.content, toolCallsJson, {
+      await saveAgentMessage(resolvedId, msg.role, msg.content, toolCallsJson, {
         id: msg.id,
         createdAt: msg.createdAt,
         attachmentName: msg.attachmentName ?? null,
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      console.error('[AgentChatPanel] dbSaveMessage failed:', message);
+      console.error('[AgentChatPanel] dbSaveMessage failed:', message, { sessionId });
       onDbError?.(message);
     }
-  }, [onDbError]);
+  }, [onDbError, resolveSessionId]);
+
+  // Append an assistant error message, but collapse consecutive identical
+  // errors into the previous one. Provider 429s used to spam the transcript
+  // when every retry/queued send surfaced the same failure verbatim.
+  const pushAssistantError = useCallback((sessionId: string, content: string) => {
+    const message: AgentMessage = {
+      id: `msg-${Date.now()}-error`,
+      role: 'assistant',
+      content,
+      createdAt: new Date().toISOString(),
+    };
+    updateSessionMessages(sessionId, (prev) => {
+      const last = prev[prev.length - 1];
+      if (last?.role === 'assistant' && last.content === content) {
+        const repeatCount = Number(last.id.split('-rep-')[1] ?? 1) + 1;
+        return prev.map((m, i) =>
+          i === prev.length - 1
+            ? { ...m, id: `msg-${Date.now()}-error-rep-${repeatCount}` }
+            : m,
+        );
+      }
+      return [...prev, message];
+    });
+    dbSaveMessage(sessionId, message);
+  }, [dbSaveMessage, updateSessionMessages]);
 
   const persistStoppedPartial = useCallback((sessionId: string) => {
     const partial = streamingContentRef.current.trim();
@@ -4742,14 +4809,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       setRunningSessionId(null);
       onRunningChange?.(false);
       onRunningSessionChange?.(null);
-      const prepErrorMsg: AgentMessage = {
-        id: `msg-${Date.now()}-prep-error`,
-        role: 'assistant',
-        content: `Failed to prepare context: ${prepErr}`,
-        createdAt: new Date().toISOString(),
-      };
-      updateSessionMessages(targetSessionId, (prev) => [...prev, prepErrorMsg]);
-      dbSaveMessage(targetSessionId, prepErrorMsg);
+      pushAssistantError(targetSessionId, `Failed to prepare context: ${prepErr}`);
       return;
     }
     if (!isOwnerCurrent()) {
@@ -4972,14 +5032,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
       const runErr = err instanceof Error ? err.message : String(err);
       logFlow('run', 'runAgentLoop REJECTED', { error: runErr });
       try {
-        const runErrMsg: AgentMessage = {
-          id: `msg-${Date.now()}-run-error`,
-          role: 'assistant',
-          content: `Error: ${classifyGenerationError(runErr)}`,
-          createdAt: new Date().toISOString(),
-        };
-        updateSessionMessages(targetSessionId, (prev) => [...prev, runErrMsg]);
-        dbSaveMessage(targetSessionId, runErrMsg);
+        pushAssistantError(targetSessionId, `Error: ${classifyGenerationError(runErr)}`);
       } catch {
         // best effort — never throw out of the catch
       }
@@ -5546,6 +5599,18 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
           // in; pre-existing backlog stays static so loading a chat doesn't
           // jitter as every bubble replays the rise-in animation at once.
           const isSettled = settledIdsRef.current[activeResolvedId]?.has(msg.id);
+          const isLiveTurn = isStreaming && index === activeMessages.length - 1;
+          // Turn duration for the Codex-style header: from the nearest
+          // preceding user message to this one.
+          let turnDurationMs: number | null = null;
+          for (let i = index - 1; i >= 0; i--) {
+            if (activeMessages[i].role === 'user') {
+              const t0 = Date.parse(activeMessages[i].createdAt);
+              const t1 = Date.parse(msg.createdAt);
+              if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) turnDurationMs = t1 - t0;
+              break;
+            }
+          }
           const attachmentLabel = resolveAttachmentName(msg);
           // Image attachments: pull the persisted data URL out of the content
           // markers so the transcript can render the actual image.
@@ -5684,79 +5749,74 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                   </div>
                   );
                 })()}
-                {msg.toolResults && msg.toolResults.length > 0 && (
-                  <div className="space-y-1 mt-1">
-                    {msg.toolResults.map((tr) =>
-                      tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
-                        <CommandRunCard
-                          key={tr.toolCallId}
-                          command={
-                            String(
-                              tr.args?.command ||
-                                (tr.toolName === 'run_tests' ? 'run_tests' : '') ||
-                                '',
-                            )
-                          }
-                          workspaceRoot={workspaceRoot}
-                          status={isCommandOutputFailed(tr.content) ? 'failed' : 'completed'}
-                          output={tr.content}
-                          onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
-                          defaultCollapsed={true}
-                        />
-                      ) : tr.toolName === 'todowrite' ? (
-                        // Historical cards MUST use only this tool result's args/content.
-                        // Never inject livePlanState — that rewrites old todo cards when a
-                        // later todowrite runs (todo leak / flash of previous lists).
-                        lastTodoToolCallId && tr.toolCallId !== lastTodoToolCallId ? (
-                          <div
-                            key={tr.toolCallId}
-                            className="text-[11px] text-[#6c6a64] px-1 py-0.5"
-                          >
-                            Todos updated
-                          </div>
-                        ) : (
-                          <PlanTodoCard
-                            key={tr.toolCallId}
-                            rawArgs={tr.args || {}}
-                            status="completed"
-                            resultContent={tr.content}
-                            onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
-                          />
-                        )
-                      ) : tr.toolName === 'write_file' &&
-                        isPlanMarkdownPath(String(tr.args?.path || '')) ? (
-                        <PlanMarkdownCard
-                          key={tr.toolCallId}
-                          content={
-                            String(tr.args?.content || '') ||
-                            livePlanState?.documentContent ||
-                            tr.content
-                          }
-                          status={livePlanState?.status}
-                          onClick={() => onOpenInspectorView?.({ type: 'plan' })}
-                        />
+                {(() => {
+                  const trs = msg.toolResults ?? [];
+                  if (trs.length === 0) return null;
+                  const isPlanDoc = (tr: ToolResultItem) =>
+                    tr.toolName === 'write_file' && isPlanMarkdownPath(String(tr.args?.path || ''));
+                  const isWidget = (tr: ToolResultItem) => tr.toolName === 'todowrite' || isPlanDoc(tr);
+                  const widgets = trs.filter((tr) => tr.toolName === 'todowrite' || isPlanDoc(tr));
+                  const work = trs.filter((tr) => !isWidget(tr) && !(
+                    (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'apply_patch' || tr.toolName === 'batch_patch') &&
+                    (msg.editSummary?.length || msg.fileSnapshots?.length || msg.pendingEdits?.length)
+                  ));
+                  const renderWidget = (tr: ToolResultItem) => {
+                    if (tr.toolName === 'todowrite') {
+                      return lastTodoToolCallId && tr.toolCallId !== lastTodoToolCallId ? (
+                        <div key={tr.toolCallId} className="text-[11px] text-[#6c6a64] px-1 py-0.5">Todos updated</div>
                       ) : (
-                        // Skip inline tool cards for write/edit tools when we have an editSummary
-                        // to avoid duplicate rendering (the FileEditSummaryCard below handles these)
-                        (tr.toolName === 'write_file' || tr.toolName === 'edit_file' || tr.toolName === 'apply_patch' || tr.toolName === 'batch_patch') &&
-                        (msg.editSummary?.length || msg.fileSnapshots?.length || msg.pendingEdits?.length) ? (
-                          null
-                        ) : (
-                          <UnifiedToolCard
-                            key={tr.toolCallId}
-                            toolName={tr.toolName}
-                            args={tr.args || {}}
-                            status="completed"
-                            resultContent={tr.content}
-                            onOpenFile={handleOpenToolFile}
-                            onSelect={handleOpenToolFile}
-                            defaultCollapsed={true}
-                          />
-                        )
-                      )
-                    )}
-                  </div>
-                )}
+                        <PlanTodoCard
+                          key={tr.toolCallId}
+                          rawArgs={tr.args || {}}
+                          status="completed"
+                          resultContent={tr.content}
+                          onClick={() => onOpenInspectorView?.({ type: 'tasks' })}
+                        />
+                      );
+                    }
+                    return (
+                      <PlanMarkdownCard
+                        key={tr.toolCallId}
+                        content={String(tr.args?.content || '') || livePlanState?.documentContent || tr.content}
+                        status={livePlanState?.status}
+                        onClick={() => onOpenInspectorView?.({ type: 'plan' })}
+                      />
+                    );
+                  };
+                  return (
+                    <>
+                      {widgets.map(renderWidget)}
+                      {work.length > 0 && (
+                        <TurnToolGroup count={work.length} live={isLiveTurn && index === activeMessages.length - 1} durationMs={turnDurationMs}>
+                          {work.map((tr) =>
+                            tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
+                              <CommandRunCard
+                                key={tr.toolCallId}
+                                command={String(tr.args?.command || (tr.toolName === 'run_tests' ? 'run_tests' : '') || '')}
+                                workspaceRoot={workspaceRoot}
+                                status={isCommandOutputFailed(tr.content) ? 'failed' : 'completed'}
+                                output={tr.content}
+                                onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
+                                defaultCollapsed={true}
+                              />
+                            ) : (
+                              <UnifiedToolCard
+                                key={tr.toolCallId}
+                                toolName={tr.toolName}
+                                args={tr.args || {}}
+                                status="completed"
+                                resultContent={tr.content}
+                                onOpenFile={handleOpenToolFile}
+                                onSelect={handleOpenToolFile}
+                                defaultCollapsed={true}
+                              />
+                            )
+                          )}
+                        </TurnToolGroup>
+                      )}
+                    </>
+                  );
+                })()}
                 {/* Consolidated edit summary card — rendered AFTER all tool results
                     so it appears at the end of the response as a single summary. */}
                 {(() => {

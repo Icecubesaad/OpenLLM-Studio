@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { ChatInterface } from '../components/ChatInterface';
 import { useAppStore } from '../store/appStore';
@@ -57,11 +57,13 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   }, [currentConversationId, selectConversation]);
 
   // Seed draft model once installed models are known.
+  const hasSeededDraftRef = useRef(false);
   useEffect(() => {
-    if (!draftModelName && installedModels[0]?.name) {
+    if (!hasSeededDraftRef.current && installedModels[0]?.name) {
+      hasSeededDraftRef.current = true;
       setDraftModelName(installedModels[0].name);
     }
-  }, [draftModelName, installedModels]);
+  }, [installedModels]);
 
   // Resolve the conversation object to render. For the transient composer this is
   // a synthetic "New Chat"; for a real id it comes from the list. If a brand

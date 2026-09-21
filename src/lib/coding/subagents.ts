@@ -965,6 +965,13 @@ export interface SubagentParams {
    *  Useful for resuming a run that never went through the background registry
    *  (e.g. a sync subagent whose result carried the transcript). */
   resumeTranscript?: SubagentMessage[];
+  /** Custom agent definitions (`.openllm/agents/*.md`) this run may resolve.
+   *  Without them the roster advertises custom agents the task tool cannot
+   *  actually run. */
+  customAgents?: AgentDefinition[];
+  /** Runtime context window (num_ctx) the local model actually uses. Caps the
+   *  tier-based subagent budget so prompts never exceed the loaded window. */
+  runtimeCtx?: number;
 }
 
 /** Structured context passed from parent to subagent for richer inheritance. */
@@ -1066,7 +1073,7 @@ function estimateTokenCount(text: string): number {
 export async function runSubagent(params: SubagentParams): Promise<SubagentResult> {
   const { agentName, description, workspaceRoot, modelName, modelOverride, apiKey, signal, onToken, onToolDelta: _onToolDelta, onStep, sessionId, parentSessionId, contextSeed, depth = 0, parentContext, batchId, resumeFrom, resumeTranscript } = params;
 
-  const agentDef = getAgent(agentName);
+  const agentDef = getAgent(agentName, params.customAgents);
   if (!agentDef) {
     return { result: `Error: Unknown agent "${agentName}"`, stepsUsed: 0, completed: false };
   }
@@ -1148,7 +1155,13 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
   const effectiveModel = modelOverride
     ?? agentDef.model
     ?? (isExploreAgent && EXPLORE_MODEL_OVERRIDE ? EXPLORE_MODEL_OVERRIDE : modelName);
-  const effectiveCtx = getSubagentContextBudget(effectiveModel);
+  // Never budget above what the local runtime can actually hold: the runtime
+  // num_ctx (Settings → Optimization) is the real window, so the tier floor
+  // is clamped to it instead of overflowing 20k local contexts.
+  const effectiveCtx =
+    params.runtimeCtx && params.runtimeCtx > 0
+      ? Math.min(getSubagentContextBudget(effectiveModel), params.runtimeCtx)
+      : getSubagentContextBudget(effectiveModel);
 
   // Support both maxTurns (Claude Code convention) and maxSteps (legacy)
   const maxSteps = agentDef.maxTurns ?? agentDef.maxSteps ?? 25;
@@ -1454,7 +1467,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     if (signal?.aborted) {
       await executor.rollbackStep();
       lastResult = '(stopped: user cancelled)';
-      completed = true;
+      // A cancelled run is terminal but not a completed task: parents waiting
+      // on wait_tasks must not treat the partial output as a result.
+      completed = false;
       break;
     }
 
@@ -1817,7 +1832,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
     if (totalTokens > effectiveCtx) {
       await executor.rollbackStep();
       lastResult = `(stopped: context budget exceeded after ${step + 1} steps)`;
-      completed = true;
+      // Context exhaustion is a stop, not a completion — the task may be
+      // partially done and the parent must know it did not finish cleanly.
+      completed = false;
       break;
     }
 

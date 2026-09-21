@@ -687,7 +687,7 @@ pub(crate) fn ensure_shared_sessions_schema(conn: &Connection) -> Result<(), Str
         .map_err(|e| format!("Enable shared-session foreign keys error: {e}"))?;
     // This helper is also called defensively by IPC commands, so do not rely
     // solely on startup ordering for the parent table.
-    crate::coding_commands::ensure_agent_tables(conn)?;
+    crate::coding_commands::ensure_agent_tables_unconditional(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS shared_sessions (
             id TEXT PRIMARY KEY,
