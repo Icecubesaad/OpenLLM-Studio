@@ -750,7 +750,7 @@ function SessionList({
             key={thread.id}
             className={`group/session w-full flex items-center justify-between gap-2 pl-8 pr-2 py-[5px] rounded-lg text-left transition-colors duration-100 ${
               isActive
-                ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc] shadow-[inset_2px_0_0_0_#C15F3C]'
+                ? 'bg-[rgba(250,249,245,0.05)] text-[#e8e4dc]'
                 : 'text-[#6c6a64] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#c0bdb6]'
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}

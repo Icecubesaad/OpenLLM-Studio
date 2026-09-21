@@ -19,7 +19,7 @@ import { useAppStore } from '../store/appStore';
 import { invoke } from '../lib/tauriInvoke';
 import type { OptimizationSettings } from '../lib/types';
 
-type SettingsTab = 'general' | 'integrations' | 'about';
+type SettingsTab = 'general' | 'models' | 'runtime' | 'integrations' | 'diagnostics' | 'about';
 
 interface DbVitals {
   ok: boolean;
@@ -46,7 +46,10 @@ interface OpenRouterModel {
 
 const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'general', label: 'General', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' },
+  { id: 'models', label: 'Models', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
+  { id: 'runtime', label: 'Runtime', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
   { id: 'integrations', label: 'Integrations', icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
+  { id: 'diagnostics', label: 'Diagnostics', icon: 'M9 3v6m0 0v6m0-6h6m-6 0H3m18 0a9 9 0 11-18 0 9 9 0 0118 0z' },
   { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
 
@@ -398,92 +401,15 @@ export function SettingsPage() {
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Hardware, runtime, and performance settings</p>
                 </div>
-                {dbVitals && (
-                  <div className="max-w-4xl rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-6">
-                    <div className="flex items-start justify-between mb-4">
-                      <div>
-                        <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">database</div>
-                        <h3 className="mt-1.5 font-display text-lg tracking-display text-[#faf9f5]">
-                          {dbVitals.ok ? 'Healthy' : 'Check failed'}
-                        </h3>
-                      </div>
-                      <button
-                        onClick={() => void runVitalsCheck()}
-                        disabled={vitalsChecking}
-                        className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29] transition-colors disabled:opacity-50"
-                      >
-                        {vitalsChecking ? 'Checking…' : 'Run check'}
-                      </button>
-                    </div>
-                    {dbVitals.ok ? (
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                        {[
-                          ['Open', `${dbVitals.open_ms}ms`],
-                          ['Schema', `${dbVitals.schema_ms}ms`],
-                          ['Write test', `${dbVitals.write_ms}ms`],
-                          ['Total', `${dbVitals.total_ms}ms`],
-                        ].map(([label, value]) => (
-                          <div key={label} className="rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#161614] p-3">
-                            <div className="text-[11px] text-[#6c6a64]">{label}</div>
-                            <div className="mt-0.5 font-mono text-[15px] text-[#faf9f5]">{value}</div>
-                          </div>
-                        ))}
-                        <div className="col-span-2 md:col-span-4 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11px] text-[#6c6a64]">
-                          <span>journal {dbVitals.journal_mode || '?'}</span>
-                          <span>schema v{dbVitals.user_version}</span>
-                          <span>{dbVitals.agent_sessions} sessions</span>
-                          <span>{dbVitals.agent_messages} messages</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-[12px] text-[#E07070] font-mono">{dbVitals.error}</p>
-                    )}
+                {dbPath && (
+                  <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
+                    <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">database</div>
+                    <p className="mt-2 font-mono text-[11px] text-[#6c6a64]">
+                      {dbVitals?.ok ? 'healthy' : dbVitals ? 'check failed' : 'checking'} · open {dbVitals?.open_ms ?? '–'}ms · write {dbVitals?.write_ms ?? '–'}ms · journal {dbVitals?.journal_mode || '?'} · v{dbVitals?.user_version ?? '?'}
+                    </p>
+                    {dbVitals?.error && <p className="mt-1 text-[12px] text-[#E07070] font-mono">{dbVitals.error}</p>}
                   </div>
                 )}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <HardwareInfoSection
-                    hardwareInfo={hardwareInfo}
-                    onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
-                    isDetecting={isDetecting}
-                    selectedGpuName={currentSettings?.selected_gpu_name ?? null}
-                    isSavingSelection={isSaving}
-                    onSelectGpu={handleSelectGpu}
-                  />
-                  <RuntimeSection />
-                </div>
-                {dbPath && <ModelStorageSection dbPath={dbPath} />}
-                {dbPath && <ExternalModelsSection dbPath={dbPath} />}
-                <ModelManagementSection />
-                {isLoading ? (
-                  <SectionCard>
-                    <div className="flex flex-col items-center justify-center py-6">
-                      <img src="/animation-logo.gif" alt="Loading" className="w-12 h-12 rounded-lg object-contain mb-3" />
-                      <p className="text-sm text-[#a09d96]">Loading optimization settings...</p>
-                    </div>
-                  </SectionCard>
-                ) : currentSettings ? (
-                  <OptimizationSettingsSection
-                    settings={currentSettings}
-                    hardwareInfo={hardwareInfo}
-                    onChange={handleSettingsChange}
-                    onSave={handleSaveSettings}
-                    onReset={handleResetSettings}
-                    isSaving={isSaving}
-                  />
-                ) : (
-                  <SectionCard>
-                    <h3 className="text-sm font-medium text-[#faf9f5] mb-2">Optimization Settings</h3>
-                    <p className="text-sm text-[#a09d96] mb-4">
-                      Could not load optimization preferences.{optimizationError ? ` ${optimizationError}` : ''}
-                    </p>
-                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
-                      Retry
-                    </button>
-                  </SectionCard>
-                )}
-                <DiagnosticsSection />
-                <BackupSection />
-
                 {/* User Profile */}
                 <SectionCard>
                   <SectionTitle hint="Your display name and email">User Profile</SectionTitle>
@@ -512,16 +438,82 @@ export function SettingsPage() {
               </>
             )}
 
-            {activeTab === 'integrations' && (
+            {activeTab === 'runtime' && (
+              <>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">runtime</div>
+                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Runtime</h2>
+                  <p className="mt-1 text-sm text-[#a09d96]">Hardware detection, binary runtimes, and performance tuning</p>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <HardwareInfoSection
+                    hardwareInfo={hardwareInfo}
+                    onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
+                    isDetecting={isDetecting}
+                    selectedGpuName={currentSettings?.selected_gpu_name ?? null}
+                    isSavingSelection={isSaving}
+                    onSelectGpu={handleSelectGpu}
+                  />
+                  <RuntimeSection />
+                </div>
+
+                {isLoading ? (
+                  <SectionCard>
+                    <div className="flex flex-col items-center justify-center py-6">
+                      <img src="/animation-logo.gif" alt="Loading" className="w-12 h-12 rounded-lg object-contain mb-3" />
+                      <p className="text-sm text-[#a09d96]">Loading optimization settings...</p>
+                    </div>
+                  </SectionCard>
+                ) : currentSettings ? (
+                  <OptimizationSettingsSection
+                    settings={currentSettings}
+                    hardwareInfo={hardwareInfo}
+                    onChange={handleSettingsChange}
+                    onSave={handleSaveSettings}
+                    onReset={handleResetSettings}
+                    isSaving={isSaving}
+                  />
+                ) : (
+                  <SectionCard>
+                    <h3 className="text-sm font-medium text-[#faf9f5] mb-2">Optimization Settings</h3>
+                    <p className="text-sm text-[#a09d96] mb-4">
+                      Could not load optimization preferences.{optimizationError ? ` ${optimizationError}` : ''}
+                    </p>
+                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
+                      Retry
+                    </button>
+                  </SectionCard>
+                )}
+
+                <RuntimeSection />
+              </>
+            )}
+            {activeTab === 'models' && (
+              <>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">models</div>
+                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Models</h2>
+                  <p className="mt-1 text-sm text-[#a09d96]">Storage, external directories, and model management</p>
+                </div>
+                {dbPath && <ModelStorageSection dbPath={dbPath} />}
+
+                {dbPath && <ExternalModelsSection dbPath={dbPath} />}
+
+                <ModelManagementSection />
+
+                {/* HuggingFace — full width */}
+                <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
+
+
+              </>
+            )}
+{activeTab === 'integrations' && (
               <>
                 <div className="max-w-4xl">
                   <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">connections</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Connect cloud providers and external services</p>
                 </div>
-
-                {/* HuggingFace — full width */}
-                <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
 
                 {/* Cloud Providers — 2-column grid */}
                 <SectionCard>
@@ -618,7 +610,40 @@ export function SettingsPage() {
               </>
             )}
 
-            {activeTab === 'about' && (
+                        {activeTab === 'diagnostics' && (
+              <>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">diagnostics</div>
+                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Diagnostics</h2>
+                  <p className="mt-1 text-sm text-[#a09d96]">Logs, health checks, and troubleshooting</p>
+                </div>
+                <DiagnosticsSection />
+
+                <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">database</div>
+                    <button
+                      onClick={() => void runVitalsCheck()}
+                      disabled={vitalsChecking}
+                      className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29] transition-colors disabled:opacity-50"
+                    >
+                      {vitalsChecking ? 'Checking…' : 'Run check'}
+                    </button>
+                  </div>
+                  {dbVitals && (
+                    <p className="font-mono text-[11px] text-[#6c6a64]">
+                      {dbVitals.ok ? 'healthy' : 'check failed'} · open {dbVitals.open_ms}ms · schema {dbVitals.schema_ms}ms · write {dbVitals.write_ms}ms · journal {dbVitals.journal_mode || '?'} · v{dbVitals.user_version} · {dbVitals.agent_sessions} sessions · {dbVitals.agent_messages} messages
+                      {dbVitals.error ? ' — ' + dbVitals.error : ''}
+                    </p>
+                  )}
+                </div>
+
+                <BackupSection />
+
+
+              </>
+            )}
+{activeTab === 'about' && (
               <>
                 <div className="max-w-4xl">
                   <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">about</div>

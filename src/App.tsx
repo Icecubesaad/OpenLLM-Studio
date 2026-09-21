@@ -466,7 +466,7 @@ function SideNav({
           data-testid={`nav-${item.id}`}
           className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] active:scale-[0.96] ${
             active
-              ? 'bg-[#252320] text-[#faf9f5]'
+              ? 'text-[#faf9f5]'
               : 'text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[#1f1e1b]'
           }`}
           aria-label={item.label}
