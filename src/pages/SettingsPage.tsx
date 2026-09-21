@@ -16,24 +16,10 @@ import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
 import { APP_VERSION } from '../lib/release';
 import { useAppStore } from '../store/appStore';
-import { invoke } from '../lib/tauriInvoke';
 import type { OptimizationSettings } from '../lib/types';
 
 type SettingsTab = 'general' | 'models' | 'runtime' | 'integrations' | 'diagnostics' | 'about';
 
-interface DbVitals {
-  ok: boolean;
-  path: string;
-  open_ms: number;
-  schema_ms: number;
-  write_ms: number;
-  total_ms: number;
-  journal_mode: string;
-  user_version: number;
-  agent_sessions: number;
-  agent_messages: number;
-  error: string | null;
-}
 
 interface OpenRouterModel {
   id: string;
@@ -317,27 +303,7 @@ export function SettingsPage() {
   };
 
   const currentSettings = pendingSettings || settings;
-  const [dbVitals, setDbVitals] = useState<DbVitals | null>(null);
-  const [vitalsChecking, setVitalsChecking] = useState(false);
 
-  const runVitalsCheck = async () => {
-    setVitalsChecking(true);
-    try {
-      setDbVitals(await invoke<DbVitals>('db_vitals'));
-    } catch (err) {
-      setDbVitals({
-        ok: false, path: '', open_ms: 0, schema_ms: 0, write_ms: 0, total_ms: 0,
-        journal_mode: '', user_version: 0, agent_sessions: 0, agent_messages: 0,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setVitalsChecking(false);
-    }
-  };
-
-  useEffect(() => {
-    void runVitalsCheck();
-  }, []);
 
   const openRouterModelOptions = useMemo(() => {
     const freeModels = openRouterModels.filter(m => m.id.includes(':free'));
@@ -380,12 +346,6 @@ export function SettingsPage() {
           </nav>
 
           <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
-            <div className="flex items-center gap-2 font-mono text-[11px] mb-1">
-              <span className={`h-1.5 w-1.5 rounded-full ${dbVitals?.ok ? 'bg-[#7bbf7b]' : dbVitals && !dbVitals.ok ? 'bg-[#E07070]' : 'bg-[#6c6a64]'}`} />
-              <span className="text-[#6c6a64]">
-                {dbVitals ? (dbVitals.ok ? `database ready · ${dbVitals.total_ms}ms` : 'database check failed') : 'checking database…'}
-              </span>
-            </div>
             <p className="text-[10px] text-[#4a4844] uppercase tracking-widest font-semibold">OpenLLM Studio</p>
             <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
           </div>
@@ -401,15 +361,6 @@ export function SettingsPage() {
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Hardware, runtime, and performance settings</p>
                 </div>
-                {dbPath && (
-                  <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
-                    <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">database</div>
-                    <p className="mt-2 font-mono text-[11px] text-[#6c6a64]">
-                      {dbVitals?.ok ? 'healthy' : dbVitals ? 'check failed' : 'checking'} · open {dbVitals?.open_ms ?? '–'}ms · write {dbVitals?.write_ms ?? '–'}ms · journal {dbVitals?.journal_mode || '?'} · v{dbVitals?.user_version ?? '?'}
-                    </p>
-                    {dbVitals?.error && <p className="mt-1 text-[12px] text-[#E07070] font-mono">{dbVitals.error}</p>}
-                  </div>
-                )}
                 {/* User Profile */}
                 <SectionCard>
                   <SectionTitle hint="Your display name and email">User Profile</SectionTitle>
@@ -454,7 +405,6 @@ export function SettingsPage() {
                     isSavingSelection={isSaving}
                     onSelectGpu={handleSelectGpu}
                   />
-                  <RuntimeSection />
                 </div>
 
                 {isLoading ? (
@@ -501,19 +451,18 @@ export function SettingsPage() {
 
                 <ModelManagementSection />
 
-                {/* HuggingFace — full width */}
-                <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
-
-
               </>
             )}
-{activeTab === 'integrations' && (
+            {activeTab === 'integrations' && (
               <>
                 <div className="max-w-4xl">
                   <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">connections</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Connect cloud providers and external services</p>
                 </div>
+
+                {/* HuggingFace — full width */}
+                <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
 
                 {/* Cloud Providers — 2-column grid */}
                 <SectionCard>
@@ -618,25 +567,6 @@ export function SettingsPage() {
                   <p className="mt-1 text-sm text-[#a09d96]">Logs, health checks, and troubleshooting</p>
                 </div>
                 <DiagnosticsSection />
-
-                <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">database</div>
-                    <button
-                      onClick={() => void runVitalsCheck()}
-                      disabled={vitalsChecking}
-                      className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29] transition-colors disabled:opacity-50"
-                    >
-                      {vitalsChecking ? 'Checking…' : 'Run check'}
-                    </button>
-                  </div>
-                  {dbVitals && (
-                    <p className="font-mono text-[11px] text-[#6c6a64]">
-                      {dbVitals.ok ? 'healthy' : 'check failed'} · open {dbVitals.open_ms}ms · schema {dbVitals.schema_ms}ms · write {dbVitals.write_ms}ms · journal {dbVitals.journal_mode || '?'} · v{dbVitals.user_version} · {dbVitals.agent_sessions} sessions · {dbVitals.agent_messages} messages
-                      {dbVitals.error ? ' — ' + dbVitals.error : ''}
-                    </p>
-                  )}
-                </div>
 
                 <BackupSection />
 
