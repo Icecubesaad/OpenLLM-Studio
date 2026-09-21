@@ -1921,16 +1921,33 @@ pub async fn create_agent_session(
     workspace_root: String,
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<AgentSession, String> {
+    // Per-phase timing: a 15s frontend timeout needs the terminal to name
+    // which phase ate it (license / workspace / db open / schema / insert).
+    let t0 = std::time::Instant::now();
+    eprintln!("[DB-TIMING] create_agent_session invoked");
     // Subscription gating: enforced in Rust only when gating_enabled() is on.
     license_manager.require_feature(crate::license_manager::Feature::AgentSessions)?;
     license_manager.check_usage(crate::license_manager::Feature::AgentSessions)?;
+    eprintln!("[DB-TIMING]   license ok at {}ms", t0.elapsed().as_millis());
     let canonical = workspace_state.require_workspace(&workspace_root)?;
+    eprintln!(
+        "[DB-TIMING]   workspace ok at {}ms ({})",
+        t0.elapsed().as_millis(),
+        canonical.to_string_lossy()
+    );
     create_agent_session_db(
         db_path.as_path(),
         title,
         model_name,
         canonical.to_string_lossy().into_owned(),
     )
+    .map(|session| {
+        eprintln!(
+            "[DB-TIMING]   session created at {}ms",
+            t0.elapsed().as_millis()
+        );
+        session
+    })
 }
 
 pub fn list_agent_sessions_db(
