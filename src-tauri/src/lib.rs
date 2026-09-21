@@ -1031,6 +1031,7 @@ pub fn run() {
             greet,
             commands::get_db_path,
             commands::db_vitals,
+            commands::set_openrouter_base_url,
             commands::set_clipboard_text,
             commands::check_ollama_health,
             commands::fetch_release_manifest,

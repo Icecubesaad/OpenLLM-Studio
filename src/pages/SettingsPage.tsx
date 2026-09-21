@@ -16,9 +16,11 @@ import { useOptimizationSettings } from '../hooks/useOptimizationSettings';
 import { useHfToken } from '../hooks/useHfToken';
 import { APP_VERSION } from '../lib/release';
 import { useAppStore } from '../store/appStore';
+import { invoke } from '../lib/tauriInvoke';
+import { ModelMetricsPanel } from '../components/AgentTab/ModelMetricsPanel';
 import type { OptimizationSettings } from '../lib/types';
 
-type SettingsTab = 'general' | 'models' | 'runtime' | 'integrations' | 'diagnostics' | 'about';
+type SettingsTab = 'general' | 'models' | 'runtime' | 'integrations' | 'usage' | 'diagnostics' | 'about';
 
 
 interface OpenRouterModel {
@@ -35,6 +37,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'models', label: 'Models', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
   { id: 'runtime', label: 'Runtime', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
   { id: 'integrations', label: 'Integrations', icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
+  { id: 'usage', label: 'Usage', icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' },
   { id: 'diagnostics', label: 'Diagnostics', icon: 'M9 3v6m0 0v6m0-6h6m-6 0H3m18 0a9 9 0 11-18 0 9 9 0 0118 0z' },
   { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
@@ -169,6 +172,13 @@ export function SettingsPage() {
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [customBaseUrl, setCustomBaseUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('openllm-custom-base-url') || '';
+    } catch {
+      return '';
+    }
+  });
   const [pendingSettings, setPendingSettings] = useState<OptimizationSettings | null>(null);
   const [openRouterApiKeyInput, setOpenRouterApiKeyInput] = useState(openRouterApiKey || '');
   const [claudeApiKeyInput, setClaudeApiKeyInput] = useState(claudeApiKey || '');
@@ -549,6 +559,59 @@ export function SettingsPage() {
                   </div>
                 </SectionCard>
 
+                {/* Custom OpenAI-compatible provider — zcode-style */}
+                <SectionCard>
+                  <SectionTitle hint="Any OpenAI-compatible endpoint works: llama.cpp server, LM Studio, vLLM, LiteLLM…">
+                    Custom provider
+                  </SectionTitle>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <SettingsInput
+                      label="Base URL"
+                      value={customBaseUrl}
+                      onChange={setCustomBaseUrl}
+                      placeholder="http://localhost:8080"
+                      hint="Host root, no /v1 — /v1/chat/completions is appended."
+                    />
+                    <div>
+                      <label className="text-xs font-medium text-[#a09d96] block mb-2">Status</label>
+                      <div className="flex items-center gap-2 px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl">
+                        <span className={`h-1.5 w-1.5 rounded-full ${customBaseUrl ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                        <span className={`text-xs ${customBaseUrl ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                          {customBaseUrl ? 'Traffic routes to your endpoint' : 'Default: openrouter.ai'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6c6a64] mt-2">
+                        Uses the OpenRouter API key above as the Bearer token. Pick the model id from the same picker.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex gap-2 mt-4">
+                    <PrimaryButton
+                      onClick={async () => {
+                        try {
+                          await invoke('set_openrouter_base_url', { url: customBaseUrl });
+                          localStorage.setItem('openllm-custom-base-url', customBaseUrl);
+                          addToast(customBaseUrl.trim() ? 'Custom endpoint saved' : 'Reverted to openrouter.ai', 'success');
+                        } catch (err) {
+                          addToast(err instanceof Error ? err.message : String(err), 'error');
+                        }
+                      }}
+                    >
+                      Save endpoint
+                    </PrimaryButton>
+                    <SecondaryButton
+                      onClick={async () => {
+                        await invoke('set_openrouter_base_url', { url: '' });
+                        setCustomBaseUrl('');
+                        localStorage.removeItem('openllm-custom-base-url');
+                        addToast('Reverted to openrouter.ai', 'info');
+                      }}
+                    >
+                      Reset to default
+                    </SecondaryButton>
+                  </div>
+                </SectionCard>
+
                 {currentSettings && (
                   <WebSearchSettingsSection
                     settings={currentSettings}
@@ -573,7 +636,21 @@ export function SettingsPage() {
 
               </>
             )}
-{activeTab === 'about' && (
+
+            {activeTab === 'usage' && (
+              <>
+                <div className="max-w-4xl">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">usage</div>
+                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Usage</h2>
+                  <p className="mt-1 text-sm text-[#a09d96]">Token throughput and per-model breakdown across all turns</p>
+                </div>
+                <div className="max-w-4xl rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
+                  <ModelMetricsPanel />
+                </div>
+              </>
+            )}
+
+            {activeTab === 'about' && (
               <>
                 <div className="max-w-4xl">
                   <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">about</div>

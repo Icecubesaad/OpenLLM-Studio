@@ -764,6 +764,24 @@ pub async fn db_vitals(db_path: tauri::State<'_, std::path::PathBuf>) -> Result<
         .map_err(|e| format!("vitals task failed: {e}"))?
 }
 
+/// Point the OpenRouter-compatible transport at any OpenAI-compatible
+/// endpoint (zcode-style custom provider: base URL + key = done). Empty url
+/// clears back to openrouter.ai. Applies to requests from this process
+/// onward; persisted client-side so it restores at launch.
+#[tauri::command]
+pub fn set_openrouter_base_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim().trim_end_matches('/').to_string();
+    if trimmed.is_empty() {
+        std::env::remove_var("OPENLLM_OPENROUTER_BASE_URL");
+        return Ok(());
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Base URL must start with http:// or https://".into());
+    }
+    std::env::set_var("OPENLLM_OPENROUTER_BASE_URL", trimmed);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_models(app_handle: tauri::AppHandle) -> Result<Vec<Model>, String> {
     // Serve repeat calls (settings mount, model picker, StrictMode remount)
