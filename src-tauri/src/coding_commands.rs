@@ -3457,6 +3457,67 @@ mod tests {
         std::fs::remove_file(&db).ok();
     }
 
+    /// The user's machine runs many DB connections concurrently (main state,
+    /// license, usage tracking, chat, agent commands). A send must complete
+    /// even while other connections hold locks — busy-timeout errors, not
+    /// 15s hangs, are the acceptable failure mode under contention.
+    #[test]
+    fn agent_send_path_survives_concurrent_db_contention() {
+        let db = std::env::temp_dir().join(format!("openllm-contend-{}.db", uuid::Uuid::new_v4()));
+        {
+            let setup = open_db_connection(&db).unwrap();
+            ensure_agent_tables(&db, &setup).unwrap();
+        }
+
+        // 4 background connections doing interleaved writes (usage/chat-like).
+        let db_for_workers = db.clone();
+        let workers: Vec<_> = (0..4)
+            .map(|w| {
+                let db_path = db_for_workers.clone();
+                std::thread::spawn(move || {
+                    let conn = open_db_connection(&db_path).unwrap();
+                    for i in 0..50u64 {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at)
+                             VALUES (?1, 'worker', 'm', '/ws', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                            rusqlite::params![format!("worker-{w}-{i}")],
+                        ).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                })
+            })
+            .collect();
+
+        // Meanwhile the send path runs: create + save, 5 times.
+        let started = std::time::Instant::now();
+        for round in 0..5 {
+            let t0 = std::time::Instant::now();
+            let session = create_agent_session_db(
+                &db,
+                format!("contend-{round}"),
+                "m".into(),
+                "/ws".into(),
+            ).unwrap();
+            let save_conn = open_db_connection(&db).unwrap();
+            save_conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, created_at)
+                 VALUES (?1, ?2, 'user', 'hi', '2026-01-02T00:00:00Z')",
+                rusqlite::params![format!("cm-{round}"), session.id],
+            ).unwrap();
+            let elapsed = t0.elapsed();
+            assert!(
+                elapsed.as_millis() < 1_500,
+                "send round {round} took {elapsed:?} under concurrent contention",
+            );
+        }
+        for w in workers {
+            w.join().unwrap();
+        }
+        println!("[perf] 5 contended send rounds in {:?}", started.elapsed());
+
+        std::fs::remove_file(&db).ok();
+    }
+
     #[test]
     fn test_exact_match() {
         let original = "fn main() {\n    println!(\"hello\");\n}";
