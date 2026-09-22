@@ -318,7 +318,7 @@ export function DocumentViewer({
         )}
 
         {error && (
-          <div className="p-4 rounded-lg bg-[rgba(224,112,112,0.08)] border border-[rgba(224,112,112,0.2)] text-[12px] text-[#E8A090]">
+          <div className="p-4 rounded-lg bg-[rgba(224,112,112,0.08)] border border-[rgba(224,112,112,0.2)] text-[12px] text-[#a09d96]">
             Failed to read file: {error}
           </div>
         )}

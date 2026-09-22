@@ -1644,7 +1644,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                     <div
                       role="alert"
                       data-testid="chat-load-error"
-                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#E8A090] shadow-lg"
+                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#a09d96] shadow-lg"
                     >
                       <p className="flex-1 min-w-0 leading-relaxed">{chatLoadError}</p>
                       <button

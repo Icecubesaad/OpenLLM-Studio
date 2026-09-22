@@ -455,7 +455,7 @@ export function McpInstalledTab({
               <div className="flex items-center gap-2">
                 <span
                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                    running ? 'bg-[#D38A70]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
+                    running ? 'bg-[#a09d96]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
                   }`}
                   role="img"
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
@@ -482,7 +482,7 @@ export function McpInstalledTab({
                 <button
                   onClick={() => testOne(cfg.name)}
                   disabled={busyServer === cfg.name}
-                  className="click-scale p-1 rounded text-[#777] hover:text-[#D38A70] transition-colors disabled:opacity-40"
+                  className="click-scale p-1 rounded text-[#777] hover:text-[#a09d96] transition-colors disabled:opacity-40"
                   title="Test connection"
                   aria-label={`Test ${cfg.name}`}
                 >
@@ -528,7 +528,7 @@ export function McpInstalledTab({
                   <button
                     onClick={() => startOne(cfg.name)}
                     disabled={busyServer === cfg.name}
-                    className="click-scale p-1 rounded text-[#777] hover:text-[#D38A70] transition-colors disabled:opacity-40"
+                    className="click-scale p-1 rounded text-[#777] hover:text-[#a09d96] transition-colors disabled:opacity-40"
                     title="Start"
                     aria-label={`Start ${cfg.name}`}
                   >
