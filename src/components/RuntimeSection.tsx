@@ -32,7 +32,7 @@ function extractVariantKey(variant: unknown): string {
 }
 
 export function RuntimeSection() {
-  const [statuses, setStatuses] = useState<BinaryStatus[]>([]);
+  const [statuses, setStatuses] = useState<BinaryStatus[] | null>(null);
   const [recommended, setRecommended] = useState<string>('');
   const [downloading, setDownloading] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -74,7 +74,7 @@ export function RuntimeSection() {
     }
   }
 
-  const installedCount = statuses.filter(s => s.installed).length;
+  const installedCount = statuses?.filter(s => s.installed).length ?? 0;
 
   return (
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
@@ -96,6 +96,23 @@ export function RuntimeSection() {
         </button>
       </div>
 
+      {statuses === null && (
+        <div className="mt-4 space-y-2" data-testid="runtime-loading">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#1a1a18] animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="w-7 h-7 rounded-md bg-[#252320]" />
+                <div className="flex-1 space-y-1.5">
+                  <div className="h-2.5 w-40 rounded bg-[#252320]" />
+                  <div className="h-2 w-56 rounded bg-[#202020]" />
+                </div>
+              </div>
+            </div>
+          ))}
+          <p className="text-center font-mono text-[11px] text-[#6c6a64]">loading runtime engines…</p>
+        </div>
+      )}
+
       {error && (
         <div className="mt-3 p-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
@@ -114,7 +131,7 @@ export function RuntimeSection() {
         </div>
       )}
 
-      {expanded && (
+      {statuses !== null && expanded && (
         <div className="mt-4 space-y-2">
           {statuses.map((status) => {
             const variantKey = extractVariantKey(status.variant);
