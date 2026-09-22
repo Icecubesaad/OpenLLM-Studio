@@ -172,6 +172,7 @@ export function SettingsPage() {
   } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const [customBaseUrl, setCustomBaseUrl] = useState<string>(() => {
     try {
       return localStorage.getItem('openllm-custom-base-url') || '';
@@ -326,7 +327,7 @@ export function SettingsPage() {
       <CustomTitleBar />
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        <div className="w-56 border-r border-[rgba(250,249,245,0.05)] flex flex-col bg-[#1a1a18]">
+        <div className={`w-56 border-r border-[rgba(250,249,245,0.05)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
           <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
             <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">studio</div>
             <h1 className="mt-1 font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>

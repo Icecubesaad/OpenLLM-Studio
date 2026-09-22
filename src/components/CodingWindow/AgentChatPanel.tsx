@@ -5634,7 +5634,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       }
                       // Always visible — the user asked for the rewind button
                       // attached to EVERY message, not hidden behind hover.
-                      className="p-1 rounded-md text-[#8a867e] hover:text-[#E8A090] hover:bg-[rgba(193,95,60,0.10)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      className="p-1 rounded-md text-[#8a867e] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                       onClick={() => handleRewindToMessage(index)}
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -5648,7 +5648,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                       type="button"
                       aria-label="Edit and re-run this message"
                       title="Edit this message — later replies are removed and you can send a corrected version"
-                      className="p-1 rounded-md text-[#8a867e] hover:text-[#E8A090] hover:bg-[rgba(193,95,60,0.10)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                      className="p-1 rounded-md text-[#8a867e] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                       onClick={() => handleEditUserMessage(index)}
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -5724,7 +5724,7 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                         <button
                           type="button"
                           aria-label="Retry last message"
-                          className="click-scale px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#C15F3C]/20 hover:bg-[#C15F3C]/30 text-[#E8A090] transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+                          className="click-scale px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#C15F3C]/20 hover:bg-[#C15F3C]/30 text-[#a09d96] transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                           onClick={() => {
                             // Re-send the previous user message if present.
                             const sess = sessions.find((s) => s.id === resolveSessionId(activeSessionId));

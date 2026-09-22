@@ -33,6 +33,7 @@ export function OptimizationSettingsSection({
   const [benchResult, setBenchResult] = useState<BenchResult | null>(null);
   const [benchError, setBenchError] = useState<string | null>(null);
   const [benchBusy, setBenchBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [runtimeVer, setRuntimeVer] = useState<string | null>(null);
 
   useEffect(() => {
@@ -84,12 +85,27 @@ export function OptimizationSettingsSection({
 
   return (
     <div className="glass rounded-2xl p-6">
-      <div className="mb-6">
-        <h3 className="text-base font-medium text-white">Optimization Settings</h3>
-        <p className="text-sm text-[#B1ADA1] mt-1">Adjust model performance</p>
-      </div>
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        className="w-full mb-1 flex items-center justify-between text-left"
+        aria-expanded={expanded}
+      >
+        <div>
+          <h3 className="text-base font-medium text-white">Optimization Settings</h3>
+          <p className="text-sm text-[#B1ADA1] mt-1">
+            Context {settings.num_ctx.toLocaleString()} · {settings.gpu_mode || 'GPU auto'} · {settings.num_thread ?? 'auto'} threads
+          </p>
+        </div>
+        <svg
+          className={`w-4 h-4 text-[#6c6a64] transition-transform ${expanded ? 'rotate-180' : ''}`}
+          fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
 
-      <div className="space-y-6">
+      {expanded && <div className="space-y-6">
         <div>
           <div className="flex justify-between items-center mb-3 gap-3">
             <label className="text-sm text-[#B1ADA1]">Context Length</label>
@@ -457,6 +473,8 @@ export function OptimizationSettingsSection({
           </p>
         </div>
 
+      </div>}
+
         <div className="flex gap-3 pt-4 border-t border-[#2A2A2A]">
           <button
             onClick={onSave}
@@ -474,6 +492,5 @@ export function OptimizationSettingsSection({
           </button>
         </div>
       </div>
-    </div>
   );
 }

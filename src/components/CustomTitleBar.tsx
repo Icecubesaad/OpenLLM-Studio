@@ -28,11 +28,19 @@ export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
     >
       {/* Left: app icon only */}
       <div className="flex items-center gap-3">
-        <img
-          src="/logo.png"
-          alt="OpenLLM Studio"
-          className="w-7 h-7 rounded-full object-contain"
-        />
+        <button
+          type="button"
+          onClick={() => useAppStore.getState().toggleAppSidebar()}
+          title="Toggle sidebar"
+          aria-label="Toggle sidebar"
+          className="rounded-lg p-0.5 hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+        >
+          <img
+            src="/logo.png"
+            alt="OpenLLM Studio"
+            className="w-7 h-7 rounded-full object-contain"
+          />
+        </button>
       </div>
 
       {center !== undefined ? (

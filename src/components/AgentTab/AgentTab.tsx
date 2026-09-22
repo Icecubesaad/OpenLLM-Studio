@@ -127,6 +127,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const addToast = useAppStore((s) => s.addToast);
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const storeSelectedModel = useAppStore((s) => {
     const provider = s.wizardProvider;
     if (provider === 'openrouter') return s.openRouterModel;
@@ -1580,7 +1581,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   return (
     <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#0e0e0d]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {leftPanelOpen && (
+        {leftPanelOpen && appSidebarOpen && (
           <SessionSidebar
             workspaceRoot={workspaceRoot}
             // Memoized child: keep the array identity stable across streaming
