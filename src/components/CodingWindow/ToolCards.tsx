@@ -789,7 +789,7 @@ export function UnifiedToolCard({
         {/* Always pulse when in-flight; spinner when we have no line progress yet */}
         {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-[#a09d96] ml-0.5 flex-shrink-0" />}
         {isInProgress && lineBadge && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#D38A70] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[#a09d96] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
         )}
         {isFailed && (
           <svg className="w-3 h-3 text-red-400 ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
