@@ -6,7 +6,7 @@ import { getSandboxStatus, type SandboxStatus } from '../lib/coding/tauri';
 function StatusBadge({ tone, children }: { tone: 'green' | 'orange' | 'red' | 'muted'; children: React.ReactNode }) {
   const tones: Record<string, string> = {
     green: 'bg-[rgba(90,154,110,0.12)] text-[#5a9a6e]',
-    orange: 'bg-[rgba(193,95,60,0.12)] text-[#C15F3C]',
+    orange: 'bg-[rgba(250,249,245,0.04)] text-[#a09d96]',
     red: 'bg-[rgba(190,80,80,0.12)] text-[#BE5050]',
     muted: 'bg-[rgba(250,249,245,0.05)] text-[#6c6a64]',
   };
@@ -64,7 +64,7 @@ export function DiagnosticsSection() {
       <div className="flex items-center justify-between mb-2">
         <div>
           <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">diagnostics</div>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">diagnostics</div>
             <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Diagnostics & Updates</h3>
           </>
           <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
@@ -73,7 +73,7 @@ export function DiagnosticsSection() {
       </div>
 
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
+        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
         </div>
       )}

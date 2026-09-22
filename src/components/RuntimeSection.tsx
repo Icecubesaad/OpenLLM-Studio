@@ -81,7 +81,7 @@ export function RuntimeSection() {
       <div className="flex items-center justify-between mb-2">
         <div>
           <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">runtime</div>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">runtime</div>
             <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Runtime Engine</h3>
           </>
           <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">
@@ -90,7 +90,7 @@ export function RuntimeSection() {
         </div>
         <button
           onClick={() => setExpanded(!expanded)}
-          className="text-[11px] font-medium text-[#C15F3C] hover:text-[#D47A5A] transition-colors"
+          className="text-[11px] font-medium text-[#a09d96] hover:text-[#D47A5A] transition-colors"
         >
           {expanded ? 'Collapse' : 'Manage backends'}
         </button>
@@ -114,7 +114,7 @@ export function RuntimeSection() {
       )}
 
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
+        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
         </div>
       )}
@@ -155,7 +155,7 @@ export function RuntimeSection() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-medium text-[#e8e4dc]">{info.name}</span>
-                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(193,95,60,0.12)] text-[#C15F3C] rounded-full">Recommended</span>}
+                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">Recommended</span>}
                         {status.installed && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(90,154,110,0.12)] text-[#5a9a6e] rounded-full">Installed</span>}
                       </div>
                       <p className="text-[11px] text-[#6c6a64] mt-0.5">{info.description}</p>

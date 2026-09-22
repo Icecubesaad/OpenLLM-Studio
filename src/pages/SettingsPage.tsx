@@ -53,7 +53,7 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">settings</div>
+      <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">settings</div>
       <h3 className="mt-1.5 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
       {hint && <p className="mt-1 text-xs leading-relaxed text-[#6c6a64]">{hint}</p>}
     </div>
@@ -86,7 +86,7 @@ function SettingsInput({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors disabled:opacity-50"
       />
       {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
     </div>
@@ -115,7 +115,7 @@ function SettingsSelect({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors appearance-none cursor-pointer disabled:opacity-50"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -329,7 +329,7 @@ export function SettingsPage() {
         {/* Sidebar */}
         <div className={`w-56 border-r border-[rgba(250,249,245,0.05)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
           <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">studio</div>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">studio</div>
             <h1 className="mt-1 font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
             <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">Configure OpenLLM Studio</p>
           </div>
@@ -343,11 +343,11 @@ export function SettingsPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] transition-all ${
                     active
-                      ? 'bg-[rgba(193,95,60,0.1)] text-[#faf9f5] shadow-[inset_2px_0_0_0_#C15F3C]'
+                      ? 'bg-[rgba(250,249,245,0.03)] text-[#faf9f5] shadow-[inset_2px_0_0_0_#C15F3C]'
                       : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'
                   }`}
                 >
-                  <svg className={`w-4 h-4 ${active ? 'text-[#C15F3C]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                  <svg className={`w-4 h-4 ${active ? 'text-[#a09d96]' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d={tab.icon} />
                   </svg>
                   {tab.label}
@@ -368,7 +368,7 @@ export function SettingsPage() {
             {activeTab === 'general' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">system</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">system</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Hardware, runtime, and performance settings</p>
                 </div>
@@ -403,7 +403,7 @@ export function SettingsPage() {
             {activeTab === 'runtime' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">runtime</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">runtime</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Runtime</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Hardware detection, binary runtimes, and performance tuning</p>
                 </div>
@@ -452,7 +452,7 @@ export function SettingsPage() {
             {activeTab === 'models' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">models</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">models</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Models</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Storage, external directories, and model management</p>
                 </div>
@@ -467,7 +467,7 @@ export function SettingsPage() {
             {activeTab === 'integrations' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">connections</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">connections</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Connect cloud providers and external services</p>
                 </div>
@@ -626,7 +626,7 @@ export function SettingsPage() {
                         {activeTab === 'diagnostics' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">diagnostics</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">diagnostics</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Diagnostics</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Logs, health checks, and troubleshooting</p>
                 </div>
@@ -641,7 +641,7 @@ export function SettingsPage() {
             {activeTab === 'usage' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">usage</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">usage</div>
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Usage</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Token throughput and per-model breakdown across all turns</p>
                 </div>
@@ -654,7 +654,7 @@ export function SettingsPage() {
             {activeTab === 'about' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">about</div>
+                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">about</div>
                   <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">About</h2>
                   <p className="text-sm text-[#a09d96] mt-1">OpenLLM Studio</p>
                 </div>
@@ -742,7 +742,7 @@ export function SettingsPage() {
                     </div>
                     <p className="text-xs text-[#6c6a64]">
                       Feedback opens a GitHub issue. You can also email{' '}
-                      <a href="mailto:hello@openllm.studio" className="text-[#C15F3C] hover:underline">hello@openllm.studio</a>
+                      <a href="mailto:hello@openllm.studio" className="text-[#a09d96] hover:underline">hello@openllm.studio</a>
                     </p>
                   </div>
                 </SectionCard>
@@ -764,7 +764,7 @@ export function SettingsPage() {
                         rel="noopener noreferrer"
                         className="flex items-center gap-3 px-4 py-3 rounded-lg bg-[#252320] hover:bg-[#2c2a26] border border-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.12)] transition-all group"
                       >
-                        <svg className="w-5 h-5 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-5 h-5 text-[#6c6a64] group-hover:text-[#a09d96] transition-colors" fill="currentColor" viewBox="0 0 24 24">
                           <path d={link.icon} />
                         </svg>
                         <span className="text-sm text-[#B1ADA1] group-hover:text-[#e8e4dc] transition-colors">{link.label}</span>

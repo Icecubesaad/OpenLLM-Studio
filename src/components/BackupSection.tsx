@@ -96,7 +96,7 @@ export function BackupSection() {
       <div className="flex items-center justify-between mb-2">
         <div>
           <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">backup</div>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">backup</div>
             <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Backup & restore</h3>
           </>
           <p className="text-xs text-[#6c6a64] mt-0.5">
@@ -118,7 +118,7 @@ export function BackupSection() {
           className={`mt-3 p-3 rounded-xl border text-xs ${
             notice.tone === 'ok'
               ? 'bg-[rgba(90,154,110,0.08)] border-[rgba(90,154,110,0.25)] text-[#8ecba4]'
-              : 'bg-[#252320] border-[rgba(193,95,60,0.24)] text-red-400'
+              : 'bg-[#252320] border-[rgba(250,249,245,0.08)] text-red-400'
           }`}
         >
           {notice.text}
