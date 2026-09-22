@@ -977,6 +977,11 @@ export class AgentRunner {
     let emptyResponseRetries = 0;
     let consecutiveZeroContentSteps = 0;
     let consecutiveReadOnlySteps = 0;
+    // Prose loop guard: a model that repeats near-identical sentences between
+    // tool calls ("Now let me read the remaining files." ×6) evades the
+    // tool-call loop detectors — track assistant text separately.
+    const recentProseKeys: string[] = [];
+    let proseRepeatStrikes = 0;
     let lastTodoItemsSnapshot = '';
     let consecutiveNonUsefulTurns = 0;
     let successfulEdits = 0;
@@ -3310,6 +3315,41 @@ export class AgentRunner {
         if (verificationHardStop) {
           executor.endStep();
           break;
+        }
+
+        // Prose loop detection on every assistant turn (with or without tool
+        // calls): normalize the text and count near-duplicates in the recent
+        // window. Two strikes nudge, three stop the run with a visible reason.
+        if (result.content && result.content.trim().length > 20) {
+          const proseKey = result.content
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 80);
+          const dupCount = recentProseKeys.filter((k) => k === proseKey).length;
+          recentProseKeys.push(proseKey);
+          if (recentProseKeys.length > 6) recentProseKeys.shift();
+          if (dupCount >= 1) {
+            proseRepeatStrikes++;
+            if (proseRepeatStrikes >= 3) {
+              const proseStopMessage: AgentMessage = {
+                id: `msg-${Date.now()}-prose-loop`,
+                role: 'assistant',
+                content: 'Stopping — the same response text repeated several times without progress. This usually means the model is stuck. Try a different model or rephrase the task.',
+                createdAt: new Date().toISOString(),
+              };
+              sendMessage(proseStopMessage);
+              await rollbackCurrentStep();
+              break;
+            }
+            chatMessages.push({
+              role: 'system',
+              content: '[SYSTEM: You are repeating the same sentences without making progress. Do NOT restate what you are doing — call a tool or finish.]',
+            });
+          } else if (proseRepeatStrikes > 0) {
+            proseRepeatStrikes = Math.max(0, proseRepeatStrikes - 1);
+          }
         }
 
         if (completionSignaled) {
