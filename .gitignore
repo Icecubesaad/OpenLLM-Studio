@@ -60,3 +60,9 @@ grok-*.md
 llama-server-readme.tmp.md
 .env.qa
 .qa-ws
+
+# Local runtime artifacts
+.hoplite/
+.tmp-gtm-audit/
+__pycache__/
+*.pyc
