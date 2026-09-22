@@ -26,25 +26,26 @@ export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
       data-tauri-drag-region
       className="h-10 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] flex items-center justify-between px-3 select-none"
     >
-      {/* Left: app icon only */}
-      <div className="flex items-center gap-3">
+      {/* Left: logo doubles as the sidebar toggle. Non-interactive children
+          get pointer-events-none so clicks pass through to the drag region. */}
+      <div className="flex items-center gap-3 pointer-events-none">
         <button
           type="button"
           onClick={() => useAppStore.getState().toggleAppSidebar()}
           title="Toggle sidebar"
           aria-label="Toggle sidebar"
-          className="rounded-lg p-0.5 hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+          className="rounded-lg p-0.5 hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] pointer-events-auto"
         >
           <img
             src="/logo.png"
             alt="OpenLLM Studio"
-            className="w-7 h-7 rounded-full object-contain"
+            className="w-7 h-7 rounded-full object-contain pointer-events-none"
           />
         </button>
       </div>
 
       {center !== undefined ? (
-        <div className="flex-1 flex items-center justify-center gap-2 min-w-0 px-4">
+        <div className="flex-1 flex items-center justify-center gap-2 min-w-0 px-4 pointer-events-none [&>*]:pointer-events-auto">
           {center}
           {releaseUpdate && (
             <button
