@@ -343,7 +343,7 @@ export function SettingsPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] transition-all ${
                     active
-                      ? 'bg-[rgba(250,249,245,0.03)] text-[#faf9f5] shadow-[inset_2px_0_0_0_#C15F3C]'
+                      ? 'bg-[rgba(250,249,245,0.06)] text-[#faf9f5]'
                       : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.03)]'
                   }`}
                 >

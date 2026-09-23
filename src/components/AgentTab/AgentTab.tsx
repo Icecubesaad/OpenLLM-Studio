@@ -1661,20 +1661,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                 {/* ─── Top Header Bar matching Image 1 & 2 ─── */}
                 <div className="absolute top-2.5 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
                   <div className="flex items-center gap-2 pointer-events-auto min-w-0">
-                    <button
-                      onClick={() => useAppStore.getState().toggleAppSidebar()}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] shadow-sm ${
-                        appSidebarOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96]'
-                      }`}
-                      title="Toggle Sidebar (Left Panel)"
-                      aria-label="Toggle sidebar"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                        <rect x="3" y="3" width="18" height="18" rx="2" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 3v18" />
-                      </svg>
-                    </button>
-
                     {hasActiveConversation && (
                       <div className="flex items-center gap-2 px-2.5 py-1 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg shadow-sm text-[12px] min-w-0">
                         <span className="text-[#dedbd2] font-medium truncate max-w-[280px]">

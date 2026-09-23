@@ -24,6 +24,7 @@ function App() {
   const addToast = useAppStore((s) => s.addToast);
   const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
   const releaseUpdate = useAppStore((s) => s.releaseUpdate);
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const setInstalledModels = useAppStore((s) => s.setInstalledModels);
   const secretsReady = useAppStore((s) => s.secretsReady);
   const secretsError = useAppStore((s) => s.secretsError);
@@ -322,7 +323,13 @@ function App() {
         </ErrorBoundary>
       ) : (
         <div className="flex h-full overflow-hidden">
-          <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          {/* The title-bar logo toggle also collapses the page rail, zcode-style. */}
+          <div
+            className="overflow-hidden transition-[width] duration-200 ease-editorial shrink-0"
+            style={{ width: appSidebarOpen ? 64 : 0 }}
+          >
+            <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          </div>
           
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {safePage === 'library' && (

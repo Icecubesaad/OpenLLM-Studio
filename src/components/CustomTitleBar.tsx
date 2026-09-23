@@ -8,6 +8,7 @@ export interface CustomTitleBarProps {
 
 export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
   const releaseUpdate = useAppStore((state) => state.releaseUpdate);
+  const appSidebarOpen = useAppStore((state) => state.appSidebarOpen ?? true);
 
   const handleMinimize = () => {
     getCurrentWindow().minimize();
@@ -32,15 +33,26 @@ export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
         <button
           type="button"
           onClick={() => useAppStore.getState().toggleAppSidebar()}
-          title="Toggle sidebar"
-          aria-label="Toggle sidebar"
-          className="rounded-lg p-0.5 hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] pointer-events-auto"
+          title={appSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+          aria-label={appSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+          className="group/logo rounded-lg p-0.5 hover:bg-[rgba(250,249,245,0.08)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] pointer-events-auto"
         >
           <img
             src="/logo.png"
             alt="OpenLLM Studio"
-            className="w-7 h-7 rounded-full object-contain pointer-events-none"
+            className="w-7 h-7 rounded-full object-contain pointer-events-none group-hover/logo:hidden"
           />
+          {/* zcode behavior: hovering the logo reveals the sidebar toggle */}
+          <svg
+            className="hidden group-hover/logo:block w-6 h-6 text-[#e8e4dc] pointer-events-none"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+            strokeWidth={1.5}
+          >
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path strokeLinecap="round" d={appSidebarOpen ? 'M9 4v16' : 'M15 4v16'} />
+          </svg>
         </button>
       </div>
 
