@@ -217,7 +217,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     setContextFiles(loaded);
   }, [workspaceRoot, setContextFiles]);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
-  const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [chatLoading, setChatLoading] = useState(false);
   // PM-10: when the 5s safety timeout fires, surface a load error instead of
   // silently leaving a half-loaded panel with no spinner and no message.
@@ -1581,7 +1580,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   return (
     <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#0e0e0d]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {leftPanelOpen && appSidebarOpen && (
+        {appSidebarOpen && (
           <SessionSidebar
             workspaceRoot={workspaceRoot}
             // Memoized child: keep the array identity stable across streaming
@@ -1663,9 +1662,9 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                 <div className="absolute top-2.5 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
                   <div className="flex items-center gap-2 pointer-events-auto min-w-0">
                     <button
-                      onClick={() => setLeftPanelOpen(!leftPanelOpen)}
+                      onClick={() => useAppStore.getState().toggleAppSidebar()}
                       className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] shadow-sm ${
-                        leftPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96]'
+                        appSidebarOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96]'
                       }`}
                       title="Toggle Sidebar (Left Panel)"
                       aria-label="Toggle sidebar"
