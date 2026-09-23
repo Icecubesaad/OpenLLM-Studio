@@ -323,11 +323,11 @@ export function SettingsPage() {
   }, [openRouterModels]);
 
   return (
-    <div className="h-full min-h-0 flex flex-col bg-[#141413]">
-      <CustomTitleBar />
+    <div className="h-full min-h-0 flex bg-[#141413] relative">
+      <CustomTitleBar overlay />
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar */}
-        <div className={`w-56 border-r border-[rgba(250,249,245,0.05)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
+        <div className={`w-56 pt-10 border-r border-[rgba(250,249,245,0.05)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
           <div className="px-5 py-5 border-b border-[rgba(250,249,245,0.05)]">
             <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">studio</div>
             <h1 className="mt-1 font-display text-xl tracking-display text-[#e8e4dc]">Settings</h1>
@@ -364,7 +364,7 @@ export function SettingsPage() {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
-          <div className="px-10 py-8 max-w-4xl space-y-6">
+          <div className="px-10 pt-20 pb-8 max-w-4xl space-y-6">
             {activeTab === 'general' && (
               <>
                 <div className="max-w-4xl">

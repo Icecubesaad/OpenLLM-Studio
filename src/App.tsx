@@ -500,7 +500,7 @@ function SideNav({
   };
 
   return (
-    <nav className="w-16 bg-[#1a1a18] border-r border-[rgba(250,249,245,0.05)] flex flex-col items-stretch py-4 relative">
+    <nav className="w-16 h-full bg-[#1a1a18] border-r border-[rgba(250,249,245,0.05)] flex flex-col items-stretch py-4 relative">
       <div className="flex flex-col items-stretch gap-1">
         {topItems.map(renderItem)}
       </div>

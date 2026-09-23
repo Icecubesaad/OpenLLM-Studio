@@ -4,9 +4,12 @@ import { useAppStore } from '../store/appStore';
 
 export interface CustomTitleBarProps {
   center?: ReactNode;
+  /** Float over the page content instead of stacking above it, so full-height
+   *  sidebars can run to the top of the window (zcode-style). */
+  overlay?: boolean;
 }
 
-export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
+export function CustomTitleBar({ center, overlay = false }: CustomTitleBarProps = {}) {
   const releaseUpdate = useAppStore((state) => state.releaseUpdate);
   const appSidebarOpen = useAppStore((state) => state.appSidebarOpen ?? true);
 
@@ -25,7 +28,11 @@ export function CustomTitleBar({ center }: CustomTitleBarProps = {}) {
   return (
     <div
       data-tauri-drag-region
-      className="h-10 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] flex items-center justify-between px-3 select-none"
+      className={
+        overlay
+          ? 'absolute top-0 left-0 right-0 z-30 h-10 flex items-center justify-between px-3 select-none'
+          : 'h-10 bg-[#1a1a18] border-b border-[rgba(250,249,245,0.07)] flex items-center justify-between px-3 select-none'
+      }
     >
       {/* Left: logo doubles as the sidebar toggle. Non-interactive children
           get pointer-events-none so clicks pass through to the drag region. */}
