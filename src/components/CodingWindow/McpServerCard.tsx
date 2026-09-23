@@ -22,7 +22,7 @@ const CATEGORY_DOT: Record<string, string> = {
   'developer-tools': 'bg-[#8C7BC9]',
   data: 'bg-[#C15F3C]',
   productivity: 'bg-[#6C8FB8]',
-  search: 'bg-[#D38A70]',
+  search: 'bg-[#a09d96]',
   browser: 'bg-[#8C7BC9]',
   ai: 'bg-[#A88BC9]',
   other: 'bg-[#6c6a64]',

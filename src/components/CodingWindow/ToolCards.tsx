@@ -204,7 +204,7 @@ export function SubagentToolCard({
         className={cn(
           'border rounded-lg px-2.5 py-2 cursor-pointer transition-colors',
           isInProgress
-            ? 'border-[rgba(193,95,60,0.30)] bg-[rgba(193,95,60,0.03)] hover:bg-[rgba(193,95,60,0.06)]'
+            ? 'border-[rgba(250,249,245,0.12)] bg-[rgba(250,249,245,0.03)] hover:bg-[rgba(250,249,245,0.06)]'
             : isFailed
             ? 'border-red-500/20 bg-red-500/[0.02] hover:bg-red-500/[0.05]'
             : 'border-[rgba(250,249,245,0.08)] bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.04)]',
@@ -213,13 +213,13 @@ export function SubagentToolCard({
       >
         {/* Header row */}
         <div className="flex items-center gap-1.5 text-[13px]">
-          <svg className="w-3.5 h-3.5 flex-shrink-0 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3.5 h-3.5 flex-shrink-0 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
           <span className={cn(
             'font-medium',
-            isInProgress ? 'text-[#D38A70]' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
+            isInProgress ? 'text-[#a09d96]' : isFailed ? 'text-red-400' : 'text-[#8a8a8a]',
           )}>
             {isBatch
               ? `${tasks.length || 0} parallel subagent${tasks.length !== 1 ? 's' : ''}`
@@ -227,7 +227,7 @@ export function SubagentToolCard({
           </span>
           {/* Status indicator */}
           {isInProgress && (
-            <span className="flex items-center gap-1 text-[12px] text-[#D38A70]">
+            <span className="flex items-center gap-1 text-[12px] text-[#a09d96]">
               <Spinner className="w-3 h-3" />
               {runningCount > 0 ? `running ${runningCount}…` : 'starting…'}
             </span>
@@ -257,7 +257,7 @@ export function SubagentToolCard({
                 <span className={cn(
                   'flex-shrink-0 px-1.5 py-0.5 rounded text-[11px] font-mono font-medium',
                   isInProgress
-                    ? 'bg-[rgba(193,95,60,0.15)] text-[#D38A70]'
+                    ? 'bg-[rgba(250,249,245,0.07)] text-[#a09d96]'
                     : isFailed
                     ? 'bg-red-500/10 text-red-400/70'
                     : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96]',
@@ -700,7 +700,7 @@ export function UnifiedToolCard({
         className={cn(
           'flex items-center gap-1.5 text-[13px] cursor-pointer w-full max-w-full transition-colors',
           isInProgress
-            ? 'text-[#D38A70] animate-pulse'
+            ? 'text-[#a09d96] animate-pulse'
             : 'text-[#8a8a8a] hover:text-[#a09d96]',
         )}
         onClick={() => setExpanded(!expanded)}
@@ -787,9 +787,9 @@ export function UnifiedToolCard({
         </svg>
 
         {/* Always pulse when in-flight; spinner when we have no line progress yet */}
-        {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-[#D38A70] ml-0.5 flex-shrink-0" />}
+        {isInProgress && !lineBadge && <Spinner className="w-3 h-3 text-[#a09d96] ml-0.5 flex-shrink-0" />}
         {isInProgress && lineBadge && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#D38A70] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[#a09d96] animate-pulse ml-0.5 flex-shrink-0" title="Still working…" />
         )}
         {isFailed && (
           <svg className="w-3 h-3 text-red-400 ml-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -998,7 +998,7 @@ export function CommandRunCard({
     ? 'text-[#E07070] bg-[rgba(224,112,112,0.1)]'
     : isDone
       ? 'text-[#7AC090] bg-[rgba(122,192,144,0.1)]'
-      : 'text-[#D38A70] bg-[rgba(193,95,60,0.12)]';
+      : 'text-[#a09d96] bg-[rgba(250,249,245,0.07)]';
 
   return (
     <div
@@ -1044,7 +1044,7 @@ export function CommandRunCard({
         >
           {statusLabel}
         </span>
-        {isInProgress && <Spinner className="w-3 h-3 text-[#C15F3C] flex-shrink-0" />}
+        {isInProgress && <Spinner className="w-3 h-3 text-[#a09d96] flex-shrink-0" />}
         <button
           type="button"
           onClick={handleCopyCmd}
@@ -1210,7 +1210,7 @@ export function TurnToolGroup({
         aria-expanded={open}
       >
         {live ? (
-          <Spinner className="h-3 w-3 text-[#C15F3C]" />
+          <Spinner className="h-3 w-3 text-[#a09d96]" />
         ) : (
           <svg className="h-3 w-3 text-[#7bbf7b]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
             <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
@@ -1228,6 +1228,108 @@ export function TurnToolGroup({
         </svg>
       </button>
       {open && <div className="space-y-1 px-2 pb-2">{children}</div>}
+    </div>
+  );
+}
+
+/**
+ * Reference-style one-line tool row (verb + arg preview + chevron, no card
+ * chrome). Used inside TurnToolGroup so a turn reads as a flat list of
+ * actions; clicking expands the full detail card inline.
+ */
+export function ToolRow({
+  toolName,
+  args,
+  status,
+  resultContent,
+  onOpenFile,
+}: {
+  toolName: string;
+  args: Record<string, unknown>;
+  status: 'executing' | 'completed' | 'failed';
+  resultContent?: string;
+  onOpenFile?: (path: string, args: Record<string, unknown>) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const isInProgress = status === 'executing';
+  const isFailed = status === 'failed';
+
+  // Primary arg: the meaningful target of the action (path/query/command).
+  const argPreview = (() => {
+    const raw =
+      (args.path as string) ||
+      (args.query as string) ||
+      (args.pattern as string) ||
+      (args.url as string) ||
+      (args.command as string) ||
+      '';
+    const tail = raw.split(/[\\/]/).pop() || raw;
+    return truncate(tail, 44);
+  })();
+
+  // Arg kind shown in mono after the verb, like `rg -n "429|rate…` in the ref.
+  const argKind = (() => {
+    switch (toolName) {
+      case 'run_command': return 'sh';
+      case 'read_file': case 'write_file': case 'edit_file':
+      case 'apply_patch': case 'batch_patch':
+        return (args.path as string)?.split('.').pop() || 'file';
+      case 'grep': case 'search_code': return 'rg';
+      case 'glob': return 'glob';
+      case 'list_directory': return 'ls';
+      case 'websearch': return 'web';
+      case 'webfetch': return 'http';
+      default: return toolName.replace(/_/g, ' ');
+    }
+  })();
+
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="group/row flex w-full items-center gap-2 px-1 py-[3px] text-left rounded-md hover:bg-[rgba(250,249,245,0.03)] transition-colors min-w-0"
+      >
+        {isInProgress ? (
+          <Spinner className="w-3 h-3 text-[#a09d96] flex-shrink-0" />
+        ) : isFailed ? (
+          <svg className="w-3 h-3 text-[#E07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+        ) : (
+          <svg className="w-3 h-3 text-[#7bbf7b] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
+        )}
+        <span className={`text-[12px] truncate min-w-0 ${isFailed ? 'text-[#E07070]' : 'text-[#c0bdb6]'} group-hover/row:text-[#e8e4dc] transition-colors`}>
+          {argPreview || toolName.replace(/_/g, ' ')}
+        </span>
+        <span className="font-mono text-[10px] text-[#6c6a64] flex-shrink-0">{argKind}</span>
+        <svg
+          className={`ml-auto h-3 w-3 flex-shrink-0 text-[#6c6a64] transition-transform ${open ? 'rotate-90' : ''}`}
+          viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+        >
+          <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <div className="pl-6 pb-1 min-w-0">
+          {toolName === 'run_command' || toolName === 'run_tests' ? (
+            <CommandRunCard
+              command={String(args.command || (toolName === 'run_tests' ? 'run_tests' : '') || '')}
+              workspaceRoot=""
+              status={isFailed ? 'failed' : 'completed'}
+              output={resultContent}
+              defaultCollapsed={false}
+            />
+          ) : (
+            <UnifiedToolCard
+              toolName={toolName}
+              args={args}
+              status={status}
+              resultContent={resultContent}
+              onOpenFile={onOpenFile}
+              defaultCollapsed={false}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -79,22 +79,42 @@ export async function discoverPlugins(
 ): Promise<PluginRecord[]> {
   const records: PluginRecord[] = [];
 
+  // Persisted user decisions are the source of truth for trust: a manifest
+  // claiming 'trusted' must not by itself activate project-local code.
+  let persisted: string[] = [];
+  try {
+    persisted = (await loadPluginTrust(workspaceRoot)).trustedPlugins;
+  } catch {
+    // Trust store unavailable — manifests-only, fail closed for project plugins.
+  }
+
   // 1. Global plugins (~/.openllm/plugins/)
   const globalDir = await getGlobalPluginsDir();
   if (globalDir) {
     const globalPlugins = await scanPluginDir(globalDir, false);
-    records.push(...globalPlugins);
+    records.push(...globalPlugins.map((p) => ({
+      ...p,
+      trusted: p.trusted || persisted.includes(p.manifest.name),
+    })));
   }
 
   // 2. Project plugins (<workspace>/.openllm/plugins/)
   const projectDir = `${workspaceRoot}/.openllm/plugins`;
   const projectPlugins = await scanPluginDir(projectDir, true);
-  records.push(...projectPlugins);
+  records.push(...projectPlugins.map((p) => ({
+    ...p,
+    // Fail closed: a project plugin activates only through an explicit user
+    // trust decision (trustPlugin), never through its own manifest.
+    trusted: persisted.includes(p.manifest.name),
+  })));
 
   // 3. Extra dirs (CLI --plugin-dir)
   for (const dir of extraDirs) {
     const extra = await scanPluginDir(dir, false);
-    records.push(...extra);
+    records.push(...extra.map((p) => ({
+      ...p,
+      trusted: p.trusted || persisted.includes(p.manifest.name),
+    })));
   }
 
   return records;

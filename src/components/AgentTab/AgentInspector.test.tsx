@@ -89,9 +89,8 @@ describe('AgentInspector', () => {
     await openInspectorCards();
 
     await waitFor(() => {
-      expect(screen.getByText('Goal')).toBeInTheDocument();
+      expect(screen.getByText('Plan')).toBeInTheDocument();
     });
-    expect(screen.getByText('Progress')).toBeInTheDocument();
     expect(screen.getByText('Changes')).toBeInTheDocument();
   });
 
@@ -175,11 +174,11 @@ describe('AgentInspector', () => {
 
     await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('Project rules')).toBeInTheDocument();
+      expect(screen.getByText('Rules')).toBeInTheDocument();
     });
 
     act(() => {
-      screen.getByText('Project rules').click();
+      screen.getByText('Rules').click();
     });
 
     await waitFor(() => {
@@ -197,11 +196,11 @@ describe('AgentInspector', () => {
 
     await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('Available skills')).toBeInTheDocument();
+      expect(screen.getByText('Skills')).toBeInTheDocument();
     });
 
     act(() => {
-      screen.getByText('Available skills').click();
+      screen.getByText('Skills').click();
     });
 
     await waitFor(() => {
@@ -216,11 +215,11 @@ describe('AgentInspector', () => {
 
     await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('Project memory')).toBeInTheDocument();
+      expect(screen.getByText('Memory')).toBeInTheDocument();
     });
 
     act(() => {
-      screen.getByText('Project memory').click();
+      screen.getByText('Memory').click();
     });
 
     await waitFor(() => {
@@ -245,9 +244,9 @@ describe('AgentInspector', () => {
       screen.getByRole('button', { name: /back/i }).click();
     });
 
-    // Back from a detail view lands on the cards overview (Goal card present).
+    // Back from a detail view lands on the cards overview (Plan card present).
     await waitFor(() => {
-      expect(screen.getByText('Goal')).toBeInTheDocument();
+      expect(screen.getByText('Plan')).toBeInTheDocument();
     });
   });
 
@@ -398,7 +397,7 @@ describe('AgentInspector', () => {
 
     await openInspectorCards();
     await waitFor(() => {
-      expect(screen.getByText('No task in progress')).toBeInTheDocument();
+      expect(screen.getByText('No active plan')).toBeInTheDocument();
     });
   });
 

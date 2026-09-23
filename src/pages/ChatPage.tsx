@@ -23,6 +23,7 @@ interface ChatPageProps {
 
 export function ChatPage({ dbPath }: ChatPageProps) {
   const { installedModels } = useAppStore();
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
@@ -195,7 +196,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div data-testid="conversation-list" className="w-64 border-r border-[rgba(250,249,245,0.07)] flex flex-col bg-[#1a1a18]">
+        <div data-testid="conversation-list" className={`w-64 border-r border-[rgba(250,249,245,0.07)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
           <div className="p-4 pb-3">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-medium uppercase tracking-wider text-[#6c6a64]">Recents</span>

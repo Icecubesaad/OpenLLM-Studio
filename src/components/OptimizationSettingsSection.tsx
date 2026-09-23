@@ -33,6 +33,7 @@ export function OptimizationSettingsSection({
   const [benchResult, setBenchResult] = useState<BenchResult | null>(null);
   const [benchError, setBenchError] = useState<string | null>(null);
   const [benchBusy, setBenchBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [runtimeVer, setRuntimeVer] = useState<string | null>(null);
 
   useEffect(() => {
@@ -83,13 +84,29 @@ export function OptimizationSettingsSection({
   const isCpuOnly = hardwareInfo?.gpu_backend === 'cpu_only';
 
   return (
-    <div className="glass rounded-2xl p-6">
-      <div className="mb-6">
-        <h3 className="text-base font-medium text-white">Optimization Settings</h3>
-        <p className="text-sm text-[#B1ADA1] mt-1">Adjust model performance</p>
-      </div>
+    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        className="w-full mb-1 flex items-center justify-between text-left"
+        aria-expanded={expanded}
+      >
+        <div>
+          <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">performance</div>
+          <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Optimization Settings</h3>
+          <p className="text-sm text-[#a09d96] mt-1">
+            Context {settings.num_ctx.toLocaleString()} · {settings.gpu_mode || 'GPU auto'} · {settings.num_thread ?? 'auto'} threads
+          </p>
+        </div>
+        <svg
+          className={`w-4 h-4 text-[#6c6a64] transition-transform ${expanded ? 'rotate-180' : ''}`}
+          fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
 
-      <div className="space-y-6">
+      {expanded && <div className="space-y-6">
         <div>
           <div className="flex justify-between items-center mb-3 gap-3">
             <label className="text-sm text-[#B1ADA1]">Context Length</label>
@@ -107,7 +124,7 @@ export function OptimizationSettingsSection({
                   const snapped = Math.max(2048, Math.min(262144, Math.round(raw / 1024) * 1024));
                   handleChange('num_ctx', snapped);
                 }}
-                className="w-[7.5rem] bg-[#1F1F1F] text-white text-sm font-medium text-right rounded-lg px-2 py-1 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+                className="w-[7.5rem] bg-[#1F1F1F] text-white text-sm font-medium text-right rounded-lg px-2 py-1 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
                 aria-label="Context length tokens"
               />
               <span className="text-xs text-[#6c6a64]">tokens</span>
@@ -130,7 +147,7 @@ export function OptimizationSettingsSection({
               if (!Number.isFinite(raw)) return;
               handleChange('num_ctx', raw);
             }}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer accent-[#C15F3C] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#C15F3C] [&::-moz-range-thumb]:border-0"
+            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer accent-[#e8e4dc] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e8e4dc] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:hover:scale-110 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#e8e4dc] [&::-moz-range-thumb]:border-0"
           />
           <div className="flex flex-wrap gap-1.5 mt-2">
             {[4096, 8192, 16384, 32768, 65536, 131072, 262144].map((n) => (
@@ -140,7 +157,7 @@ export function OptimizationSettingsSection({
                 onClick={() => handleChange('num_ctx', n)}
                 className={`px-2 py-0.5 text-[10px] font-mono rounded-md border transition-colors ${
                   settings.num_ctx === n
-                    ? 'bg-[rgba(193,95,60,0.2)] border-[#C15F3C] text-[#e8e4dc]'
+                    ? 'bg-[rgba(250,249,245,0.06)] border-[#C15F3C] text-[#e8e4dc]'
                     : 'bg-[#1F1F1F] border-[#333333] text-[#6c6a64] hover:text-[#a09d96] hover:border-[#444]'
                 }`}
               >
@@ -254,7 +271,7 @@ export function OptimizationSettingsSection({
               <select
                 value={settings.cache_type_k}
                 onChange={(e) => handleChange('cache_type_k', e.target.value)}
-                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
               >
                 <option value="auto">K: auto</option>
                 <option value="f16">f16</option>
@@ -264,7 +281,7 @@ export function OptimizationSettingsSection({
               <select
                 value={settings.cache_type_v}
                 onChange={(e) => handleChange('cache_type_v', e.target.value)}
-                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+                className="bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
               >
                 <option value="auto">V: auto</option>
                 <option value="f16">f16</option>
@@ -288,7 +305,7 @@ export function OptimizationSettingsSection({
               placeholder="auto"
               value={settings.n_cpu_moe ?? ''}
               onChange={(e) => handleChange('n_cpu_moe', e.target.value === '' ? null : parseInt(e.target.value))}
-              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
             />
           </div>
           <p className="text-xs text-[#B1ADA1] mt-2">
@@ -311,7 +328,7 @@ export function OptimizationSettingsSection({
             step="128"
             value={settings.num_batch}
             onChange={(e) => handleChange('num_batch', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
+            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e8e4dc] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
           />
           <p className="text-xs text-[#B1ADA1] mt-2">
             Higher = faster prompt processing on GPU. Lower = less VRAM usage.
@@ -333,7 +350,7 @@ export function OptimizationSettingsSection({
             step="1"
             value={settings.num_thread}
             onChange={(e) => handleChange('num_thread', parseInt(e.target.value))}
-            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#C15F3C] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
+            className="w-full h-2 bg-[#2A2A2A] rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e8e4dc] [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:hover:scale-110"
           />
           <p className="text-xs text-[#B1ADA1] mt-2">
             CPU cores used for inference. Match your physical core count for best results.
@@ -410,7 +427,7 @@ export function OptimizationSettingsSection({
             value={benchModel}
             placeholder="Path to model GGUF (e.g. C:/models/llama.gguf)"
             onChange={(e) => setBenchModel(e.target.value)}
-            className="w-full bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-2 border border-[#333333] focus:outline-none focus:border-[#C15F3C] mb-2"
+            className="w-full bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-2 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)] mb-2"
           />
           <div className="flex items-center gap-2 mb-3">
             <label className="text-xs text-[#B1ADA1]">pp</label>
@@ -419,7 +436,7 @@ export function OptimizationSettingsSection({
               min="1"
               value={benchPp}
               onChange={(e) => setBenchPp(parseInt(e.target.value) || 0)}
-              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
             />
             <label className="text-xs text-[#B1ADA1]">tg</label>
             <input
@@ -427,7 +444,7 @@ export function OptimizationSettingsSection({
               min="1"
               value={benchTg}
               onChange={(e) => setBenchTg(parseInt(e.target.value) || 0)}
-              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[#C15F3C]"
+              className="w-20 bg-[#1F1F1F] text-white text-xs rounded-lg px-2 py-1.5 border border-[#333333] focus:outline-none focus:border-[rgba(250,249,245,0.25)]"
             />
             <button
               onClick={runBench}
@@ -457,6 +474,8 @@ export function OptimizationSettingsSection({
           </p>
         </div>
 
+      </div>}
+
         <div className="flex gap-3 pt-4 border-t border-[#2A2A2A]">
           <button
             onClick={onSave}
@@ -474,6 +493,5 @@ export function OptimizationSettingsSection({
           </button>
         </div>
       </div>
-    </div>
   );
 }

@@ -127,6 +127,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
   const addToast = useAppStore((s) => s.addToast);
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const storeSelectedModel = useAppStore((s) => {
     const provider = s.wizardProvider;
     if (provider === 'openrouter') return s.openRouterModel;
@@ -216,7 +217,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     setContextFiles(loaded);
   }, [workspaceRoot, setContextFiles]);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
-  const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [chatLoading, setChatLoading] = useState(false);
   // PM-10: when the 5s safety timeout fires, surface a load error instead of
   // silently leaving a half-loaded panel with no spinner and no message.
@@ -1580,7 +1580,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   return (
     <div className="relative flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-[#0e0e0d]">
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {leftPanelOpen && (
+        {appSidebarOpen && (
           <SessionSidebar
             workspaceRoot={workspaceRoot}
             // Memoized child: keep the array identity stable across streaming
@@ -1643,7 +1643,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                     <div
                       role="alert"
                       data-testid="chat-load-error"
-                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#E8A090] shadow-lg"
+                      className="flex items-start gap-3 rounded-lg border border-[rgba(224,112,112,0.25)] bg-[rgba(224,112,112,0.08)] px-3 py-2.5 text-[12px] text-[#a09d96] shadow-lg"
                     >
                       <p className="flex-1 min-w-0 leading-relaxed">{chatLoadError}</p>
                       <button
@@ -1661,20 +1661,6 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
                 {/* ─── Top Header Bar matching Image 1 & 2 ─── */}
                 <div className="absolute top-2.5 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
                   <div className="flex items-center gap-2 pointer-events-auto min-w-0">
-                    <button
-                      onClick={() => setLeftPanelOpen(!leftPanelOpen)}
-                      className={`flex items-center justify-center w-7 h-7 rounded-md transition-all duration-150 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] shadow-sm ${
-                        leftPanelOpen ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.1)]' : 'text-[#6c6a64] hover:text-[#a09d96]'
-                      }`}
-                      title="Toggle Sidebar (Left Panel)"
-                      aria-label="Toggle sidebar"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                        <rect x="3" y="3" width="18" height="18" rx="2" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 3v18" />
-                      </svg>
-                    </button>
-
                     {hasActiveConversation && (
                       <div className="flex items-center gap-2 px-2.5 py-1 bg-[rgba(20,20,19,0.85)] backdrop-blur-md border border-[rgba(250,249,245,0.06)] rounded-lg shadow-sm text-[12px] min-w-0">
                         <span className="text-[#dedbd2] font-medium truncate max-w-[280px]">

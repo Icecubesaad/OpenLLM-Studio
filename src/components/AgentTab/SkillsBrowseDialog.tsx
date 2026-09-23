@@ -229,7 +229,7 @@ export function SkillsBrowseDialog({
               onClick={() => setGhOpen((o) => !o)}
               className={`click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
                 ghOpen
-                  ? 'bg-[#C15F3C]/20 text-[#E8A090] border border-[#C15F3C]/30'
+                  ? 'bg-[#C15F3C]/20 text-[#a09d96] border border-[#C15F3C]/30'
                   : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)]'
               }`}
               title="Add a skill from a GitHub repo into .agents/skills"

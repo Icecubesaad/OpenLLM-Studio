@@ -24,6 +24,7 @@ function App() {
   const addToast = useAppStore((s) => s.addToast);
   const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
   const releaseUpdate = useAppStore((s) => s.releaseUpdate);
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const setInstalledModels = useAppStore((s) => s.setInstalledModels);
   const secretsReady = useAppStore((s) => s.secretsReady);
   const secretsError = useAppStore((s) => s.secretsError);
@@ -322,7 +323,13 @@ function App() {
         </ErrorBoundary>
       ) : (
         <div className="flex h-full overflow-hidden">
-          <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          {/* The title-bar logo toggle also collapses the page rail, zcode-style. */}
+          <div
+            className="overflow-hidden transition-[width] duration-200 ease-editorial shrink-0"
+            style={{ width: appSidebarOpen ? 64 : 0 }}
+          >
+            <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          </div>
           
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {safePage === 'library' && (
@@ -437,7 +444,8 @@ function SideNav({
       label: 'Settings',
       icon: (
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6M9 6h6M9 18h6M4 6h2M4 12h2M4 18h2M18 6h2M18 12h2M18 18h2" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
         </svg>
       ),
     },
@@ -466,7 +474,7 @@ function SideNav({
           data-testid={`nav-${item.id}`}
           className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] active:scale-[0.96] ${
             active
-              ? 'bg-[#252320] text-[#faf9f5]'
+              ? 'text-[#faf9f5]'
               : 'text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[#1f1e1b]'
           }`}
           aria-label={item.label}

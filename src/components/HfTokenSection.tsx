@@ -23,11 +23,14 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
   return (
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <div className="flex items-center gap-4 mb-6">
-        <div className="w-10 h-10 rounded-xl bg-[#252320] flex items-center justify-center border border-[rgba(250,249,245,0.07)]">
-          <svg className="w-5 h-5 text-[#ffcc00]" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm-.5 4.5h1v7h-1v-7zm0 9h1v2h-1v-2z" /></svg>
+        <div className="w-10 h-10 rounded-xl bg-[#252320] flex items-center justify-center border border-[rgba(250,249,245,0.07)] text-lg">
+          🤗
         </div>
         <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">HuggingFace</h3>
+          <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">integrations</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">HuggingFace</h3>
+          </>
           <p className="text-xs text-[#a09d96] mt-0.5">Connect to download models</p>
         </div>
       </div>
@@ -57,16 +60,16 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
             onKeyDown={(e) => { if (e.key === 'Enter' && tokenInput.trim() && !isValidating) handleValidate(); }}
             placeholder="hf_..."
             disabled={isValidating}
-            className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50"
+            className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors disabled:opacity-50"
           />
           <p className="text-[11px] text-[#6c6a64] mt-2">
             Required for gated models.{' '}
-            <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer" className="text-[#C15F3C] hover:underline">Create a token →</a>
+            <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer" className="text-[#a09d96] hover:underline">Create a token →</a>
           </p>
         </div>
 
         {error && (
-          <div className="px-4 py-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
+          <div className="px-4 py-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
             <p className="text-xs text-red-400">{error}</p>
           </div>
         )}

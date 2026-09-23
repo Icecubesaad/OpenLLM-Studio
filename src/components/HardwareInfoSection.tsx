@@ -12,7 +12,7 @@ interface HardwareInfoSectionProps {
 
 function StatCard({ icon, label, value, barWidth, barColor }: { icon: React.ReactNode; label: string; value: React.ReactNode; barWidth?: number; barColor?: string }) {
   return (
-    <div className="bg-[#252320] rounded-xl p-4 border border-[rgba(250,249,245,0.05)]">
+    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-6">
       <div className="flex items-center gap-3 mb-3">
         <div className="w-9 h-9 rounded-lg bg-[#1a1a18] flex items-center justify-center border border-[rgba(250,249,245,0.05)]">
           {icon}
@@ -46,7 +46,10 @@ export function HardwareInfoSection({
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">Hardware Information</h3>
+          <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">hardware</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Hardware Information</h3>
+          </>
           <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">System specifications detected</p>
         </div>
         <button
@@ -76,7 +79,7 @@ export function HardwareInfoSection({
               value={effectiveSelectedGpu ?? '__auto__'}
               onChange={(e) => onSelectGpu(e.target.value === '__auto__' ? null : e.target.value)}
               disabled={isDetecting || isSavingSelection}
-              className="min-w-[260px] rounded-lg bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] px-3 py-2.5 text-xs text-[#e8e4dc] focus:border-[#C15F3C] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 appearance-none"
+              className="min-w-[260px] rounded-lg bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] px-3 py-2.5 text-xs text-[#e8e4dc] focus:border-[rgba(250,249,245,0.25)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 appearance-none"
             >
               <option value="__auto__">Auto (highest VRAM)</option>
               {gpuOptions.map((gpu) => (
@@ -95,14 +98,14 @@ export function HardwareInfoSection({
       ) : hardwareInfo ? (
         <div className="grid grid-cols-2 gap-4">
           <StatCard
-            icon={<svg className="w-4 h-4 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" /></svg>}
+            icon={<svg className="w-4 h-4 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" /></svg>}
             label="GPU"
             value={<span className="text-sm font-medium">{hardwareInfo.gpu_name}</span>}
           />
           <StatCard
-            icon={<svg className="w-4 h-4 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>}
+            icon={<svg className="w-4 h-4 text-[#a09d96]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>}
             label="VRAM"
-            value={<>{hardwareInfo.vram_gb.toFixed(1)} GB{hardwareInfo.is_shared_memory && <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(193,95,60,0.12)] text-[#C15F3C] rounded-full">shared</span>}</>}
+            value={<>{hardwareInfo.vram_gb.toFixed(1)} GB{hardwareInfo.is_shared_memory && <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">shared</span>}</>}
             barWidth={(hardwareInfo.vram_gb / 24) * 100}
           />
           <StatCard

@@ -15,7 +15,10 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
+      <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">external models</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
+          </>
       {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
     </div>
   );
@@ -110,8 +113,8 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
       </SectionTitle>
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(193,95,60,0.1)] border border-[rgba(193,95,60,0.3)] rounded-lg">
-          <p className="text-xs text-[#C15F3C]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
+          <p className="text-xs text-[#a09d96]">{error}</p>
         </div>
       )}
 
@@ -149,7 +152,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 mb-1">
                     <span className="text-sm text-[#e8e4dc] truncate font-mono">{extPath.path}</span>
-                    <span className="px-2 py-0.5 bg-[rgba(193,95,60,0.12)] border border-[rgba(193,95,60,0.2)] rounded-full text-[10px] text-[#C15F3C] font-mono flex-shrink-0">
+                    <span className="px-2 py-0.5 bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.08)] rounded-full text-[10px] text-[#a09d96] font-mono flex-shrink-0">
                       {extPath.model_count} {extPath.model_count === 1 ? 'model' : 'models'}
                     </span>
                   </div>
@@ -160,7 +163,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
                 <button
                   onClick={() => handleRemove(extPath.id)}
                   disabled={removingId === extPath.id}
-                  className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(193,95,60,0.08)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                  className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(250,249,245,0.04)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
                   {removingId === extPath.id ? 'Removing...' : 'Remove'}
                 </button>

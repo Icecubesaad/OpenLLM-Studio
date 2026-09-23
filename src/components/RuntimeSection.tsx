@@ -32,7 +32,7 @@ function extractVariantKey(variant: unknown): string {
 }
 
 export function RuntimeSection() {
-  const [statuses, setStatuses] = useState<BinaryStatus[]>([]);
+  const [statuses, setStatuses] = useState<BinaryStatus[] | null>(null);
   const [recommended, setRecommended] = useState<string>('');
   const [downloading, setDownloading] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -74,27 +74,47 @@ export function RuntimeSection() {
     }
   }
 
-  const installedCount = statuses.filter(s => s.installed).length;
+  const installedCount = statuses?.filter(s => s.installed).length ?? 0;
 
   return (
     <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <div className="flex items-center justify-between mb-2">
         <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">Runtime Engine</h3>
+          <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">runtime</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Runtime Engine</h3>
+          </>
           <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">
             {installedCount} backend{installedCount !== 1 ? 's' : ''} installed
           </p>
         </div>
         <button
           onClick={() => setExpanded(!expanded)}
-          className="text-[11px] font-medium text-[#C15F3C] hover:text-[#D47A5A] transition-colors"
+          className="text-[11px] font-medium text-[#a09d96] hover:text-[#D47A5A] transition-colors"
         >
           {expanded ? 'Collapse' : 'Manage backends'}
         </button>
       </div>
 
+      {statuses === null && (
+        <div className="mt-4 space-y-2" data-testid="runtime-loading">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#1a1a18] animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="w-7 h-7 rounded-md bg-[#252320]" />
+                <div className="flex-1 space-y-1.5">
+                  <div className="h-2.5 w-40 rounded bg-[#252320]" />
+                  <div className="h-2 w-56 rounded bg-[#202020]" />
+                </div>
+              </div>
+            </div>
+          ))}
+          <p className="text-center font-mono text-[11px] text-[#6c6a64]">loading runtime engines…</p>
+        </div>
+      )}
+
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
+        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
         </div>
       )}
@@ -111,7 +131,7 @@ export function RuntimeSection() {
         </div>
       )}
 
-      {expanded && (
+      {statuses !== null && expanded && (
         <div className="mt-4 space-y-2">
           {statuses.map((status) => {
             const variantKey = extractVariantKey(status.variant);
@@ -135,7 +155,7 @@ export function RuntimeSection() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-medium text-[#e8e4dc]">{info.name}</span>
-                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(193,95,60,0.12)] text-[#C15F3C] rounded-full">Recommended</span>}
+                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">Recommended</span>}
                         {status.installed && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(90,154,110,0.12)] text-[#5a9a6e] rounded-full">Installed</span>}
                       </div>
                       <p className="text-[11px] text-[#6c6a64] mt-0.5">{info.description}</p>

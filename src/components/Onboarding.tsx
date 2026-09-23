@@ -156,7 +156,10 @@ export function Onboarding({ onFinished, hasProviderKey, dbReady = true }: Onboa
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex bg-[#141413] text-[#e8e4dc]">
+    // The overlay must never cover the window chrome: top-10 keeps the
+    // title bar draggable, and the 8px inset on the other sides leaves the
+    // undecorated-window resize borders reachable.
+    <div className="fixed top-10 left-2 right-2 bottom-2 z-[100] flex rounded-xl overflow-hidden bg-[#141413] text-[#e8e4dc]">
       {/* ── Left rail ─────────────────────────────────────────────── */}
       <aside className="flex w-[300px] shrink-0 flex-col border-r border-[rgba(250,249,245,0.06)] bg-[#111110]">
         <div className="flex items-center gap-3 px-6 pt-7 pb-5">

@@ -145,6 +145,10 @@ interface AppState {
 
   // Workspace / project root
   workspaceRoot: string | null;
+  /** Zed-style unified left sidebar: the title-bar logo toggles it across
+   *  every page — chat history, sessions, and settings nav all obey it. */
+  appSidebarOpen: boolean;
+  toggleAppSidebar: () => void;
   /** True only after the Rust workspace and sandbox pins have both succeeded. */
   workspaceReady: boolean;
   workspaceError: string | null;
@@ -364,6 +368,8 @@ export const useAppStore = create<AppState>((set, get) => {
   // Hydrate last workspace, but treat empty/whitespace as null so a cleared
   // key never becomes a truthy path that re-opens a deleted project.
   workspaceRoot: hydratedWorkspaceRoot,
+  appSidebarOpen: true,
+  toggleAppSidebar: () => set((s) => ({ appSidebarOpen: !s.appSidebarOpen })),
   workspaceReady: !hydratedWorkspaceRoot,
   workspaceError: null,
 

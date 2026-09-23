@@ -231,6 +231,28 @@ export const mockHandlers: Record<
   check_ollama_health: async () => ({ version: 'dev' }),
   list_models: async () => [],
   get_loaded_model: async () => null,
+  // App gates the whole UI behind a database self-check. In browser dev mode
+  // there is no real DB; report a healthy in-memory one so the loading screen
+  // can pass and the UI stays exercisable (the documented purpose of mocks).
+  get_db_path: async () => '/mock/openllm_studio.db',
+  db_vitals: async () => ({
+    ok: true,
+    open_ms: 0,
+    schema_ms: 0,
+    write_ms: 0,
+    total_ms: 0,
+    journal_mode: 'memory',
+    user_version: 0,
+    agent_sessions: 0,
+    agent_messages: 0,
+    error: null,
+  }),
+  // Landing flow needs at least one "installed" runtime to skip the
+  // hardware-scan gate and reach the ready stage in browser dev mode.
+  get_binary_statuses: async () => [
+    { variant: 'Cpu', installed: true, version: '0.0.0', path: '/mock/llama-server' },
+  ],
+  get_recommended_binary: async () => 'Cpu',
   fetch_release_manifest: async () => ({
     version: '0.0.0',
     notes: '',

@@ -21,7 +21,7 @@ export function UpgradeModal() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div className="fixed top-10 left-2 right-2 bottom-2 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm rounded-xl">
       <div className="w-full max-w-md bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 shadow-2xl">
         <h2 className="text-base font-medium text-[#faf9f5] mb-2">{f?.title ?? 'Upgrade Required'}</h2>
         <p className="text-sm text-[#6c6a64] mb-6">{f?.desc ?? 'This feature requires a higher license tier.'}</p>

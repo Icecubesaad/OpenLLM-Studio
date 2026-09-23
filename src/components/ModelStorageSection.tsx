@@ -13,7 +13,10 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
+      <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">storage</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
+          </>
       {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
     </div>
   );
@@ -67,8 +70,8 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
       </SectionTitle>
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(193,95,60,0.1)] border border-[rgba(193,95,60,0.3)] rounded-lg">
-          <p className="text-xs text-[#C15F3C]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
+          <p className="text-xs text-[#a09d96]">{error}</p>
         </div>
       )}
 

@@ -13,7 +13,10 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
+      <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">management</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
+          </>
       {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
     </div>
   );
@@ -34,8 +37,8 @@ export function ModelManagementSection() {
       </SectionTitle>
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(193,95,60,0.1)] border border-[rgba(193,95,60,0.3)] rounded-lg">
-          <p className="text-xs text-[#C15F3C]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
+          <p className="text-xs text-[#a09d96]">{error}</p>
         </div>
       )}
 
@@ -45,8 +48,8 @@ export function ModelManagementSection() {
         </div>
       ) : installedModels.length === 0 ? (
         <div className="py-8 text-center">
-          <div className="w-12 h-12 bg-[rgba(193,95,60,0.08)] rounded-xl flex items-center justify-center mx-auto mb-3 border border-[rgba(193,95,60,0.16)]">
-            <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+          <div className="w-12 h-12 bg-[rgba(250,249,245,0.04)] rounded-xl flex items-center justify-center mx-auto mb-3 border border-[rgba(250,249,245,0.08)]">
+            <svg className="w-6 h-6 text-[#a09d96]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
           </div>
@@ -103,7 +106,7 @@ export function ModelManagementSection() {
                   <button
                     onClick={() => handleDelete(model.name)}
                     disabled={isDeleting}
-                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(193,95,60,0.08)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(250,249,245,0.04)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
                   >
                     Delete
                   </button>

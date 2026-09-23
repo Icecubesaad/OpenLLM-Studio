@@ -26,9 +26,9 @@ function formatElapsed(startedAt: number, endedAt?: number): string {
 function statusMeta(status: SubagentActivity['status']) {
   switch (status) {
     case 'running':
-      return { label: 'Running', dot: 'bg-[#C15F3C] animate-pulse', text: 'text-[#D38A70]', tint: 'border-[rgba(193,95,60,0.25)] bg-[rgba(193,95,60,0.05)]' };
+      return { label: 'Running', dot: 'bg-[#a09d96] animate-pulse', text: 'text-[#a09d96]', tint: 'border-[rgba(250,249,245,0.12)] bg-[rgba(250,249,245,0.04)]' };
     case 'starting':
-      return { label: 'Starting', dot: 'bg-[rgba(193,95,60,0.6)] animate-pulse', text: 'text-[#D38A70]', tint: 'border-[rgba(193,95,60,0.2)] bg-[rgba(193,95,60,0.03)]' };
+      return { label: 'Starting', dot: 'bg-[#a09d96] animate-pulse', text: 'text-[#a09d96]', tint: 'border-[rgba(250,249,245,0.1)] bg-[rgba(250,249,245,0.03)]' };
     case 'completed':
       return { label: 'Completed', dot: 'bg-[#7AC090]', text: 'text-[#7AC090]', tint: 'border-[rgba(250,249,245,0.07)] bg-[rgba(250,249,245,0.015)]' };
     default:
@@ -47,13 +47,13 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
   return (
     <div className="flex items-center gap-1.5 text-[11px] font-mono min-w-0">
       {running ? (
-        <Spinner className="w-3 h-3 text-[#C15F3C] flex-shrink-0" />
+        <Spinner className="w-3 h-3 text-[#a09d96] flex-shrink-0" />
       ) : failed ? (
         <svg className="w-3 h-3 text-[#E07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" /></svg>
       ) : (
         <svg className="w-3 h-3 text-[#7AC090] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 13 4 4L19 7" /></svg>
       )}
-      <span className={cn('flex-shrink-0', failed ? 'text-[#E07070]' : running ? 'text-[#D38A70]' : 'text-ink-muted')}>{call.name}</span>
+      <span className={cn('flex-shrink-0', failed ? 'text-[#E07070]' : running ? 'text-[#a09d96]' : 'text-ink-muted')}>{call.name}</span>
       {call.summary && <span className="text-ink-faint truncate min-w-0" title={call.summary}>{call.summary}</span>}
     </div>
   );
@@ -62,7 +62,7 @@ function ToolCallRow({ call }: { call: SubagentToolCall }) {
 function reviewMeta(review: SubagentWorktreeReview) {
   switch (review.status) {
     case 'pending':
-      return { label: 'Pending review', text: 'text-[#D38A70]', border: 'border-[rgba(193,95,60,0.25)]', background: 'bg-[rgba(193,95,60,0.05)]' };
+      return { label: 'Pending review', text: 'text-[#a09d96]', border: 'border-[rgba(250,249,245,0.12)]', background: 'bg-[rgba(250,249,245,0.04)]' };
     case 'blocked':
       return { label: 'Blocked', text: 'text-[#E07070]', border: 'border-[rgba(224,112,112,0.25)]', background: 'bg-[rgba(224,112,112,0.04)]' };
     case 'merged':
@@ -122,7 +122,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
         <StatusDot status={activity.status} />
         <span className={cn('flex-shrink-0 px-1.5 py-0.5 rounded-cta border text-[10px] font-mono font-medium', meta.tint, meta.text)}>{activity.agentName}</span>
         <span className="text-[12px] text-ink-muted truncate min-w-0 flex-1">{activity.description}</span>
-        {live && <span className="text-[10px] text-[#D38A70] font-mono tabular-nums flex-shrink-0">{activity.step}/{activity.maxSteps}</span>}
+        {live && <span className="text-[10px] text-[#a09d96] font-mono tabular-nums flex-shrink-0">{activity.step}/{activity.maxSteps}</span>}
         {activity.toolCalls.length > 0 && <span className="text-[10px] text-ink-faint font-mono flex-shrink-0 px-1 py-0.5 rounded bg-[rgba(250,249,245,0.04)]">{activity.toolCalls.length} tools</span>}
         <svg className={cn('w-3 h-3 text-ink-faint flex-shrink-0 transition-transform', expanded && 'rotate-180')} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m19 9-7 7-7-7" /></svg>
       </button>
@@ -135,7 +135,7 @@ function SubagentCard({ activity, onOpenFile }: { activity: SubagentActivity; on
               <div className="space-y-1 pl-1">{activity.toolCalls.map((call, index) => <ToolCallRow key={`${call.name}-${index}`} call={call} />)}</div>
             </section>
           )}
-          {live && activity.currentTool && <div className="flex items-center gap-1.5 text-[11px] text-[#D38A70]"><Spinner className="w-3 h-3" /><span className="font-mono truncate">{activity.currentTool}</span></div>}
+          {live && activity.currentTool && <div className="flex items-center gap-1.5 text-[11px] text-[#a09d96]"><Spinner className="w-3 h-3" /><span className="font-mono truncate">{activity.currentTool}</span></div>}
           {activity.filesRead.length > 0 && (
             <section aria-label="Files read" className="space-y-1">
               <p className="text-[10px] text-ink-faint uppercase tracking-wide">Files read</p>
@@ -288,10 +288,10 @@ export function SubagentsPanel({ sessionId, onOpenFile }: SubagentsPanelProps) {
   return (
     <div className="h-full flex flex-col overflow-hidden min-w-0 bg-[#111110]">
       <header className="flex-shrink-0 flex items-center gap-2 px-3 h-10 border-b border-[rgba(250,249,245,0.06)] min-w-0">
-        <SubagentIcon className="w-4 h-4 text-[#C15F3C] flex-shrink-0" />
+        <SubagentIcon className="w-4 h-4 text-[#a09d96] flex-shrink-0" />
         <h2 className="text-[12px] font-medium text-[#e8e4dc] flex-shrink-0">Subagents</h2>
         <div className="flex items-center gap-2 min-w-0 text-[10px]" aria-live="polite">
-          {running > 0 && <span className="text-[#D38A70] flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#C15F3C] animate-pulse" />{running} running</span>}
+          {running > 0 && <span className="text-[#a09d96] flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#a09d96] animate-pulse" />{running} running</span>}
           {completed > 0 && <span className="text-[#7AC090]">{completed} done</span>}
           {failed > 0 && <span className="text-[#E07070]">{failed} failed</span>}
         </div>
