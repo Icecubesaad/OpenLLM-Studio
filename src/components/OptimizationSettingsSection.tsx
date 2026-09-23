@@ -84,7 +84,7 @@ export function OptimizationSettingsSection({
   const isCpuOnly = hardwareInfo?.gpu_backend === 'cpu_only';
 
   return (
-    <div className="glass rounded-2xl p-6">
+    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
       <button
         type="button"
         onClick={() => setExpanded((e) => !e)}
@@ -92,8 +92,9 @@ export function OptimizationSettingsSection({
         aria-expanded={expanded}
       >
         <div>
-          <h3 className="text-base font-medium text-white">Optimization Settings</h3>
-          <p className="text-sm text-[#B1ADA1] mt-1">
+          <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">performance</div>
+          <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Optimization Settings</h3>
+          <p className="text-sm text-[#a09d96] mt-1">
             Context {settings.num_ctx.toLocaleString()} · {settings.gpu_mode || 'GPU auto'} · {settings.num_thread ?? 'auto'} threads
           </p>
         </div>

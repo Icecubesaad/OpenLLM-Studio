@@ -357,14 +357,14 @@ export function SettingsPage() {
           </nav>
 
           <div className="px-4 py-3 border-t border-[rgba(250,249,245,0.05)]">
-            <p className="text-[10px] text-[#4a4844] uppercase tracking-widest font-semibold">OpenLLM Studio</p>
+            <p className="text-[10px] text-[#4a4844] font-mono uppercase tracking-[0.2em]">OpenLLM Studio</p>
             <p className="text-[11px] text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
           </div>
         </div>
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
-          <div className="px-10 py-8 max-w-4xl space-y-0">
+          <div className="px-10 py-8 max-w-4xl space-y-6">
             {activeTab === 'general' && (
               <>
                 <div className="max-w-4xl">
@@ -645,7 +645,7 @@ export function SettingsPage() {
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Usage</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Token throughput and per-model breakdown across all turns</p>
                 </div>
-                <div className="max-w-4xl rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
+                <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-6">
                   <ModelMetricsPanel />
                 </div>
               </>

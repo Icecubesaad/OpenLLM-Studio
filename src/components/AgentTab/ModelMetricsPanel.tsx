@@ -86,7 +86,19 @@ export function ModelMetricsPanel({ dbPath }: { dbPath?: string | null }) {
     );
   }
 
-  if (!stats) {
+  // A malformed IPC payload (e.g. an array or missing fields) must surface as
+  // an error, not crash the whole settings tab inside a formatter.
+  const statsValid = !!stats && typeof stats === 'object' && !Array.isArray(stats)
+    && typeof stats.total_tokens === 'number';
+
+  if (!statsValid) {
+    if (stats) {
+      return (
+        <div className="p-4 text-[12px] text-[#E07070]">
+          Failed to load usage metrics: unexpected data shape from backend.
+        </div>
+      );
+    }
     return (
       <div className="p-4 text-[12px] text-[#6c6a64]">Loading metrics…</div>
     );

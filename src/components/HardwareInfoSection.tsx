@@ -12,7 +12,7 @@ interface HardwareInfoSectionProps {
 
 function StatCard({ icon, label, value, barWidth, barColor }: { icon: React.ReactNode; label: string; value: React.ReactNode; barWidth?: number; barColor?: string }) {
   return (
-    <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-5">
+    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-6">
       <div className="flex items-center gap-3 mb-3">
         <div className="w-9 h-9 rounded-lg bg-[#1a1a18] flex items-center justify-center border border-[rgba(250,249,245,0.05)]">
           {icon}
