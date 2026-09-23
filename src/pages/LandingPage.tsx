@@ -361,162 +361,164 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   }
 
   return (
-    <div className="h-full bg-[#141413] flex">
+    <div className="h-full bg-[#141413] flex flex-col">
       <CustomTitleBar />
 
-      {/* ── Left brand banner ─────────────────────────────────────── */}
-      <aside className="hidden md:flex w-[42%] shrink-0 flex-col justify-between border-r border-[rgba(250,249,245,0.05)] bg-[#111110] p-12 select-none">
-        <div>
-          <div className="relative w-fit">
-            <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
-            <img src="/logo.png" alt="OpenLLM Studio" className="w-16 h-16 rounded-2xl object-contain relative z-10" />
-          </div>
-          <div className="mt-8 text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">local-first ai studio</div>
-          <h1 className="mt-3 font-display text-[42px] leading-[1.1] tracking-display text-[#e8e4dc]">
-            OpenLLM
-            <br />
-            Studio
-          </h1>
-          <p className="mt-5 max-w-[340px] text-[14px] leading-relaxed text-[#a09d96]">
-            A terminal-native coding agent with model management and a full local
-            runtime. Your files, your keys, your machine.
-          </p>
-        </div>
-
-        <div className="space-y-3">
-          {[
-            ['Agent', 'Reads, edits, runs, and verifies — every change reviewable'],
-            ['Models', 'Local runtimes or any provider through one key'],
-            ['Privacy', 'Nothing leaves this computer unless you connect a provider'],
-          ].map(([title, blurb]) => (
-            <div key={title} className="flex gap-3">
-              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#C15F3C]" />
-              <span>
-                <span className="text-[13px] text-[#e8e4dc]">{title}</span>
-                <span className="block text-[11px] leading-snug text-[#6c6a64]">{blurb}</span>
-              </span>
+      <div className="flex min-h-0 flex-1">
+        {/* ── Left brand banner ─────────────────────────────────────── */}
+        <aside className="hidden md:flex w-[42%] shrink-0 flex-col justify-between border-r border-[rgba(250,249,245,0.05)] bg-[#111110] p-12 select-none">
+          <div>
+            <div className="relative w-fit">
+              <div className="absolute inset-0 bg-[#C15F3C]/10 rounded-full blur-2xl animate-pulse-glow" />
+              <img src="/logo.png" alt="OpenLLM Studio" className="w-16 h-16 rounded-2xl object-contain relative z-10" />
             </div>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-3 font-mono text-[11px]">
-          <button
-            onClick={() => onNavigate('chat')}
-            data-testid="chat-without-project"
-            className="hover:text-[#B1ADA1] transition-colors"
-            title="Try the chat with a cloud model or local model — no folder needed"
-          >
-            chat without a project
-          </button>
-          <span className="text-[#333]">·</span>
-          <button
-            onClick={() => onNavigate('library')}
-            className="hover:text-[#B1ADA1] transition-colors"
-            title="New here? Grab a free model first — it takes about a minute"
-          >
-            get your first model
-          </button>
-        </div>
-      </aside>
-
-      {/* ── Right: projects ───────────────────────────────────────── */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-        <div className="mx-auto w-full max-w-[720px] flex-1 px-10 py-12">
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">projects</div>
-              <h2 className="mt-2 font-display text-[28px] tracking-display text-[#e8e4dc]">
-                {recentProjects.length > 0 ? 'Pick up where you left off' : 'Open your first project'}
-              </h2>
-              <p className="mt-2 text-[13px] text-[#a09d96]">
-                {recentProjects.length > 0
-                  ? 'The agent works inside a project folder you choose.'
-                  : 'Open a folder and the agent works inside it — your code stays on this machine.'}
-              </p>
-            </div>
-            <button
-              onClick={handleOpenFolder}
-              className="shrink-0 flex items-center gap-2 rounded-xl bg-[#C15F3C] px-4 py-2.5 text-[12px] font-medium text-white hover:bg-[#A84E2F] transition-colors"
-            >
-              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-              </svg>
-              Open folder
-            </button>
+            <div className="mt-8 text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">local-first ai studio</div>
+            <h1 className="mt-3 font-display text-[42px] leading-[1.1] tracking-display text-[#e8e4dc]">
+              OpenLLM
+              <br />
+              Studio
+            </h1>
+            <p className="mt-5 max-w-[340px] text-[14px] leading-relaxed text-[#a09d96]">
+              A terminal-native coding agent with model management and a full local
+              runtime. Your files, your keys, your machine.
+            </p>
           </div>
 
-          {/* Continue card — the last workspace, one click. */}
-          {recentProjects.length > 0 && (
-            <button
-              type="button"
-              onClick={() => handleSelectProject(recentProjects[0])}
-              className="group mt-8 flex w-full items-center justify-between rounded-2xl border border-[#C15F3C]/40 bg-[#C15F3C]/10 px-6 py-5 text-left transition-colors hover:bg-[#C15F3C]/15"
-              title={recentProjects[0]}
-            >
-              <span>
-                <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#E8A090]">continue</span>
-                <span className="mt-1 block truncate font-display text-lg text-[#e8e4dc]">
-                  {recentProjects[0].split(/[\\/]/).pop() || recentProjects[0]}
+          <div className="space-y-3">
+            {[
+              ['Agent', 'Reads, edits, runs, and verifies — every change reviewable'],
+              ['Models', 'Local runtimes or any provider through one key'],
+              ['Privacy', 'Nothing leaves this computer unless you connect a provider'],
+            ].map(([title, blurb]) => (
+              <div key={title} className="flex gap-3">
+                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#C15F3C]" />
+                <span>
+                  <span className="text-[13px] text-[#e8e4dc]">{title}</span>
+                  <span className="block text-[11px] leading-snug text-[#6c6a64]">{blurb}</span>
                 </span>
-                <span className="mt-0.5 block truncate font-mono text-[11px] text-[#a09d96]">{recentProjects[0]}</span>
-              </span>
-              <svg className="h-5 w-5 shrink-0 text-[#C15F3C] transition-transform group-hover:translate-x-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M5 12h14m-6-6 6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-          )}
+              </div>
+            ))}
+          </div>
 
-          <div className="mt-8">
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#6c6a64]">
-              all projects {recentProjects.length > 0 ? `(${recentProjects.length})` : ''}
+          <div className="flex items-center gap-3 font-mono text-[11px]">
+            <button
+              onClick={() => onNavigate('chat')}
+              data-testid="chat-without-project"
+              className="hover:text-[#B1ADA1] transition-colors"
+              title="Try the chat with a cloud model or local model — no folder needed"
+            >
+              chat without a project
+            </button>
+            <span className="text-[#333]">·</span>
+            <button
+              onClick={() => onNavigate('library')}
+              className="hover:text-[#B1ADA1] transition-colors"
+              title="New here? Grab a free model first — it takes about a minute"
+            >
+              get your first model
+            </button>
+          </div>
+        </aside>
+
+        {/* ── Right: projects ───────────────────────────────────────── */}
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+          <div className="mx-auto w-full max-w-[720px] flex-1 px-10 py-12">
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#C15F3C]">projects</div>
+                <h2 className="mt-2 font-display text-[28px] tracking-display text-[#e8e4dc]">
+                  {recentProjects.length > 0 ? 'Pick up where you left off' : 'Open your first project'}
+                </h2>
+                <p className="mt-2 text-[13px] text-[#a09d96]">
+                  {recentProjects.length > 0
+                    ? 'The agent works inside a project folder you choose.'
+                    : 'Open a folder and the agent works inside it — your code stays on this machine.'}
+                </p>
+              </div>
+              <button
+                onClick={handleOpenFolder}
+                className="shrink-0 flex items-center gap-2 rounded-xl bg-[#C15F3C] px-4 py-2.5 text-[12px] font-medium text-white hover:bg-[#A84E2F] transition-colors"
+              >
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                </svg>
+                Open folder
+              </button>
             </div>
 
-            {recentProjects.length === 0 ? (
-              <div className="mt-4 rounded-2xl border border-dashed border-[rgba(250,249,245,0.12)] p-10 text-center">
-                <p className="text-[13px] text-[#a09d96]">No projects yet.</p>
-                <p className="mt-1 text-[11px] text-[#555]">Your code stays on your machine. Nothing uploads anywhere.</p>
-              </div>
-            ) : (
-              <div className="mt-3 space-y-1">
-                {recentProjects.slice(1).map((path) => (
-                  <div
-                    key={path}
-                    className="group flex w-full items-center gap-2 rounded-xl hover:bg-[rgba(250,249,245,0.04)] transition-colors"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectProject(path)}
-                      className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3.5 text-left"
-                      title={path}
-                    >
-                      <svg className="h-5 w-5 shrink-0 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
-                      </svg>
-                      <span className="min-w-0">
-                        <span className="block truncate text-[14px] text-[#e8e4dc]">
-                          {path.split(/[\\/]/).pop() || path}
-                        </span>
-                        <span className="block truncate font-mono text-[11px] text-[#6c6a64]">{path}</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => handleRemoveRecentProject(path, e)}
-                      className="mr-2 shrink-0 rounded-md p-1.5 text-[#6c6a64] opacity-0 group-hover:opacity-100 hover:bg-[rgba(224,112,112,0.10)] hover:text-[#E07070] transition-all"
-                      title="Remove from recent"
-                      aria-label={`Remove ${formatPath(path)} from recent projects`}
-                    >
-                      <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </div>
-                ))}
-              </div>
+            {/* Continue card — the last workspace, one click. */}
+            {recentProjects.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleSelectProject(recentProjects[0])}
+                className="group mt-8 flex w-full items-center justify-between rounded-2xl border border-[#C15F3C]/40 bg-[#C15F3C]/10 px-6 py-5 text-left transition-colors hover:bg-[#C15F3C]/15"
+                title={recentProjects[0]}
+              >
+                <span>
+                  <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#E8A090]">continue</span>
+                  <span className="mt-1 block truncate font-display text-lg text-[#e8e4dc]">
+                    {recentProjects[0].split(/[\\/]/).pop() || recentProjects[0]}
+                  </span>
+                  <span className="mt-0.5 block truncate font-mono text-[11px] text-[#a09d96]">{recentProjects[0]}</span>
+                </span>
+                <svg className="h-5 w-5 shrink-0 text-[#C15F3C] transition-transform group-hover:translate-x-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M5 12h14m-6-6 6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
             )}
+
+            <div className="mt-8">
+              <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#6c6a64]">
+                all projects {recentProjects.length > 0 ? `(${recentProjects.length})` : ''}
+              </div>
+
+              {recentProjects.length === 0 ? (
+                <div className="mt-4 rounded-2xl border border-dashed border-[rgba(250,249,245,0.12)] p-10 text-center">
+                  <p className="text-[13px] text-[#a09d96]">No projects yet.</p>
+                  <p className="mt-1 text-[11px] text-[#555]">Your code stays on your machine. Nothing uploads anywhere.</p>
+                </div>
+              ) : (
+                <div className="mt-3 space-y-1">
+                  {recentProjects.slice(1).map((path) => (
+                    <div
+                      key={path}
+                      className="group flex w-full items-center gap-2 rounded-xl hover:bg-[rgba(250,249,245,0.04)] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectProject(path)}
+                        className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3.5 text-left"
+                        title={path}
+                      >
+                        <svg className="h-5 w-5 shrink-0 text-[#6c6a64] group-hover:text-[#C15F3C] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
+                        </svg>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[14px] text-[#e8e4dc]">
+                            {path.split(/[\\/]/).pop() || path}
+                          </span>
+                          <span className="block truncate font-mono text-[11px] text-[#6c6a64]">{path}</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleRemoveRecentProject(path, e)}
+                        className="mr-2 shrink-0 rounded-md p-1.5 text-[#6c6a64] opacity-0 group-hover:opacity-100 hover:bg-[rgba(224,112,112,0.10)] hover:text-[#E07070] transition-all"
+                        title="Remove from recent"
+                        aria-label={`Remove ${formatPath(path)} from recent projects`}
+                      >
+                        <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }
