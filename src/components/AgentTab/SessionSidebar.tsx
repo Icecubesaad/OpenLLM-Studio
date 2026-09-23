@@ -282,79 +282,19 @@ export const SessionSidebar = memo(function SessionSidebar({
     return sessionList.filter((s) => (s.title ?? '').toLowerCase().includes(q));
   };
 
-  const handlePrevSession = () => {
-    if (!activeSessionId || sessions.length <= 1) return;
-    const idx = sessions.findIndex((s) => s.id === activeSessionId);
-    if (idx > 0) {
-      onSelectSession(sessions[idx - 1].id, workspaceRoot ?? undefined);
-    }
-  };
-
-  const handleNextSession = () => {
-    if (!activeSessionId || sessions.length <= 1) return;
-    const idx = sessions.findIndex((s) => s.id === activeSessionId);
-    if (idx !== -1 && idx < sessions.length - 1) {
-      onSelectSession(sessions[idx + 1].id, workspaceRoot ?? undefined);
-    }
-  };
-
   return (
     <div
       data-testid="session-sidebar"
       className="w-[260px] flex-shrink-0 flex flex-col h-full bg-[#111110] border-r border-[rgba(250,249,245,0.05)]"
     >
-      {/* Top bar with OpenLLM logo and session navigation */}
-      <div className="flex items-center justify-between px-3 pt-2.5 pb-1 flex-shrink-0">
-        <div className="flex items-center gap-2">
-          <div className="w-5 h-5 rounded bg-[#1e1e1c] border border-[rgba(250,249,245,0.1)] flex items-center justify-center font-bold text-[10px] text-[#f0ede6]">
-            O
-          </div>
-          <div className="flex items-center gap-1 text-[#6c6a64]">
-            <button
-              type="button"
-              onClick={handlePrevSession}
-              disabled={!activeSessionId || sessions.findIndex((s) => s.id === activeSessionId) <= 0}
-              className="p-0.5 rounded hover:text-[#a09d96] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              title="Previous chat"
-              aria-label="Previous chat"
-            >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              onClick={handleNextSession}
-              disabled={!activeSessionId || sessions.findIndex((s) => s.id === activeSessionId) === -1 || sessions.findIndex((s) => s.id === activeSessionId) >= sessions.length - 1}
-              className="p-0.5 rounded hover:text-[#a09d96] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              title="Next chat"
-              aria-label="Next chat"
-            >
-              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Primary actions list (Image 1 & 2 style) */}
-      <div className="flex flex-col pt-1 pb-1.5 px-2 gap-0.5 flex-shrink-0">
+      {/* Primary actions — quiet rail: New task first, search inline below */}
+      <div className="flex flex-col pt-3 pb-1 px-2 gap-0.5 flex-shrink-0">
         <SidebarRow
           icon={<PlusIcon />}
           label="New task"
           onClick={onNewSession}
           shortcut="Ctrl+N"
           data-testid="new-session-button"
-        />
-        <SidebarRow
-          icon={<SearchIcon />}
-          label="Search"
-          onClick={() => {
-            searchInputRef.current?.focus();
-            searchInputRef.current?.select();
-          }}
-          shortcut="Ctrl+K"
         />
         <SidebarRow
           icon={
@@ -372,9 +312,9 @@ export const SessionSidebar = memo(function SessionSidebar({
         />
       </div>
 
-      {/* Search bar (collapsible/subtle) */}
-      <div className="px-2.5 pb-2">
-        <div className="flex items-center gap-2 px-2.5 py-[6px] rounded-lg bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.05)] focus-within:border-[rgba(193,95,60,0.3)] transition-colors">
+      {/* Search row — borderless; Ctrl+K focuses via the keyboard handler */}
+      <div className="px-2 pb-2">
+        <div className="flex items-center gap-2.5 px-2 py-[5px] rounded-lg hover:bg-[rgba(250,249,245,0.03)] focus-within:bg-[rgba(250,249,245,0.04)] transition-colors">
           <SearchIcon />
           <input
             ref={searchInputRef}
@@ -385,6 +325,7 @@ export const SessionSidebar = memo(function SessionSidebar({
             data-testid="session-search-input"
             className="flex-1 bg-transparent text-[12px] text-[#e8e4dc] placeholder-[#5a5852] outline-none"
           />
+          <kbd className="text-[10px] font-mono text-[#5a5852] tracking-tight shrink-0">Ctrl K</kbd>
         </div>
       </div>
 
@@ -393,7 +334,7 @@ export const SessionSidebar = memo(function SessionSidebar({
       {/* Projects section */}
       <div className="flex-1 overflow-y-auto px-2.5 py-2.5">
         <div className="flex items-center justify-between mb-1.5 px-1">
-          <div className="text-[10px] font-semibold text-[#a09d96] uppercase tracking-[0.14em]">
+          <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#6c6a64]">
             Projects
           </div>
           <button
@@ -750,7 +691,7 @@ function SessionList({
             key={thread.id}
             className={`group/session w-full flex items-center justify-between gap-2 pl-8 pr-2 py-[5px] rounded-lg text-left transition-colors duration-100 ${
               isActive
-                ? 'bg-[rgba(250,249,245,0.05)] text-[#e8e4dc]'
+                ? 'bg-[rgba(250,249,245,0.06)] text-[#e8e4dc]'
                 : 'text-[#6c6a64] hover:bg-[rgba(250,249,245,0.03)] hover:text-[#c0bdb6]'
             }`}
             onContextMenu={(e) => onContext(e, thread.id)}
@@ -815,7 +756,7 @@ function SessionList({
                     </svg>
                   </button>
                 )}
-                <span className="text-[10px] text-[#4a4844] tabular-nums">
+                <span className="text-[10px] font-mono text-[#5a5852] tabular-nums">
                   {isRunningHere ? 'running' : formatRelativeTime(thread.updatedAt ?? thread.lastActiveAt)}
                 </span>
               </span>
@@ -869,7 +810,7 @@ function ProjectEmptyRow({
         <button
           type="button"
           onClick={onNewSession}
-          className="text-[11px] text-[#C15F3C] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
+          className="text-[11px] text-[#8a8880] hover:text-[#C15F3C] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] rounded"
         >
           Start one
         </button>
@@ -896,7 +837,7 @@ function SidebarRow({
     <button
       onClick={() => onClick?.()}
       data-testid={testId}
-      className="w-full flex items-center gap-2.5 px-2.5 py-[6px] rounded-lg text-left text-[12px] transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc] group"
+      className="w-full flex items-center gap-2.5 px-2 py-[7px] rounded-lg text-left text-[12.5px] transition-all duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc] group"
     >
       <span className="w-4 h-4 flex items-center justify-center text-[#6c6a64] group-hover:text-[#a09d96] transition-colors">{icon}</span>
       <span className="flex-1">{label}</span>

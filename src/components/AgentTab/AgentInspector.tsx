@@ -572,11 +572,11 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                       <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
                     </svg>
                   </button>
-                  <span className="text-[12px] font-medium text-[#e8e4dc] truncate">{viewTitle(view)}</span>
+                  <span className="font-display text-[15px] tracking-display text-[#e8e4dc] truncate">{viewTitle(view)}</span>
                 </div>
               ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-[12px] font-semibold text-[#e8e4dc]">{viewTitle(view)}</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-display text-[15px] tracking-display text-[#e8e4dc] truncate">{viewTitle(view)}</span>
                 </div>
               )}
 
@@ -585,13 +585,13 @@ export const AgentInspector = forwardRef<AgentInspectorHandle, AgentInspectorPro
                 <button
                   type="button"
                   onClick={() => setInspectorMode('rest')}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[#8a8880] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] transition-colors mr-1"
+                  className="p-1.5 rounded-md text-[#8a8880] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.04)] transition-colors"
                   title="Switch to Document View (Rest Position)"
+                  aria-label="Switch to document view"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
-                  <span>Docs</span>
                 </button>
 
                 {onClose && (
@@ -911,7 +911,7 @@ function AgentInspectorCards({
       {/* ─── Card 1: Git tools (Real Data) ─── */}
       <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden p-3 shadow-sm">
         <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2">
-          <span className="flex items-center gap-2"><span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#C15F3C]">git</span><span className="text-[12px] font-semibold text-[#e8e4dc]">Git tools</span></span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#6c6a64]">Git tools</span>
           <div className="flex items-center gap-1 text-[#6c6a64]">
             <button
               type="button"
@@ -1023,36 +1023,14 @@ function AgentInspectorCards({
         </div>
       </div>
 
-      {/* ─── Card 2: Goal (Real Data) ─── */}
+      {/* ─── Card 2: Plan — goal and progress merged ─── */}
       <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden p-3 shadow-sm">
-        <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2.5">
-          <div className="flex items-center gap-2">
-            <span className="flex items-center gap-2"><span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#C15F3C]">plan</span><span className="text-[12px] font-semibold text-[#e8e4dc]">Goal</span></span>
-            {totalStepsCount > 0 && (
-              <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded ${
-                isGoalCompleted
-                  ? 'text-[#7AC090] bg-[rgba(122,192,144,0.1)]'
-                  : 'text-[#C15F3C] bg-[rgba(193,95,60,0.1)]'
-              }`}>
-                {completedCount}/{totalStepsCount}
-              </span>
-            )}
-          </div>
-          {isGoalCompleted ? (
-            <svg className="w-3.5 h-3.5 text-[#7AC090]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-            </svg>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onViewChange({ type: 'tasks' })}
-              className="p-0.5 rounded text-[#6c6a64] hover:text-[#a09d96] transition-colors"
-              title="View Tasks"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-            </button>
+        <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2">
+          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#6c6a64]">Plan</span>
+          {totalStepsCount > 0 && (
+            <span className={`text-[10px] font-mono tabular-nums ${isGoalCompleted ? 'text-[#7AC090]' : 'text-[#8a8880]'}`}>
+              {completedCount}/{totalStepsCount}
+            </span>
           )}
         </div>
 
@@ -1063,73 +1041,26 @@ function AgentInspectorCards({
                 {plan.goal}
               </div>
             )}
-            <div className="space-y-2">
-              {steps.slice(0, 4).map((step, idx) => (
-                <div
-                  key={step.description || idx}
-                  onClick={() => onViewChange({ type: 'tasks' })}
-                  className="flex items-start justify-between gap-2.5 text-[12px] cursor-pointer hover:opacity-90 transition-opacity"
-                >
-                  <div className="flex items-start gap-2 min-w-0">
-                    <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-mono shrink-0 mt-0.5 ${
-                      step.done
-                        ? 'border border-[#7AC090]/40 text-[#7AC090] bg-[#7AC090]/10'
-                        : 'border border-[rgba(250,249,245,0.2)] text-[#8a8880]'
-                    }`}>
-                      {idx + 1}
-                    </span>
-                    <span className={`leading-snug text-[11.5px] line-clamp-2 ${
-                      step.done ? 'text-[#6c6a64] line-through' : 'text-[#dedbd2]'
-                    }`}>
-                      {step.description}
-                    </span>
-                  </div>
-                  <span className="text-[10px] font-mono text-[#6c6a64] shrink-0 tabular-nums">
-                    {step.done ? 'done' : 'pending'}
-                  </span>
-                </div>
-              ))}
-              {steps.length > 4 && (
-                <button
-                  type="button"
-                  onClick={() => onViewChange({ type: 'tasks' })}
-                  className="w-full text-left text-[11px] text-[#8a8880] hover:text-[#faf9f5] transition-colors pt-1"
-                >
-                  +{steps.length - 4} more steps…
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="py-2 text-center">
-            <div className="text-[12px] text-[#8a8880] mb-0.5">No active goal</div>
-            <p className="text-[11px] text-[#6c6a64] mb-2 leading-relaxed">
-              When the agent creates a goal or task checklist, it appears here.
-            </p>
-            <button
-              type="button"
-              onClick={() => onViewChange({ type: 'tasks' })}
-              className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[rgba(250,249,245,0.06)] text-[#dedbd2] hover:bg-[rgba(250,249,245,0.1)] transition-colors"
-            >
-              Open Tasks
-            </button>
-          </div>
-        )}
-      </div>
 
-      {/* ─── Card 3: Progress (Real Data) ─── */}
-      <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] overflow-hidden p-3 shadow-sm">
-        <div className="flex items-center justify-between pb-2 border-b border-[rgba(250,249,245,0.04)] mb-2">
-          <span className="flex items-center gap-2"><span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#C15F3C]">todo</span><span className="text-[12px] font-semibold text-[#e8e4dc]">Progress</span></span>
-          <span className="text-[11px] font-mono text-[#8a8880]">
-            {completedCount}/{totalStepsCount}
-          </span>
-        </div>
+            {activeStep && (
+              <div className="flex items-start gap-2 text-[11.5px] text-[#e8e4dc] leading-relaxed">
+                <svg className="w-3.5 h-3.5 text-[#C15F3C] shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5-5 5M6 7l5 5-5 5" />
+                </svg>
+                <span className="line-clamp-2">{activeStep.description}</span>
+              </div>
+            )}
 
-        {totalStepsCount > 0 ? (
-          <div className="space-y-2">
-            {/* Completed collapsible toggle if any */}
-            {completedSteps.length > 0 && (
+            {!activeStep && completedSteps.length > 0 && (
+              <div className="flex items-center gap-2 text-[11px] text-[#7AC090] py-0.5">
+                <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+                <span>All {totalStepsCount} tasks completed</span>
+              </div>
+            )}
+
+            {completedSteps.length > 0 && activeStep && (
               <>
                 <button
                   type="button"
@@ -1163,79 +1094,90 @@ function AgentInspectorCards({
               </>
             )}
 
-            {/* Active in-progress task */}
-            {activeStep && (
-              <div className="flex items-start gap-2 text-[11.5px] text-[#e8e4dc] leading-relaxed">
-                <svg className="w-3.5 h-3.5 text-[#C15F3C] shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5-5 5M6 7l5 5-5 5" />
-                </svg>
-                <span className="line-clamp-2">
-                  {activeStep.description}
-                </span>
-              </div>
-            )}
-
-            {/* If all completed */}
-            {!activeStep && completedSteps.length > 0 && (
-              <div className="flex items-center gap-2 text-[11px] text-[#7AC090] py-1">
-                <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                </svg>
-                <span>All {totalStepsCount} tasks completed</span>
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => onViewChange({ type: 'tasks' })}
+              className="text-[11px] text-[#8a8880] hover:text-[#faf9f5] transition-colors pt-0.5"
+            >
+              Open tasks
+            </button>
           </div>
         ) : (
-          <div className="py-3 text-center">
-            <div className="text-[12px] text-[#8a8880] mb-0.5">No task in progress</div>
+          <div className="py-1.5">
+            <div className="text-[12px] text-[#8a8880] mb-0.5">No active plan</div>
             <p className="text-[11px] text-[#6c6a64] leading-relaxed">
-              Step-by-step progress appears here once the agent starts working through a checklist.
+              When the agent sets a goal or works through a checklist, it shows up here.
             </p>
           </div>
         )}
       </div>
 
-      {/* ─── Extra Inspector Shortcuts (MCP, Skills, Memory, Sources) ─── */}
-      <div className="rounded-xl border border-[rgba(250,249,245,0.06)] bg-[#161614] p-2 space-y-0.5">
-        <InspectorRow
-          icon={<SourcesIcon className="w-4 h-4" />}
-          label="Context files"
-          badge={(contextFiles?.length ?? 0) > 0 ? contextFiles!.length : undefined}
-          onClick={() => onViewChange({ type: 'sources' })}
-        />
-        <InspectorRow
-          icon={<SkillsIcon className="w-4 h-4" />}
-          label="Available skills"
-          onClick={() => onViewChange({ type: 'skills' })}
-        />
-        <InspectorRow
-          icon={<McpIcon className="w-4 h-4" />}
-          label="Connected servers"
-          badge={mcpRunningCount > 0 ? mcpRunningCount : undefined}
-          stat={
-            mcpToolCount > 0 ? (
-              <span className="text-[11px] font-mono tabular-nums text-[#6c6a64]">
-                {mcpToolCount} tools
-              </span>
-            ) : null
-          }
-          onClick={() => onViewChange({ type: 'mcp' })}
-        />
-        <InspectorRow
-          icon={<RulesIcon className="w-4 h-4" />}
-          label="Project rules"
-          onClick={() => onViewChange({ type: 'rules' })}
-        />
-        <InspectorRow
-          icon={<MemoryIcon className="w-4 h-4" />}
-          label="Project memory"
-          onClick={() => onViewChange({ type: 'memory' })}
-        />
-        <InspectorRow
-          icon={<MetricsIcon className="w-4 h-4" />}
-          label="Model metrics"
-          onClick={() => onViewChange({ type: 'metrics' })}
-        />
+      {/* ─── Capability groups — zcode-settings rail style ─── */}
+      <div className="space-y-4 pt-1">
+        <div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#6c6a64] px-1 mb-1">
+            Agent capabilities
+          </div>
+          <div className="space-y-0.5">
+            <InspectorRow
+              icon={<SourcesIcon className="w-4 h-4" />}
+              label="Context files"
+              badge={(contextFiles?.length ?? 0) > 0 ? contextFiles!.length : undefined}
+              onClick={() => onViewChange({ type: 'sources' })}
+            />
+            <InspectorRow
+              icon={<SubagentsIcon className="w-4 h-4" />}
+              label="Subagents"
+              onClick={() => onViewChange({ type: 'subagents' })}
+            />
+            <InspectorRow
+              icon={<SkillsIcon className="w-4 h-4" />}
+              label="Skills"
+              onClick={() => onViewChange({ type: 'skills' })}
+            />
+            <InspectorRow
+              icon={<McpIcon className="w-4 h-4" />}
+              label="MCP servers"
+              badge={mcpRunningCount > 0 ? mcpRunningCount : undefined}
+              stat={
+                mcpToolCount > 0 ? (
+                  <span className="text-[11px] font-mono tabular-nums text-[#6c6a64]">
+                    {mcpToolCount} tools
+                  </span>
+                ) : null
+              }
+              onClick={() => onViewChange({ type: 'mcp' })}
+            />
+            <InspectorRow
+              icon={<RulesIcon className="w-4 h-4" />}
+              label="Rules"
+              onClick={() => onViewChange({ type: 'rules' })}
+            />
+            <InspectorRow
+              icon={<MemoryIcon className="w-4 h-4" />}
+              label="Memory"
+              onClick={() => onViewChange({ type: 'memory' })}
+            />
+          </div>
+        </div>
+
+        <div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#6c6a64] px-1 mb-1">
+            Data &amp; statistics
+          </div>
+          <div className="space-y-0.5">
+            <InspectorRow
+              icon={<MetricsIcon className="w-4 h-4" />}
+              label="Model metrics"
+              onClick={() => onViewChange({ type: 'metrics' })}
+            />
+            <InspectorRow
+              icon={<DatabaseIcon className="w-4 h-4" />}
+              label="Database"
+              onClick={() => onViewChange({ type: 'database' })}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -1260,7 +1202,7 @@ function InspectorRow({
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors group"
+      className="w-full flex items-center justify-between gap-2 px-2 py-[7px] rounded-lg text-left hover:bg-[rgba(250,249,245,0.04)] transition-colors group"
     >
       <div className="flex items-center gap-2 min-w-0">
         <span className="w-4 h-4 flex items-center justify-center text-[#8a8880] group-hover:text-[#faf9f5] transition-colors">{icon}</span>
@@ -1549,6 +1491,23 @@ function SourcesIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
     <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+    </svg>
+  );
+}
+
+function SubagentsIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M8 11a3 3 0 100-6 3 3 0 000 6zm8 0a3 3 0 100-6 3 3 0 000 6zM3 19c0-2.21 2.239-4 5-4 1.02 0 1.96.26 2.74.7M15 15c2.761 0 5 1.79 5 4" />
+    </svg>
+  );
+}
+
+function DatabaseIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+      <ellipse cx="12" cy="5.5" rx="8" ry="3" />
+      <path strokeLinecap="round" d="M4 5.5v13c0 1.657 3.582 3 8 3s8-1.343 8-3v-13M4 12c0 1.657 3.582 3 8 3s8-1.343 8-3" />
     </svg>
   );
 }
