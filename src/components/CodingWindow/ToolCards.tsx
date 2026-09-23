@@ -1231,3 +1231,105 @@ export function TurnToolGroup({
     </div>
   );
 }
+
+/**
+ * Reference-style one-line tool row (verb + arg preview + chevron, no card
+ * chrome). Used inside TurnToolGroup so a turn reads as a flat list of
+ * actions; clicking expands the full detail card inline.
+ */
+export function ToolRow({
+  toolName,
+  args,
+  status,
+  resultContent,
+  onOpenFile,
+}: {
+  toolName: string;
+  args: Record<string, unknown>;
+  status: 'executing' | 'completed' | 'failed';
+  resultContent?: string;
+  onOpenFile?: (path: string, args: Record<string, unknown>) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const isInProgress = status === 'executing';
+  const isFailed = status === 'failed';
+
+  // Primary arg: the meaningful target of the action (path/query/command).
+  const argPreview = (() => {
+    const raw =
+      (args.path as string) ||
+      (args.query as string) ||
+      (args.pattern as string) ||
+      (args.url as string) ||
+      (args.command as string) ||
+      '';
+    const tail = raw.split(/[\\/]/).pop() || raw;
+    return truncate(tail, 44);
+  })();
+
+  // Arg kind shown in mono after the verb, like `rg -n "429|rate…` in the ref.
+  const argKind = (() => {
+    switch (toolName) {
+      case 'run_command': return 'sh';
+      case 'read_file': case 'write_file': case 'edit_file':
+      case 'apply_patch': case 'batch_patch':
+        return (args.path as string)?.split('.').pop() || 'file';
+      case 'grep': case 'search_code': return 'rg';
+      case 'glob': return 'glob';
+      case 'list_directory': return 'ls';
+      case 'websearch': return 'web';
+      case 'webfetch': return 'http';
+      default: return toolName.replace(/_/g, ' ');
+    }
+  })();
+
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="group/row flex w-full items-center gap-2 px-1 py-[3px] text-left rounded-md hover:bg-[rgba(250,249,245,0.03)] transition-colors min-w-0"
+      >
+        {isInProgress ? (
+          <Spinner className="w-3 h-3 text-[#a09d96] flex-shrink-0" />
+        ) : isFailed ? (
+          <svg className="w-3 h-3 text-[#E07070] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+        ) : (
+          <svg className="w-3 h-3 text-[#7bbf7b] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
+        )}
+        <span className={`text-[12px] truncate min-w-0 ${isFailed ? 'text-[#E07070]' : 'text-[#c0bdb6]'} group-hover/row:text-[#e8e4dc] transition-colors`}>
+          {argPreview || toolName.replace(/_/g, ' ')}
+        </span>
+        <span className="font-mono text-[10px] text-[#6c6a64] flex-shrink-0">{argKind}</span>
+        <svg
+          className={`ml-auto h-3 w-3 flex-shrink-0 text-[#6c6a64] transition-transform ${open ? 'rotate-90' : ''}`}
+          viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+        >
+          <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <div className="pl-6 pb-1 min-w-0">
+          {toolName === 'run_command' || toolName === 'run_tests' ? (
+            <CommandRunCard
+              command={String(args.command || (toolName === 'run_tests' ? 'run_tests' : '') || '')}
+              workspaceRoot=""
+              status={isFailed ? 'failed' : 'completed'}
+              output={resultContent}
+              defaultCollapsed={false}
+            />
+          ) : (
+            <UnifiedToolCard
+              toolName={toolName}
+              args={args}
+              status={status}
+              resultContent={resultContent}
+              onOpenFile={onOpenFile}
+              defaultCollapsed={false}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

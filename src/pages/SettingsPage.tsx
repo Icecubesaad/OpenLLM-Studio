@@ -44,7 +44,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
 
 function SectionCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="rounded-2xl border border-[rgba(250,249,245,0.06)] bg-[#1a1917] p-6">
+    <div className="py-7 border-b border-[rgba(250,249,245,0.05)] first:pt-0 last:border-b-0">
       {children}
     </div>
   );
@@ -364,7 +364,7 @@ export function SettingsPage() {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
-          <div className="p-8 space-y-8">
+          <div className="px-10 py-8 max-w-4xl space-y-0">
             {activeTab === 'general' && (
               <>
                 <div className="max-w-4xl">

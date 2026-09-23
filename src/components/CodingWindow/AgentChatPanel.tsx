@@ -301,6 +301,7 @@ import {
   UnifiedToolCard,
   CommandRunCard,
   TurnToolGroup,
+  ToolRow,
   isCommandOutputFailed,
 } from './ToolCards';
 import { SessionTokenBadge } from './SessionTokenBadge';
@@ -5790,25 +5791,22 @@ export const AgentChatPanel = forwardRef<AgentChatPanelHandle, AgentChatPanelPro
                         <TurnToolGroup count={work.length} live={isLiveTurn && index === activeMessages.length - 1} durationMs={turnDurationMs}>
                           {work.map((tr) =>
                             tr.toolName === 'run_command' || tr.toolName === 'run_tests' ? (
-                              <CommandRunCard
+                              <ToolRow
                                 key={tr.toolCallId}
-                                command={String(tr.args?.command || (tr.toolName === 'run_tests' ? 'run_tests' : '') || '')}
-                                workspaceRoot={workspaceRoot}
+                                toolName={tr.toolName}
+                                args={tr.args || {}}
                                 status={isCommandOutputFailed(tr.content) ? 'failed' : 'completed'}
-                                output={tr.content}
-                                onSelect={() => handleOpenToolFile(String(tr.args?.command || ''), tr.args || {})}
-                                defaultCollapsed={true}
+                                resultContent={tr.content}
+                                onOpenFile={handleOpenToolFile}
                               />
                             ) : (
-                              <UnifiedToolCard
+                              <ToolRow
                                 key={tr.toolCallId}
                                 toolName={tr.toolName}
                                 args={tr.args || {}}
                                 status="completed"
                                 resultContent={tr.content}
                                 onOpenFile={handleOpenToolFile}
-                                onSelect={handleOpenToolFile}
-                                defaultCollapsed={true}
                               />
                             )
                           )}
