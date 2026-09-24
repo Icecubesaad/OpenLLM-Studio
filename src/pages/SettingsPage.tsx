@@ -19,6 +19,7 @@ import { useAppStore } from '../store/appStore';
 import { invoke } from '../lib/tauriInvoke';
 import { ModelMetricsPanel } from '../components/AgentTab/ModelMetricsPanel';
 import type { OptimizationSettings } from '../lib/types';
+import { SettingsGroup, SettingsRow, GroupHeader, rowInputClass, rowSelectClass } from '../components/settings/SettingsKit';
 
 type SettingsTab = 'general' | 'models' | 'runtime' | 'integrations' | 'usage' | 'diagnostics' | 'about';
 
@@ -56,72 +57,6 @@ function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: st
       <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">settings</div>
       <h3 className="mt-1.5 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
       {hint && <p className="mt-1 text-xs leading-relaxed text-[#6c6a64]">{hint}</p>}
-    </div>
-  );
-}
-
-function SettingsInput({
-  label,
-  type = 'text',
-  value,
-  onChange,
-  placeholder,
-  hint,
-  disabled,
-}: {
-  label: string;
-  type?: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  hint?: React.ReactNode;
-  disabled?: boolean;
-}) {
-  return (
-    <div>
-      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
-      <input
-        type={type}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors disabled:opacity-50"
-      />
-      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
-    </div>
-  );
-}
-
-function SettingsSelect({
-  label,
-  value,
-  onChange,
-  options,
-  hint,
-  disabled,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-  hint?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div>
-      <label className="text-xs font-medium text-[#a09d96] block mb-2">{label}</label>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors appearance-none cursor-pointer disabled:opacity-50"
-      >
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value}>{opt.label}</option>
-        ))}
-      </select>
-      {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
     </div>
   );
 }
@@ -368,35 +303,35 @@ export function SettingsPage() {
             {activeTab === 'general' && (
               <>
                 <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">system</div>
-                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">General</h2>
-                  <p className="mt-1 text-sm text-[#a09d96]">Hardware, runtime, and performance settings</p>
+                  <GroupHeader eyebrow="system" title="General" hint="Hardware, runtime, and performance settings" />
                 </div>
-                {/* User Profile */}
-                <SectionCard>
-                  <SectionTitle hint="Your display name and email">User Profile</SectionTitle>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <SettingsInput label="Name" value={profileName} onChange={setProfileName} placeholder="Your name" />
-                    <SettingsInput label="Email" type="email" value={profileEmail} onChange={setProfileEmail} placeholder="you@example.com" />
-                  </div>
-                  <div className="flex gap-2 mt-4">
+                <SettingsGroup>
+                  <SettingsRow title="Name" description="Your display name across the app">
+                    <input type="text" value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="Your name" className={`${rowInputClass} w-72`} />
+                  </SettingsRow>
+                  <SettingsRow title="Email" description="Contact email for your profile">
+                    <input type="email" value={profileEmail} onChange={(e) => setProfileEmail(e.target.value)} placeholder="you@example.com" className={`${rowInputClass} w-72`} />
+                  </SettingsRow>
+                  <SettingsRow title="Save profile" description="Applies the name and email above">
                     <PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>
-                  </div>
-                </SectionCard>
+                  </SettingsRow>
+                </SettingsGroup>
 
-                {/* Proxy Settings */}
-                <SectionCard>
-                  <SectionTitle hint="Configure HTTP/HTTPS proxy for model downloads">Proxy Settings</SectionTitle>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <SettingsInput label="HTTP Proxy" value={proxyHttp} onChange={setProxyHttp} placeholder="http://proxy:8080" />
-                    <SettingsInput label="HTTPS Proxy" value={proxyHttps} onChange={setProxyHttps} placeholder="https://proxy:8443" />
-                    <SettingsInput label="No Proxy" value={proxyNoProxy} onChange={setProxyNoProxy} placeholder="localhost,127.0.0.1" />
-                  </div>
-                  <div className="flex gap-2 mt-4">
-                    <PrimaryButton onClick={handleSaveProxy}>Save Proxy</PrimaryButton>
+                <SettingsGroup>
+                  <SettingsRow title="HTTP Proxy" description="Applied to model downloads">
+                    <input type="text" value={proxyHttp} onChange={(e) => setProxyHttp(e.target.value)} placeholder="http://proxy:8080" className={`${rowInputClass} w-72`} />
+                  </SettingsRow>
+                  <SettingsRow title="HTTPS Proxy" description="Secure traffic through this relay">
+                    <input type="text" value={proxyHttps} onChange={(e) => setProxyHttps(e.target.value)} placeholder="https://proxy:8443" className={`${rowInputClass} w-72`} />
+                  </SettingsRow>
+                  <SettingsRow title="No Proxy" description="Hosts that bypass the proxy">
+                    <input type="text" value={proxyNoProxy} onChange={(e) => setProxyNoProxy(e.target.value)} placeholder="localhost,127.0.0.1" className={`${rowInputClass} w-72`} />
+                  </SettingsRow>
+                  <SettingsRow title="Apply proxy settings" description="Writes the values above to the backend">
                     <SecondaryButton onClick={handleClearProxy}>Clear</SecondaryButton>
-                  </div>
-                </SectionCard>
+                    <PrimaryButton onClick={handleSaveProxy}>Save Proxy</PrimaryButton>
+                  </SettingsRow>
+                </SettingsGroup>
               </>
             )}
 
@@ -407,16 +342,14 @@ export function SettingsPage() {
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Runtime</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Hardware detection, binary runtimes, and performance tuning</p>
                 </div>
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <HardwareInfoSection
-                    hardwareInfo={hardwareInfo}
-                    onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
-                    isDetecting={isDetecting}
-                    selectedGpuName={currentSettings?.selected_gpu_name ?? null}
-                    isSavingSelection={isSaving}
-                    onSelectGpu={handleSelectGpu}
-                  />
-                </div>
+                <HardwareInfoSection
+                  hardwareInfo={hardwareInfo}
+                  onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
+                  isDetecting={isDetecting}
+                  selectedGpuName={currentSettings?.selected_gpu_name ?? null}
+                  isSavingSelection={isSaving}
+                  onSelectGpu={handleSelectGpu}
+                />
 
                 {isLoading ? (
                   <SectionCard>
@@ -475,118 +408,52 @@ export function SettingsPage() {
                 {/* HuggingFace — full width */}
                 <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
 
-                {/* Cloud Providers — 2-column grid */}
-                <SectionCard>
-                  <SectionTitle hint="Manage API keys and default wizard models for cloud providers">Cloud Providers</SectionTitle>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                    {/* OpenRouter */}
-                    <div className="space-y-4">
-                      <div className="flex items-baseline justify-between">
-                        <h4 className="text-sm font-medium text-[#e8e4dc]">OpenRouter</h4>
-                        <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest font-semibold ${openRouterApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${openRouterApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
-                          {openRouterApiKey ? 'Connected' : 'Not set'}
-                        </span>
-                      </div>
-                      <SettingsInput label="API Key" type="password" value={openRouterApiKeyInput} onChange={setOpenRouterApiKeyInput} placeholder="sk-or-v1-..." />
-                      <p className="text-[10px] leading-relaxed text-[#6c6a64]">
-                        To route agent traffic through an OpenAI-compatible proxy (e.g. a local router),
-                        set the environment variable <code className="text-[#8a8880]">OPENLLM_OPENROUTER_BASE_URL</code> (host root, no /v1)
-                        before launching. Default: openrouter.ai
-                      </p>
-                      <div className="flex gap-2">
-                        <PrimaryButton onClick={() => { setOpenRouterApiKey(openRouterApiKeyInput.trim() || null); addToast(openRouterApiKeyInput.trim() ? 'OpenRouter key saved' : 'OpenRouter key cleared', 'success'); }}>Save</PrimaryButton>
-                        <SecondaryButton onClick={() => { setOpenRouterApiKeyInput(''); setOpenRouterApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
-                      </div>
-                      <SettingsSelect label="Default Model" value={openRouterModel} onChange={setOpenRouterModel} disabled={loadingModels}
-                        options={loadingModels ? [{ value: openRouterModel, label: 'Loading models…' }] : [...openRouterModelOptions.freeModels.map(m => ({ value: m.id, label: m.name })), ...openRouterModelOptions.paidModels.map(m => ({ value: m.id, label: m.name }))]}
-                      />
-                    </div>
+                <GroupHeader eyebrow="cloud providers" title="Cloud Providers" hint="Manage API keys and default wizard models for cloud providers" />
 
-                    {/* Claude */}
-                    <div className="space-y-4">
-                      <div className="flex items-baseline justify-between">
-                        <h4 className="text-sm font-medium text-[#e8e4dc]">Anthropic Claude</h4>
-                        <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest font-semibold ${claudeApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${claudeApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
-                          {claudeApiKey ? 'Connected' : 'Not set'}
-                        </span>
-                      </div>
-                      <SettingsInput label="API Key" type="password" value={claudeApiKeyInput} onChange={setClaudeApiKeyInput} placeholder="sk-ant-..." />
-                      <div className="flex gap-2">
-                        <PrimaryButton onClick={() => { setClaudeApiKey(claudeApiKeyInput.trim() || null); addToast(claudeApiKeyInput.trim() ? 'Claude key saved' : 'Claude key cleared', 'success'); }}>Save</PrimaryButton>
-                        <SecondaryButton onClick={() => { setClaudeApiKeyInput(''); setClaudeApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
-                      </div>
-                      <SettingsSelect label="Default Model" value={claudeModel} onChange={setClaudeModel}
-                        options={[{ value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' }, { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' }, { value: 'claude-opus-4-6', label: 'Opus 4.6' }]}
-                      />
-                    </div>
+                <SettingsGroup>
+                  <SettingsRow title="Model wizard provider" description="The onboarding wizard runs separately from chats — pick which provider it suggests models from">
+                    <select value={wizardProvider} onChange={(v) => setWizardProvider(v.target.value as 'openrouter' | 'claude' | 'openai')} className={`${rowSelectClass} w-64`}>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="claude">Anthropic Claude</option>
+                      <option value="openai">OpenAI</option>
+                    </select>
+                  </SettingsRow>
+                </SettingsGroup>
 
-                    {/* OpenAI */}
-                    <div className="space-y-4">
-                      <div className="flex items-baseline justify-between">
-                        <h4 className="text-sm font-medium text-[#e8e4dc]">OpenAI</h4>
-                        <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest font-semibold ${openAiApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${openAiApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
-                          {openAiApiKey ? 'Connected' : 'Not set'}
-                        </span>
-                      </div>
-                      <SettingsInput label="API Key" type="password" value={openAiApiKeyInput} onChange={setOpenAiApiKeyInput} placeholder="sk-..." />
-                      <div className="flex gap-2">
-                        <PrimaryButton onClick={() => { setOpenAiApiKey(openAiApiKeyInput.trim() || null); addToast(openAiApiKeyInput.trim() ? 'OpenAI key saved' : 'OpenAI key cleared', 'success'); }}>Save</PrimaryButton>
-                        <SecondaryButton onClick={() => { setOpenAiApiKeyInput(''); setOpenAiApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
-                      </div>
-                      <SettingsSelect label="Default Model" value={openAiModel} onChange={setOpenAiModel}
-                        options={[{ value: 'gpt-5.4', label: 'GPT-5.4' }, { value: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' }, { value: 'gpt-5-latest', label: 'GPT-5 Latest' }]}
-                      />
+                {/* OpenRouter */}
+                <SettingsGroup>
+                  <SettingsRow title="Status" description="OpenRouter routes local, free, and paid models through one key">
+                    <span className={`flex items-center gap-1.5 text-[11px] ${openRouterApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${openRouterApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                      {openRouterApiKey ? 'Connected' : 'Not set'}
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow title="API key" description="Stored locally — never uploaded" stack>
+                    <div className="flex items-center gap-2">
+                      <input type="password" value={openRouterApiKeyInput} onChange={(e) => setOpenRouterApiKeyInput(e.target.value)} placeholder="sk-or-v1-..." className={`${rowInputClass} flex-1`} />
+                      <SecondaryButton onClick={() => { setOpenRouterApiKeyInput(''); setOpenRouterApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
+                      <PrimaryButton onClick={() => { setOpenRouterApiKey(openRouterApiKeyInput.trim() || null); addToast(openRouterApiKeyInput.trim() ? 'OpenRouter key saved' : 'OpenRouter key cleared', 'success'); }}>Save</PrimaryButton>
                     </div>
-                  </div>
-                </SectionCard>
-
-                {/* Wizard Provider — wide card with rationale */}
-                <SectionCard>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                    <div className="md:col-span-1">
-                      <h4 className="text-sm font-medium text-[#e8e4dc]">Wizard Provider</h4>
-                      <p className="text-xs text-[#6c6a64] mt-1.5 leading-relaxed">
-                        The AI wizard suggests models, prompts, and configurations. It runs separately from your chats, so this setting only affects the onboarding wizard.
-                      </p>
-                    </div>
-                    <div className="md:col-span-2">
-                      <SettingsSelect label="Active Provider" value={wizardProvider} onChange={(v) => setWizardProvider(v as 'openrouter' | 'claude' | 'openai')}
-                        options={[{ value: 'openrouter', label: 'OpenRouter' }, { value: 'claude', label: 'Anthropic Claude' }, { value: 'openai', label: 'OpenAI' }]}
-                      />
-                    </div>
-                  </div>
-                </SectionCard>
-
-                {/* Custom OpenAI-compatible provider — zcode-style */}
-                <SectionCard>
-                  <SectionTitle hint="Any OpenAI-compatible endpoint works: llama.cpp server, LM Studio, vLLM, LiteLLM…">
-                    Custom provider
-                  </SectionTitle>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <SettingsInput
-                      label="Base URL"
-                      value={customBaseUrl}
-                      onChange={setCustomBaseUrl}
-                      placeholder="http://localhost:8080"
-                      hint="Host root, no /v1 — /v1/chat/completions is appended."
-                    />
-                    <div>
-                      <label className="text-xs font-medium text-[#a09d96] block mb-2">Status</label>
-                      <div className="flex items-center gap-2 px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl">
-                        <span className={`h-1.5 w-1.5 rounded-full ${customBaseUrl ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
-                        <span className={`text-xs ${customBaseUrl ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
-                          {customBaseUrl ? 'Traffic routes to your endpoint' : 'Default: openrouter.ai'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#6c6a64] mt-2">
-                        Uses the OpenRouter API key above as the Bearer token. Pick the model id from the same picker.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex gap-2 mt-4">
+                  </SettingsRow>
+                  <SettingsRow title="Default model" description="Preselected in the model wizard">
+                    <select value={openRouterModel} onChange={(e) => setOpenRouterModel(e.target.value)} disabled={loadingModels} className={`${rowSelectClass} w-64`}>
+                      {(loadingModels ? [{ value: openRouterModel, label: 'Loading models…' }] : [...openRouterModelOptions.freeModels.map(m => ({ value: m.id, label: m.name })), ...openRouterModelOptions.paidModels.map(m => ({ value: m.id, label: m.name }))]).map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </SettingsRow>
+                  <SettingsRow title="Custom endpoint" description="Route through an OpenAI-compatible proxy instead of openrouter.ai">
+                    <input type="text" value={customBaseUrl} onChange={(e) => setCustomBaseUrl(e.target.value)} placeholder="http://localhost:8080" className={`${rowInputClass} w-64`} />
+                    <SecondaryButton
+                      onClick={async () => {
+                        await invoke('set_openrouter_base_url', { url: '' });
+                        setCustomBaseUrl('');
+                        localStorage.removeItem('openllm-custom-base-url');
+                        addToast('Reverted to openrouter.ai', 'info');
+                      }}
+                    >
+                      Reset
+                    </SecondaryButton>
                     <PrimaryButton
                       onClick={async () => {
                         try {
@@ -598,20 +465,58 @@ export function SettingsPage() {
                         }
                       }}
                     >
-                      Save endpoint
+                      Save
                     </PrimaryButton>
-                    <SecondaryButton
-                      onClick={async () => {
-                        await invoke('set_openrouter_base_url', { url: '' });
-                        setCustomBaseUrl('');
-                        localStorage.removeItem('openllm-custom-base-url');
-                        addToast('Reverted to openrouter.ai', 'info');
-                      }}
-                    >
-                      Reset to default
-                    </SecondaryButton>
-                  </div>
-                </SectionCard>
+                  </SettingsRow>
+                </SettingsGroup>
+
+                {/* Anthropic Claude */}
+                <SettingsGroup>
+                  <SettingsRow title="Status" description="Anthropic Claude models via API key">
+                    <span className={`flex items-center gap-1.5 text-[11px] ${claudeApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${claudeApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                      {claudeApiKey ? 'Connected' : 'Not set'}
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow title="API key" description="Stored locally — never uploaded" stack>
+                    <div className="flex items-center gap-2">
+                      <input type="password" value={claudeApiKeyInput} onChange={(e) => setClaudeApiKeyInput(e.target.value)} placeholder="sk-ant-..." className={`${rowInputClass} flex-1`} />
+                      <SecondaryButton onClick={() => { setClaudeApiKeyInput(''); setClaudeApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
+                      <PrimaryButton onClick={() => { setClaudeApiKey(claudeApiKeyInput.trim() || null); addToast(claudeApiKeyInput.trim() ? 'Claude key saved' : 'Claude key cleared', 'success'); }}>Save</PrimaryButton>
+                    </div>
+                  </SettingsRow>
+                  <SettingsRow title="Default model" description="Preselected in the model wizard">
+                    <select value={claudeModel} onChange={(e) => setClaudeModel(e.target.value)} className={`${rowSelectClass} w-64`}>
+                      {[{ value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' }, { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' }, { value: 'claude-opus-4-6', label: 'Opus 4.6' }].map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </SettingsRow>
+                </SettingsGroup>
+
+                {/* OpenAI */}
+                <SettingsGroup>
+                  <SettingsRow title="Status" description="OpenAI models via API key">
+                    <span className={`flex items-center gap-1.5 text-[11px] ${openAiApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${openAiApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
+                      {openAiApiKey ? 'Connected' : 'Not set'}
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow title="API key" description="Stored locally — never uploaded" stack>
+                    <div className="flex items-center gap-2">
+                      <input type="password" value={openAiApiKeyInput} onChange={(e) => setOpenAiApiKeyInput(e.target.value)} placeholder="sk-..." className={`${rowInputClass} flex-1`} />
+                      <SecondaryButton onClick={() => { setOpenAiApiKeyInput(''); setOpenAiApiKey(null); addToast('Cleared', 'info'); }}>Clear</SecondaryButton>
+                      <PrimaryButton onClick={() => { setOpenAiApiKey(openAiApiKeyInput.trim() || null); addToast(openAiApiKeyInput.trim() ? 'OpenAI key saved' : 'OpenAI key cleared', 'success'); }}>Save</PrimaryButton>
+                    </div>
+                  </SettingsRow>
+                  <SettingsRow title="Default model" description="Preselected in the model wizard">
+                    <select value={openAiModel} onChange={(e) => setOpenAiModel(e.target.value)} className={`${rowSelectClass} w-64`}>
+                      {[{ value: 'gpt-5.4', label: 'GPT-5.4' }, { value: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' }, { value: 'gpt-5-latest', label: 'GPT-5 Latest' }].map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </SettingsRow>
+                </SettingsGroup>
 
                 {currentSettings && (
                   <WebSearchSettingsSection
@@ -645,9 +550,7 @@ export function SettingsPage() {
                   <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Usage</h2>
                   <p className="mt-1 text-sm text-[#a09d96]">Token throughput and per-model breakdown across all turns</p>
                 </div>
-                <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-6">
-                  <ModelMetricsPanel />
-                </div>
+                  <ModelMetricsPanel variant="page" />
               </>
             )}
 

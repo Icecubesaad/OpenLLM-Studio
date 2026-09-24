@@ -6,6 +6,7 @@ import {
   restoreDatabase,
   type DatabaseBackupInfo,
 } from '../lib/coding/tauri';
+import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -92,26 +93,21 @@ export function BackupSection() {
   };
 
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      <div className="flex items-center justify-between mb-2">
-        <div>
-          <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">backup</div>
-            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Backup & restore</h3>
-          </>
-          <p className="text-xs text-[#6c6a64] mt-0.5">
-            Snapshot your conversations, sessions and settings. A safety backup is taken
-            automatically before every app-version migration.
-          </p>
-        </div>
-        <button
-          onClick={() => void handleBackup()}
-          disabled={backingUp}
-          className="flex-shrink-0 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#5a9a6e] hover:bg-[#4A8460] text-white transition-colors disabled:opacity-50"
-        >
-          {backingUp ? 'Backing up…' : 'Back up now'}
-        </button>
-      </div>
+    <div>
+      <GroupHeader
+        eyebrow="backup"
+        title="Backup & restore"
+        hint="Snapshot your conversations, sessions and settings. A safety backup is taken automatically before every app-version migration."
+        action={
+          <button
+            onClick={() => void handleBackup()}
+            disabled={backingUp}
+            className="h-9 px-4 text-[11px] font-medium rounded-lg bg-[#5a9a6e] hover:bg-[#4A8460] text-white transition-colors disabled:opacity-50"
+          >
+            {backingUp ? 'Backing up…' : 'Back up now'}
+          </button>
+        }
+      />
 
       {notice && (
         <div
@@ -136,15 +132,13 @@ export function BackupSection() {
             </p>
           </div>
         ) : (
-          <ul className="divide-y divide-[rgba(250,249,245,0.05)] border border-[rgba(250,249,245,0.05)] rounded-lg overflow-hidden">
+          <SettingsGroup>
             {backups.map((backup) => (
-              <li key={backup.path} className="flex items-center gap-3 px-3 py-2.5 bg-[#252320]">
-                <div className="min-w-0 flex-1">
-                  <p className="text-[12px] text-[#e8e4dc] font-mono truncate">{backup.name}</p>
-                  <p className="text-[10px] text-[#6c6a64] mt-0.5">
-                    {formatSize(backup.sizeBytes)} · {formatDate(backup.createdAt)}
-                  </p>
-                </div>
+              <SettingsRow
+                key={backup.path}
+                title={<span className="font-mono text-[12.5px] truncate">{backup.name}</span>}
+                description={`${formatSize(backup.sizeBytes)} · ${formatDate(backup.createdAt)}`}
+              >
                 {confirmingPath === backup.path ? (
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <span className="text-[10px] text-[#a09d96] mr-1">Restore this backup?</span>
@@ -199,9 +193,9 @@ export function BackupSection() {
                     </button>
                   </div>
                 )}
-              </li>
+              </SettingsRow>
             ))}
-          </ul>
+          </SettingsGroup>
         )}
       </div>
     </div>

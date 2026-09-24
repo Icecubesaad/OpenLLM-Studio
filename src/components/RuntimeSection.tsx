@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
 
 interface BinaryStatus {
   variant: string;
@@ -77,24 +78,20 @@ export function RuntimeSection() {
   const installedCount = statuses?.filter(s => s.installed).length ?? 0;
 
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      <div className="flex items-center justify-between mb-2">
-        <div>
-          <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">runtime</div>
-            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Runtime Engine</h3>
-          </>
-          <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">
-            {installedCount} backend{installedCount !== 1 ? 's' : ''} installed
-          </p>
-        </div>
-        <button
-          onClick={() => setExpanded(!expanded)}
-          className="text-[11px] font-medium text-[#a09d96] hover:text-[#D47A5A] transition-colors"
-        >
-          {expanded ? 'Collapse' : 'Manage backends'}
-        </button>
-      </div>
+    <div>
+      <GroupHeader
+        eyebrow="runtime"
+        title="Runtime Engine"
+        hint={`${installedCount} backend${installedCount !== 1 ? 's' : ''} installed`}
+        action={
+          <button
+            onClick={() => setExpanded(!expanded)}
+            className="h-9 px-4 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+          >
+            {expanded ? 'Collapse' : 'Manage backends'}
+          </button>
+        }
+      />
 
       {statuses === null && (
         <div className="mt-4 space-y-2" data-testid="runtime-loading">
@@ -132,7 +129,7 @@ export function RuntimeSection() {
       )}
 
       {statuses !== null && expanded && (
-        <div className="mt-4 space-y-2">
+        <SettingsGroup>
           {statuses.map((status) => {
             const variantKey = extractVariantKey(status.variant);
             const info = VARIANT_LABELS[variantKey] || { name: variantKey, description: '', size: '' };
@@ -140,42 +137,35 @@ export function RuntimeSection() {
             const isDownloading = downloading === variantKey;
 
             return (
-              <div key={variantKey} className={`p-3 rounded-lg border border-[rgba(250,249,245,0.05)] transition-all ${status.installed ? 'bg-[#252320]' : 'bg-[#1a1a18]'}`}>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    {status.installed ? (
-                      <div className="w-7 h-7 rounded-md bg-[rgba(90,154,110,0.12)] flex items-center justify-center">
-                        <svg className="w-3.5 h-3.5 text-[#5a9a6e]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" /></svg>
-                      </div>
-                    ) : (
-                      <div className="w-7 h-7 rounded-md bg-[#252320] flex items-center justify-center">
-                        <svg className="w-3.5 h-3.5 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                      </div>
-                    )}
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-[#e8e4dc]">{info.name}</span>
-                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">Recommended</span>}
-                        {status.installed && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(90,154,110,0.12)] text-[#5a9a6e] rounded-full">Installed</span>}
-                      </div>
-                      <p className="text-[11px] text-[#6c6a64] mt-0.5">{info.description}</p>
-                    </div>
-                  </div>
-                  {!status.installed && (
-                    <button
-                      onClick={() => handleDownload(variantKey)}
-                      disabled={downloading !== null}
-                      className={`px-3 py-1.5 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#C15F3C]/50 text-white cursor-wait' : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'}`}
-                    >
-                      {isDownloading ? 'Downloading...' : `Download ${info.size}`}
-                    </button>
-                  )}
-                </div>
-              </div>
+              <SettingsRow
+                key={variantKey}
+                title={
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${status.installed ? 'bg-[#5a9a6e]' : 'bg-[#4a4844]'}`}
+                    />
+                    {info.name}
+                    {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">Recommended</span>}
+                  </span>
+                }
+                description={info.description}
+              >
+                {status.installed ? (
+                  <span className="text-[11px] font-mono text-[#5a9a6e]">installed</span>
+                ) : (
+                  <button
+                    onClick={() => handleDownload(variantKey)}
+                    disabled={downloading !== null}
+                    className={`h-8 px-3 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#C15F3C]/50 text-white cursor-wait' : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'}`}
+                  >
+                    {isDownloading ? 'Downloading…' : `Download ${info.size}`}
+                  </button>
+                )}
+              </SettingsRow>
             );
           })}
-          <p className="text-[11px] text-[#6c6a64] mt-3">Binaries are stored in your app data folder and used for local inference.</p>
-        </div>
+          <p className="text-[11px] text-[#6c6a64] px-5 py-3">Binaries are stored in your app data folder and used for local inference.</p>
+        </SettingsGroup>
       )}
     </div>
   );

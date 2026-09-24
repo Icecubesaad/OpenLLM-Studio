@@ -1,6 +1,7 @@
 import type { OptimizationSettings, HardwareInfo } from '../lib/types';
 import { useState, useEffect } from 'react';
 import { runtimeBench, runtimeVersion, type BenchResult } from '../lib/coding/tauri';
+import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
 
 interface OptimizationSettingsSectionProps {
   settings: OptimizationSettings | null;
@@ -84,29 +85,25 @@ export function OptimizationSettingsSection({
   const isCpuOnly = hardwareInfo?.gpu_backend === 'cpu_only';
 
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      <button
-        type="button"
-        onClick={() => setExpanded((e) => !e)}
-        className="w-full mb-1 flex items-center justify-between text-left"
-        aria-expanded={expanded}
-      >
-        <div>
-          <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">performance</div>
-          <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Optimization Settings</h3>
-          <p className="text-sm text-[#a09d96] mt-1">
-            Context {settings.num_ctx.toLocaleString()} · {settings.gpu_mode || 'GPU auto'} · {settings.num_thread ?? 'auto'} threads
-          </p>
-        </div>
-        <svg
-          className={`w-4 h-4 text-[#6c6a64] transition-transform ${expanded ? 'rotate-180' : ''}`}
-          fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
+    <div>
+      <GroupHeader
+        eyebrow="performance"
+        title="Optimization Settings"
+        hint={`Context ${settings.num_ctx.toLocaleString()} · ${settings.gpu_mode || 'GPU auto'} · ${settings.num_thread ?? 'auto'} threads`}
+        action={
+          <button
+            type="button"
+            onClick={() => setExpanded((e) => !e)}
+            aria-expanded={expanded}
+            className="h-9 px-4 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+          >
+            {expanded ? 'Collapse' : 'Tune'}
+          </button>
+        }
+      />
+      {expanded && <SettingsGroup>
+        <div className="px-5 py-4 space-y-6">
 
-      {expanded && <div className="space-y-6">
         <div>
           <div className="flex justify-between items-center mb-3 gap-3">
             <label className="text-sm text-[#B1ADA1]">Context Length</label>
@@ -474,24 +471,25 @@ export function OptimizationSettingsSection({
           </p>
         </div>
 
-      </div>}
+        </div>
 
-        <div className="flex gap-3 pt-4 border-t border-[#2A2A2A]">
-          <button
-            onClick={onSave}
-            disabled={isSaving}
-            className="flex-1 px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-xl text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {isSaving ? 'Saving...' : 'Save Settings'}
-          </button>
+        <SettingsRow title="Apply changes" description="Writes the tuning above to the database">
           <button
             onClick={onReset}
             disabled={isSaving}
-            className="px-4 py-2.5 bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#333333] text-white rounded-xl text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="h-9 px-4 text-xs font-medium text-[#a09d96] hover:text-[#e8e4dc] rounded-lg transition-colors disabled:opacity-50"
           >
             Reset
           </button>
-        </div>
-      </div>
+          <button
+            onClick={onSave}
+            disabled={isSaving}
+            className="h-9 px-4 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {isSaving ? 'Saving…' : 'Save Settings'}
+          </button>
+        </SettingsRow>
+      </SettingsGroup>}
+    </div>
   );
 }

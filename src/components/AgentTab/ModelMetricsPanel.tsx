@@ -47,7 +47,7 @@ export function MetricsIcon({ className }: { className?: string }) {
   );
 }
 
-export function ModelMetricsPanel({ dbPath }: { dbPath?: string | null }) {
+export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: string | null; variant?: 'panel' | 'page' }) {
   const [stats, setStats] = useState<UsageStats | null>(null);
   const [byModel, setByModel] = useState<UsageByModel[]>([]);
   const [recent, setRecent] = useState<UsageRecentRecord[]>([]);
@@ -109,11 +109,50 @@ export function ModelMetricsPanel({ dbPath }: { dbPath?: string | null }) {
     ? stats.total_duration_ms / stats.total_completions
     : 0;
 
+  if (variant === 'page') {
+    return (
+      <div className="space-y-4" data-testid="model-metrics-panel">
+        {/* zcode-style stat strip: one card, big numbers, hairline dividers */}
+        <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] grid grid-cols-5 divide-x divide-[rgba(250,249,245,0.05)]">
+          {([
+            ['Total turns', fmtInt(stats.total_completions)],
+            ['Total tokens', fmtInt(stats.total_tokens)],
+            ['Prompt tokens', fmtInt(stats.total_prompt_tokens)],
+            ['Generated', fmtInt(stats.total_completion_tokens)],
+            ['Avg speed', `${fmtNum(tps)} tok/s`],
+          ] as const).map(([label, value]) => (
+            <div key={label} className="px-5 py-4 text-center">
+              <div className="text-[20px] font-mono text-[#faf9f5]">{value}</div>
+              <div className="text-[11px] text-[#6c6a64] mt-0.5">{label}</div>
+            </div>
+          ))}
+        </div>
+
+        {byModel.length > 0 && (
+          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] divide-y divide-[rgba(250,249,245,0.05)] overflow-hidden">
+            {byModel.map((m) => (
+              <div key={m.model_name} className="flex items-center justify-between px-5 py-3.5">
+                <span className="font-mono text-[12.5px] text-[#e8e4dc] truncate">{m.model_name || 'unknown'}</span>
+                <span className="font-mono text-[12px] text-[#a09d96] tabular-nums shrink-0">
+                  {fmtInt(m.completions)} turns · {fmtInt(m.total_tokens)} tokens
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {recent.some((r) => r.duration_ms && r.duration_ms > 0) && (
+          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5">
+            <div className="text-[12px] text-[#6c6a64] mb-3">Generation speed — last {recent.length} turns (tok/s)</div>
+            <ThroughputChart records={recent} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="h-full overflow-y-auto p-3 space-y-3" data-testid="model-metrics-panel">
-      <div className="text-[11px] uppercase tracking-wide text-[#6c6a64]">
-        Local inference performance
-      </div>
 
       <div className="grid grid-cols-2 gap-2">
         <div className="rounded-lg border border-[rgba(250,249,245,0.06)] bg-[#161614] p-3">

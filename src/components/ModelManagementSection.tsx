@@ -1,26 +1,7 @@
 import { useModels } from '../hooks/useModels';
 import { useModelDelete } from '../hooks/useModelDelete';
 import { LoadingSpinner } from './LoadingSpinner';
-
-function SectionCard({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      {children}
-    </div>
-  );
-}
-
-function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
-  return (
-    <div className="mb-5">
-      <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">management</div>
-            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
-          </>
-      {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
-    </div>
-  );
-}
+import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
 
 export function ModelManagementSection() {
   const { installedModels, isLoading, error, refreshModels } = useModels();
@@ -31,10 +12,8 @@ export function ModelManagementSection() {
   };
 
   return (
-    <SectionCard>
-      <SectionTitle hint="Remove models you no longer need to free up disk space">
-        Model Management
-      </SectionTitle>
+    <div>
+      <GroupHeader eyebrow="management" title="Model Management" hint="Remove models you no longer need to free up disk space" />
 
       {error && (
         <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
@@ -64,7 +43,7 @@ export function ModelManagementSection() {
           </button>
         </div>
       ) : (
-        <div className="space-y-2">
+        <SettingsGroup>
           {installedModels.map((model) => {
             const sizeInGB = model.size / (1024 * 1024 * 1024);
             const sizeDisplay = sizeInGB >= 1
@@ -77,27 +56,15 @@ export function ModelManagementSection() {
             });
 
             return (
-              <div
+              <SettingsRow
                 key={model.name}
-                className="flex items-center justify-between p-4 bg-[#1a1a18] rounded-xl border border-[rgba(250,249,245,0.05)] hover:border-[rgba(250,249,245,0.1)] transition-colors"
+                title={<span className="truncate">{model.name}{model.source === 'external' && <span className="ml-2 px-1.5 py-0.5 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] rounded text-[10px] text-[#6c6a64]">external</span>}</span>}
+                description={<span className="font-mono">{sizeDisplay} · {modifiedDate}</span>}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-sm font-medium text-[#e8e4dc] truncate">{model.name}</h4>
-                    {model.source === 'external' && (
-                      <span className="px-1.5 py-0.5 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] rounded text-[10px] text-[#6c6a64] flex-shrink-0">
-                        external
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[#6c6a64] font-mono mt-0.5">
-                    {sizeDisplay} · {modifiedDate}
-                  </p>
-                </div>
                 {model.source === 'external' ? (
                   <button
                     disabled
-                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#6c6a64] bg-[rgba(250,249,245,0.03)] rounded-lg opacity-50 cursor-not-allowed whitespace-nowrap"
+                    className="h-8 px-3 text-xs font-medium text-[#6c6a64] rounded-lg opacity-50 cursor-not-allowed"
                     title="External models are managed in Settings > External Model Directories"
                   >
                     External
@@ -106,16 +73,16 @@ export function ModelManagementSection() {
                   <button
                     onClick={() => handleDelete(model.name)}
                     disabled={isDeleting}
-                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(250,249,245,0.04)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                    className="h-8 px-3 text-xs font-medium text-[#E07070] hover:bg-[rgba(224,112,112,0.1)] rounded-lg transition-colors disabled:opacity-50"
                   >
                     Delete
                   </button>
                 )}
-              </div>
+              </SettingsRow>
             );
           })}
-        </div>
+        </SettingsGroup>
       )}
-    </SectionCard>
+    </div>
   );
 }
