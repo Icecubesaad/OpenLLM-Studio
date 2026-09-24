@@ -87,7 +87,6 @@ export function OptimizationSettingsSection({
   return (
     <div>
       <GroupHeader
-        eyebrow="performance"
         title="Optimization Settings"
         hint={`Context ${settings.num_ctx.toLocaleString()} · ${settings.gpu_mode || 'GPU auto'} · ${settings.num_thread ?? 'auto'} threads`}
         action={

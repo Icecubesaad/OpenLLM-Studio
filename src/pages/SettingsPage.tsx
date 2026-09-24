@@ -299,12 +299,14 @@ export function SettingsPage() {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
-          <div className="px-10 pt-20 pb-8 max-w-4xl space-y-6">
+          <div className="mx-auto w-full max-w-[820px] px-8 pt-14 pb-16 space-y-5">
             {activeTab === 'general' && (
               <>
-                <div className="max-w-4xl">
-                  <GroupHeader eyebrow="system" title="General" hint="Hardware, runtime, and performance settings" />
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">General</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Hardware, runtime, and performance settings</p>
                 </div>
+                <GroupHeader title="User" action={<PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>} />
                 <SettingsGroup>
                   <SettingsRow title="Name" description="Your display name across the app">
                     <input type="text" value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="Your name" className={`${rowInputClass} w-72`} />
@@ -312,11 +314,17 @@ export function SettingsPage() {
                   <SettingsRow title="Email" description="Contact email for your profile">
                     <input type="email" value={profileEmail} onChange={(e) => setProfileEmail(e.target.value)} placeholder="you@example.com" className={`${rowInputClass} w-72`} />
                   </SettingsRow>
-                  <SettingsRow title="Save profile" description="Applies the name and email above">
-                    <PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>
-                  </SettingsRow>
                 </SettingsGroup>
 
+                <GroupHeader
+                  title="Proxy"
+                  action={
+                    <>
+                      <SecondaryButton onClick={handleClearProxy}>Clear</SecondaryButton>
+                      <PrimaryButton onClick={handleSaveProxy}>Save Proxy</PrimaryButton>
+                    </>
+                  }
+                />
                 <SettingsGroup>
                   <SettingsRow title="HTTP Proxy" description="Applied to model downloads">
                     <input type="text" value={proxyHttp} onChange={(e) => setProxyHttp(e.target.value)} placeholder="http://proxy:8080" className={`${rowInputClass} w-72`} />
@@ -327,20 +335,15 @@ export function SettingsPage() {
                   <SettingsRow title="No Proxy" description="Hosts that bypass the proxy">
                     <input type="text" value={proxyNoProxy} onChange={(e) => setProxyNoProxy(e.target.value)} placeholder="localhost,127.0.0.1" className={`${rowInputClass} w-72`} />
                   </SettingsRow>
-                  <SettingsRow title="Apply proxy settings" description="Writes the values above to the backend">
-                    <SecondaryButton onClick={handleClearProxy}>Clear</SecondaryButton>
-                    <PrimaryButton onClick={handleSaveProxy}>Save Proxy</PrimaryButton>
-                  </SettingsRow>
-                </SettingsGroup>
+</SettingsGroup>
               </>
             )}
 
             {activeTab === 'runtime' && (
               <>
-                <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">runtime</div>
-                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Runtime</h2>
-                  <p className="mt-1 text-sm text-[#a09d96]">Hardware detection, binary runtimes, and performance tuning</p>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Runtime</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Hardware detection, binary runtimes, and performance tuning</p>
                 </div>
                 <HardwareInfoSection
                   hardwareInfo={hardwareInfo}
@@ -384,10 +387,9 @@ export function SettingsPage() {
             )}
             {activeTab === 'models' && (
               <>
-                <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">models</div>
-                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Models</h2>
-                  <p className="mt-1 text-sm text-[#a09d96]">Storage, external directories, and model management</p>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Models</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Storage, external directories, and model management</p>
                 </div>
                 {dbPath && <ModelStorageSection dbPath={dbPath} />}
 
@@ -399,16 +401,15 @@ export function SettingsPage() {
             )}
             {activeTab === 'integrations' && (
               <>
-                <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">connections</div>
-                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Integrations</h2>
-                  <p className="mt-1 text-sm text-[#a09d96]">Connect cloud providers and external services</p>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Integrations</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Connect cloud providers and external services</p>
                 </div>
 
                 {/* HuggingFace — full width */}
                 <HfTokenSection token={token} username={username} onValidate={handleValidateToken} onClear={clearToken} isValidating={isValidating} />
 
-                <GroupHeader eyebrow="cloud providers" title="Cloud Providers" hint="Manage API keys and default wizard models for cloud providers" />
+                <GroupHeader title="Cloud Providers" hint="Manage API keys and default wizard models for cloud providers" />
 
                 <SettingsGroup>
                   <SettingsRow title="Model wizard provider" description="The onboarding wizard runs separately from chats — pick which provider it suggests models from">
@@ -530,10 +531,9 @@ export function SettingsPage() {
 
                         {activeTab === 'diagnostics' && (
               <>
-                <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">diagnostics</div>
-                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Diagnostics</h2>
-                  <p className="mt-1 text-sm text-[#a09d96]">Logs, health checks, and troubleshooting</p>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Diagnostics</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Logs, health checks, and troubleshooting</p>
                 </div>
                 <DiagnosticsSection />
 
@@ -545,10 +545,9 @@ export function SettingsPage() {
 
             {activeTab === 'usage' && (
               <>
-                <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">usage</div>
-                  <h2 className="mt-1 font-display text-2xl tracking-display text-[#e8e4dc]">Usage</h2>
-                  <p className="mt-1 text-sm text-[#a09d96]">Token throughput and per-model breakdown across all turns</p>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Usage stats</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Token throughput and per-model breakdown across all turns</p>
                 </div>
                   <ModelMetricsPanel variant="page" />
               </>
@@ -556,10 +555,9 @@ export function SettingsPage() {
 
             {activeTab === 'about' && (
               <>
-                <div className="max-w-4xl">
-                  <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">about</div>
-                  <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">About</h2>
-                  <p className="text-sm text-[#a09d96] mt-1">OpenLLM Studio</p>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">About</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">OpenLLM Studio</p>
                 </div>
                 <SectionCard>
                   <div className="text-center">

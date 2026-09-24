@@ -52,6 +52,8 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
   const [byModel, setByModel] = useState<UsageByModel[]>([]);
   const [recent, setRecent] = useState<UsageRecentRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [heatMode, setHeatMode] = useState<'daily' | 'weekly' | 'cumulative'>('daily');
+  const [rangeDays, setRangeDays] = useState<7 | 30>(7);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,7 +62,7 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
         const [stats, byModel, recent] = await Promise.all([
           invoke<UsageStats>('get_usage_stats', { query: null }),
           invoke<UsageByModel[]>('get_usage_by_model', {}),
-          invoke<UsageRecentRecord[]>('get_usage_recent', { limit: 40 }),
+          invoke<UsageRecentRecord[]>('get_usage_recent', { limit: 200 }),
         ]);
         if (cancelled) return;
         setStats(stats);
@@ -110,41 +112,249 @@ export function ModelMetricsPanel({ dbPath, variant = 'panel' }: { dbPath?: stri
     : 0;
 
   if (variant === 'page') {
+    const hasUsage = stats.total_completions > 0 || recent.length > 0;
+
+    // Tokens per local day from the recent-turn feed.
+    const dayKey = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const byDay = new Map<string, { tokens: number; models: Map<string, number> }>();
+    for (const r of recent) {
+      const d = new Date(r.created_at);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = dayKey(d);
+      const entry = byDay.get(key) ?? { tokens: 0, models: new Map<string, number>() };
+      entry.tokens += r.completion_tokens || 0;
+      entry.models.set(r.model_name || 'unknown', (entry.models.get(r.model_name || 'unknown') ?? 0) + (r.completion_tokens || 0));
+      byDay.set(key, entry);
+    }
+
+    const fmtCompact = (n: number) => {
+      if (Math.abs(n) >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+      if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+      if (Math.abs(n) >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+      return fmtInt(n);
+    };
+
+    // ── Token-activity heatmap: 12 week-columns × 7 weekday rows ──
+    const today = new Date();
+    const weeks = 12;
+    const gridStart = new Date(today);
+    gridStart.setDate(today.getDate() - (weeks * 7 - 1) - today.getDay());
+    const cells: { key: string; tokens: number; date: Date }[][] = Array.from({ length: 7 }, () => []);
+    let maxDayTokens = 0;
+    for (let w = 0; w < weeks; w++) {
+      for (let dow = 0; dow < 7; dow++) {
+        const d = new Date(gridStart);
+        d.setDate(gridStart.getDate() + w * 7 + dow);
+        const key = dayKey(d);
+        const tokens = byDay.get(key)?.tokens ?? 0;
+        maxDayTokens = Math.max(maxDayTokens, tokens);
+        cells[dow].push({ key, tokens, date: d });
+      }
+    }
+    const cum = new Map<string, number>();
+    let running = 0;
+    for (let w = 0; w < weeks; w++) {
+      for (let dow = 0; dow < 7; dow++) {
+        const cell = cells[dow][w];
+        running += cell.tokens;
+        cum.set(cell.key, running);
+      }
+    }
+    const heatValue = (key: string, tokens: number) => {
+      if (heatMode === 'daily') return tokens;
+      if (heatMode === 'cumulative') return cum.get(key) ?? 0;
+      // weekly keeps day-level cells; intensity normalizes against the busiest
+      // single day so quiet weeks read calmer than the daily view.
+      return tokens;
+    };
+    const heatMax = heatMode === 'cumulative' ? Math.max(...cum.values(), 1) : maxDayTokens || 1;
+    const heatColor = (tokens: number) => {
+      const v = heatValue('', tokens);
+      if (v <= 0) return 'rgba(250,249,245,0.05)';
+      const t = Math.min(v / heatMax, 1);
+      const steps = [0.25, 0.45, 0.65, 0.85, 1];
+      const alpha = steps[Math.min(Math.floor(t * steps.length), steps.length - 1)];
+      return `rgba(193,95,60,${alpha})`;
+    };
+    const monthLabels: { left: number; label: string }[] = [];
+    for (let w = 0; w < weeks; w++) {
+      const d = cells[0][w].date;
+      if (d.getDate() <= 7) {
+        monthLabels.push({ left: (w / weeks) * 100, label: d.toLocaleString('en-US', { month: 'short' }) });
+      }
+    }
+
+    // ── Daily token trend for the selected range ──
+    const days: { key: string; label: string; total: number; perModel: Map<string, number> }[] = [];
+    for (let i = rangeDays - 1; i >= 0; i--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - i);
+      const key = dayKey(d);
+      days.push({ key, label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), total: 0, perModel: new Map() });
+    }
+    for (const day of days) {
+      const entry = byDay.get(day.key);
+      if (!entry) continue;
+      day.total = entry.tokens;
+      day.perModel = entry.models;
+    }
+    const modelTotals = new Map<string, number>();
+    for (const day of days) day.perModel.forEach((v, m) => modelTotals.set(m, (modelTotals.get(m) ?? 0) + v));
+    const topModels = [...modelTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => m);
+    const SERIES_COLORS = ['#4A9EDE', '#5A9A6E'];
+    const chartMax = Math.max(...days.map((d) => d.total), 1);
+    const W = 600; const H = 150;
+    const x = (i: number) => (days.length <= 1 ? W / 2 : (i / (days.length - 1)) * (W - 20) + 10);
+    const y = (v: number) => H - 8 - (v / chartMax) * (H - 24);
+    const lineFor = (model: string | null) =>
+      days.map((d, i) => {
+        const v = model === null ? d.total : (d.perModel.get(model) ?? 0);
+        return `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+      }).join(' ');
+
+    const Segmented = <T extends string | number>({ options, value, onChange }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) => (
+      <div className="inline-flex items-center bg-[#252320] border border-[rgba(250,249,245,0.07)] rounded-lg p-0.5">
+        {options.map((opt) => (
+          <button
+            key={String(opt.value)}
+            type="button"
+            onClick={() => onChange(opt.value)}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+              opt.value === value ? 'bg-[#faf9f5] text-[#141413]' : 'text-[#a09d96] hover:text-[#e8e4dc]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    );
+
     return (
       <div className="space-y-4" data-testid="model-metrics-panel">
-        {/* zcode-style stat strip: one card, big numbers, hairline dividers */}
+        {/* Stat strip */}
         <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] grid grid-cols-5 divide-x divide-[rgba(250,249,245,0.05)]">
           {([
+            ['Total tokens', fmtCompact(stats.total_tokens)],
             ['Total turns', fmtInt(stats.total_completions)],
-            ['Total tokens', fmtInt(stats.total_tokens)],
-            ['Prompt tokens', fmtInt(stats.total_prompt_tokens)],
-            ['Generated', fmtInt(stats.total_completion_tokens)],
+            ['Prompt tokens', fmtCompact(stats.total_prompt_tokens)],
+            ['Generated', fmtCompact(stats.total_completion_tokens)],
             ['Avg speed', `${fmtNum(tps)} tok/s`],
           ] as const).map(([label, value]) => (
-            <div key={label} className="px-5 py-4 text-center">
-              <div className="text-[20px] font-mono text-[#faf9f5]">{value}</div>
+            <div key={label} className="px-4 py-4 text-center">
+              <div className="text-[20px] font-semibold text-[#faf9f5] tabular-nums">{value}</div>
               <div className="text-[11px] text-[#6c6a64] mt-0.5">{label}</div>
             </div>
           ))}
         </div>
 
+        {/* Token activity */}
+        <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5">
+          <div className="flex items-center justify-between mb-4">
+            <span className="text-[13px] font-medium text-[#e8e4dc]">Token activity</span>
+            <Segmented
+              options={[{ value: 'daily' as const, label: 'Daily' }, { value: 'weekly' as const, label: 'Weekly' }, { value: 'cumulative' as const, label: 'Cumulative' }]}
+              value={heatMode}
+              onChange={setHeatMode}
+            />
+          </div>
+          <div>
+            <div className="grid grid-rows-7 gap-[3px]">
+              {cells.map((row, dow) => (
+                <div key={dow} className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${weeks}, 1fr)` }}>
+                  {row.map((cell) => (
+                    <span
+                      key={cell.key}
+                      title={`${cell.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} — ${fmtInt(cell.tokens)} tokens`}
+                      className="h-2.5 w-full rounded-[3px]"
+                      style={{ backgroundColor: heatColor(cell.tokens) }}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="relative h-4 mt-2">
+              {monthLabels.map((m, i) => (
+                <span
+                  key={i}
+                  className="absolute text-[10px] text-[#6c6a64]"
+                  style={{ left: `${m.left}%` }}
+                >
+                  {m.label}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Time range */}
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[13px] font-medium text-[#e8e4dc]">Time range</span>
+          <Segmented
+            options={[{ value: 7 as const, label: 'Last 7 days' }, { value: 30 as const, label: 'Last 30 days' }]}
+            value={rangeDays}
+            onChange={setRangeDays}
+          />
+        </div>
+
+        {/* Daily token trend */}
+        <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5">
+          <div className="text-[13px] font-medium text-[#e8e4dc] mb-4">Daily token trend chart</div>
+          {hasUsage ? (
+            <>
+              <div className="flex items-center gap-4 mb-3">
+                {topModels.map((m, i) => (
+                  <span key={m} className="flex items-center gap-1.5 text-[11px] text-[#a09d96]">
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }} />
+                    {m}
+                  </span>
+                ))}
+                {topModels.length === 0 && (
+                  <span className="flex items-center gap-1.5 text-[11px] text-[#a09d96]">
+                    <span className="w-2 h-2 rounded-full bg-[#4A9EDE]" />
+                    all models
+                  </span>
+                )}
+              </div>
+              <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[150px]" preserveAspectRatio="none">
+                {[0.25, 0.5, 0.75].map((f) => (
+                  <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} stroke="rgba(250,249,245,0.05)" strokeWidth={1} />
+                ))}
+                {(topModels.length > 0 ? topModels : [null]).map((m, idx) => (
+                  <path
+                    key={m ?? 'all'}
+                    d={lineFor(m)}
+                    fill="none"
+                    stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                    strokeWidth={1.5}
+                    strokeLinecap="round"
+                  />
+                ))}
+              </svg>
+              <div className="flex justify-between text-[10px] text-[#6c6a64] mt-1">
+                {days.filter((_, i) => rangeDays === 7 || i % Math.ceil(days.length / 5) === 0 || i === days.length - 1).map((d) => (
+                  <span key={d.key}>{d.label}</span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="py-10 text-center text-[12px] text-[#6c6a64]">
+              No usage recorded yet — run the agent and the trend appears here.
+            </div>
+          )}
+        </div>
+
+        {/* Per-model breakdown */}
         {byModel.length > 0 && (
           <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] divide-y divide-[rgba(250,249,245,0.05)] overflow-hidden">
             {byModel.map((m) => (
-              <div key={m.model_name} className="flex items-center justify-between px-5 py-3.5">
+              <div key={m.model_name} className="flex items-center justify-between px-4 py-3.5">
                 <span className="font-mono text-[12.5px] text-[#e8e4dc] truncate">{m.model_name || 'unknown'}</span>
                 <span className="font-mono text-[12px] text-[#a09d96] tabular-nums shrink-0">
-                  {fmtInt(m.completions)} turns · {fmtInt(m.total_tokens)} tokens
+                  {fmtInt(m.completions)} turns · {fmtCompact(m.total_tokens)} tokens
                 </span>
               </div>
             ))}
-          </div>
-        )}
-
-        {recent.some((r) => r.duration_ms && r.duration_ms > 0) && (
-          <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1f1e1b] p-5">
-            <div className="text-[12px] text-[#6c6a64] mb-3">Generation speed — last {recent.length} turns (tok/s)</div>
-            <ThroughputChart records={recent} />
           </div>
         )}
       </div>

@@ -80,7 +80,6 @@ export function RuntimeSection() {
   return (
     <div>
       <GroupHeader
-        eyebrow="runtime"
         title="Runtime Engine"
         hint={`${installedCount} backend${installedCount !== 1 ? 's' : ''} installed`}
         action={

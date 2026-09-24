@@ -24,7 +24,6 @@ export function HfTokenSection({ token, username, onValidate, onClear, isValidat
   return (
     <div>
       <GroupHeader
-        eyebrow="integrations"
         title="HuggingFace"
         hint="Connect to download models straight from the Hub"
         action={username ? (

@@ -13,7 +13,7 @@ export function ModelManagementSection() {
 
   return (
     <div>
-      <GroupHeader eyebrow="management" title="Model Management" hint="Remove models you no longer need to free up disk space" />
+      <GroupHeader title="Model Management" hint="Remove models you no longer need to free up disk space" />
 
       {error && (
         <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">

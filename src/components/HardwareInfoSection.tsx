@@ -25,7 +25,6 @@ export function HardwareInfoSection({
   return (
     <div>
       <GroupHeader
-        eyebrow="hardware"
         title="Hardware Information"
         hint="System specifications detected"
         action={

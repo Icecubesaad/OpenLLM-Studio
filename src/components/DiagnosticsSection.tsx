@@ -63,7 +63,6 @@ export function DiagnosticsSection() {
   return (
     <div>
       <GroupHeader
-        eyebrow="diagnostics"
         title="Diagnostics & Updates"
         hint={`v${APP_VERSION}`}
         action={<StatusBadge tone="muted">beta</StatusBadge>}

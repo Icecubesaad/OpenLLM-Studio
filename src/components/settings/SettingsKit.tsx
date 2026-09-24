@@ -26,7 +26,7 @@ export function SettingsRow({
 }) {
   if (stack) {
     return (
-      <div className="px-5 py-4">
+      <div className="px-4 py-3.5">
         <div className="flex items-center justify-between gap-6">
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-[#e8e4dc]">{title}</div>
@@ -38,7 +38,7 @@ export function SettingsRow({
     );
   }
   return (
-    <div className="flex items-center justify-between gap-6 px-5 py-4">
+    <div className="flex items-center justify-between gap-6 px-4 py-3.5">
       <div className="min-w-0">
         <div className="text-[13px] font-medium text-[#e8e4dc]">{title}</div>
         {description && <p className="text-[12px] text-[#6c6a64] mt-0.5 leading-relaxed">{description}</p>}
@@ -48,26 +48,32 @@ export function SettingsRow({
   );
 }
 
-/** Mono eyebrow + serif title, with an optional action button on the right. */
+/** zcode-style section label: small sans title, optional muted hint, action right. */
 export function GroupHeader({
-  eyebrow,
   title,
   hint,
   action,
 }: {
-  eyebrow: string;
   title: string;
   hint?: ReactNode;
   action?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 mb-3">
-      <div className="min-w-0">
-        <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">{eyebrow}</div>
-        <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{title}</h3>
-        {hint && <p className="text-xs text-[#6c6a64] mt-1 leading-relaxed">{hint}</p>}
+    <div className="flex items-center justify-between gap-4 mb-2">
+      <div className="flex items-baseline gap-2 min-w-0">
+        <span className="text-[13px] font-medium text-[#e8e4dc]">{title}</span>
+        {hint && <span className="text-[12px] text-[#6c6a64] truncate">{hint}</span>}
       </div>
-      {action && <div className="shrink-0">{action}</div>}
+      {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
+    </div>
+  );
+}
+
+/** Muted footnote row pinned inside a group card. */
+export function GroupFootnote({ children }: { children: ReactNode }) {
+  return (
+    <div className="px-4 py-2.5 text-[11px] text-[#6c6a64] leading-relaxed border-t border-[rgba(250,249,245,0.05)]">
+      {children}
     </div>
   );
 }

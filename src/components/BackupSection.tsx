@@ -95,7 +95,6 @@ export function BackupSection() {
   return (
     <div>
       <GroupHeader
-        eyebrow="backup"
         title="Backup & restore"
         hint="Snapshot your conversations, sessions and settings. A safety backup is taken automatically before every app-version migration."
         action={

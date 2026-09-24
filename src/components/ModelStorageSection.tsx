@@ -46,11 +46,7 @@ export function ModelStorageSection({ dbPath }: ModelStorageSectionProps) {
 
   return (
     <div>
-      <GroupHeader
-        eyebrow="storage"
-        title="Model Storage"
-        hint="Choose where new models downloaded through OpenLLM Studio are stored. To use existing GGUF models from other locations, add them in External Model Directories below."
-      />
+      <GroupHeader title="Model Storage" />
 
       {error && (
         <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">

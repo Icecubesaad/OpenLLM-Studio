@@ -90,9 +90,7 @@ export function ExternalModelsSection({ dbPath }: ExternalModelsSectionProps) {
   return (
     <div>
       <GroupHeader
-        eyebrow="external models"
         title="External Model Directories"
-        hint="Register directories containing GGUF models from other tools (LM Studio, manual downloads, etc.) to use them in OpenLLM Studio. Files are not moved or copied."
         action={
           <button
             onClick={handleAdd}
