@@ -8,6 +8,11 @@ import {
   openFolderDialog,
   type GlobalSkill,
 } from '../../lib/coding/tauri';
+import {
+  listRemoteSkills,
+  installRemoteSkill,
+  type RemoteSkillSummary,
+} from '../../lib/coding/skillsMarketplace';
 
 export interface SkillsBrowseDialogProps {
   workspaceRoot: string;
@@ -38,6 +43,12 @@ export function SkillsBrowseDialog({
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
+  const [ghOpen, setGhOpen] = useState(false);
+  const [ghRepo, setGhRepo] = useState('');
+  const [ghSkills, setGhSkills] = useState<RemoteSkillSummary[] | null>(null);
+  const [ghLoading, setGhLoading] = useState(false);
+  const [ghError, setGhError] = useState<string | null>(null);
+  const [ghInstalling, setGhInstalling] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -112,6 +123,51 @@ export function SkillsBrowseDialog({
     }
   };
 
+  const ghOwnerRepo = (): { owner: string; repo: string } | null => {
+    const m = /^([\w.-]+)\/([\w.-]+)$/.exec(ghRepo.trim());
+    return m ? { owner: m[1], repo: m[2] } : null;
+  };
+
+  const handleGhList = async () => {
+    const source = ghOwnerRepo();
+    if (!source) {
+      showToast('error', 'Enter a GitHub repo as owner/repo');
+      return;
+    }
+    setGhLoading(true);
+    setGhError(null);
+    setGhSkills(null);
+    try {
+      const list = await listRemoteSkills(source);
+      setGhSkills(list);
+      if (list.length === 0) setGhError('No skills (SKILL.md files) found in that repo');
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGhLoading(false);
+    }
+  };
+
+  const handleGhInstall = async (skill: RemoteSkillSummary) => {
+    const source = ghOwnerRepo();
+    if (!source) return;
+    setGhInstalling(skill.name);
+    try {
+      const name = await installRemoteSkill(source, skill.skillPath, workspaceRoot);
+      showToast('info', `Installed "${name}" into .agents/skills`);
+      onAdded?.(name);
+      setGhOpen(false);
+      setGhRepo('');
+      setGhSkills(null);
+      setGhError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast('error', msg);
+    } finally {
+      setGhInstalling(null);
+    }
+  };
+
   return createPortal(
     <div className="fixed inset-0 z-[180] flex items-center justify-center bg-black/50 p-4">
       <div className="w-[560px] max-w-[92vw] max-h-[80vh] flex flex-col rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#111110] shadow-2xl overflow-hidden">
@@ -168,8 +224,73 @@ export function SkillsBrowseDialog({
             >
               Migrate legacy
             </button>
+            <button
+              type="button"
+              onClick={() => setGhOpen((o) => !o)}
+              className={`click-scale px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
+                ghOpen
+                  ? 'bg-[#C15F3C]/20 text-[#a09d96] border border-[#C15F3C]/30'
+                  : 'bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:bg-[rgba(250,249,245,0.12)] border border-[rgba(250,249,245,0.08)]'
+              }`}
+              title="Add a skill from a GitHub repo into .agents/skills"
+            >
+              Add from GitHub
+            </button>
           </div>
         </div>
+
+        {/* GitHub marketplace — install skills from a repo into .agents/skills */}
+        {ghOpen && (
+          <div className="px-4 py-3 border-b border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)]">
+            <div className="flex items-center gap-2">
+              <input
+                value={ghRepo}
+                onChange={(e) => setGhRepo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleGhList();
+                }}
+                placeholder="owner/repo (e.g. juliusbrussee/caveman)"
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#141413] border border-[rgba(250,249,245,0.10)] text-[12px] text-[#e8e4dc] placeholder-[#4a4844] outline-none focus:border-[#C15F3C]/50"
+                aria-label="GitHub repo"
+              />
+              <button
+                type="button"
+                onClick={() => void handleGhList()}
+                disabled={ghLoading}
+                className="click-scale px-3 py-1.5 rounded-lg text-[11px] font-medium bg-[#C15F3C]/15 text-[#C15F3C] hover:bg-[#C15F3C]/25 border border-[#C15F3C]/20 transition-colors disabled:opacity-50"
+              >
+                {ghLoading ? 'Listing…' : 'List skills'}
+              </button>
+            </div>
+            {ghError && (
+              <div className="mt-2 px-3 py-2 rounded-md bg-[#3a1f1f] border border-[#7a3030] text-[11px] text-[#ffb4b4] font-mono break-words">
+                {ghError}
+              </div>
+            )}
+            {ghSkills && ghSkills.length > 0 && (
+              <ul className="mt-2 space-y-1 max-h-40 overflow-y-auto">
+                {ghSkills.map((skill) => (
+                  <li key={skill.skillPath} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.05)]">
+                    <span className="text-[12px] text-[#e8e4dc] font-mono truncate">{skill.name}</span>
+                    <span className="text-[10px] text-[#6c6a64] font-mono truncate max-w-[45%]">{skill.skillPath}</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleGhInstall(skill)}
+                      disabled={ghInstalling === skill.name}
+                      className="click-scale px-2 py-1 rounded-md text-[10px] font-medium bg-[rgba(122,192,144,0.15)] text-[#7AC090] hover:bg-[rgba(122,192,144,0.25)] border border-[rgba(122,192,144,0.20)] transition-colors disabled:opacity-50 flex-shrink-0"
+                    >
+                      {ghInstalling === skill.name ? 'Installing…' : 'Install'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-2 text-[10px] text-[#4a4844]">
+              Installs into <span className="font-mono">.agents/skills/&lt;name&gt;/</span> and records the source in{' '}
+              <span className="font-mono">skills-lock.json</span>.
+            </p>
+          </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-2">

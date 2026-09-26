@@ -49,14 +49,14 @@ function buildCloudContextMap(): Record<string, number> {
 const CLOUD_CONTEXT_MAP = buildCloudContextMap();
 
 /**
- * Clamp a local context setting to a sane range used by the UI slider
- * (2k–128k) and llama-server.
+ * Clamp a local context setting to the Settings UI range (2k–256k).
+ * Matches OptimizationSettingsSection number input max (262144).
  */
 export function clampLocalContext(numCtx: number | undefined | null): number {
   if (numCtx == null || !Number.isFinite(numCtx) || numCtx <= 0) {
     return DEFAULT_EFFECTIVE_CTX;
   }
-  return Math.max(2048, Math.min(131072, Math.round(numCtx)));
+  return Math.max(2048, Math.min(262144, Math.round(numCtx)));
 }
 
 /**

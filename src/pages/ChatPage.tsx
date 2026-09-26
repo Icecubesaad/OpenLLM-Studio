@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { ChatInterface } from '../components/ChatInterface';
 import { useAppStore } from '../store/appStore';
@@ -24,6 +24,7 @@ interface ChatPageProps {
 
 export function ChatPage({ dbPath }: ChatPageProps) {
   const { installedModels } = useAppStore();
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const openRouterApiKey = useAppStore((s) => s.openRouterApiKey);
   const claudeApiKey = useAppStore((s) => s.claudeApiKey);
   const openAiApiKey = useAppStore((s) => s.openAiApiKey);
@@ -58,11 +59,13 @@ export function ChatPage({ dbPath }: ChatPageProps) {
   }, [currentConversationId, selectConversation]);
 
   // Seed draft model once installed models are known.
+  const hasSeededDraftRef = useRef(false);
   useEffect(() => {
-    if (!draftModelName && installedModels[0]?.name) {
+    if (!hasSeededDraftRef.current && installedModels[0]?.name) {
+      hasSeededDraftRef.current = true;
       setDraftModelName(installedModels[0].name);
     }
-  }, [draftModelName, installedModels]);
+  }, [installedModels]);
 
   // Resolve the conversation object to render. For the transient composer this is
   // a synthetic "New Chat"; for a real id it comes from the list. If a brand
@@ -127,7 +130,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
       opts.push({
         id: selectedId,
         name: selectedId,
-        provider: detectProvider(selectedId),
+        provider: detectProvider(selectedId || ''),
         description: getCloudModelDescription(selectedId) ?? undefined,
       });
     }
@@ -194,7 +197,7 @@ export function ChatPage({ dbPath }: ChatPageProps) {
       <CustomTitleBar />
 
       <div className="flex flex-1 overflow-hidden">
-        <div data-testid="conversation-list" className="w-64 border-r border-[rgba(250,249,245,0.07)] flex flex-col bg-[#1a1a18]">
+        <div data-testid="conversation-list" className={`w-64 border-r border-[rgba(250,249,245,0.07)] flex-col bg-[#1a1a18] ${appSidebarOpen ? 'flex' : 'hidden'}`}>
           <div className="p-4 pb-3">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-medium uppercase tracking-wider text-[#6c6a64]">Recents</span>

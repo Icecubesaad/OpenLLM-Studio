@@ -35,6 +35,11 @@ describe('getContextBudget', () => {
   });
   it('clamps absurd local values into the UI range', () => {
     expect(getContextBudget('local-x', 100)).toBe(2048);
-    expect(getContextBudget('local-x', 999_999)).toBe(131072);
+    expect(getContextBudget('local-x', 999_999)).toBe(262144);
+  });
+
+  it('honors a 130k-ish settings value (not the 20k default floor)', () => {
+    expect(getContextBudget('my-local-gguf', 131072)).toBe(131072);
+    expect(getContextBudget('my-local-gguf', 130_000)).toBe(130_000);
   });
 });

@@ -62,11 +62,20 @@ export function McpInstalledTab({
   const refresh = useCallback(async () => {
     setIsLoading(true);
     setErrorMsg(null);
+    if (!workspaceRoot) {
+      setServers([]);
+      setTools([]);
+      setConfigServers([]);
+      setProjectNames(new Set());
+      setErrorMsg('Open a workspace to manage MCP servers.');
+      setIsLoading(false);
+      return;
+    }
     try {
       const [status, cfg, discovered, projectOverrides] = await Promise.all([
-        mcpListServers(),
+        mcpListServers(workspaceRoot),
         mcpGetConfig(workspaceRoot),
-        mcpListTools(),
+        mcpListTools(workspaceRoot),
         mcpGetProjectOverrides(workspaceRoot),
       ]);
       setServers(status);
@@ -78,7 +87,7 @@ export function McpInstalledTab({
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [workspaceRoot]);
 
   useEffect(() => {
     refresh();
@@ -104,7 +113,8 @@ export function McpInstalledTab({
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      const result = await mcpStartAll();
+      if (!workspaceRoot) throw new Error('Open a workspace before starting MCP servers.');
+      const result = await mcpStartAll(workspaceRoot);
       const parts: string[] = [];
       if (result.started.length > 0) {
         parts.push(`Started ${result.started.length} server${result.started.length === 1 ? '' : 's'}`);
@@ -123,14 +133,15 @@ export function McpInstalledTab({
       setErrorMsg(msg);
       onShowToast?.('error', msg);
     }
-  }, [refresh, onShowToast]);
+  }, [refresh, onShowToast, workspaceRoot]);
 
   const stopOne = useCallback(async (name: string) => {
     setBusyServer(name);
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      await mcpStopServer(name);
+      if (!workspaceRoot) throw new Error('Open a workspace before stopping MCP servers.');
+      await mcpStopServer(name, workspaceRoot);
       setInfoMsg(`Stopped ${name}`);
       onShowToast?.('info', `Stopped ${name}`);
       await refresh();
@@ -141,14 +152,15 @@ export function McpInstalledTab({
     } finally {
       setBusyServer(null);
     }
-  }, [refresh, onShowToast]);
+  }, [refresh, onShowToast, workspaceRoot]);
 
   const startOne = useCallback(async (name: string) => {
     setBusyServer(name);
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      await mcpStartServer(name);
+      if (!workspaceRoot) throw new Error('Open a workspace before starting MCP servers.');
+      await mcpStartServer(name, workspaceRoot);
       setInfoMsg(`Started ${name}`);
       onShowToast?.('info', `Started ${name}`);
       await refresh();
@@ -159,14 +171,15 @@ export function McpInstalledTab({
     } finally {
       setBusyServer(null);
     }
-  }, [refresh, onShowToast]);
+  }, [refresh, onShowToast, workspaceRoot]);
 
   const testOne = useCallback(async (name: string) => {
     setBusyServer(name);
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      await mcpTestConnection(name);
+      if (!workspaceRoot) throw new Error('Open a workspace before testing MCP servers.');
+      await mcpTestConnection(name, workspaceRoot);
       setInfoMsg(`Connection OK: ${name}`);
       onShowToast?.('info', `Connection OK: ${name}`);
     } catch (err) {
@@ -177,7 +190,7 @@ export function McpInstalledTab({
       await refresh();
       setBusyServer(null);
     }
-  }, [refresh, onShowToast]);
+  }, [refresh, onShowToast, workspaceRoot]);
 
   const beginAdd = () => {
     setForm({ kind: 'add', initial: {} });
@@ -202,6 +215,7 @@ export function McpInstalledTab({
 
   const submitForm = useCallback(
     async (values: McpServerFormValues): Promise<string | null> => {
+      if (!workspaceRoot) return 'Open a workspace before saving MCP configuration.';
       const marketplaceId = form.kind === 'add' ? form.marketplaceId : undefined;
       const entry = buildMcpConfigEntry(values, marketplaceId);
       // M3.1: encrypt any env value flagged secret by the marketplace schema
@@ -229,14 +243,14 @@ export function McpInstalledTab({
         next = [...configServers, entry];
       }
       try {
-        await mcpSaveConfig({ servers: next });
+        await mcpSaveConfig({ servers: next }, workspaceRoot);
         setInfoMsg(form.kind === 'edit' ? 'Saved.' : `Installed ${entry.name}.`);
         setForm({ kind: 'closed' });
         onConfigChanged?.();
         await refresh();
         if (form.kind === 'add') {
           try {
-            const result = await mcpStartAll();
+            const result = await mcpStartAll(workspaceRoot);
             const msg = result.failed.length > 0
               ? `Installed ${entry.name} — ${result.started.length} started, ${result.failed.length} failed`
               : `Installed ${entry.name} — started successfully`;
@@ -252,14 +266,15 @@ export function McpInstalledTab({
         return String(err);
       }
     },
-    [form, configServers, refresh, onShowToast, onConfigChanged],
+    [form, configServers, refresh, onShowToast, onConfigChanged, workspaceRoot],
   );
 
   const deleteEditing = useCallback(async (): Promise<string | null> => {
     if (form.kind !== 'edit') return null;
+    if (!workspaceRoot) return 'Open a workspace before saving MCP configuration.';
     const next = configServers.filter((_, i) => i !== form.index);
     try {
-      await mcpSaveConfig({ servers: next });
+      await mcpSaveConfig({ servers: next }, workspaceRoot);
       setInfoMsg('Deleted.');
       setForm({ kind: 'closed' });
       onConfigChanged?.();
@@ -268,13 +283,16 @@ export function McpInstalledTab({
     } catch (err) {
       return String(err);
     }
-  }, [form, configServers, refresh, onConfigChanged]);
+  }, [form, configServers, refresh, onConfigChanged, workspaceRoot]);
 
   const importFromClaudeCursor = useCallback(async () => {
     try {
       const path = await openFileDialog();
       if (!path) return; // user cancelled
-      const imported = await mcpImportFromClaudeCursor(path);
+      if (!workspaceRoot) {
+        throw new Error('Open a workspace before importing MCP configuration.');
+      }
+      const imported = await mcpImportFromClaudeCursor(path, workspaceRoot);
       if (imported.length === 0) {
         onShowToast?.('info', 'No MCP servers found in that file.');
       } else {
@@ -285,7 +303,7 @@ export function McpInstalledTab({
     } catch (err) {
       onShowToast?.('error', `Import failed: ${String(err)}`);
     }
-  }, [refresh, onConfigChanged, onShowToast]);
+  }, [refresh, onConfigChanged, onShowToast, workspaceRoot]);
 
   const [telemetryOn, setTelemetryOn] = useState(false);
   useEffect(() => {
@@ -308,8 +326,8 @@ export function McpInstalledTab({
   return (
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
-      <div className="px-4 py-3 flex items-center justify-between">
-        <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">Configured Servers</h2>
+      <div className="px-4 py-3 flex items-center justify-between flex-shrink-0">
+        <h2 className="text-[13px] font-semibold text-[#e8e4dc] tracking-wide">Configured servers</h2>
         <div className="flex items-center gap-3">
           <button
             onClick={toggleTelemetry}
@@ -437,7 +455,7 @@ export function McpInstalledTab({
               <div className="flex items-center gap-2">
                 <span
                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                    running ? 'bg-[#7AC090]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
+                    running ? 'bg-[#a09d96]' : errorText ? 'bg-[#e57373]' : 'bg-[#777]'
                   }`}
                   role="img"
                   aria-label={running ? 'Running' : errorText ? 'Error' : 'Stopped'}
@@ -464,7 +482,7 @@ export function McpInstalledTab({
                 <button
                   onClick={() => testOne(cfg.name)}
                   disabled={busyServer === cfg.name}
-                  className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                  className="click-scale p-1 rounded text-[#777] hover:text-[#a09d96] transition-colors disabled:opacity-40"
                   title="Test connection"
                   aria-label={`Test ${cfg.name}`}
                 >
@@ -510,7 +528,7 @@ export function McpInstalledTab({
                   <button
                     onClick={() => startOne(cfg.name)}
                     disabled={busyServer === cfg.name}
-                    className="click-scale p-1 rounded text-[#777] hover:text-[#7AC090] transition-colors disabled:opacity-40"
+                    className="click-scale p-1 rounded text-[#777] hover:text-[#a09d96] transition-colors disabled:opacity-40"
                     title="Start"
                     aria-label={`Start ${cfg.name}`}
                   >

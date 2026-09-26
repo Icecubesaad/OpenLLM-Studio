@@ -283,7 +283,7 @@ setup():
 | **web_commands** | `web_commands.rs` | Web fetch and search capabilities exposed to the coding agent. |
 | **error** | `error.rs` | Centralized error types with serialization for IPC transport. |
 | **permissions** | `permissions.rs` | Permission management for tool execution (ask-user, approved, denied). |
-| **sandbox** | `sandbox.rs` | Sandboxed execution environment for running untrusted code. |
+| **sandbox** | `sandbox.ts` (TS) | Command **risk policy** (classify/block/approve) — not OS-level isolation. |
 | **metrics** | `metrics.rs` | Performance metrics collection and reporting. |
 | **loop_detector** | `loop_detector.rs` | Detects and prevents agent infinite loops. |
 | **memory_optimizer** | `memory_optimizer.rs` | Memory optimization strategies for running large models alongside the coding agent. |
@@ -372,7 +372,7 @@ setup():
 - **100% Local**: All inference, file operations, and agent execution happen on your machine.
 - **Path Traversal Protection**: All file operations validate paths are within the workspace root.
 - **Permission System**: Tool execution requires user approval (configurable: ask, approve, or deny).
-- **Sandbox Execution**: Optional sandboxed execution for running commands.
+- **Command Risk Policy**: Dangerous/network shell commands are classified and require approval (policy layer — not OS sandbox isolation).
 - **Compliance Framework**: GDPR and HIPAA compliance reporting.
 - **Audit Logging**: Comprehensive audit trail of all agent actions.
 - **No Telemetry**: Telemetry is opt-in only, privacy-preserving.

@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { listWorkspaceFiles, openFolderDialog, createWorkspaceDirectory, deleteWorkspacePath, renameWorkspacePath, duplicateWorkspacePath, writeWorkspaceFile, startWorkspaceWatch, stopWorkspaceWatch } from '../../lib/coding/tauri';
-import { getRecentProjects, addRecentProject, removeRecentProject } from '../../lib/coding/workspace';
+import { getRecentProjects, addRecentProject } from '../../lib/coding/workspace';
+import { forgetProjectLocally } from '../../lib/coding/projectLocalState';
 import type { FileNode } from '../../lib/coding/types';
 import { FileIcon, FolderIcon } from '../../lib/coding/fileIcons';
 
@@ -35,6 +36,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
   const [createValue, setCreateValue] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<{ path: string; type: string } | null>(null);
   const [showHiddenFiles, setShowHiddenFiles] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
 
@@ -117,8 +119,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
         } else {
           setTree((prev) => insertChildren(prev, dirPath, nodes));
         }
-      } catch (err) {
-        console.error('Failed to load directory:', err);
+    } catch (err) {
+      console.error('Failed to load directory:', err);
+      setActionError(`Could not read the folder. Check that it still exists on disk.`);
       } finally {
         setIsLoading(false);
       }
@@ -227,6 +230,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       if (type === 'file') onFileSelect(fullPath);
     } catch (err) {
       console.error('Failed to create:', err);
+      setActionError(`Failed to create: ${err instanceof Error ? err.message : String(err)}`);
     }
     setCreating(null);
     setCreateValue('');
@@ -279,6 +283,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       }
     } catch (err) {
       console.error('Failed to rename:', err);
+      setActionError(`Failed to rename: ${err instanceof Error ? err.message : String(err)}`);
     }
     setRenaming(null);
     setRenameValue('');
@@ -302,6 +307,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       });
     } catch (err) {
       console.error('Failed to delete:', err);
+      setActionError(`Failed to delete: ${err instanceof Error ? err.message : String(err)}`);
     }
     setConfirmDelete(null);
   }, [workspaceRoot, loadDirectory]);
@@ -315,6 +321,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       await loadDirectory(parentDir || workspaceRoot);
     } catch (err) {
       console.error('Failed to duplicate:', err);
+      setActionError(`Failed to duplicate: ${err instanceof Error ? err.message : String(err)}`);
     }
   }, [workspaceRoot, loadDirectory]);
 
@@ -378,7 +385,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
                       <span className="text-xs text-[#B1ADA1] truncate" title={path}>{name}</span>
                     </button>
                     <button
-                      onClick={(e) => { e.stopPropagation(); removeRecentProject(path); setRefreshKey((k) => k + 1); }}
+                      onClick={(e) => { e.stopPropagation(); forgetProjectLocally(path); setRefreshKey((k) => k + 1); }}
                       className="opacity-0 group-hover:opacity-100 p-0.5 text-[#6c6a64] hover:text-[#E07070] transition-all"
                       title="Remove"
                     >
@@ -407,6 +414,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
       handleRefresh();
     } catch (err) {
       console.error('Failed to move file:', err);
+      setActionError(`Failed to move: ${err instanceof Error ? err.message : String(err)}`);
     }
   }, [workspaceRoot, handleRefresh]);
 
@@ -420,6 +428,22 @@ export const FileExplorer = forwardRef<FileExplorerHandle, FileExplorerProps>(fu
 
   return (
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
+      {actionError && (
+        <div
+          role="alert"
+          className="mx-2 mt-2 px-2 py-1.5 rounded text-[11px] bg-[#3a1f1f] text-[#ff9999] border border-[#7a3030] flex items-start justify-between gap-2"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            className="text-[#a09d96] hover:text-white shrink-0"
+            onClick={() => setActionError(null)}
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {/* Header */}
       <div className="px-3 py-2.5 flex items-center justify-between">
         <div className="flex items-center justify-between w-full">

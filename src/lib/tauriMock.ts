@@ -48,15 +48,45 @@ interface TestRunResult {
   detected_framework: string;
 }
 
+interface MockConversation {
+  id: string;
+  model_name: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockConversationMessage {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
 interface MockStore {
   projects: Project[];
   sessions: Record<string, AgentSession[]>;
   messages: Record<string, AgentMessageRow[]>;
+  conversations: MockConversation[];
+  conversationMessages: Record<string, MockConversationMessage[]>;
   files: Record<string, Record<string, string>>;
   permissions: Record<string, Record<string, string>>;
 }
 
 const STORAGE_KEY = 'openllm-studio-mock';
+const MOCK_SECRET_STORAGE_KEY = 'openllm-studio-mock-vault-v1';
+export const MOCK_ENCRYPTED_PREFIX = '__OPENLLM_MOCK_ENC__:';
+const MOCK_SECRET_NAMES = new Set([
+  'openrouter',
+  'claude',
+  'openai',
+  'huggingface',
+  'brave',
+  'tavily',
+  'tinyfish',
+  'firecrawl',
+]);
 
 function isBrowser(): boolean {
   return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
@@ -64,7 +94,7 @@ function isBrowser(): boolean {
 
 function loadStore(): MockStore {
   if (!isBrowser()) {
-    return { projects: [], sessions: {}, messages: {}, files: {}, permissions: {} };
+    return { projects: [], sessions: {}, messages: {}, conversations: [], conversationMessages: {}, files: {}, permissions: {} };
   }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -74,7 +104,7 @@ function loadStore(): MockStore {
   } catch {
     // ignore
   }
-  return { projects: [], sessions: {}, messages: {}, files: {}, permissions: {} };
+  return { projects: [], sessions: {}, messages: {}, conversations: [], conversationMessages: {}, files: {}, permissions: {} };
 }
 
 function saveStore(store: MockStore): void {
@@ -84,6 +114,73 @@ function saveStore(store: MockStore): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * The browser implementation is an isolated mock vault, not a security
+ * boundary. It still stores tagged tokens and rejects arbitrary plaintext so
+ * browser tests do not accidentally model native vault behavior incorrectly.
+ */
+function encodeMockSecret(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `${MOCK_ENCRYPTED_PREFIX}${window.btoa(binary)}`;
+}
+
+function decodeMockSecret(token: string): string {
+  if (!token.startsWith(MOCK_ENCRYPTED_PREFIX)) {
+    throw new Error('Mock vault value is not an encrypted token');
+  }
+  const encoded = token.slice(MOCK_ENCRYPTED_PREFIX.length);
+  if (!encoded || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 !== 0) {
+    throw new Error('Mock vault value is malformed');
+  }
+  try {
+    const binary = window.atob(encoded);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('Mock vault value is not valid UTF-8');
+  }
+}
+
+function validateMockSecretName(name: string): void {
+  if (!MOCK_SECRET_NAMES.has(name)) {
+    throw new Error(`Unsupported mock application secret: ${name}`);
+  }
+}
+
+function loadMockSecretVault(): Record<string, string> {
+  if (!isBrowser()) return {};
+  const raw = window.localStorage.getItem(MOCK_SECRET_STORAGE_KEY);
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Mock vault is not valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Mock vault must be an object');
+  }
+  const vault: Record<string, string> = {};
+  for (const [name, token] of Object.entries(parsed)) {
+    validateMockSecretName(name);
+    if (typeof token !== 'string') throw new Error(`Mock vault value for ${name} is invalid`);
+    decodeMockSecret(token);
+    vault[name] = token;
+  }
+  return vault;
+}
+
+function saveMockSecretVault(vault: Record<string, string>): void {
+  if (!isBrowser()) return;
+  if (Object.keys(vault).length === 0) {
+    window.localStorage.removeItem(MOCK_SECRET_STORAGE_KEY);
+    return;
+  }
+  window.localStorage.setItem(MOCK_SECRET_STORAGE_KEY, JSON.stringify(vault));
 }
 
 function uuid(): string {
@@ -134,6 +231,28 @@ export const mockHandlers: Record<
   check_ollama_health: async () => ({ version: 'dev' }),
   list_models: async () => [],
   get_loaded_model: async () => null,
+  // App gates the whole UI behind a database self-check. In browser dev mode
+  // there is no real DB; report a healthy in-memory one so the loading screen
+  // can pass and the UI stays exercisable (the documented purpose of mocks).
+  get_db_path: async () => '/mock/openllm_studio.db',
+  db_vitals: async () => ({
+    ok: true,
+    open_ms: 0,
+    schema_ms: 0,
+    write_ms: 0,
+    total_ms: 0,
+    journal_mode: 'memory',
+    user_version: 0,
+    agent_sessions: 0,
+    agent_messages: 0,
+    error: null,
+  }),
+  // Landing flow needs at least one "installed" runtime to skip the
+  // hardware-scan gate and reach the ready stage in browser dev mode.
+  get_binary_statuses: async () => [
+    { variant: 'Cpu', installed: true, version: '0.0.0', path: '/mock/llama-server' },
+  ],
+  get_recommended_binary: async () => 'Cpu',
   fetch_release_manifest: async () => ({
     version: '0.0.0',
     notes: '',
@@ -180,8 +299,110 @@ export const mockHandlers: Record<
     return ensureSessions(workspaceRoot);
   },
 
-  get_conversations: async () => [],
-  get_messages: async () => [],
+  get_conversations: async () => store.conversations.slice().sort(
+    (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+  ),
+
+  create_conversation: async (args: Record<string, unknown>) => {
+    const conversation = {
+      id: uuid(),
+      model_name: String(args.modelName ?? ''),
+      title: String(args.title ?? 'New Chat'),
+      created_at: now(),
+      updated_at: now(),
+    };
+    store.conversations.push(conversation);
+    saveStore(store);
+    return conversation;
+  },
+
+  update_conversation: async (args: Record<string, unknown>) => {
+    const id = String(args.id ?? '');
+    const conversation = store.conversations.find((c) => c.id === id);
+    if (!conversation) {
+      throw new Error(`Conversation ${id} not found`);
+    }
+    if (args.title != null) conversation.title = String(args.title);
+    if (args.modelName != null) conversation.model_name = String(args.modelName);
+    conversation.updated_at = now();
+    saveStore(store);
+    return conversation;
+  },
+
+  delete_conversation: async (args: Record<string, unknown>) => {
+    const id = String(args.id ?? '');
+    store.conversations = store.conversations.filter((c) => c.id !== id);
+    delete store.conversationMessages[id];
+    saveStore(store);
+    return undefined;
+  },
+
+  get_messages: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    return store.conversationMessages[conversationId] ?? [];
+  },
+
+  save_message_with_id: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    const id = String(args.id ?? uuid());
+    const role = String(args.role ?? 'user');
+    const content = String(args.content ?? '');
+    const createdAt = args.createdAt ? String(args.createdAt) : now();
+    const list = (store.conversationMessages[conversationId] ??= []);
+    const existingIdx = list.findIndex((m) => m.id === id);
+    const message = { id, conversation_id: conversationId, role, content, created_at: createdAt };
+    if (existingIdx >= 0) list[existingIdx] = message;
+    else list.push(message);
+    saveStore(store);
+    return message;
+  },
+
+  save_message: async (args: Record<string, unknown>) => {
+    return mockHandlers.save_message_with_id(args);
+  },
+
+  update_message: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    const id = String(args.id ?? '');
+    const list = store.conversationMessages[conversationId] ?? [];
+    const message = list.find((m) => m.id === id);
+    if (!message) throw new Error(`Message ${id} not found`);
+    if (args.content != null) message.content = String(args.content);
+    if (args.role != null) message.role = String(args.role);
+    saveStore(store);
+    return message;
+  },
+
+  delete_message: async (args: Record<string, unknown>) => {
+    const conversationId = String(args.conversationId ?? '');
+    const id = String(args.id ?? '');
+    store.conversationMessages[conversationId] = (store.conversationMessages[conversationId] ?? []).filter(
+      (m) => m.id !== id
+    );
+    saveStore(store);
+    return undefined;
+  },
+
+  send_chat_message: async (args: Record<string, unknown>) => {
+    // Mirror the backend: persist the outgoing user message so a later
+    // get_messages reload shows it (the frontend wipes optimistic rows once
+    // the DB is the source of truth).
+    const conversationId = String(args.conversationId ?? '');
+    const outgoing = (args.messages ?? []) as { role?: string; content?: string }[];
+    const userMessage = [...outgoing].reverse().find((m) => m.role === 'user');
+    const list = (store.conversationMessages[conversationId] ??= []);
+    if (userMessage && userMessage.content) {
+      list.push({
+        id: uuid(),
+        conversation_id: conversationId,
+        role: 'user',
+        content: userMessage.content,
+        created_at: now(),
+      });
+    }
+    saveStore(store);
+    return 'Mock assistant reply';
+  },
 
   create_agent_session: async (args: Record<string, unknown>) => {
     const workspaceRoot = String(args.workspaceRoot ?? '');
@@ -260,10 +481,23 @@ export const mockHandlers: Record<
   },
 
   detect_hardware: async () => ({
-    cpu: { brand: 'Mock CPU', cores: 4 },
-    gpus: [],
-    ram_gb: 8,
-    vram_gb: 0,
+    gpu_name: 'Mock GPU',
+    gpu_backend: 'cpu_only',
+    vram_gb: 16,
+    ram_gb: 32,
+    cpu_cores: 8,
+    os: 'browser',
+    cpu_name: 'Mock CPU',
+    is_shared_memory: false,
+    selected_gpu_name: 'Mock GPU',
+    available_gpus: [
+      {
+        name: 'Mock GPU',
+        backend: 'cpu_only',
+        vram_gb: 16,
+        is_shared_memory: false,
+      },
+    ],
   }),
 
   get_optimization_settings: async () => ({
@@ -286,6 +520,11 @@ export const mockHandlers: Record<
   }),
   set_clipboard_text: async () => undefined,
 
+  terminal_create: async () => undefined,
+  terminal_write: async () => undefined,
+  terminal_resize: async () => undefined,
+  terminal_kill: async () => undefined,
+
   run_git_command: async (args: Record<string, unknown>) => {
     const gitArgs = (args.args ?? []) as string[];
     const command = gitArgs.join(' ');
@@ -293,11 +532,25 @@ export const mockHandlers: Record<
     if (command === 'status --porcelain=v1 -b') {
       return '## main...origin/main\n';
     }
+    if (command === 'status --porcelain') {
+      return '';
+    }
+    if (command === 'rev-parse --is-inside-work-tree') {
+      return 'true\n';
+    }
     if (command === 'rev-parse --abbrev-ref HEAD') {
       return 'main\n';
     }
+    if (command.startsWith('branch --format')) {
+      return 'main\nfeature-x\nrelease/1.0\n';
+    }
     if (command === 'branch -vv') {
       return '* main                abc1234 [origin/main] latest commit\n';
+    }
+    if (command.startsWith('checkout ')) {
+      // Browser dev has no real git worktree to switch — just acknowledge the
+      // checkout so the composer pill + git view can update.
+      return '';
     }
     if (command === 'remote -v') {
       return 'origin\thttps://github.com/user/repo.git (fetch)\norigin\thttps://github.com/user/repo.git (push)\n';
@@ -367,6 +620,53 @@ export const mockHandlers: Record<
     const workspaceRoot = String(args.workspaceRoot ?? '');
     return store.permissions[workspaceRoot] ?? {};
   },
+
+  // No-op in browser dev: the backend scope guard only exists in the Tauri build.
+  set_workspace_root: async () => undefined,
+  clear_workspace_root: async () => undefined,
+
+  sandbox_status: async () => ({
+    active: false,
+    policy_active: false,
+    degraded: false,
+    profile: 'none',
+    child_enforcement: { available: false, backend: 'none', reason: null },
+  }),
+  sandbox_apply: async () => ({
+    applied: true,
+    active: false,
+    policy_active: true,
+    degraded: true,
+    profile: 'workspace',
+    child_enforcement: {
+      available: false,
+      backend: 'browser-mock',
+      reason: 'The browser mock does not provide OS child containment',
+    },
+  }),
+  sandbox_clear: async () => undefined,
+  sandbox_validate_path: async () => undefined,
+
+  get_crash_log: async () => 'No crash log available (browser mock).',
+  report_crash: async () => ({
+    reportId: 'mock-crash',
+    written: true,
+    path: '(browser mock) crash-reports/crash-mock-crash.json',
+    uploaded: false,
+    error: null,
+  }),
+  'plugin:updater|check': async () => null,
+  'plugin:updater|install': async () => undefined,
+
+  backup_database: async () => ({
+    name: 'openllm-studio-backup-mock.db',
+    path: '/mock/backups/openllm-studio-backup-mock.db',
+    sizeBytes: 1024,
+    createdAt: new Date().toISOString(),
+  }),
+  list_database_backups: async () => [],
+  restore_database: async () => 'Mock: database restored. Restart the app for changes to take effect.',
+  delete_database_backup: async () => undefined,
 
   save_permission: async (args: Record<string, unknown>) => {
     const workspaceRoot = String(args.workspaceRoot ?? '');
@@ -487,14 +787,50 @@ export const mockHandlers: Record<
   mcp_test_connection: async () => undefined,
   mcp_call_tool: async () => '',
 
+  get_app_secrets: async () => {
+    const vault = loadMockSecretVault();
+    const secrets: Record<string, string> = {};
+    for (const [name, token] of Object.entries(vault)) {
+      secrets[name] = decodeMockSecret(token);
+    }
+    return secrets;
+  },
+  set_app_secret: async (args: Record<string, unknown>) => {
+    const name = String(args.name ?? '');
+    validateMockSecretName(name);
+    if (typeof args.value !== 'string') throw new Error('Mock application secret must be a string');
+    const value = args.value;
+    const vault = loadMockSecretVault();
+    if (value) vault[name] = encodeMockSecret(value);
+    else delete vault[name];
+    saveMockSecretVault(vault);
+  },
+  delete_app_secret: async (args: Record<string, unknown>) => {
+    const name = String(args.name ?? '');
+    validateMockSecretName(name);
+    const vault = loadMockSecretVault();
+    delete vault[name];
+    saveMockSecretVault(vault);
+  },
+
   runtime_bench: async () => ({ prompt_tok_s: 0, model_tok_s: 0, raw: '' }),
   runtime_version: async () => 'mock-0.0.0',
 
   git_checkpoint: async () => undefined,
-  git_undo_checkpoint: async () => undefined,
 
   create_workspace_directory: async () => undefined,
-  delete_workspace_path: async () => undefined,
+  delete_workspace_path: async (args: Record<string, unknown>) => {
+    const workspaceRoot = String(args.workspaceRoot ?? '');
+    const target = normalizePath(String(args.path ?? '')).replace(/^\.\//, '').replace(/\/$/, '');
+    const files = ensureFiles(workspaceRoot);
+    for (const filePath of Object.keys(files)) {
+      if (filePath === target || filePath.startsWith(`${target}/`)) {
+        delete files[filePath];
+      }
+    }
+    saveStore(store);
+    return undefined;
+  },
   rename_workspace_path: async () => undefined,
   duplicate_workspace_path: async (args: Record<string, unknown>) =>
     `${args.path ?? ''}.copy`,

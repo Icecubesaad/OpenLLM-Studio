@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub use crate::permissions::Permission;
 
@@ -28,7 +28,9 @@ impl Policy {
         let canonical = root
             .canonicalize()
             .map_err(|e| format!("Invalid workspace root: {}", e))?;
-        Ok(Self { workspace_root: canonical })
+        Ok(Self {
+            workspace_root: canonical,
+        })
     }
 
     /// Return the canonical workspace root.
@@ -39,7 +41,9 @@ impl Policy {
     /// Verify that `path` resolves to a location inside the workspace root.
     ///
     /// The path does not need to exist on disk. Parent-directory traversal
-    /// (`..`) and absolute paths outside the workspace are rejected.
+    /// (`..`) and absolute paths outside the workspace are rejected. Existing
+    /// targets and their nearest existing ancestors are canonicalized so symlinks
+    /// cannot redirect an operation outside the workspace.
     pub fn require_scope(&self, path: &str) -> Result<PathBuf, String> {
         require_workspace_scope(path, &self.workspace_root)
     }
@@ -113,6 +117,7 @@ pub fn require_workspace_scope(path: &str, workspace_root: &Path) -> Result<Path
     };
 
     let normalized = normalize_path(&resolved);
+    let resolved_target = canonicalize_existing_target(&strip_verbatim(&normalized))?;
 
     // Rust `canonicalize()` (used by `Policy::new`) returns an extended-length
     // `\\?\`-prefixed verbatim path on Windows, whereas callers typically pass
@@ -123,12 +128,46 @@ pub fn require_workspace_scope(path: &str, workspace_root: &Path) -> Result<Path
     let root_norm = strip_verbatim(workspace_root);
     let mut root_with_sep = root_norm.to_path_buf();
     root_with_sep.push("");
-    let normalized_norm = strip_verbatim(&normalized);
+    let normalized_norm = strip_verbatim(&resolved_target);
     if normalized_norm != root_norm && !normalized_norm.starts_with(&root_with_sep) {
         return Err("Path is outside workspace root".to_string());
     }
 
-    Ok(normalized)
+    Ok(resolved_target)
+}
+
+/// Canonicalize an existing target, or the nearest existing ancestor when the
+/// final path is new. `symlink_metadata` deliberately sees symlinks that point
+/// at missing targets; those are rejected when canonicalization fails instead
+/// of being treated as ordinary missing files.
+fn canonicalize_existing_target(path: &Path) -> Result<PathBuf, String> {
+    let mut current = path.to_path_buf();
+    let mut missing = Vec::new();
+
+    loop {
+        match std::fs::symlink_metadata(&current) {
+            Ok(_) => {
+                let mut canonical = current
+                    .canonicalize()
+                    .map_err(|e| format!("Unable to resolve workspace path: {}", e))?;
+                for component in missing.iter().rev() {
+                    canonical.push(component);
+                }
+                return Ok(canonical);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(name) = current.file_name() {
+                    missing.push(name.to_os_string());
+                }
+                if !current.pop() {
+                    return Err("Unable to resolve workspace path".to_string());
+                }
+            }
+            Err(error) => {
+                return Err(format!("Unable to inspect workspace path: {}", error));
+            }
+        }
+    }
 }
 
 /// Strip the Windows extended-length (`\\?\`) prefix and normalize case on
@@ -175,9 +214,34 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// Holds the canonical workspace root that the frontend has opened. Commands
 /// use it as the "allowed root" so that raw invocations cannot pass a
 /// `workspace_root` outside the current workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceBinding {
+    pub root: PathBuf,
+    pub generation: u64,
+}
+
 #[derive(Debug, Default)]
+struct WorkspaceSnapshot {
+    root: Option<PathBuf>,
+    generation: u64,
+}
+
+#[derive(Debug)]
 pub struct WorkspaceState {
-    root: Mutex<Option<PathBuf>>,
+    snapshot: Mutex<WorkspaceSnapshot>,
+    /// Every workspace-sensitive MCP command holds this lock from validation
+    /// through discovery and invocation. Workspace transitions take it before
+    /// tearing down native resources, preventing a root switch between checks.
+    transition: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Default for WorkspaceState {
+    fn default() -> Self {
+        Self {
+            snapshot: Mutex::new(WorkspaceSnapshot::default()),
+            transition: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
 }
 
 impl WorkspaceState {
@@ -195,18 +259,91 @@ impl WorkspaceState {
             .as_ref()
             .canonicalize()
             .map_err(|e| format!("Invalid workspace root: {}", e))?;
-        let mut guard = self.root.lock().map_err(|e| e.to_string())?;
-        *guard = Some(canonical);
+        let mut guard = self.snapshot.lock().map_err(|e| e.to_string())?;
+        if guard.root.as_ref() != Some(&canonical) {
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.root = Some(canonical);
+        }
         Ok(())
     }
 
     /// Return the canonical allowed workspace root, if configured.
     pub fn get(&self) -> Result<PathBuf, String> {
-        let guard = self.root.lock().map_err(|e| e.to_string())?;
+        let guard = self.snapshot.lock().map_err(|e| e.to_string())?;
         guard
+            .root
             .as_ref()
             .cloned()
             .ok_or_else(|| "No workspace root configured".to_string())
+    }
+
+    /// Clear the active workspace pin. This is used when the frontend closes
+    /// the current project so a later guarded IPC call cannot reuse its root.
+    pub fn clear(&self) -> Result<(), String> {
+        let mut guard = self.snapshot.lock().map_err(|e| e.to_string())?;
+        if guard.root.take().is_some() {
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Serialize an MCP operation with workspace transitions. Callers must
+    /// retain the guard until the native manager has completed its operation.
+    pub async fn lock_transition(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.transition.lock().await
+    }
+
+    pub fn generation(&self) -> Result<u64, String> {
+        Ok(self.snapshot.lock().map_err(|e| e.to_string())?.generation)
+    }
+
+    /// Resolve a caller-supplied workspace only after the frontend has pinned
+    /// the active workspace. Sensitive IPC handlers must not trust the first
+    /// caller to configure this state.
+    pub fn require_workspace(&self, candidate: &str) -> Result<PathBuf, String> {
+        let allowed_root = self.get()?;
+        require_workspace_within_allowed(&allowed_root, candidate)
+    }
+
+    /// Resolve a caller-supplied workspace only when it is the exact active
+    /// root. MCP authorization and invocation are root-scoped, not subtree-
+    /// scoped, so a project child must not be accepted as a separate project.
+    pub fn require_exact_workspace(&self, candidate: &str) -> Result<PathBuf, String> {
+        Ok(self.require_exact_workspace_binding(candidate)?.root)
+    }
+
+    /// Capture the canonical root and its transition generation together. The
+    /// binding is meaningful while the caller holds `lock_transition`.
+    pub fn require_exact_workspace_binding(
+        &self,
+        candidate: &str,
+    ) -> Result<WorkspaceBinding, String> {
+        let guard = self.snapshot.lock().map_err(|e| e.to_string())?;
+        let allowed_root = guard
+            .root
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "No workspace root configured".to_string())?;
+        let candidate_root = Policy::new(candidate)?.workspace_root().to_path_buf();
+        if candidate_root != allowed_root {
+            return Err("Workspace must match the exact active workspace root".to_string());
+        }
+        Ok(WorkspaceBinding {
+            root: allowed_root,
+            generation: guard.generation,
+        })
+    }
+
+    /// Verify that a previously captured workspace binding is still current.
+    /// Callers normally hold `lock_transition` while doing this; the explicit
+    /// check keeps a stale binding from being reused by native MCP work.
+    pub fn ensure_binding(&self, binding: &WorkspaceBinding) -> Result<(), String> {
+        let guard = self.snapshot.lock().map_err(|e| e.to_string())?;
+        if guard.root.as_ref() == Some(&binding.root) && guard.generation == binding.generation {
+            Ok(())
+        } else {
+            Err("Workspace changed during MCP operation".to_string())
+        }
     }
 }
 
@@ -219,21 +356,70 @@ pub fn require_workspace_within_allowed(
     allowed_root: &Path,
     workspace_root: &str,
 ) -> Result<PathBuf, String> {
-    let allowed_policy = Policy::new(allowed_root)?;
-    allowed_policy.require_scope(workspace_root)
+    let allowed = Policy::new(allowed_root)?;
+    allowed.require_scope(workspace_root)
+}
+
+/// Pin the backend's allowed workspace root.
+///
+/// Called by the frontend whenever the user opens or switches project, so that
+/// backend scope guards (`require_workspace_within_allowed`) compare against
+/// the root the user actually chose rather than adopting whatever root the
+/// first guarded command happened to pass.
+/// Resources owned by the previous root are revoked before the pin changes.
+#[tauri::command]
+pub async fn set_workspace_root(
+    workspace_root: String,
+    workspace_state: tauri::State<'_, WorkspaceState>,
+    terminal_manager: tauri::State<'_, crate::terminal::TerminalManager>,
+    process_manager: tauri::State<'_, crate::terminal::ProcessManager>,
+    mcp_manager: tauri::State<'_, crate::mcp::McpManager>,
+) -> Result<(), String> {
+    let _transition = workspace_state.lock_transition().await;
+    let next_root = Policy::new(&workspace_root)?.workspace_root().to_path_buf();
+    let previous_root = workspace_state.get().ok();
+    if previous_root.as_ref() != Some(&next_root) {
+        mcp_manager.shutdown().await;
+        if let Some(previous_root) = previous_root {
+            crate::terminal::revoke_workspace_resources(
+                &previous_root.to_string_lossy(),
+                &terminal_manager,
+                &process_manager,
+            )?;
+        }
+    }
+    workspace_state.set(next_root)
+}
+
+/// Clear the backend's active workspace pin when the user closes a project.
+/// Resources owned by the current root are revoked before it is cleared.
+#[tauri::command]
+pub async fn clear_workspace_root(
+    workspace_state: tauri::State<'_, WorkspaceState>,
+    terminal_manager: tauri::State<'_, crate::terminal::TerminalManager>,
+    process_manager: tauri::State<'_, crate::terminal::ProcessManager>,
+    mcp_manager: tauri::State<'_, crate::mcp::McpManager>,
+) -> Result<(), String> {
+    let _transition = workspace_state.lock_transition().await;
+    mcp_manager.shutdown().await;
+    if let Ok(previous_root) = workspace_state.get() {
+        crate::terminal::revoke_workspace_resources(
+            &previous_root.to_string_lossy(),
+            &terminal_manager,
+            &process_manager,
+        )?;
+    }
+    workspace_state.clear()
 }
 
 /// Return the effective permission for a tool given a loaded permission map.
 ///
 /// If the tool is not present in the map, the workspace default is used.
 pub fn check_tool_permission(permissions: &PermissionsMap, tool_name: &str) -> Permission {
-    permissions
-        .get(tool_name)
-        .cloned()
-        .unwrap_or_else(|| {
-            let empty = HashMap::new();
-            crate::permissions::effective_permission(tool_name, &empty)
-        })
+    permissions.get(tool_name).cloned().unwrap_or_else(|| {
+        let empty = HashMap::new();
+        crate::permissions::effective_permission(tool_name, &empty)
+    })
 }
 
 #[cfg(test)]
@@ -248,10 +434,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let outside_path = outside.path().join("escape.txt");
 
-        let result = require_workspace_scope(
-            outside_path.to_str().unwrap(),
-            &root,
-        );
+        let result = require_workspace_scope(outside_path.to_str().unwrap(), &root);
         assert!(
             result.is_err(),
             "expected absolute path outside workspace to be rejected"
@@ -279,7 +462,11 @@ mod tests {
         let verbatim_root = PathBuf::from(verbatim);
 
         let result = require_workspace_scope("src/main.rs", &verbatim_root).unwrap();
-        assert!(result.ends_with("src/main.rs"), "resolved path: {:?}", result);
+        assert!(
+            result.ends_with("src/main.rs"),
+            "resolved path: {:?}",
+            result
+        );
     }
 
     #[test]
@@ -289,12 +476,12 @@ mod tests {
         let verbatim_root = PathBuf::from(format!("\\\\?\\{}", canonical_root.to_string_lossy()));
         let abs_in = canonical_root.join("config").join("index.js");
 
-        let result = require_workspace_scope(
-            abs_in.to_str().unwrap(),
-            &verbatim_root,
-        )
-        .unwrap();
-        assert!(result.ends_with("config/index.js"), "resolved path: {:?}", result);
+        let result = require_workspace_scope(abs_in.to_str().unwrap(), &verbatim_root).unwrap();
+        assert!(
+            result.ends_with("config/index.js"),
+            "resolved path: {:?}",
+            result
+        );
     }
 
     #[test]
@@ -331,6 +518,19 @@ mod tests {
             result.is_err(),
             "expected sibling directory with matching prefix to be rejected"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backend_policy_scope_rejects_symlink_escape_for_existing_and_new_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+
+        let policy = Policy::new(root.path()).unwrap();
+        assert!(policy.require_scope("link/secret.txt").is_err());
+        assert!(policy.require_scope("link/new.txt").is_err());
     }
 
     #[test]
@@ -425,5 +625,58 @@ mod tests {
             policy.check_tool_permission("run_command").unwrap(),
             Permission::Ask
         );
+    }
+
+    #[test]
+    fn workspace_state_requires_explicit_configuration_and_blocks_other_workspace() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let first_root = first.path().canonicalize().unwrap();
+        let second_root = second.path().canonicalize().unwrap();
+        let state = WorkspaceState::new();
+
+        assert!(state
+            .require_workspace(first_root.to_str().unwrap())
+            .is_err());
+        state.set(&first_root).unwrap();
+        assert_eq!(state.get().unwrap(), first_root);
+
+        // A later caller cannot replace the pinned root by choosing another
+        // path; command handlers reject that second path against this root.
+        assert!(state
+            .require_workspace(second_root.to_str().unwrap())
+            .is_err());
+    }
+
+    #[test]
+    fn workspace_state_requires_the_exact_root_for_mcp_scope() {
+        let workspace = tempfile::tempdir().unwrap();
+        let second_workspace = tempfile::tempdir().unwrap();
+        let child = workspace.path().join("project");
+        std::fs::create_dir(&child).unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let second_root = second_workspace.path().canonicalize().unwrap();
+        let state = WorkspaceState::new();
+        state.set(&root).unwrap();
+
+        let binding = state
+            .require_exact_workspace_binding(root.to_str().unwrap())
+            .unwrap();
+        assert_eq!(binding.root, root);
+        assert_eq!(binding.generation, state.generation().unwrap());
+        state.ensure_binding(&binding).unwrap();
+        assert_eq!(
+            state
+                .require_exact_workspace(root.to_str().unwrap())
+                .unwrap(),
+            root
+        );
+        assert!(state
+            .require_exact_workspace(child.to_str().unwrap())
+            .is_err());
+
+        state.set(&second_root).unwrap();
+        assert!(state.ensure_binding(&binding).is_err());
+        assert!(state.generation().unwrap() > binding.generation);
     }
 }

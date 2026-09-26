@@ -5,6 +5,12 @@
  * fails or the transaction is rejected, the workspace is restored to its
  * pre-edit state. This prevents half-applied refactors when an agent step
  * fails partway through.
+ *
+ * RT-04 (known limitation for beta): the main agent loop (`AgentRunner` /
+ * `ToolExecutor`) currently applies file tools **immediately per tool call**.
+ * This module is available for future multi-file atomic apply but is **not
+ * wired into the primary agent path** yet. A mid-turn failure can leave a
+ * partial set of files written; users can Undo per turn via Review / chat cards.
  */
 
 import { readWorkspaceFile, writeWorkspaceFile } from './tauri';

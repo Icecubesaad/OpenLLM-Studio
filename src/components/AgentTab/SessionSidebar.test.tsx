@@ -43,21 +43,21 @@ const sampleSession: ChatSession = {
 };
 
 describe('SessionSidebar', () => {
-  it('renders New session button and clicking calls onNewSession', async () => {
+  it('renders New task button and clicking calls onNewSession', async () => {
     const user = userEvent.setup();
     const { onNewSession } = renderSessionSidebar();
 
-    const button = screen.getByRole('button', { name: /New session/i });
+    const button = screen.getByRole('button', { name: /New task/i });
     await user.click(button);
 
     expect(onNewSession).toHaveBeenCalledTimes(1);
   });
 
-  it('renders Skills & Tools button and clicking calls onOpenPlugins', async () => {
+  it('renders the MCP servers row and clicking opens the MCP surface', async () => {
     const user = userEvent.setup();
     const { onOpenPlugins } = renderSessionSidebar();
 
-    const button = screen.getByRole('button', { name: /Skills & Tools/i });
+    const button = screen.getByRole('button', { name: /MCP servers/i });
     await user.click(button);
 
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
@@ -88,7 +88,7 @@ describe('SessionSidebar', () => {
     renderSessionSidebar();
 
     expect(screen.getByTestId('session-search-input')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Filter tasks...')).toBeInTheDocument();
   });
 
   it('filters sessions by title when typing in the search input', async () => {

@@ -102,23 +102,25 @@ const FILENAME_META: Record<string, ExtMeta> = {
   'tailwind.config.ts':{ color: '#38BDF8', label: 'TW' },
 };
 
-function getMeta(name: string): ExtMeta {
-  const lower = name.toLowerCase();
+function getMeta(name: string | null | undefined): ExtMeta {
+  const lower = (name ?? '').toLowerCase();
   if (FILENAME_META[lower]) return FILENAME_META[lower];
   const ext = lower.includes('.') ? lower.split('.').pop()! : lower;
   return EXT_META[ext] || { color: '#8C8C8C', label: '' };
 }
 
 interface FileIconProps {
-  name: string;
+  name?: string | null;
+  path?: string | null;
   size?: number;
   className?: string;
   style?: CSSProperties;
 }
 
-export function FileIcon({ name, size = 16, className = '', style }: FileIconProps) {
-  const { color, label } = getMeta(name);
-  const lower = name.toLowerCase();
+export function FileIcon({ name, path, size = 16, className = '', style }: FileIconProps) {
+  const fileName = name ?? path;
+  const { color, label } = getMeta(fileName);
+  const lower = (fileName ?? '').toLowerCase();
   let finalLabel = label;
   let finalColor = color;
   let fontSize = size * 0.6;

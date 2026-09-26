@@ -1,5 +1,16 @@
-import { invoke } from '../tauriInvoke';
+import { invoke, isTauri } from '../tauriInvoke';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
+import type { SavedAgentSession } from '../types';
+
+async function invalidateHybridIndexAfterMutation(workspaceRoot: string): Promise<void> {
+  try {
+    const { invalidateHybridIndex } = await import('./hybridIndex');
+    invalidateHybridIndex(workspaceRoot);
+  } catch {
+    // Retrieval cache invalidation must not turn a successful write into a failed operation.
+  }
+}
 
 export async function openFolderDialog(): Promise<string | null> {
   const selected = await invoke<string | null>('open_folder_dialog');
@@ -7,12 +18,7 @@ export async function openFolderDialog(): Promise<string | null> {
     return null;
   }
 
-  // Normalize Windows extended-length paths for downstream tools/components.
-  if (selected.startsWith('\\\\?\\')) {
-    return selected.slice(4);
-  }
-
-  return selected;
+  return normalizeNativePath(selected);
 }
 
 export async function openFileDialog(): Promise<string | null> {
@@ -20,10 +26,77 @@ export async function openFileDialog(): Promise<string | null> {
   if (!selected) {
     return null;
   }
-  if (selected.startsWith('\\\\?\\')) {
-    return selected.slice(4);
+  return normalizeNativePath(selected);
+}
+
+function normalizeNativePath(path: string): string {
+  // Preserve UNC semantics when removing the Windows extended-length prefix:
+  // `\\?\UNC\server\share` maps to `\\server\share`, not `UNC\server\share`.
+  if (/^\\\\\?\\UNC\\/i.test(path)) {
+    return `\\\\${path.slice('\\\\?\\UNC\\'.length)}`;
   }
-  return selected;
+  return path.startsWith('\\\\?\\') ? path.slice(4) : path;
+}
+
+export interface SandboxStatus {
+  active: boolean;
+  policy_active: boolean;
+  degraded: boolean;
+  profile: string;
+  child_enforcement: {
+    available: boolean;
+    backend: string;
+    reason: string | null;
+  };
+}
+
+export interface SandboxApplyResult extends SandboxStatus {
+  applied: boolean;
+  already_active?: boolean;
+}
+
+export async function applySandbox(
+  workspaceRoot: string,
+  networkEnabled = false,
+): Promise<SandboxApplyResult> {
+  return invoke<SandboxApplyResult>('sandbox_apply', {
+    workspaceRoot,
+    profile: 'workspace',
+    allowedRead: [],
+    allowedWrite: [],
+    networkEnabled,
+  });
+}
+
+export async function getSandboxStatus(): Promise<SandboxStatus> {
+  return invoke<SandboxStatus>('sandbox_status');
+}
+
+export interface DatabaseBackupInfo {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+/** Create a consistent snapshot of the app database (Settings → Backup). */
+export async function backupDatabase(): Promise<DatabaseBackupInfo> {
+  return invoke<DatabaseBackupInfo>('backup_database');
+}
+
+/** List database backups, newest first. */
+export async function listDatabaseBackups(): Promise<DatabaseBackupInfo[]> {
+  return invoke<DatabaseBackupInfo[]>('list_database_backups');
+}
+
+/** Restore the database from a backup file (takes effect after restart). */
+export async function restoreDatabase(backupPath: string): Promise<string> {
+  return invoke<string>('restore_database', { backupPath });
+}
+
+/** Delete a backup file (backend refuses paths outside the backups dir). */
+export async function deleteDatabaseBackup(backupPath: string): Promise<void> {
+  return invoke<void>('delete_database_backup', { backupPath });
 }
 
 export async function readWorkspaceFile(
@@ -38,14 +111,16 @@ export async function writeWorkspaceFile(
   content: string,
   workspaceRoot: string
 ): Promise<void> {
-  return await invoke<void>('write_workspace_file', { path, content, workspaceRoot });
+  await invoke<void>('write_workspace_file', { path, content, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function listWorkspaceFiles(
   dir: string,
-  workspaceRoot: string
+  workspaceRoot: string,
+  includeHidden = false,
 ): Promise<FileNode[]> {
-  return await invoke<FileNode[]>('list_workspace_files', { dir, workspaceRoot });
+  return await invoke<FileNode[]>('list_workspace_files', { dir, workspaceRoot, includeHidden });
 }
 
 export interface GlobalSkill {
@@ -135,13 +210,34 @@ export async function applyDiff(
   path: string,
   workspaceRoot: string
 ): Promise<string> {
-  return await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
+  const result = await invoke<string>('apply_diff', { search, replace, path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
+  return result;
+}
+
+/** Metrics from llama-server / cloud providers (optional — not all paths fill this). */
+export interface InferenceMetrics {
+  prompt_tokens?: number;
+  eval_tokens?: number;
+  total_duration_ms?: number;
+  tokens_per_second?: number;
+  prompt_tokens_per_second?: number;
+  eval_duration_ms?: number;
 }
 
 export interface ChatCompletionResult {
   content: string;
   tool_calls: ToolCallResult[];
   finish_reason?: string;
+  /** Present when the backend reports real usage (local metrics / cloud usage). */
+  metrics?: InferenceMetrics | null;
+}
+
+function createGenerationRequestId(): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `coding-${random}`;
 }
 
 export async function codingAgentChat(
@@ -153,7 +249,12 @@ export async function codingAgentChat(
   forceGrammar?: boolean,
   signal?: AbortSignal,
   streamId?: string,
+  /** Wall-clock cap for this model turn. 0 / omitted = no extra timeout. */
+  timeoutMs?: number,
+  /** Exact native cancellation key for this model turn. */
+  requestId?: string,
 ): Promise<ChatCompletionResult> {
+  const effectiveRequestId = requestId ?? createGenerationRequestId();
   const invokePromise = invoke<ChatCompletionResult>('coding_agent_chat', {
     modelName,
     messages,
@@ -162,17 +263,68 @@ export async function codingAgentChat(
     provider: provider ?? null,
     forceGrammar: forceGrammar ?? false,
     streamId: streamId ?? null,
+    requestId: effectiveRequestId,
   });
-  if (!signal) return invokePromise;
+
+  // Race abort + optional timeout. Once settled, ignore late invoke results so
+  // Stop never leaves a "zombie" promise that re-enters the agent loop.
   return new Promise<ChatCompletionResult>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn();
+    };
+
+    const onAbort = () => {
+      void stopAgentGeneration(effectiveRequestId);
+      settle(() => reject(new DOMException('Aborted', 'AbortError')));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
       return;
     }
-    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    invokePromise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    if (timeoutMs && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        void stopAgentGeneration(effectiveRequestId);
+        settle(() =>
+          reject(
+            new Error(
+              `Model turn timed out after ${Math.round(timeoutMs / 1000)}s with no response. ` +
+                `The provider may be overloaded or stuck — try again, switch models, or press Stop.`,
+            ),
+          ),
+        );
+      }, timeoutMs);
+    }
+
+    invokePromise.then(
+      (value) => settle(() => resolve(value)),
+      (err) => settle(() => reject(err)),
+    );
   });
+}
+
+/**
+ * P4: cancel the in-flight model generation server-side (llama-server /
+ * cloud stream). The JS abort only stops the frontend promise; without this
+ * the Rust invoke keeps generating and burns tokens. Best-effort — no-op in
+ * non-Tauri (test/Node) contexts.
+ */
+export async function stopAgentGeneration(requestId?: string): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('stop_chat_generation', { requestId: requestId ?? null });
+  } catch {
+    // Best-effort — the stream may already have finished.
+  }
 }
 
 export async function searchCode(
@@ -292,7 +444,8 @@ export async function deleteAgentSession(sessionId: string): Promise<void> {
 }
 
 export async function createWorkspaceDirectory(path: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+  await invoke<void>('create_workspace_directory', { path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function ensureWorkspaceDir(path: string, workspaceRoot: string): Promise<void> {
@@ -304,34 +457,108 @@ export async function ensureWorkspaceDir(path: string, workspaceRoot: string): P
 }
 
 export async function deleteWorkspacePath(path: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('delete_workspace_path', { path, workspaceRoot });
+  await invoke<void>('delete_workspace_path', { path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function renameWorkspacePath(oldPath: string, newPath: string, workspaceRoot: string): Promise<void> {
-  return await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
+  await invoke<void>('rename_workspace_path', { oldPath, newPath, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
 }
 
 export async function duplicateWorkspacePath(path: string, workspaceRoot: string): Promise<string> {
-  return await invoke<string>('duplicate_workspace_path', { path, workspaceRoot });
+  const result = await invoke<string>('duplicate_workspace_path', { path, workspaceRoot });
+  await invalidateHybridIndexAfterMutation(workspaceRoot);
+  return result;
 }
 
 export async function gitCheckpoint(workspaceRoot: string, message: string): Promise<void> {
   return await invoke<void>('git_checkpoint', { workspaceRoot, message });
 }
 
-export async function gitUndoCheckpoint(workspaceRoot: string): Promise<void> {
-  return await invoke<void>('git_undo_checkpoint', { workspaceRoot });
+export async function gitCommitWorkspace(workspaceRoot: string, message: string): Promise<string> {
+  return await invoke<string>('git_commit_workspace', { workspaceRoot, message });
+}
+
+/** Keep the oldest `keepCount` messages of an agent session and delete the rest. */
+export async function truncateAgentSessionMessages(sessionId: string, keepCount: number): Promise<void> {
+  return await invoke<void>('truncate_agent_messages', { sessionId, keepCount });
 }
 
 export async function runGitCommand(workspaceRoot: string, args: string[]): Promise<string> {
   return invoke<string>('run_git_command', { workspaceRoot, args });
 }
 
+/**
+ * Open an external http(s) URL in the system browser.
+ *
+ * In the Tauri WebView, `window.open(url, '_blank')` is NOT reliably routed to
+ * the OS browser (WebView2 blocks / silently no-ops it). Use the opener plugin
+ * explicitly; fall back to `window.open` in browser dev mode.
+ */
+export function openExternalUrl(url: string): void {
+  if (isTauri()) {
+    void openUrl(url).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 export async function createBranch(workspaceRoot: string, branchName: string): Promise<void> {
   await runGitCommand(workspaceRoot, ['checkout', '-b', branchName]);
 }
 
+/** Areas of the agent pipeline that get tagged flow logging. */
+export type FlowArea =
+  | 'send'      // composer → panel send path
+  | 'composer'  // composer-side send/mention handling
+  | 'prep'      // context assembly before the model loop
+  | 'run'       // AgentRunner lifecycle
+  | 'model'     // model call / response
+  | 'tool'      // tool execution
+  | 'rewind'    // checkpoint / rewind
+  | 'git'       // branch / remote ops
+  | 'session'   // session lifecycle
+  | 'skill';    // skill discovery / invocation / marketplace
+
+function safeStringify(value: unknown): string {
+  try {
+    const s = JSON.stringify(value);
+    return s === undefined ? String(value) : s;
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Tagged, always-on flow log for debugging the agent pipeline. Every step of
+ * the send → prep → model → tool → response chain logs here so a failing run
+ * can be traced from a single grep of `[flow:`. Writes to the console AND the
+ * agent-log ring (exportable from Settings → About).
+ */
+export function logFlow(area: FlowArea, message: string, data?: unknown): void {
+  const suffix = data === undefined ? '' : ` ${safeStringify(data)}`;
+  const line = `[flow:${area}] ${message}${suffix}`;
+  // eslint-disable-next-line no-console
+  console.log(line);
+  void agentLog(line).catch(() => {});
+}
+
 export async function agentLog(message: string): Promise<void> {
+  // Capture the last 500 agent log lines in localStorage so the diagnostic
+  // report export in Settings → About can include recent agent activity.
+  // 500 lines ≈ one full stuck-Thinking investigation without rotation loss.
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem('openllm:agentLogs');
+      const logs: string[] = existing ? JSON.parse(existing) : [];
+      logs.push(`${new Date().toISOString()} ${message}`);
+      while (logs.length > 500) logs.shift();
+      localStorage.setItem('openllm:agentLogs', JSON.stringify(logs));
+    }
+  } catch { /* localStorage may be unavailable */ }
   return await invoke<void>('agent_log', { message });
 }
 
@@ -477,6 +704,7 @@ export interface McpServerStatus {
   running: boolean;
   tool_count: number;
   error: string | null;
+  last_log: string | null;
 }
 
 export interface McpDiscoveredTool {
@@ -518,42 +746,53 @@ export interface McpRegistryEntry {
   env_schema?: { key: string; label: string; required: boolean; secret: boolean; placeholder?: string; help_url?: string }[];
 }
 
-export interface McpServerStatus {
-  name: string;
-  transport: string;
-  running: boolean;
-  tool_count: number;
-  error: string | null;
-  // M0: most recent captured stderr (joined)
-  last_log: string | null;
+export async function mcpListServers(workspaceRoot: string): Promise<McpServerStatus[]> {
+  return await invoke<McpServerStatus[]>('mcp_list_servers', { workspaceRoot });
 }
 
-export async function mcpListServers(): Promise<McpServerStatus[]> {
-  return await invoke<McpServerStatus[]>('mcp_list_servers');
+export async function mcpStartAll(workspaceRoot: string): Promise<McpStartResult> {
+  return await invoke<McpStartResult>('mcp_start_all', { workspaceRoot });
 }
 
-export async function mcpStartAll(): Promise<McpStartResult> {
-  return await invoke<McpStartResult>('mcp_start_all');
+export async function mcpStartServer(name: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('mcp_start_server', { name, workspaceRoot });
 }
 
-export async function mcpStartServer(name: string): Promise<void> {
-  return await invoke<void>('mcp_start_server', { name });
+export async function mcpStopServer(name: string, workspaceRoot: string): Promise<void> {
+  return await invoke<void>('mcp_stop_server', { name, workspaceRoot });
 }
 
-export async function mcpStopServer(name: string): Promise<void> {
-  return await invoke<void>('mcp_stop_server', { name });
-}
-
-export async function mcpTestConnection(name: string, workspaceRoot?: string): Promise<void> {
+export async function mcpTestConnection(name: string, workspaceRoot: string): Promise<void> {
   return await invoke<void>('mcp_test_connection', { name, workspaceRoot });
 }
 
-export async function mcpListTools(): Promise<McpDiscoveredTool[]> {
-  return await invoke<McpDiscoveredTool[]>('mcp_list_tools');
+export async function mcpListTools(workspaceRoot: string): Promise<McpDiscoveredTool[]> {
+  return await invoke<McpDiscoveredTool[]>('mcp_list_tools', { workspaceRoot });
 }
 
-export async function mcpCallTool(serverName: string, toolName: string, arguments_: Record<string, unknown>): Promise<string> {
-  return await invoke<string>('mcp_call_tool', { serverName, toolName, arguments: arguments_ });
+export async function mcpCallTool(
+  serverName: string,
+  toolName: string,
+  arguments_: Record<string, unknown>,
+  workspaceRoot: string,
+  approvalToken?: string,
+): Promise<string> {
+  return await invoke<string>('mcp_call_tool', {
+    serverName,
+    toolName,
+    arguments: arguments_,
+    workspaceRoot,
+    approvalToken,
+  });
+}
+
+/** Issue a native, single-use MCP capability without changing durable policy. */
+export async function mcpAuthorizeToolOnce(
+  serverName: string,
+  toolName: string,
+  workspaceRoot: string,
+): Promise<string> {
+  return await invoke<string>('mcp_authorize_tool_once', { serverName, toolName, workspaceRoot });
 }
 
 export async function mcpGetConfig(workspaceRoot?: string): Promise<{ servers: McpConfigServer[] }> {
@@ -564,8 +803,8 @@ export async function mcpGetProjectOverrides(workspaceRoot?: string): Promise<st
   return await invoke<string[]>('mcp_get_project_overrides', { workspaceRoot });
 }
 
-export async function mcpImportFromClaudeCursor(sourcePath: string): Promise<string[]> {
-  return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath });
+export async function mcpImportFromClaudeCursor(sourcePath: string, workspaceRoot: string): Promise<string[]> {
+  return await invoke<string[]>('mcp_import_from_claude_cursor', { sourcePath, workspaceRoot });
 }
 
 export async function mcpEncryptSecret(plain: string): Promise<string> {
@@ -593,8 +832,8 @@ export async function getTelemetrySummary(): Promise<TelemetrySummary> {
   return await invoke<TelemetrySummary>('get_telemetry_summary');
 }
 
-export async function mcpSaveConfig(config: unknown): Promise<void> {
-  return await invoke<void>('mcp_save_config', { config });
+export async function mcpSaveConfig(config: unknown, workspaceRoot?: string): Promise<void> {
+  return await invoke<void>('mcp_save_config', { config, workspaceRoot });
 }
 
 export async function loadPermissions(workspaceRoot: string): Promise<Record<string, string>> {
@@ -603,4 +842,29 @@ export async function loadPermissions(workspaceRoot: string): Promise<Record<str
 
 export async function savePermission(workspaceRoot: string, toolName: string, permission: string): Promise<void> {
   return await invoke<void>('save_permission', { workspaceRoot, toolName, permission });
+}
+
+export async function saveAgentSession(sessionId: string, title: string, checkpointRef?: string | null): Promise<SavedAgentSession> {
+  return await invoke<SavedAgentSession>('save_agent_session', { sessionId, title, checkpointRef: checkpointRef ?? null });
+}
+
+export async function listSavedSessions(workspaceRoot: string): Promise<SavedAgentSession[]> {
+  return await invoke<SavedAgentSession[]>('list_saved_sessions', { workspaceRoot });
+}
+
+export async function deleteSavedSession(id: string): Promise<void> {
+  return await invoke<void>('delete_saved_session', { id });
+}
+
+export async function restoreAgentSession(savedSessionId: string): Promise<AgentSession> {
+  return await invoke<AgentSession>('restore_agent_session', { savedSessionId });
+}
+
+export async function toolSemanticSearch(query: string, options?: { limit?: number; workspacePath?: string; modelPath?: string }): Promise<unknown> {
+  return await invoke<unknown>('tool_semantic_search', {
+    query,
+    limit: options?.limit ?? null,
+    workspacePath: options?.workspacePath ?? null,
+    modelPath: options?.modelPath ?? null,
+  });
 }

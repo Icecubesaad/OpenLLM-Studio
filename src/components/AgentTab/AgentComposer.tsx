@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import type { CategorizedModels } from '../../hooks/useCloudModels';
 import type { AgentMessage } from '../../lib/coding/types';
 import { runGitCommand } from '../../lib/coding/tauri';
+import { parseGitBranch } from '../../lib/coding/gitTools';
+import { logFlow } from '../../lib/coding/tauri';
 import {
   detectMentionTrigger,
   expandMentions,
@@ -14,9 +16,10 @@ import { listen } from '@tauri-apps/api/event';
 import { getContextBudget } from '../../lib/coding/contextBudget';
 import { useAppStore } from '../../store/appStore';
 import { globSearch, searchCode, lspWorkspaceSymbols } from '../../lib/coding/tauri';
-import { readAttachmentFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
-import { ContextDial, formatTokens } from './ContextDial';
+import { readAttachmentFile, readImageAttachment, isImageFile, ATTACHMENT_ACCEPT, type ChatAttachment } from '../../lib/attachments';
+import { formatTokens } from './ContextDial';
 import { loadAgentSkills, type Skill } from '../../lib/coding/skills';
+import type { AgentPersona } from '../../lib/coding/personas';
 import { FAST_SKILL_PATTERNS } from '../../lib/coding/agentPrepCache';
 import { mcpListServers, type McpServerStatus } from '../../lib/coding/tauri';
 
@@ -53,12 +56,21 @@ interface AgentComposerProps {
    * instead of summing the full visible transcript.
    */
   modelContextUsed?: number | null;
+  /** Available agent personas (GPT-style presets). */
+  personas?: AgentPersona[];
+  /** Currently active persona id, or null when none. */
+  activePersonaId?: string | null;
+  /** Select/deselect a persona. */
+  onPersonaChange?: (personaId: string | null) => void;
+  /** Open the manage-personas dialog. */
+  onManagePersonas?: () => void;
+  /** Queued follow-up count while the agent is running (ZCode-style hint). */
+  queuedCount?: number;
 }
 
 const SLASH_COMMANDS: Array<{ id: string; label: string }> = [
   { id: '/mcp', label: 'MCP servers' },
   { id: '/skills', label: 'Skills' },
-  { id: '/compact', label: 'Compact context' },
   { id: '/plan', label: 'Plan mode' },
   { id: '/build', label: 'Build mode' },
   { id: '/auto', label: 'Auto mode' },
@@ -94,15 +106,23 @@ export function AgentComposer({
   hasMessages,
   messages,
   modelContextUsed = null,
+  personas,
+  activePersonaId = null,
+  onPersonaChange,
+  onManagePersonas,
+  queuedCount = 0,
 }: AgentComposerProps) {
   const [text, setText] = useState('');
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [personaDropdownOpen, setPersonaDropdownOpen] = useState(false);
   const [modeDropdownOpen, setModeDropdownOpen] = useState(false);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
   const [branches, setBranches] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState(false);
+  const [branchError, setBranchError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const personaDropdownRef = useRef<HTMLDivElement>(null);
   const modeDropdownRef = useRef<HTMLDivElement>(null);
   const branchDropdownRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -135,11 +155,33 @@ export function AgentComposer({
     return () => { cancelled = true; };
   }, [workspaceRoot, skillQuery !== null]);
 
+  // Slash menu = fixed meta commands + every discovered skill, so users can
+  // pick a skill directly from the / menu (Codex-style skill listing).
+  const slashMenuEntries = useMemo(() => {
+    const skillEntries = availableSkills.map((s) => ({
+      id: `/skills ${s.name}`,
+      label: s.description || s.id,
+      skillId: s.id,
+    }));
+    return [...SLASH_COMMANDS, ...skillEntries];
+  }, [availableSkills]);
+
+  // Route a slash-menu selection: skill entries insert /skills "<id>", meta
+  // commands go through the existing command handler.
+  const applySlashEntry = (entry: { id: string; label: string; skillId?: string }) => {
+    if (entry.skillId) {
+      applySkill(entry.skillId);
+    } else {
+      applySlashCommand(entry.id);
+    }
+  };
+
   // Load installed/running MCP servers when the /mcp picker is open.
   useEffect(() => {
     if (mcpQuery === null) return;
     let cancelled = false;
-    mcpListServers()
+    if (!workspaceRoot) return () => { cancelled = true; };
+    mcpListServers(workspaceRoot)
       .then((servers) => {
         if (cancelled) return;
         // Prefer running servers first, then the rest of the configured list.
@@ -155,7 +197,7 @@ export function AgentComposer({
     return () => {
       cancelled = true;
     };
-  }, [mcpQuery]);
+  }, [mcpQuery, workspaceRoot]);
 
   const handleAttach = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -163,7 +205,8 @@ export function AgentComposer({
     setAttaching(true);
     setAttachError(null);
     try {
-      const att = await readAttachmentFile(file);
+      // Images bypass the Rust document parser — they become base64 data URLs.
+      const att = isImageFile(file) ? await readImageAttachment(file) : await readAttachmentFile(file);
       setAttachment(att);
       // Surface a soft warning when the backend returned an unreadable-note
       // instead of real content, so the user knows what the model will see.
@@ -185,6 +228,9 @@ export function AgentComposer({
   // After /compact, parent passes modelContextUsed (model-facing size) so the
   // meter actually drops instead of still counting the full UI transcript.
   // Local models use Settings → Optimization → Context Length (num_ctx).
+  // UX-04/19: message-only estimate undercounts because system + tools + rules +
+  // skills + memory are injected outside the visible transcript — add a floor.
+  const INJECTED_PREFIX_TOKENS = 2_500;
   const localCtx = useAppStore((s) => s.optimizationSettings?.num_ctx ?? null);
   const budget = getContextBudget(selectedModel, localCtx);
   const usedTokens = useMemo(() => {
@@ -210,7 +256,7 @@ export function AgentComposer({
       }
       if (m.toolCalls) total += JSON.stringify(m.toolCalls).length;
     }
-    return Math.ceil(total / 4);
+    return Math.ceil(total / 4) + INJECTED_PREFIX_TOKENS;
   }, [messages, modelContextUsed]);
 
   useEffect(() => {
@@ -230,6 +276,17 @@ export function AgentComposer({
     document.addEventListener('mousedown', handleClick);
     return () => document.removeEventListener('mousedown', handleClick);
   }, [modelDropdownOpen]);
+
+  useEffect(() => {
+    if (!personaDropdownOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (personaDropdownRef.current && !personaDropdownRef.current.contains(e.target as Node)) {
+        setPersonaDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [personaDropdownOpen]);
 
   useEffect(() => {
     if (!modeDropdownOpen) return;
@@ -256,12 +313,23 @@ export function AgentComposer({
   const loadBranches = useCallback(async () => {
     if (!workspaceRoot) return;
     setBranchLoading(true);
+    setBranchError(null);
     try {
-      const output = await runGitCommand(workspaceRoot, ['branch', '--format=%(refname:short)']);
-      const list = output.split('\n').map((l) => l.trim()).filter(Boolean);
+      // `git branch --format` needs git >= 2.36; older git rejects it. Fall
+      // back to `branch -vv` (parsed like GitStatusCard) so the dropdown still
+      // lists branches instead of silently showing "No branches found".
+      let list: string[] = [];
+      try {
+        const output = await runGitCommand(workspaceRoot, ['branch', '--format=%(refname:short)']);
+        list = output.split('\n').map((l) => l.trim()).filter(Boolean);
+      } catch {
+        const fallback = await runGitCommand(workspaceRoot, ['branch', '-vv']);
+        list = parseGitBranch(fallback).branches.map((b) => b.name);
+      }
       setBranches(list);
-    } catch {
+    } catch (err) {
       setBranches([]);
+      setBranchError(err instanceof Error ? err.message : String(err));
     } finally {
       setBranchLoading(false);
     }
@@ -269,23 +337,31 @@ export function AgentComposer({
 
   const switchBranch = useCallback(async (name: string) => {
     if (!workspaceRoot) return;
+    setBranchError(null);
     try {
       await runGitCommand(workspaceRoot, ['checkout', name]);
       onBranchChange?.(name);
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('[AgentComposer] Failed to switch branch:', err);
-    } finally {
       setBranchDropdownOpen(false);
+    } catch (err) {
+      // A checkout that fails (dirty worktree, in-progress merge, …) must not
+      // look like a no-op. Keep the dropdown open and surface the git error.
+      const message = err instanceof Error ? err.message : String(err);
+      setBranchError(message);
     }
   }, [workspaceRoot, onBranchChange]);
 
+  const activePersona = useMemo(
+    () => (personas ?? []).find((p) => p.id === activePersonaId) ?? null,
+    [personas, activePersonaId],
+  );
+
   const selectedModelDisplayName = (() => {
+    if (!selectedModel) return DEFAULT_MODEL;
     if (selectedModel === DEFAULT_MODEL) return DEFAULT_MODEL;
     if (categorizedModels.local.includes(selectedModel)) return selectedModel;
-    for (const provider of ['openrouter', 'openai', 'claude'] as const) {
-      const found = categorizedModels[provider].find((m) => m.id === selectedModel);
-      if (found) return found.name;
+    for (const provider of ['openrouter', 'openai', 'claude', 'ninerouter'] as const) {
+      const found = (categorizedModels[provider] ?? []).find((m) => m.id === selectedModel);
+      if (found) return found.name || selectedModel;
     }
     return selectedModel || DEFAULT_MODEL;
   })();
@@ -363,7 +439,13 @@ export function AgentComposer({
 
   const handleSend = async () => {
     const trimmed = text.trim();
-    if (!trimmed && !attachment) return;
+    const sendAttachment = attachment;
+    if (!trimmed && !sendAttachment) return;
+    // Clear the input synchronously so a double-click / double-Enter cannot
+    // re-read the same text and fire a duplicate send. The message is already
+    // captured in `trimmed`/`sendAttachment` for the async work below.
+    setText('');
+    setAttachment(null);
 
     // Bare /mcp or /skills open the picker (don't send yet).
     if (trimmed === '/mcp' || /^\/mcp\s+$/i.test(trimmed)) {
@@ -415,16 +497,23 @@ export function AgentComposer({
       }
     }
 
-    const expanded = workspaceRoot
-      ? await expandMentions(messageToSend, workspaceRoot)
-      : messageToSend;
-    onSend(expanded, attachment ?? undefined);
+    // A mention-expansion failure must never drop the user's message: fall
+    // back to the raw text and log, instead of silently killing the send.
+    let expanded = messageToSend;
+    if (workspaceRoot) {
+      try {
+        expanded = await expandMentions(messageToSend, workspaceRoot);
+      } catch (err) {
+        logFlow('composer', 'mention expansion failed — sending raw text', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    onSend(expanded, sendAttachment ?? undefined);
     // Also poke compact path for callers that only wire onCompact.
     if (messageToSend === '/compact') {
       onCompact?.();
     }
-    setText('');
-    setAttachment(null);
     setMentionQuery(null);
     setMentionResults([]);
     setSlashQuery(null);
@@ -435,7 +524,7 @@ export function AgentComposer({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Slash command picker keyboard nav
     if (slashQuery !== null) {
-      const slashCommands = SLASH_COMMANDS.filter((cmd) =>
+      const slashCommands = slashMenuEntries.filter((cmd) =>
         cmd.id.includes(slashQuery.toLowerCase()) || cmd.label.toLowerCase().includes(slashQuery.toLowerCase()),
       );
       if (slashCommands.length > 0) {
@@ -451,7 +540,7 @@ export function AgentComposer({
         }
         if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
           e.preventDefault();
-          applySlashCommand(slashCommands[slashIndex]?.id ?? slashCommands[0].id);
+          applySlashEntry(slashCommands[slashIndex] ?? slashCommands[0]);
           return;
         }
       }
@@ -464,7 +553,10 @@ export function AgentComposer({
 
     // Skills picker keyboard nav
     if (skillQuery !== null) {
-      const filteredSkills = availableSkills.filter(s => s.name.toLowerCase().includes(skillQuery.toLowerCase()) || s.id.toLowerCase().includes(skillQuery.toLowerCase()));
+      const filteredSkills = availableSkills.filter(s =>
+        (s.name ?? '').toLowerCase().includes(skillQuery.toLowerCase()) ||
+        (s.id ?? '').toLowerCase().includes(skillQuery.toLowerCase()),
+      );
       
       if (filteredSkills.length > 0) {
         if (e.key === 'ArrowDown') {
@@ -494,7 +586,7 @@ export function AgentComposer({
     if (mcpQuery !== null) {
       const q = mcpQuery.toLowerCase();
       const filteredMcps = availableMcps.filter(
-        (s) => s.name.toLowerCase().includes(q) || s.transport.toLowerCase().includes(q),
+        (s) => (s.name ?? '').toLowerCase().includes(q) || (s.transport ?? '').toLowerCase().includes(q),
       );
       if (filteredMcps.length > 0) {
         if (e.key === 'ArrowDown') {
@@ -546,6 +638,19 @@ export function AgentComposer({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
+    }
+    // Codex parity: Esc stops a running agent (only when no picker is open —
+    // those consume Esc above). Mirrors AgentChatPanel's own textarea behavior.
+    if (
+      e.key === 'Escape' &&
+      isRunning &&
+      slashQuery === null &&
+      skillQuery === null &&
+      mcpQuery === null &&
+      mentionQuery === null
+    ) {
+      e.preventDefault();
+      onStop?.();
     }
   };
 
@@ -614,8 +719,13 @@ export function AgentComposer({
     const caret = ta?.selectionStart ?? text.length;
     const before = text.slice(0, caret);
     const after = text.slice(caret);
-    
-    const replaced = before.replace(/\/skills\s+[a-z0-9\s-]*$/i, `/skills "${skillId}" `);
+
+    // Replace either an existing `/skills <query>` or a bare trailing slash
+    // token (`/`, `/partial`) with the fully-qualified `/skills "<id>" `. The
+    // second replace only fires when the first left a bare token behind.
+    const replaced = before
+      .replace(/\/skills\s+[a-z0-9\s-]*$/i, `/skills "${skillId}" `)
+      .replace(/(^|\s)\/[a-z-]*$/i, `$1/skills "${skillId}" `);
     const next = replaced + after;
     
     setText(next);
@@ -706,11 +816,11 @@ export function AgentComposer({
 
   const composerContent = (
     <>
-      {/* Main input box — clean, no border */}
-        <div className={`rounded-2xl transition-all duration-200 ${
+      {/* Main input box — single calm surface; all state lives in the footer row */}
+        <div className={`rounded-xl transition-colors duration-150 ${
           variant === 'inline'
-            ? 'bg-[#1a1918] border border-[rgba(250,249,245,0.06)]'
-            : 'bg-[#1a1918]'
+            ? 'bg-[#171716] border border-white/[0.07] focus-within:border-white/[0.14]'
+            : 'bg-[#171716]'
         }`}>
           <div className={`relative p-4 pb-2 ${hasMessages ? 'pr-12' : ''}`}>
             <textarea
@@ -725,29 +835,29 @@ export function AgentComposer({
                   : `${placeholder}  (@ files/folders)`
               }
               rows={1}
-              className="w-full bg-transparent text-[14px] text-[#faf9f5] placeholder-[#4a4844] resize-none outline-none border-none focus:ring-0 focus:outline-none min-h-[28px] max-h-[160px] leading-relaxed"
+              className="w-full bg-transparent text-[14px] text-[#faf9f5] placeholder-[#4a4844] resize-none outline-none border-none focus:ring-0 min-h-[28px] max-h-[160px] leading-relaxed"
             />
             {/* Slash command picker — minimal, matches app chrome */}
             {slashQuery !== null && (() => {
-              const filtered = SLASH_COMMANDS.filter(
-                (cmd) =>
-                  cmd.id.includes(slashQuery.toLowerCase()) ||
-                  cmd.label.toLowerCase().includes(slashQuery.toLowerCase()),
+              const filtered = slashMenuEntries.filter(
+                (entry) =>
+                  entry.id.includes(slashQuery.toLowerCase()) ||
+                  entry.label.toLowerCase().includes(slashQuery.toLowerCase()),
               );
               if (filtered.length === 0) return null;
               return (
-                <div className="absolute left-2 bottom-full mb-1.5 w-[220px] bg-[#1a1a18] border border-[rgba(250,249,245,0.08)] rounded-lg shadow-[0_8px_24px_-8px_rgba(0,0,0,0.55)] overflow-hidden z-20 py-0.5">
-                  {filtered.map((cmd, idx) => (
+                <div className="absolute left-2 bottom-full mb-1.5 w-[260px] bg-[#1a1a18] border border-[rgba(250,249,245,0.08)] rounded-lg shadow-[0_8px_24px_-8px_rgba(0,0,0,0.55)] overflow-hidden z-20 py-0.5 max-h-[260px] overflow-y-auto">
+                  {filtered.map((entry, idx) => (
                     <button
-                      key={cmd.id}
+                      key={entry.id}
                       type="button"
                       onClick={(e) => {
                         e.preventDefault();
-                        applySlashCommand(cmd.id);
+                        applySlashEntry(entry);
                       }}
                       onMouseDown={(e) => {
                         e.preventDefault();
-                        applySlashCommand(cmd.id);
+                        applySlashEntry(entry);
                       }}
                       className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
                         idx === slashIndex
@@ -755,8 +865,8 @@ export function AgentComposer({
                           : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
                       }`}
                     >
-                      <span className="font-mono text-[12px]">{cmd.id}</span>
-                      <span className="text-[10px] text-[#4a4844] truncate">{cmd.label}</span>
+                      <span className="font-mono text-[12px]">{entry.id}</span>
+                      <span className="text-[10px] text-[#4a4844] truncate">{entry.label}</span>
                     </button>
                   ))}
                 </div>
@@ -765,7 +875,10 @@ export function AgentComposer({
 
             {/* Skills picker dropdown */}
             {skillQuery !== null && availableSkills.length > 0 && (() => {
-              const filteredSkills = availableSkills.filter(s => s.name.toLowerCase().includes(skillQuery.toLowerCase()) || s.id.toLowerCase().includes(skillQuery.toLowerCase()));
+              const filteredSkills = availableSkills.filter(s =>
+                (s.name ?? '').toLowerCase().includes(skillQuery.toLowerCase()) ||
+                (s.id ?? '').toLowerCase().includes(skillQuery.toLowerCase()),
+              );
               if (filteredSkills.length === 0) return null;
               return (
                 <div className="absolute left-2 bottom-full mb-1 min-w-[240px] max-w-[320px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[200px] overflow-y-auto">
@@ -793,7 +906,7 @@ export function AgentComposer({
             {mcpQuery !== null && (() => {
               const q = mcpQuery.toLowerCase();
               const filteredMcps = availableMcps.filter(
-                (s) => s.name.toLowerCase().includes(q) || s.transport.toLowerCase().includes(q),
+                (s) => (s.name ?? '').toLowerCase().includes(q) || (s.transport ?? '').toLowerCase().includes(q),
               );
               return (
                 <div className="absolute left-2 bottom-full mb-1 min-w-[260px] max-w-[340px] bg-[#141413] border border-[rgba(250,249,245,0.07)] rounded-xl shadow-2xl overflow-hidden z-20 flex flex-col max-h-[220px]">
@@ -842,7 +955,7 @@ export function AgentComposer({
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                              server.running ? 'bg-emerald-400' : 'bg-[#4a4844]'
+                              server.running ? 'bg-[#7AC090]' : 'bg-[#4a4844]'
                             }`}
                             title={server.running ? 'Running' : 'Stopped'}
                           />
@@ -897,34 +1010,29 @@ export function AgentComposer({
                 ))}
               </ul>
             )}
-            {hasMessages && !isRunning && (
-              <div className="absolute right-2 bottom-2">
-                <button
-                  onClick={handleSend}
-                  disabled={(!text.trim() && !attachment) || disabled || isRunning}
-                  title="Send message"
-                  className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
-                >
-                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
-                  </svg>
-                </button>
-              </div>
-            )}
 
             {(attachment || attachError) && (
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {attachment && (
                   <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[rgba(193,95,60,0.10)] text-[#e8e4dc] text-[11px] border border-[rgba(193,95,60,0.25)]">
+                    {attachment.dataUrl ? (
+                      <img
+                        src={attachment.dataUrl}
+                        alt={attachment.name}
+                        className="w-5 h-5 rounded object-cover flex-shrink-0 border border-[rgba(250,249,245,0.10)]"
+                      />
+                    ) : (
                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
                     </svg>
+                    )}
                     {attachment.name}
                     <button
                       type="button"
                       onClick={() => setAttachment(null)}
-                      className="text-[#a09d96] hover:text-white transition-colors"
+                      className="text-[#a09d96] hover:text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
                       title="Remove attachment"
+                      aria-label="Remove attachment"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -939,88 +1047,260 @@ export function AgentComposer({
             )}
           </div>
 
-          {/* Controls row — Codex-style bottom bar */}
-          <div className={`flex items-center justify-between px-3 py-2 ${
-            variant === 'inline' ? '' : 'border-t border-[rgba(250,249,245,0.04)]'
+          {/* Context fill — hairline meter across the top of the footer.
+              Quieter than the old boxed counter; turns amber near the limit. */}
+          <div className="h-px w-full bg-white/[0.04] overflow-hidden" aria-hidden="true">
+            <div
+              className={`h-full transition-all duration-300 ${
+                usedTokens / budget > 0.85 ? 'bg-[#E07070]' : usedTokens / budget > 0.6 ? 'bg-[#e8a05a]' : 'bg-white/[0.14]'
+              }`}
+              style={{ width: `${Math.min(100, (usedTokens / Math.max(1, budget)) * 100)}%` }}
+            />
+          </div>
+
+          {/* Footer — single calm bar: add · mode · queue hint · spacer · persona · model · ctx · send */}
+          <div className={`flex items-center gap-1 px-2 py-1.5 ${
+            variant === 'inline' ? '' : 'border-t border-white/[0.05]'
           }`}>
-              {/* Left controls */}
-              <div className="flex items-center gap-1">
-                {onToggleTerminal && (
-                  <button
-                    type="button"
-                    onClick={onToggleTerminal}
-                    className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-md transition-all duration-150 focus:outline-none ${
-                      showTerminal
-                        ? 'text-[#e8e4dc] bg-[rgba(250,249,245,0.08)]'
-                        : 'text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)]'
-                    }`}
-                    title={showTerminal ? 'Hide terminal' : 'Show terminal'}
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
-                    </svg>
-                  </button>
-                )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ATTACHMENT_ACCEPT}
+              onChange={handleAttach}
+              className="hidden"
+              tabIndex={-1}
+            />
+            {/* Attach */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={attaching}
+              className="w-7 h-7 flex items-center justify-center rounded-md text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 disabled:opacity-40"
+              title={attaching ? 'Reading file…' : 'Attach file'}
+              aria-label={attaching ? 'Reading file' : 'Attach file'}
+            >
+              {attaching ? (
+                <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                </svg>
+              ) : (
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+              )}
+            </button>
+
+            {/* Terminal — quiet until active */}
+            {onToggleTerminal && (
+              <button
+                type="button"
+                onClick={onToggleTerminal}
+                className={`flex items-center justify-center w-7 h-7 rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 ${
+                  showTerminal
+                    ? 'text-neutral-100 bg-white/[0.08]'
+                    : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06]'
+                }`}
+                title={showTerminal ? 'Hide terminal' : 'Show terminal'}
+                aria-label="Toggle terminal"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l4 4-4 4M12 17h7" />
+                </svg>
+              </button>
+            )}
+
+                {/* Access mode — text-only until hover, no orange badge */}
                 <div className="relative" ref={modeDropdownRef}>
                   <button
                     type="button"
                     onClick={() => setModeDropdownOpen((o) => !o)}
-                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#6c6a64] hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus:outline-none"
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-neutral-400 hover:text-neutral-100 hover:bg-white/[0.06] rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40"
+                    aria-label="Agent access mode"
                     aria-expanded={modeDropdownOpen}
                     aria-haspopup="listbox"
+                    title={agentMode === 'build' ? 'Full access — can read and change workspace files and run commands' : agentMode === 'plan' ? 'Plan only — writes a plan, makes no changes' : 'Autonomous — works through tasks on its own'}
                   >
-                    <span className="capitalize">{agentMode}</span>
-                    <svg className={`w-3 h-3 transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    <span>{agentMode === 'auto' ? 'Autonomous' : agentMode === 'build' ? 'Full access' : 'Plan only'}</span>
+                    <svg className={`w-2.5 h-2.5 text-neutral-600 transition-transform duration-150 ${modeDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
                   {modeDropdownOpen && (
-                    <div className="absolute left-0 bottom-full mb-1.5 w-40 bg-[#1a1a18] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                    <div
+                      className="absolute left-0 bottom-full mb-1.5 w-52 bg-[#171716] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20"
+                      role="listbox"
+                      aria-label="Agent access modes"
+                    >
                       {[
-                        { label: 'Plan', value: 'plan' as const, desc: 'Generate a step-by-step plan' },
-                        { label: 'Build', value: 'build' as const, desc: 'Execute tasks with approval' },
-                        { label: 'Auto', value: 'auto' as const, desc: 'Run autonomously' },
+                        { label: 'Full access', value: 'build' as const, desc: 'Can edit files and run commands in this project' },
+                        { label: 'Plan only', value: 'plan' as const, desc: 'Writes a plan first — makes no changes' },
+                        { label: 'Autonomous', value: 'auto' as const, desc: 'Works through tasks without asking' },
                       ].map(({ label, value, desc }) => (
                         <button
                           key={value}
                           type="button"
+                          role="option"
+                          aria-selected={agentMode === value}
                           onClick={() => {
                             onModeChange(value);
                             setModeDropdownOpen(false);
                           }}
-                          className={`w-full text-left px-3 py-2 hover:bg-[rgba(250,249,245,0.04)] transition-colors focus:outline-none ${
-                            agentMode === value ? 'bg-[rgba(193,95,60,0.08)]' : ''
+                          className={`w-full text-left px-3 py-2 hover:bg-white/[0.05] transition-colors ${
+                            agentMode === value ? 'bg-white/[0.06]' : ''
                           }`}
                         >
-                          <div className={`text-[12px] ${agentMode === value ? 'text-[#C15F3C]' : 'text-[#e8e4dc]'}`}>{label}</div>
-                          <div className="text-[10px] text-[#4a4844] mt-0.5">{desc}</div>
+                          <div className={`text-[12px] ${agentMode === value ? 'text-neutral-100 font-medium' : 'text-neutral-300'}`}>{label}</div>
+                          <div className="text-[11px] text-neutral-500 mt-0.5 leading-snug">{desc}</div>
                         </button>
                       ))}
                     </div>
                   )}
                 </div>
-              </div>
 
-              {/* Right controls */}
-              <div className="flex items-center gap-1.5">
+                {/* Queue hint — ZCode-style: typing while running queues instead of interrupting */}
+                {isRunning && (
+                  <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-neutral-400" title="Keep typing — Enter queues a follow-up">
+                    <span className="w-1.5 h-1.5 rounded-full bg-neutral-500 animate-pulse" />
+                    {queuedCount > 0 ? `${queuedCount} queued` : 'Queue follow-up'}
+                  </span>
+                )}
+
+                <div className="flex-1" />
+
+                {/* Persona — quiet icon until a persona is active */}
+                {onPersonaChange && (
+                  <div className="relative" ref={personaDropdownRef}>
+                    <button
+                      type="button"
+                      onClick={() => setPersonaDropdownOpen((open) => !open)}
+                      className={`flex items-center gap-1 px-2 py-1 text-[11px] rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 ${
+                        activePersona
+                          ? 'text-neutral-100 bg-white/[0.07]'
+                          : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06]'
+                      }`}
+                      aria-expanded={personaDropdownOpen}
+                      aria-haspopup="listbox"
+                      aria-label="Agent persona"
+                      title={activePersona ? `Persona: ${activePersona.name}` : 'Agent persona'}
+                    >
+                      {activePersona ? (
+                        <>
+                          <span>{activePersona.emoji}</span>
+                          <span className="truncate max-w-[100px]">{activePersona.name}</span>
+                        </>
+                      ) : (
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                        </svg>
+                      )}
+                    </button>
+                    {personaDropdownOpen && (
+                      <div className="absolute right-0 bottom-full mb-1.5 w-60 max-h-72 overflow-auto bg-[#171716] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20" role="listbox" aria-label="Agent personas">
+                        {/* No-persona option */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPersonaChange(null);
+                            setPersonaDropdownOpen(false);
+                          }}
+                          className={`w-full text-left px-3 py-2 text-[11px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 ${
+                            !activePersonaId
+                              ? 'bg-white/[0.07] text-neutral-100'
+                              : 'text-neutral-400 hover:bg-white/[0.05] hover:text-neutral-100'
+                          }`}
+                          role="option"
+                          aria-selected={!activePersonaId}
+                        >
+                          None (default behavior)
+                        </button>
+                        {(personas ?? []).map((persona) => (
+                          <button
+                            key={persona.id}
+                            type="button"
+                            onClick={() => {
+                              onPersonaChange(persona.id);
+                              setPersonaDropdownOpen(false);
+                            }}
+                            className={`w-full text-left px-3 py-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 ${
+                              persona.id === activePersonaId
+                                ? 'bg-white/[0.07]'
+                                : 'hover:bg-white/[0.05]'
+                            }`}
+                            role="option"
+                            aria-selected={persona.id === activePersonaId}
+                          >
+                            <span className="block text-[12px] text-neutral-100 truncate">
+                              {persona.emoji} {persona.name}
+                            </span>
+                            {persona.description && (
+                              <span className="block text-[11px] text-neutral-500 truncate mt-0.5">{persona.description}</span>
+                            )}
+                          </button>
+                        ))}
+                        {onManagePersonas && (
+                          <div className="border-t border-white/[0.07] mt-1 pt-1 px-1.5 pb-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPersonaDropdownOpen(false);
+                                onManagePersonas();
+                              }}
+                              className="w-full text-left px-2 py-1.5 text-[11px] text-neutral-300 hover:bg-white/[0.05] rounded-md transition-colors"
+                            >
+                              Manage personas…
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Model — accessible name is the current model; the id is the tooltip */}
                 <div className="relative" ref={modelDropdownRef}>
                   <button
                     type="button"
                     onClick={() => setModelDropdownOpen((open) => !open)}
-                    className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)] rounded-md transition-all duration-150 focus:outline-none"
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] text-neutral-400 hover:text-neutral-100 hover:bg-white/[0.06] rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40"
                     aria-expanded={modelDropdownOpen}
                     aria-haspopup="listbox"
+                    aria-label={`Model: ${selectedModelDisplayName}`}
+                    title={selectedModel || selectedModelDisplayName}
                   >
                     <span className="truncate max-w-[120px]">{selectedModelDisplayName}</span>
-                    <svg className={`w-3 h-3 text-[#4a4844] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.75}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                    <svg className={`w-2.5 h-2.5 text-neutral-600 transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                     </svg>
                   </button>
                   {modelDropdownOpen && (
-                    <div className="absolute right-0 bottom-full mb-1.5 w-56 max-h-72 overflow-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                    <div
+                      className="absolute right-0 bottom-full mb-1.5 w-64 max-h-72 overflow-auto bg-[#171716] border border-white/[0.09] rounded-lg shadow-xl py-1 z-20"
+                      role="listbox"
+                      aria-label="Models"
+                    >
+                      {categorizedModels.local.length === 0 &&
+                        (categorizedModels.ninerouter?.length ?? 0) === 0 &&
+                        (categorizedModels.openrouter?.length ?? 0) === 0 &&
+                        (categorizedModels.openai?.length ?? 0) === 0 &&
+                        (categorizedModels.claude?.length ?? 0) === 0 && (
+                          <div className="px-3 py-4 text-center">
+                            <p className="text-[11px] text-neutral-400 mb-3">Getting your models ready…</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModelDropdownOpen(false);
+                                window.dispatchEvent(new CustomEvent('navigate-to-library'));
+                              }}
+                              className="px-4 py-2 bg-neutral-100 hover:bg-white text-neutral-900 rounded-md text-[11px] font-medium transition-colors"
+                            >
+                              Browse models
+                            </button>
+                          </div>
+                        )}
                       {categorizedModels.local.length > 0 && (
                         <div className="px-1.5 py-1">
-                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">Local</div>
+                          <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-neutral-500">On this machine</div>
                           {categorizedModels.local.map((model) => (
                             <button
                               key={model}
@@ -1029,26 +1309,27 @@ export function AgentComposer({
                                 onModelChange(model);
                                 setModelDropdownOpen(false);
                               }}
-                              className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
+                              className={`w-full text-left px-2 py-1.5 text-[12px] rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 ${
                                 model === selectedModel
-                                  ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
-                                  : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                                  ? 'bg-white/[0.07] text-neutral-100'
+                                  : 'text-neutral-400 hover:bg-white/[0.05] hover:text-neutral-100'
                               }`}
                               role="option"
                               aria-selected={model === selectedModel}
+                              title={model}
                             >
                               {model}
                             </button>
                           ))}
                         </div>
                       )}
-                      {(['openrouter', 'openai', 'claude'] as const).map((provider) =>
-                        categorizedModels[provider].length > 0 ? (
+                      {(['ninerouter', 'openrouter', 'openai', 'claude'] as const).map((provider) =>
+                        (categorizedModels[provider]?.length ?? 0) > 0 ? (
                           <div key={provider} className="px-1.5 py-1">
-                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#4a4844]">
-                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : 'Claude'}
+                            <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-neutral-500">
+                              {provider === 'openrouter' ? 'OpenRouter' : provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : '9Router'}
                             </div>
-                            {categorizedModels[provider].map((model) => (
+                            {(categorizedModels[provider] ?? []).map((model) => (
                               <button
                                 key={model.id}
                                 type="button"
@@ -1056,15 +1337,17 @@ export function AgentComposer({
                                   onModelChange(model.id);
                                   setModelDropdownOpen(false);
                                 }}
-                                className={`w-full text-left px-2 py-1.5 text-[11px] rounded-lg transition-colors focus:outline-none ${
+                                className={`w-full text-left px-2 py-1.5 text-[12px] rounded-md transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 ${
                                   model.id === selectedModel
-                                    ? 'bg-[rgba(193,95,60,0.12)] text-[#e8e4dc]'
-                                    : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
+                                    ? 'bg-white/[0.07] text-neutral-100'
+                                    : 'text-neutral-400 hover:bg-white/[0.05] hover:text-neutral-100'
                                 }`}
                                 role="option"
                                 aria-selected={model.id === selectedModel}
+                                title={model.id}
                               >
-                                {model.name}
+                                <span className="block truncate">{model.name}</span>
+                                <span aria-hidden="true" className="block truncate text-[10px] text-neutral-600 font-mono mt-0.5">{model.id}</span>
                               </button>
                             ))}
                           </div>
@@ -1074,71 +1357,37 @@ export function AgentComposer({
                   )}
                 </div>
 
-                {/* Live context-usage dial — reflects the model's real window,
-                    not the hardcoded 20k local floor. */}
-                <div className="flex items-center gap-1.5 pl-0.5" title={`Context budget: ~${formatTokens(usedTokens)} / ${formatTokens(budget)} estimated tokens (chars÷4)`}>
-                  <ContextDial used={usedTokens} budget={budget} size={26} />
-                  <span className="text-[10px] font-mono text-[#4a4844] hidden sm:inline">
-                    ~{formatTokens(usedTokens)}/{formatTokens(budget)}
-                  </span>
+                {/* Context — number only, dial on hover */}
+                <div className="hidden sm:flex items-center px-1.5 py-1 text-[10px] font-mono text-neutral-500" title={`Context: ≈${usedTokens.toLocaleString()} / ${budget.toLocaleString()} tokens (estimate)`}>
+                  ≈{formatTokens(usedTokens)}
                 </div>
 
-                {/* Attach file — paperclip opens the OS file picker and feeds
-                    the parsed document into the next message (matching the
-                    chat screen's attachment flow). */}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={ATTACHMENT_ACCEPT}
-                  onChange={handleAttach}
-                  className="hidden"
-                  tabIndex={-1}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={attaching}
-                  className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors focus:outline-none ${attaching ? 'opacity-40 pointer-events-none' : 'text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.04)]'}`}
-                  title={attaching ? 'Reading file…' : 'Attach file'}
-                >
-                  {attaching ? (
-                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-                    </svg>
-                  ) : (
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
-                    </svg>
-                  )}
-                </button>
-
+                {/* Send / Stop */}
                 {isRunning ? (
                   <button
                     onClick={onStop}
-                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] transition-all duration-150 focus:outline-none shadow-[0_0_12px_rgba(193,95,60,0.25)]"
+                    className="w-7 h-7 flex items-center justify-center rounded-full bg-[#E07070] text-white hover:bg-[#c95353] transition-colors shadow-sm"
                     title="Stop agent"
+                    aria-label="Stop agent"
                   >
-                    <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
-                      <rect x="6" y="6" width="12" height="12" rx="2" />
+                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
+                      <rect x="6" y="6" width="12" height="12" rx="1.5" />
                     </svg>
                   </button>
                 ) : (
-                  !hasMessages && (
-                    <button
-                      onClick={handleSend}
-                      disabled={(!text.trim() && !attachment) || disabled || isRunning}
-                      title="Send message"
-                      className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#C15F3C] text-white hover:bg-[#A84E2F] disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 focus:outline-none disabled:shadow-none shadow-[0_0_12px_rgba(193,95,60,0.2)]"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
-                      </svg>
-                    </button>
-                  )
+                  <button
+                    onClick={handleSend}
+                    disabled={(!text.trim() && !attachment) || disabled || isRunning}
+                    title="Send message"
+                    aria-label="Send message"
+                    className="w-7 h-7 flex items-center justify-center rounded-full bg-[#f0ede6] text-[#111110] hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-all shadow-sm font-bold"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18" />
+                    </svg>
+                  </button>
                 )}
-              </div>
-            </div>
+          </div>
         </div>
 
         {/* Context selector chips — Codex-style */}
@@ -1183,9 +1432,13 @@ export function AgentComposer({
                 } : onBranchClick}
               />
               {branchDropdownOpen && (
-                <div className="absolute left-0 bottom-full mb-1.5 w-44 max-h-56 overflow-y-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
+                <div className="absolute left-0 bottom-full mb-1.5 w-56 max-h-64 overflow-y-auto bg-[#141413] border border-[rgba(250,249,245,0.10)] rounded-xl shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] py-1 z-20 animate-rise-in">
                   {branchLoading ? (
                     <div className="px-3 py-2 text-[11px] text-[#4a4844]">Loading branches…</div>
+                  ) : branchError ? (
+                    <div className="px-3 py-2 text-[11px] text-[#E07070] break-words">
+                      {branchError}
+                    </div>
                   ) : branches.length === 0 ? (
                     <div className="px-3 py-2 text-[11px] text-[#4a4844]">No branches found</div>
                   ) : (
@@ -1194,7 +1447,7 @@ export function AgentComposer({
                         key={b}
                         type="button"
                         onClick={() => switchBranch(b)}
-                        className={`w-full text-left px-3 py-1.5 text-[11px] transition-colors focus:outline-none ${
+                        className={`w-full text-left px-3 py-1.5 text-[11px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] ${
                           b === branchName
                             ? 'bg-[rgba(193,95,60,0.10)] text-[#e8e4dc]'
                             : 'text-[#a09d96] hover:bg-[rgba(250,249,245,0.04)] hover:text-[#e8e4dc]'
@@ -1252,7 +1505,7 @@ function ContextPill({ icon, label, onClick }: { icon: React.ReactNode; label: s
   return (
     <button
       onClick={onClick}
-      className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(250,249,245,0.03)] text-[11px] text-[#6c6a64] border border-[rgba(250,249,245,0.04)] transition-all duration-150 hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.08)] cursor-pointer focus:outline-none"
+      className="flex items-center gap-1 px-2 py-1 rounded-md bg-[rgba(250,249,245,0.03)] text-[11px] text-[#6c6a64] border border-[rgba(250,249,245,0.04)] transition-all duration-150 hover:text-[#a09d96] hover:bg-[rgba(250,249,245,0.06)] hover:border-[rgba(250,249,245,0.08)] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
     >
       {content}
     </button>

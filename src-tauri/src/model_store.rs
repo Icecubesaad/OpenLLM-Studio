@@ -1,3 +1,4 @@
+use crate::db::open_native_connection;
 use crate::error::AppError;
 use crate::models::Model;
 use serde::{Deserialize, Serialize};
@@ -27,11 +28,10 @@ pub fn models_root_for_app(app_handle: &tauri::AppHandle) -> Result<PathBuf, App
     // Check for custom download path in optimization settings
     if let Ok(app_data) = app_handle.path().app_data_dir() {
         let db_path = app_data.join("openllm_studio.db");
-        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
-            // Ensure the column exists (mini migration for safety)
-            let _ = conn.execute_batch(
-                "ALTER TABLE optimization_settings ADD COLUMN model_download_path TEXT",
-            );
+        if let Ok(conn) = open_native_connection(&db_path) {
+            // Startup owns the full migration, but this path is also used by
+            // recovery tools before the normal setup sequence.
+            let _ = crate::commands::ensure_optimization_settings_schema(&conn);
             if let Ok(path) = conn.query_row(
                 "SELECT model_download_path FROM optimization_settings WHERE id = 1",
                 [],
@@ -82,7 +82,32 @@ pub fn list_installed_models(root: &Path) -> Result<Vec<Model>, AppError> {
             continue;
         }
 
-        let manifest: LocalModelManifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        // Resilience: a single corrupt manifest.json must not wipe the whole
+        // model list. Skip the bad dir, log it, keep serving every healthy
+        // model. Previously `?` propagated the parse error and list_models()
+        // returned Err for ALL models - the picker went silently empty.
+        let manifest_bytes = match std::fs::read(&manifest_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!(
+                    "[model_store] skipping '{}': cannot read manifest: {}",
+                    entry.path().display(),
+                    e
+                );
+                continue;
+            }
+        };
+        let manifest: LocalModelManifest = match serde_json::from_slice(&manifest_bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!(
+                    "[model_store] skipping '{}': corrupt manifest: {}",
+                    entry.path().display(),
+                    e
+                );
+                continue;
+            }
+        };
         models.push(Model {
             name: manifest.name,
             size: manifest.size,
@@ -134,7 +159,10 @@ pub fn get_manifest(root: &Path, model_name: &str) -> Result<Option<LocalModelMa
     Ok(None)
 }
 
-pub fn get_manifest_from_roots(roots: &[&Path], model_name: &str) -> Result<Option<LocalModelManifest>, AppError> {
+pub fn get_manifest_from_roots(
+    roots: &[&Path],
+    model_name: &str,
+) -> Result<Option<LocalModelManifest>, AppError> {
     for root in roots {
         if let Some(manifest) = get_manifest(root, model_name)? {
             return Ok(Some(manifest));
@@ -183,9 +211,7 @@ pub fn sanitize_model_name(model_name: &str) -> String {
 /// Strips `.gguf` extension, removes quantization suffixes (Q4_K_M, F16, etc.),
 /// and cleans up separator characters.
 pub fn model_name_from_gguf(filename: &str) -> String {
-    let name = filename
-        .strip_suffix(".gguf")
-        .unwrap_or(filename);
+    let name = filename.strip_suffix(".gguf").unwrap_or(filename);
 
     // Use huggingface's quantization parser to identify the quant suffix
     if let Some(quant) = crate::huggingface::HfClient::parse_quantization(name) {
@@ -272,14 +298,18 @@ pub fn scan_external_path_for_gguf(path: &Path) -> Result<Vec<Model>, AppError> 
 
     // If this is an Ollama models directory, parse its manifest+blob layout.
     if is_ollama_models_dir(path) {
-        eprintln!("[scan_external] detected Ollama models directory: {}", path.display());
+        eprintln!(
+            "[scan_external] detected Ollama models directory: {}",
+            path.display()
+        );
         scan_ollama_dir(path, &mut models, &mut file_count);
     } else {
         scan_dir(path, 0, &mut models, &mut file_count);
     }
 
-    // Deduplicate split/sharded GGUFs. Multiple shards share the same base
-    // model name; keep the first occurrence and accumulate the total size.
+    // A split/sharded GGUF contributes one file per shard, but the picker
+    // needs one model entry. Deduplicate by derived model name: keep the
+    // first occurrence and accumulate the total size across shards.
     let mut unique: std::collections::HashMap<String, Model> = std::collections::HashMap::new();
     for model in models {
         unique
@@ -289,7 +319,11 @@ pub fn scan_external_path_for_gguf(path: &Path) -> Result<Vec<Model>, AppError> 
     }
     let models: Vec<Model> = unique.into_values().collect();
 
-    eprintln!("[scan_external] found {} models, scanned {} gguf files", models.len(), file_count);
+    eprintln!(
+        "[scan_external] found {} models, scanned {} gguf files",
+        models.len(),
+        file_count
+    );
     Ok(models)
 }
 
@@ -298,12 +332,13 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
         return;
     }
 
-    let dir_name = dir.file_name()
+    let dir_name = dir
+        .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    // Skip hidden directories, but not the root directory the user explicitly
-    // asked to scan (e.g., tempdirs created by tests or hidden import folders).
+    // An explicitly selected root may itself be hidden (e.g., tempfile roots
+    // or hidden import folders); only skip hidden descendants while recursing.
     if depth > 0 && dir_name.starts_with('.') {
         return;
     }
@@ -311,7 +346,11 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("[scan_external] read_dir failed for {}: {}", dir.display(), e);
+            eprintln!(
+                "[scan_external] read_dir failed for {}: {}",
+                dir.display(),
+                e
+            );
             return;
         }
     };
@@ -331,7 +370,8 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
             continue;
         }
 
-        let file_name = path.file_name()
+        let file_name = path
+            .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
         eprintln!("[scan_dir debug] entry: {} is_dir={} is_file={}", path.display(), path.is_dir(), path.is_file());
@@ -347,11 +387,17 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
             let manifest_path = path.join(MANIFEST_FILE);
             if manifest_path.exists() {
                 if let Ok(manifest_data) = std::fs::read(&manifest_path) {
-                    if let Ok(manifest) = serde_json::from_slice::<LocalModelManifest>(&manifest_data) {
+                    if let Ok(manifest) =
+                        serde_json::from_slice::<LocalModelManifest>(&manifest_data)
+                    {
                         // Resolve the GGUF file from the same directory as the manifest
                         let actual_gguf = path.join(&manifest.file_name);
                         if actual_gguf.exists() {
-                            eprintln!("[scan_external] using manifest for '{}' ({})", manifest.name, actual_gguf.display());
+                            eprintln!(
+                                "[scan_external] using manifest for '{}' ({})",
+                                manifest.name,
+                                actual_gguf.display()
+                            );
                             models.push(Model {
                                 name: manifest.name,
                                 size: manifest.size,
@@ -361,8 +407,11 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
                             *file_count += 1;
                             continue;
                         } else {
-                            eprintln!("[scan_external] manifest file_path stale, GGUF not at {} or {}",
-                                manifest.file_path, actual_gguf.display());
+                            eprintln!(
+                                "[scan_external] manifest file_path stale, GGUF not at {} or {}",
+                                manifest.file_path,
+                                actual_gguf.display()
+                            );
                         }
                     }
                 }
@@ -378,7 +427,10 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
 
                 // Validate GGUF magic bytes
                 if !is_valid_gguf_file(&path) {
-                    eprintln!("[scan_external] invalid GGUF (magic bytes): {}", path.display());
+                    eprintln!(
+                        "[scan_external] invalid GGUF (magic bytes): {}",
+                        path.display()
+                    );
                     continue;
                 }
 
@@ -386,13 +438,18 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
                 let metadata = match std::fs::metadata(&path) {
                     Ok(m) => m,
                     Err(e) => {
-                        eprintln!("[scan_external] metadata failed for {}: {}", path.display(), e);
+                        eprintln!(
+                            "[scan_external] metadata failed for {}: {}",
+                            path.display(),
+                            e
+                        );
                         continue;
                     }
                 };
 
                 let size = metadata.len() as i64;
-                let modified_at = metadata.modified()
+                let modified_at = metadata
+                    .modified()
                     .ok()
                     .and_then(|t| {
                         let dt = t.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -408,11 +465,17 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
                 let model_name = if is_split_gguf_name(&file_name) {
                     match split_gguf_base_name(&file_name) {
                         Some(base) => {
-                            eprintln!("[scan_external] split shard grouped as '{}': {}", base, file_name);
+                            eprintln!(
+                                "[scan_external] split shard grouped as '{}': {}",
+                                base, file_name
+                            );
                             base
                         }
                         None => {
-                            eprintln!("[scan_external] could not parse split name, skipping: {}", file_name);
+                            eprintln!(
+                                "[scan_external] could not parse split name, skipping: {}",
+                                file_name
+                            );
                             continue;
                         }
                     }
@@ -420,7 +483,10 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
                     model_name_from_gguf(&file_name)
                 };
 
-                eprintln!("[scan_external] found model '{}' from file '{}'", model_name, file_name);
+                eprintln!(
+                    "[scan_external] found model '{}' from file '{}'",
+                    model_name, file_name
+                );
 
                 models.push(Model {
                     name: model_name,
@@ -450,26 +516,40 @@ pub fn find_external_gguf_path(
     db_path: &Path,
     model_name: &str,
 ) -> Result<Option<PathBuf>, AppError> {
-    eprintln!("[find_external_gguf] searching for model '{}' in external paths", model_name);
+    eprintln!(
+        "[find_external_gguf] searching for model '{}' in external paths",
+        model_name
+    );
     if !db_path.exists() {
-        eprintln!("[find_external_gguf] db_path does not exist: {}", db_path.display());
+        eprintln!(
+            "[find_external_gguf] db_path does not exist: {}",
+            db_path.display()
+        );
         return Ok(None);
     }
 
-    let conn = rusqlite::Connection::open(db_path)
-        .map_err(|e| AppError::RuntimeError(format!("Failed to open DB for external GGUF search: {}", e)))?;
+    let conn = open_native_connection(db_path).map_err(|e| {
+        AppError::RuntimeError(format!("Failed to open DB for external GGUF search: {}", e))
+    })?;
 
     let _ = conn.execute_batch(include_str!("../migrations/012_external_model_paths.sql"));
 
-    let mut stmt = conn.prepare("SELECT path FROM external_model_paths ORDER BY created_at DESC")
-        .map_err(|e| AppError::RuntimeError(format!("Failed to query external_model_paths: {}", e)))?;
+    let mut stmt = conn
+        .prepare("SELECT path FROM external_model_paths ORDER BY created_at DESC")
+        .map_err(|e| {
+            AppError::RuntimeError(format!("Failed to query external_model_paths: {}", e))
+        })?;
 
-    let paths: Vec<String> = stmt.query_map([], |row| row.get(0))
+    let paths: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
         .map_err(|e| AppError::RuntimeError(format!("Failed to read external paths: {}", e)))?
         .filter_map(|r| r.ok())
         .collect();
 
-    eprintln!("[find_external_gguf] checking {} external paths", paths.len());
+    eprintln!(
+        "[find_external_gguf] checking {} external paths",
+        paths.len()
+    );
 
     for ext_path_str in &paths {
         let ext_path = Path::new(ext_path_str);
@@ -490,22 +570,30 @@ pub fn find_external_gguf_path(
         }
     }
 
-    eprintln!("[find_external_gguf] model '{}' not found in any external path", model_name);
+    eprintln!(
+        "[find_external_gguf] model '{}' not found in any external path",
+        model_name
+    );
     Ok(None)
 }
 
-fn find_gguf_in_dir(dir: &Path, model_name: &str, depth: usize) -> Result<Option<PathBuf>, AppError> {
+fn find_gguf_in_dir(
+    dir: &Path,
+    model_name: &str,
+    depth: usize,
+) -> Result<Option<PathBuf>, AppError> {
     if depth > 3 {
         return Ok(None);
     }
 
-    let dir_name = dir.file_name()
+    let dir_name = dir
+        .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    // Skip hidden directories only when recursing; the root directory the user
-    // explicitly requested (often a hidden tempdir or dot-folder import) must
-    // still be searched.
+    // An explicitly selected root may itself be hidden (often a hidden
+    // tempdir or dot-folder import); only skip hidden descendants while
+    // walking it.
     if depth > 0 && dir_name.starts_with('.') {
         return Ok(None);
     }
@@ -535,7 +623,8 @@ fn find_gguf_in_dir(dir: &Path, model_name: &str, depth: usize) -> Result<Option
             continue;
         }
 
-        let file_name = path.file_name()
+        let file_name = path
+            .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
 
@@ -547,7 +636,9 @@ fn find_gguf_in_dir(dir: &Path, model_name: &str, depth: usize) -> Result<Option
             let manifest_path = path.join(MANIFEST_FILE);
             if manifest_path.exists() {
                 if let Ok(manifest_data) = std::fs::read(&manifest_path) {
-                    if let Ok(manifest) = serde_json::from_slice::<LocalModelManifest>(&manifest_data) {
+                    if let Ok(manifest) =
+                        serde_json::from_slice::<LocalModelManifest>(&manifest_data)
+                    {
                         if manifest.name == model_name {
                             let actual_gguf = path.join(&manifest.file_name);
                             if actual_gguf.exists() {
@@ -638,7 +729,7 @@ fn scan_ollama_manifests(
     models: &mut Vec<Model>,
     file_count: &mut usize,
 ) {
- let entries = match std::fs::read_dir(dir) {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("[scan_ollama] read_dir failed for {}: {}", dir.display(), e);
@@ -675,26 +766,38 @@ fn scan_ollama_manifests(
             let manifest_data = match std::fs::read(&path) {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("[scan_ollama] failed to read manifest {}: {}", path.display(), e);
+                    eprintln!(
+                        "[scan_ollama] failed to read manifest {}: {}",
+                        path.display(),
+                        e
+                    );
                     continue;
                 }
             };
             let manifest: OllamaManifest = match serde_json::from_slice(&manifest_data) {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("[scan_ollama] failed to parse manifest {}: {}", path.display(), e);
+                    eprintln!(
+                        "[scan_ollama] failed to parse manifest {}: {}",
+                        path.display(),
+                        e
+                    );
                     continue;
                 }
             };
 
             // Find the model-weight layer
-            let model_layer = manifest.layers.iter().find(|l| {
-                l.media_type == "application/vnd.ollama.image.model"
-            });
+            let model_layer = manifest
+                .layers
+                .iter()
+                .find(|l| l.media_type == "application/vnd.ollama.image.model");
             let layer = match model_layer {
                 Some(l) => l,
                 None => {
-                    eprintln!("[scan_ollama] no model layer in manifest {}", path.display());
+                    eprintln!(
+                        "[scan_ollama] no model layer in manifest {}",
+                        path.display()
+                    );
                     continue;
                 }
             };
@@ -711,11 +814,18 @@ fn scan_ollama_manifests(
 
             // Validate GGUF magic bytes (Ollama blobs are valid GGUF files)
             if !is_valid_gguf_file(&blob_path) {
-                eprintln!("[scan_ollama] blob is not a valid GGUF: {}", blob_path.display());
+                eprintln!(
+                    "[scan_ollama] blob is not a valid GGUF: {}",
+                    blob_path.display()
+                );
                 continue;
             }
 
-            eprintln!("[scan_ollama] found model '{}' → {}", model_name, blob_path.display());
+            eprintln!(
+                "[scan_ollama] found model '{}' → {}",
+                model_name,
+                blob_path.display()
+            );
 
             models.push(Model {
                 name: model_name,
@@ -781,9 +891,10 @@ fn find_ollama_blob_in_manifests(
             }
             let manifest_data = std::fs::read(&path).ok()?;
             let manifest: OllamaManifest = serde_json::from_slice(&manifest_data).ok()?;
-            let layer = manifest.layers.iter().find(|l| {
-                l.media_type == "application/vnd.ollama.image.model"
-            })?;
+            let layer = manifest
+                .layers
+                .iter()
+                .find(|l| l.media_type == "application/vnd.ollama.image.model")?;
             let blob_name = layer.digest.replace(':', "-");
             let blob_path = blobs_dir.join(&blob_name);
             if blob_path.exists() && is_valid_gguf_file(&blob_path) {
@@ -857,7 +968,13 @@ mod tests {
         let models = scan_external_path_for_gguf(dir).unwrap();
 
         // Should find 2 models: big-model (grouped) + small-model
-        assert_eq!(models.len(), 2, "expected 2 models, got {}: {:?}", models.len(), models);
+        assert_eq!(
+            models.len(),
+            2,
+            "expected 2 models, got {}: {:?}",
+            models.len(),
+            models
+        );
 
         let big = models.iter().find(|m| m.name == "big-model");
         assert!(big.is_some(), "big-model should be in results");
@@ -958,7 +1075,13 @@ mod tests {
         );
 
         let models = scan_external_path_for_gguf(root).unwrap();
-        assert_eq!(models.len(), 1, "expected 1 model, got {}: {:?}", models.len(), models);
+        assert_eq!(
+            models.len(),
+            1,
+            "expected 1 model, got {}: {:?}",
+            models.len(),
+            models
+        );
         assert_eq!(models[0].name, "llama3");
         assert_eq!(models[0].size, 4661211424);
     }
@@ -1007,7 +1130,10 @@ mod tests {
         make_fake_ollama_dir(root, "llama3", "latest", digest);
 
         let found = find_gguf_in_dir(root, "llama3", 0).unwrap();
-        assert!(found.is_some(), "find_gguf_in_dir should resolve the Ollama model");
+        assert!(
+            found.is_some(),
+            "find_gguf_in_dir should resolve the Ollama model"
+        );
         let found = found.unwrap();
         assert!(
             found.to_string_lossy().contains("sha256-6a0746a1"),
@@ -1028,7 +1154,12 @@ mod tests {
         make_fake_gguf(&dir.join("big-model-00002-of-00002.gguf"));
 
         let models = scan_external_path_for_gguf(dir).unwrap();
-        assert_eq!(models.len(), 2, "expected 2 models (normal + big-model), got {:?}", models);
+        assert_eq!(
+            models.len(),
+            2,
+            "expected 2 models (normal + big-model), got {:?}",
+            models
+        );
         assert!(models.iter().any(|m| m.name == "normal"));
         assert!(models.iter().any(|m| m.name == "big-model"));
     }

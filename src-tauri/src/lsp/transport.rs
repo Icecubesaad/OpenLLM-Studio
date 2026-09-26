@@ -1,6 +1,7 @@
 use crate::lsp::protocol::format_lsp_message;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -192,8 +193,9 @@ impl LspTransport {
 }
 
 fn spawn_sync(command: &str, args: &[String], project_root: &str) -> Result<LspTransport, String> {
-    let mut cmd = Command::new(command);
-    cmd.args(args)
+    let wrapped = crate::sandbox::wrap_child_command(command, args, Path::new(project_root))?;
+    let mut cmd = Command::new(&wrapped.program);
+    cmd.args(&wrapped.args)
         .current_dir(project_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

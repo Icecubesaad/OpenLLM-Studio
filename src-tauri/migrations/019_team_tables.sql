@@ -11,13 +11,18 @@ CREATE TABLE IF NOT EXISTS shared_models (
 CREATE TABLE IF NOT EXISTS shared_sessions (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL DEFAULT 'admin',
     title TEXT NOT NULL,
+    permission TEXT NOT NULL DEFAULT 'view',
     owner_name TEXT NOT NULL DEFAULT 'admin',
     model_name TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'waiting',
-    shared_at TEXT NOT NULL
+    shared_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_shared_sessions_session_id
+    ON shared_sessions(session_id);
 
 CREATE TABLE IF NOT EXISTS prompt_library (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

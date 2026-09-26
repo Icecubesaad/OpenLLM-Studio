@@ -8,6 +8,9 @@ import {
   loadSkill,
   formatSkillDefinitions,
   loadSkillFromRaw,
+  detectImplicitSkillMentions,
+  formatImplicitSkillBlock,
+  skillMcpServerDependencies,
 } from './skills';
 
 describe('skills', () => {
@@ -116,6 +119,131 @@ describe('skills', () => {
 
   it('returns an empty string when formatting no skills', () => {
     expect(formatSkillDefinitions([])).toBe('');
+  });
+
+  it('parses Codex-parity frontmatter: short-description, policy, dependencies', async () => {
+    const skillPath = join(tempDir, 'codex-style/SKILL.md');
+    await mkdir(join(tempDir, 'codex-style'), { recursive: true });
+    await writeFile(
+      skillPath,
+      [
+        '---',
+        'name: Codex Style',
+        'description: Matches the Codex skill schema.',
+        'metadata:',
+        '  short-description: Short blurb.',
+        'policy:',
+        '  allow-implicit-invocation: false',
+        'dependencies:',
+        '  tools:',
+        '    - type: mcp',
+        '      value: filesystem',
+        '      description: Read and write files',
+        '      transport: stdio',
+        '---',
+        '',
+        '# Codex Style',
+        '',
+        'Body.',
+      ].join('\n'),
+    );
+
+    const skill = await loadSkill(skillPath);
+    expect(skill.shortDescription).toBe('Short blurb.');
+    expect(skill.allowImplicitInvocation).toBe(false);
+    expect(skill.dependencies).toEqual([
+      {
+        type: 'mcp',
+        value: 'filesystem',
+        description: 'Read and write files',
+        transport: 'stdio',
+      },
+    ]);
+  });
+
+  it('defaults allowImplicitInvocation to true when policy is absent', async () => {
+    const skill = await loadSkillFromRaw(
+      'implicit',
+      '---\nname: Implicit\ndescription: No policy.\n---\n\nBody.',
+    );
+    expect(skill.allowImplicitInvocation).toBe(true);
+  });
+
+  it('accepts flat kebab-case short-description and allow-implicit-invocation', async () => {
+    const skill = await loadSkillFromRaw(
+      'flat',
+      '---\nname: Flat\ndescription: Flat keys.\nshort-description: Flat blurb.\nallow-implicit-invocation: false\n---\n\nBody.',
+    );
+    expect(skill.shortDescription).toBe('Flat blurb.');
+    expect(skill.allowImplicitInvocation).toBe(false);
+  });
+
+  it('detects skills mentioned by name in plain text', () => {
+    const skills = [
+      { id: 'code-review', name: 'Code Review', description: 'd', content: 'c', allowImplicitInvocation: true },
+      { id: 'api-conventions', name: 'API Conventions', description: 'd', content: 'c', allowImplicitInvocation: true },
+    ];
+
+    const hits = detectImplicitSkillMentions('please do a code review of the diff', skills);
+    expect(hits.map((s) => s.id)).toEqual(['code-review']);
+  });
+
+  it('does not match skill names inside other words', () => {
+    const skills = [
+      { id: 'code', name: 'Code', description: 'd', content: 'c', allowImplicitInvocation: true },
+    ];
+    expect(detectImplicitSkillMentions('look at the codebase for this', skills)).toHaveLength(0);
+    expect(detectImplicitSkillMentions('write code now', skills)).toHaveLength(1);
+  });
+
+  it('respects allow-implicit-invocation: false', () => {
+    const skills = [
+      { id: 'locked', name: 'Locked Skill', description: 'd', content: 'c', allowImplicitInvocation: false },
+    ];
+    expect(detectImplicitSkillMentions('please use the Locked Skill', skills)).toHaveLength(0);
+  });
+
+  it('does not double-inject skills already selected via /skills "<id>"', () => {
+    const skills = [
+      { id: 'code-review', name: 'Code Review', description: 'd', content: 'c', allowImplicitInvocation: true },
+    ];
+    expect(detectImplicitSkillMentions('[Using Skill: Code Review]\n\nApply it.', skills)).toHaveLength(0);
+  });
+
+  it('formats an implicit-invocation block with full skill content', () => {
+    const block = formatImplicitSkillBlock([
+      { id: 'code-review', name: 'Code Review', description: 'd', content: 'Review every diff line.', allowImplicitInvocation: true },
+    ]);
+    expect(block).toContain('<implicitly_invoked_skills>');
+    expect(block).toContain('<skill name="Code Review">');
+    expect(block).toContain('Review every diff line.');
+    expect(block).toContain('</implicitly_invoked_skills>');
+  });
+
+  it('extracts MCP server names from skill dependencies', () => {
+    const deps = skillMcpServerDependencies([
+      {
+        id: 'a',
+        name: 'A',
+        description: 'd',
+        content: 'c',
+        dependencies: [
+          { type: 'mcp', value: 'filesystem', transport: 'stdio' },
+          { type: 'tool', value: 'github' },
+        ],
+      },
+      {
+        id: 'b',
+        name: 'B',
+        description: 'd',
+        content: 'c',
+        dependencies: [
+          { type: 'mcp', value: 'filesystem' },
+          { type: 'tool', value: 'not-mcp', transport: 'http' },
+        ],
+      },
+    ]);
+    expect(deps).toEqual(['filesystem']);
   });
 
   it('deriveSkillId uses parent folder for SKILL.md (not the bare filename)', () => {

@@ -67,7 +67,7 @@ export function ModelMenu({
     }, 120);
   };
 
-  const selected = options.find((m) => m.id === selectedModelId);
+  const selected = selectedModelId ? options.find((m) => m.id === selectedModelId) : undefined;
   const selectedLabel = selected
     ? getModelDisplayName(selected.id)
     : getModelDisplayName(selectedModelId) || 'Select model';
@@ -282,8 +282,19 @@ export function ModelMenu({
       )}
 
       {options.length === 0 && (
-        <div className="px-3 py-4 text-center text-xs text-[#6c6a64]">
-          No models available
+        <div className="px-3 py-4 text-center">
+          <p className="text-xs text-[#a09d96] mb-3">Getting your models ready…</p>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setHoveredProvider(null);
+              window.dispatchEvent(new CustomEvent('navigate-to-library'));
+            }}
+            className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+          >
+            Browse models
+          </button>
         </div>
       )}
     </div>

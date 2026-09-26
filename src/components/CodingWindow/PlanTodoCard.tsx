@@ -1,3 +1,10 @@
+import {
+  isTodoDone,
+  isTodoInProgress,
+  normalizeTodoItems,
+  stripTodoMarker,
+} from '../../lib/coding/todoMarkers';
+
 function Spinner({ className = '' }: { className?: string }) {
   return (
     <svg className={`animate-spin ${className}`} fill="none" viewBox="0 0 24 24">
@@ -13,7 +20,7 @@ function parseTodoItemsFromResult(resultContent?: string): string[] {
   const items: string[] = [];
   let inList = false;
   for (const line of lines) {
-    if (/^\s*\d+\.\s+\[[x ]\]/.test(line)) {
+    if (/^\s*\d+\.\s+\[[x •.\-]\]/.test(line)) {
       inList = true;
       items.push(line.replace(/^\s*\d+\.\s+/, '').trim());
     } else if (inList && !line.trim()) {
@@ -26,12 +33,13 @@ function parseTodoItemsFromResult(resultContent?: string): string[] {
 interface TodoItem {
   text: string;
   done: boolean;
+  inProgress: boolean;
 }
 
 function parseTodoItem(item: string): TodoItem {
-  const done = /^\[x\]/i.test(item);
-  const text = item.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '');
-  return { text, done };
+  const done = isTodoDone(item);
+  const inProgress = isTodoInProgress(item);
+  return { text: stripTodoMarker(item), done, inProgress };
 }
 
 interface PlanTodoCardProps {
@@ -48,23 +56,9 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
   let todoItems: TodoItem[] = [];
 
   if (items && items.length > 0) {
-    todoItems = items.map(parseTodoItem);
-  } else if (rawArgs?.items && typeof rawArgs.items === 'string') {
-    const rawStr = rawArgs.items as string;
-    // Detect newline-separated checkbox items vs comma-separated
-    const hasNewlineSeparation = /\n\s*\[[ x]\]/i.test(rawStr);
-    let raw: string[];
-    if (hasNewlineSeparation) {
-      raw = rawStr.split('\n').map((s: string) => s.trim()).filter(Boolean);
-    } else {
-      // Split on commas only when followed by a checkbox marker
-      raw = rawStr.split(/,\s*(?=\[[ x]\])/i).map((s: string) => s.trim()).filter(Boolean);
-    }
-    todoItems = raw.map((item: string) => {
-      const done = /^\[x\]/i.test(item);
-      const text = item.replace(/^\[x\]\s*/i, '').replace(/^\[\s\]\s*/i, '');
-      return { text, done };
-    });
+    todoItems = normalizeTodoItems(items).map(parseTodoItem);
+  } else if (rawArgs?.items !== undefined) {
+    todoItems = normalizeTodoItems(rawArgs.items).map(parseTodoItem);
   } else if (resultContent) {
     const parsed = parseTodoItemsFromResult(resultContent);
     todoItems = parsed.map(parseTodoItem);
@@ -74,7 +68,7 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
 
   // When plan/tasks are marked completed at the runner level, show all items done.
   if (planStatus === 'completed' && todoItems.length > 0) {
-    todoItems = todoItems.map((t) => ({ ...t, done: true }));
+    todoItems = todoItems.map((t) => ({ ...t, done: true, inProgress: false }));
   }
 
   const doneCount = todoItems.filter((t) => t.done).length;
@@ -84,9 +78,18 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
   const allDone = planStatus === 'completed' || (totalCount > 0 && doneCount === totalCount);
 
   return (
-    <div 
-      className={`rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full ${onClick ? 'cursor-pointer hover:border-[rgba(250,249,245,0.15)] transition-colors' : ''}`}
+    <div
+      className={`rounded-xl border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden my-1.5 max-w-full ${onClick ? 'cursor-pointer hover:border-[rgba(250,249,245,0.15)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]' : ''}`}
       onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-label={onClick ? `Open tasks: ${doneCount} of ${totalCount} complete` : undefined}
+      onKeyDown={onClick ? (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onClick();
+        }
+      } : undefined}
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.05)] bg-[#1f1e1b]">
         <svg className="w-3.5 h-3.5 text-[#C15F3C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -123,12 +126,18 @@ export function PlanTodoCard({ items, rawArgs, status, resultContent, planStatus
             <span className={`flex-shrink-0 w-4 h-4 mt-0.5 rounded flex items-center justify-center text-[10px] ${
               item.done
                 ? 'bg-[rgba(122,192,144,0.15)] text-[#7AC090]'
+                : item.inProgress
+                ? 'bg-[rgba(193,95,60,0.15)] text-[#C15F3C]'
                 : 'border border-[rgba(250,249,245,0.15)] text-transparent'
             }`}>
-              {item.done ? '✓' : ''}
+              {item.done ? '✓' : item.inProgress ? '•' : ''}
             </span>
             <span className={`text-[12px] leading-relaxed ${
-              item.done ? 'text-[#5B6D86] line-through' : 'text-[#B1ADA1]'
+              item.done
+                ? 'text-[#6c6a64] line-through'
+                : item.inProgress
+                ? 'text-[#e8e4dc] font-medium'
+                : 'text-[#a09d96]'
             }`}>
               {item.text}
             </span>

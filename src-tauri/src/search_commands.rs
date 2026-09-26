@@ -3,9 +3,9 @@
 // target, dist, build, .git, hidden files unconditionally.
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use ignore::WalkBuilder;
 use globset::{Glob, GlobSetBuilder};
@@ -22,6 +22,29 @@ const SKIP_DIRS: &[&str] = &[
 /// Without this, `name.starts_with('.')` would skip `.openllm/skills` and the
 /// agent would never load project skills.
 const ALLOWED_DOT_DIRS: &[&str] = &[".openllm", ".kimchi", ".claude", ".cursor", ".hermes"];
+const TEST_OUTPUT_CAP: usize = 64 * 1024;
+
+async fn read_capped<R: AsyncRead + Unpin>(mut reader: R) -> (Vec<u8>, bool) {
+    let mut output = Vec::with_capacity(TEST_OUTPUT_CAP);
+    let mut chunk = [0u8; 4096];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = TEST_OUTPUT_CAP.saturating_sub(output.len());
+                if remaining > 0 {
+                    output.extend_from_slice(&chunk[..n.min(remaining)]);
+                }
+                if n > remaining {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (output, truncated)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobMatch {
@@ -35,12 +58,6 @@ pub struct GrepMatch {
     pub path: String,
     pub line_number: usize,
     pub line_content: String,
-}
-
-fn validate_root(workspace_root: &str) -> Result<PathBuf, String> {
-    PathBuf::from(workspace_root)
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace root: {}", e))
 }
 
 fn should_skip_dir(name: &str) -> bool {
@@ -64,8 +81,10 @@ pub async fn glob_search(
     workspace_root: String,
     pattern: String,
     limit: Option<usize>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<Vec<GlobMatch>, String> {
-    let root = validate_root(&workspace_root)?;
+    let root = workspace_state.require_workspace(&workspace_root)?;
+    crate::sandbox::validate_path(&root, false)?;
     let limit = limit.unwrap_or(200).min(2000);
 
     let mut builder = GlobSetBuilder::new();
@@ -95,6 +114,13 @@ pub async fn glob_search(
         let rel = relative_to_root(path, &root);
         if rel.is_empty() { continue; }
         if !set.is_match(&rel) { continue; }
+        let file_type = match entry.file_type() {
+            Some(file_type) => file_type,
+            None => continue,
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let metadata = match entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
@@ -118,8 +144,10 @@ pub async fn grep_search(
     file_pattern: Option<String>,
     case_insensitive: Option<bool>,
     limit: Option<usize>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<Vec<GrepMatch>, String> {
-    let root = validate_root(&workspace_root)?;
+    let root = workspace_state.require_workspace(&workspace_root)?;
+    crate::sandbox::validate_path(&root, false)?;
     let limit = limit.unwrap_or(200).min(2000);
 
     let mut regex_builder = regex::RegexBuilder::new(&pattern);
@@ -153,7 +181,20 @@ pub async fn grep_search(
     'outer: for entry in walker.flatten() {
         if results.len() >= limit { break; }
         let path = entry.path();
-        if !path.is_file() { continue; }
+        let file_type = match entry.file_type() {
+            Some(file_type) => file_type,
+            None => continue,
+        };
+        // The ignore walker does not follow directory links, but a symlink
+        // file can still pass `is_file()` and redirect read_to_string outside
+        // the pinned workspace. Never index link entries.
+        if file_type.is_symlink() || !file_type.is_file() { continue; }
+        if crate::policy::require_workspace_scope(
+            &path.to_string_lossy(),
+            &root,
+        ).is_err() {
+            continue;
+        }
         let rel = relative_to_root(path, &root);
         if let Some(set) = &file_set {
             if !set.is_match(&rel) { continue; }
@@ -228,27 +269,24 @@ fn detect_test_command(root: &Path) -> Option<(String, String)> {
 pub async fn run_tests(
     workspace_root: String,
     timeout_secs: Option<u64>,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<TestRunResult, String> {
-    let root = validate_root(&workspace_root)?;
+    let root = workspace_state.require_workspace(&workspace_root)?;
+    crate::sandbox::validate_path(&root, false)?;
     let (command, framework) = detect_test_command(&root)
         .ok_or_else(|| "No test framework detected (looked for package.json#test, Cargo.toml, pytest.ini, go.mod, tsconfig.json).".to_string())?;
 
-    let timeout = Duration::from_secs(timeout_secs.unwrap_or(60).min(300));
+    let timeout = Duration::from_secs(timeout_secs.unwrap_or(120).min(300));
 
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", &command]);
-        c.creation_flags(CREATE_NO_WINDOW);
-        c
-    };
+    let (program, command_args): (String, Vec<String>) =
+        ("cmd".to_string(), vec!["/C".to_string(), command.clone()]);
     #[cfg(not(target_os = "windows"))]
-    let mut cmd = {
-        let mut c = Command::new("sh");
-        c.args(["-c", &command]);
-        c
-    };
-    cmd.current_dir(&root);
+    let (program, command_args): (String, Vec<String>) =
+        ("sh".to_string(), vec!["-c".to_string(), command.clone()]);
+    let wrapped = crate::sandbox::wrap_child_command(&program, &command_args, &root)?;
+    let mut cmd = Command::new(&wrapped.program);
+    cmd.args(&wrapped.args).current_dir(&root);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
@@ -257,31 +295,11 @@ pub async fn run_tests(
     let stderr = child.stderr.take().ok_or_else(|| "Failed to capture stderr".to_string())?;
 
     let stdout_handle = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let mut reader = tokio::io::BufReader::new(stdout);
-        let mut chunk = [0u8; 4096];
-        loop {
-            match reader.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(_) => break,
-            }
-        }
-        buf
+        read_capped(tokio::io::BufReader::new(stdout)).await
     });
 
     let stderr_handle = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let mut reader = tokio::io::BufReader::new(stderr);
-        let mut chunk = [0u8; 4096];
-        loop {
-            match reader.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(_) => break,
-            }
-        }
-        buf
+        read_capped(tokio::io::BufReader::new(stderr)).await
     });
 
     let status = match tokio::time::timeout(timeout, child.wait()).await {
@@ -290,9 +308,16 @@ pub async fn run_tests(
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            let stdout_bytes = stdout_handle.await.unwrap_or_default();
-            let stderr_bytes = stderr_handle.await.unwrap_or_default();
+            let (stdout_bytes, stdout_truncated) = stdout_handle.await.unwrap_or_default();
+            let (stderr_bytes, stderr_truncated) = stderr_handle.await.unwrap_or_default();
+            let mut stdout_text = String::from_utf8_lossy(&stdout_bytes).to_string();
             let mut stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
+            if stdout_truncated {
+                stdout_text.push_str("\n... [stdout truncated at 64KB]");
+            }
+            if stderr_truncated {
+                stderr_text.push_str("\n... [stderr truncated at 64KB]");
+            }
             let timeout_msg = format!("Test run timed out after {}s.", timeout.as_secs());
             if !stderr_text.is_empty() {
                 stderr_text.push('\n');
@@ -301,7 +326,7 @@ pub async fn run_tests(
             return Ok(TestRunResult {
                 command,
                 exit_code: -1,
-                stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+                stdout: stdout_text,
                 stderr: stderr_text,
                 timed_out: true,
                 detected_framework: framework,
@@ -309,14 +334,22 @@ pub async fn run_tests(
         }
     };
 
-    let stdout_bytes = stdout_handle.await.unwrap_or_default();
-    let stderr_bytes = stderr_handle.await.unwrap_or_default();
+    let (stdout_bytes, stdout_truncated) = stdout_handle.await.unwrap_or_default();
+    let (stderr_bytes, stderr_truncated) = stderr_handle.await.unwrap_or_default();
+    let mut stdout_text = String::from_utf8_lossy(&stdout_bytes).to_string();
+    let mut stderr_text = String::from_utf8_lossy(&stderr_bytes).to_string();
+    if stdout_truncated {
+        stdout_text.push_str("\n... [stdout truncated at 64KB]");
+    }
+    if stderr_truncated {
+        stderr_text.push_str("\n... [stderr truncated at 64KB]");
+    }
 
     Ok(TestRunResult {
         command,
         exit_code: status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
+        stdout: stdout_text,
+        stderr: stderr_text,
         timed_out: false,
         detected_framework: framework,
     })

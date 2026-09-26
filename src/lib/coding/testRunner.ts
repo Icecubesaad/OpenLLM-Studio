@@ -19,6 +19,7 @@ interface PackageJson {
   scripts?: Record<string, string>;
   devDependencies?: Record<string, string>;
   dependencies?: Record<string, string>;
+  workspaces?: string[] | { packages?: string[] };
 }
 
 function joinPath(...parts: string[]): string {
@@ -53,85 +54,113 @@ function hasDependency(deps: Record<string, string> | undefined, name: string): 
   return Object.prototype.hasOwnProperty.call(deps, name);
 }
 
-export async function detectTestFramework(workspaceRoot: string): Promise<TestFramework> {
-  const pkg = await readPackageJson(workspaceRoot);
+export async function detectTestFramework(workspaceRoot: string): Promise<{ framework: TestFramework; subdir: string }> {
+  // Check root package.json first.
+  const rootPkg = await readPackageJson(workspaceRoot);
+  if (rootPkg) {
+    const framework = detectFrameworkFromPackageJson(rootPkg);
+    if (framework) return { framework, subdir: '' };
+  }
 
-  if (pkg) {
-    const scripts = pkg.scripts ?? {};
-    const devDeps = { ...pkg.dependencies, ...pkg.devDependencies };
-
-    if (hasScriptUsing(scripts, 'vitest') || hasDependency(devDeps, 'vitest')) {
-      return 'vitest';
-    }
-    if (hasScriptUsing(scripts, 'jest') || hasDependency(devDeps, 'jest')) {
-      return 'jest';
-    }
-    if (hasScriptUsing(scripts, 'mocha') || hasDependency(devDeps, 'mocha')) {
-      return 'mocha';
-    }
-    if (hasScriptUsing(scripts, 'playwright') || hasDependency(devDeps, '@playwright/test') || hasDependency(devDeps, 'playwright')) {
-      return 'playwright';
-    }
-    if (hasScriptUsing(scripts, 'pytest') || hasScriptUsing(scripts, 'py.test')) {
-      return 'pytest';
+  // Monorepo: check workspace subdirectories for test frameworks.
+  // Look for common workspace patterns: server/, client/, packages/*, apps/*
+  const workspaceCandidates = [
+    'server', 'client', 'backend', 'frontend',
+  ];
+  // Also check npm/yarn/pnpm workspaces field if present.
+  if (rootPkg?.workspaces) {
+    const globs = Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : rootPkg.workspaces.packages || [];
+    for (const g of globs) {
+      // Handle simple patterns like "packages/*" or "apps/*"
+      const dir = g.replace(/\/\*$/, '');
+      if (dir && !dir.includes('*')) workspaceCandidates.push(dir);
     }
   }
 
-  if (await fileExists(workspaceRoot, 'Cargo.toml')) {
-    return 'cargo';
+  for (const subdir of workspaceCandidates) {
+    const pkg = await readPackageJson(joinPath(workspaceRoot, subdir));
+    if (pkg) {
+      const framework = detectFrameworkFromPackageJson(pkg);
+      if (framework) return { framework, subdir };
+    }
   }
 
+  // Check for config files at root level.
   const vitestConfigs = ['vitest.config.ts', 'vitest.config.js', 'vitest.config.mjs', 'vitest.config.cjs'];
   for (const cfg of vitestConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'vitest';
+    if (await fileExists(workspaceRoot, cfg)) return { framework: 'vitest', subdir: '' };
   }
 
   const jestConfigs = ['jest.config.js', 'jest.config.ts', 'jest.config.json', 'jest.config.mjs', 'jest.config.cjs'];
   for (const cfg of jestConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'jest';
+    if (await fileExists(workspaceRoot, cfg)) return { framework: 'jest', subdir: '' };
   }
 
-  const playwrightConfigs = ['playwright.config.ts', 'playwright.config.js'];
-  for (const cfg of playwrightConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'playwright';
-  }
+  if (await fileExists(workspaceRoot, 'Cargo.toml')) return { framework: 'cargo', subdir: '' };
+  if (await fileExists(workspaceRoot, 'pyproject.toml')) return { framework: 'pytest', subdir: '' };
+  if (await fileExists(workspaceRoot, 'setup.py')) return { framework: 'pytest', subdir: '' };
+  if (await fileExists(workspaceRoot, 'requirements.txt')) return { framework: 'pytest', subdir: '' };
 
-  const mochaConfigs = ['.mocharc.js', '.mocharc.json', '.mocharc.yaml', '.mocharc.yml', '.mocharc.cjs'];
-  for (const cfg of mochaConfigs) {
-    if (await fileExists(workspaceRoot, cfg)) return 'mocha';
-  }
-
-  if (await fileExists(workspaceRoot, 'pyproject.toml')) {
-    return 'pytest';
-  }
-  if (await fileExists(workspaceRoot, 'setup.py')) {
-    return 'pytest';
-  }
-  if (await fileExists(workspaceRoot, 'requirements.txt')) {
-    return 'pytest';
-  }
-
-  return 'unknown';
+  return { framework: 'unknown', subdir: '' };
 }
 
-export async function buildTestCommand(framework: TestFramework, filter?: string): Promise<string> {
-  const suffix = filter ? ` ${filter}` : '';
+function detectFrameworkFromPackageJson(pkg: PackageJson): TestFramework | null {
+  const scripts = pkg.scripts ?? {};
+  const devDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+  if (hasScriptUsing(scripts, 'vitest') || hasDependency(devDeps, 'vitest')) return 'vitest';
+  if (hasScriptUsing(scripts, 'jest') || hasDependency(devDeps, 'jest')) return 'jest';
+  if (hasScriptUsing(scripts, 'mocha') || hasDependency(devDeps, 'mocha')) return 'mocha';
+  if (hasScriptUsing(scripts, 'playwright') || hasDependency(devDeps, '@playwright/test') || hasDependency(devDeps, 'playwright')) return 'playwright';
+  if (hasScriptUsing(scripts, 'pytest') || hasScriptUsing(scripts, 'py.test')) return 'pytest';
+  return null;
+}
+
+/** Quote one shell word so model-supplied filter paths cannot inject flags or
+ *  chained commands. `npx jest a; rm -rf ~` becomes a single literal argument. */
+export function shellQuote(word: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
+  const q = String.fromCharCode(39);
+  const windows = word.split(String.fromCharCode(92)).join('/');
+  return q + windows.split(q).join(q + String.fromCharCode(92) + q + q) + q;
+}
+
+/** Allowlist for test subdirectories: simple relative project paths only.
+ *  Anything else (absolute paths, `..`, URLs, flags, command chaining) is
+ *  rejected to ''. */
+const SAFE_SUBDIR_RE = /^[A-Za-z0-9_][A-Za-z0-9_.\-\/]*$/;
+
+/** Reject subdir values that escape the workspace or smuggle shell syntax. */
+export function sanitizeTestSubdir(subdir?: string): string {
+  if (!subdir) return '';
+  const trimmed = subdir.trim().split(String.fromCharCode(92)).join('/');
+  if (!trimmed || trimmed.length > 180) return '';
+  if (!SAFE_SUBDIR_RE.test(trimmed)) return '';
+  if (/(^|\/)\.\.(\/|$)/.test(trimmed)) return '';
+  return trimmed;
+}
+
+export async function buildTestCommand(framework: TestFramework, filter?: string, subdir?: string): Promise<string> {
+  const suffix = filter ? ` ${shellQuote(filter)}` : '';
+  const safeSubdir = sanitizeTestSubdir(subdir);
+  const cdPrefix = safeSubdir ? `cd ${shellQuote(safeSubdir)} && ` : '';
   switch (framework) {
     case 'vitest':
-      return `npx vitest run${suffix}`;
+      return `${cdPrefix}npx vitest run${suffix}`;
     case 'jest':
-      return `npx jest${suffix}`;
+      return `${cdPrefix}npx jest${suffix}`;
     case 'mocha':
-      return `npx mocha${suffix}`;
+      return `${cdPrefix}npx mocha${suffix}`;
     case 'playwright':
-      return `npx playwright test${suffix}`;
+      return `${cdPrefix}npx playwright test${suffix}`;
     case 'cargo':
-      return filter ? `cargo test ${filter}` : 'cargo test';
+      return filter ? `${cdPrefix}cargo test ${shellQuote(filter)}` : `${cdPrefix}cargo test`;
     case 'pytest':
-      return `python -m pytest${suffix}`;
+      return `${cdPrefix}python -m pytest${filter ? ` ${shellQuote(filter)}` : ''}`;
     case 'unknown':
     default:
-      return `npm test${suffix}`;
+      // Unknown framework: refuse to append an unquoted model filter to a raw
+      // `npm test` passthrough. Run the script as-is; surfaced in the result.
+      return `${cdPrefix}npm test`;
   }
 }
 
@@ -168,52 +197,13 @@ export function parseTestSummary(
   return { passed: 0, failed: 0, skipped: 0, summary: firstLines.slice(0, 500) };
 }
 
-async function runWithNodeSpawn(
-  command: string,
-  cwd: string,
-  timeoutSecs?: number
-): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }> {
-  const { spawn } = await import('child_process');
-
-  return new Promise((resolve) => {
-    const proc = spawn(command, [], { cwd, shell: true });
-    let stdout = '';
-    let stderr = '';
-    let killed = false;
-
-    const timer = timeoutSecs ? setTimeout(() => {
-      killed = true;
-      proc.kill('SIGTERM');
-      setTimeout(() => proc.kill('SIGKILL'), 5000);
-    }, timeoutSecs * 1000) : null;
-
-    proc.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString('utf-8');
-    });
-
-    proc.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString('utf-8');
-    });
-
-    proc.on('close', (code) => {
-      if (timer) clearTimeout(timer);
-      resolve({ stdout, stderr, exitCode: code ?? (killed ? 124 : 1), timedOut: killed });
-    });
-
-    proc.on('error', (err) => {
-      if (timer) clearTimeout(timer);
-      resolve({ stdout, stderr: `${stderr}\n${err.message}`, exitCode: 1, timedOut: false });
-    });
-  });
-}
-
 export async function runTests(
   workspaceRoot: string,
   options?: { filter?: string; timeoutSecs?: number }
 ): Promise<TestRunResult> {
-  const framework = await detectTestFramework(workspaceRoot);
-  const command = await buildTestCommand(framework, options?.filter);
-  const timeoutSecs = options?.timeoutSecs ?? 60;
+  const { framework, subdir } = await detectTestFramework(workspaceRoot);
+  const command = await buildTestCommand(framework, options?.filter, subdir);
+  const timeoutSecs = options?.timeoutSecs ?? 120;
 
   let stdout = '';
   let stderr = '';
@@ -227,11 +217,21 @@ export async function runTests(
     exitCode = output.exit_code;
     timedOut = output.timed_out;
   } catch (err) {
-    const fallback = await runWithNodeSpawn(command, workspaceRoot, timeoutSecs);
-    stdout = fallback.stdout;
-    stderr = fallback.stderr;
-    exitCode = fallback.exitCode;
-    timedOut = fallback.timedOut;
+    // No shell:true fallback: the terminal channel enforces the workspace
+    // sandbox + quoting; a raw shell spawn would re-open the injection the
+    // quoting above closed. Surface the transport error instead.
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      command,
+      exitCode: 1,
+      stdout: '',
+      stderr: message,
+      summary: `Test runner unavailable: ${message.slice(0, 300)}`,
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      framework,
+    };
   }
 
   const parsed = parseTestSummary(stdout, framework);

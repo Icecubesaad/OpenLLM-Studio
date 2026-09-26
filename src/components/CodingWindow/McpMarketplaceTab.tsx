@@ -26,9 +26,9 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
   return (
     <div className="flex flex-col h-full bg-transparent overflow-hidden">
       {/* Header */}
-      <div className="px-4 py-3 flex items-center justify-between">
-        <h2 className="text-[15px] font-medium text-[#E0E0E0] tracking-wide">
-          Discover MCP Servers
+      <div className="px-4 py-3 flex items-center justify-between flex-shrink-0">
+        <h2 className="text-[13px] font-semibold text-[#e8e4dc] tracking-wide">
+          Discover MCP servers
         </h2>
         <div className="text-[10px] text-[#777] font-mono">
           {filtered.length} of {all.length}
@@ -59,7 +59,7 @@ export function McpMarketplaceTab({ installedNames, onInstall }: McpMarketplaceT
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search marketplace..."
             spellCheck={false}
-            className="w-full bg-[#1f1e1b] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded pl-8 pr-3 py-1.5 focus:outline-none placeholder-[#555] font-mono"
+            className="w-full bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-[#faf9f5] rounded-lg pl-8 pr-3 py-1.5 focus:outline-none placeholder-[#555] font-mono transition-colors"
           />
         </div>
       </div>

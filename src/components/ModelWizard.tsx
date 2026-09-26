@@ -49,6 +49,7 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
   const [wizardStage, setWizardStage] = useState<string | null>(null);
   const { hardwareInfo, isDetecting, redetect } = useHardwareInfo();
   const { hfToken } = useAppStore();
+  const addToast = useAppStore((s) => s.addToast);
   const recommendationRequestRef = useRef(0);
   const filesRequestRef = useRef(0);
   const lastAutoFetchKeyRef = useRef<string | null>(null);
@@ -141,16 +142,19 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       setWizardStage(null);
       setDownloading(false);
       setActiveDownloadModelName(null);
-      alert('Download complete.\n\nThe model is ready to use in the chat.');
+      addToast('Your model is ready — find it in My Library or start a chat.', 'success');
+      // Close only AFTER success — the wizard stays up during the whole
+      // download so the step-5 progress UI is actually visible.
+      onClose?.();
       return;
     }
     if (downloadProgress.status.startsWith('Error:')) {
       setWizardStage(null);
       setDownloading(false);
       setActiveDownloadModelName(null);
-      alert(`Download failed: ${downloadProgress.status.replace(/^Error:\s*/, '')}`);
+      addToast(`Download did not finish: ${downloadProgress.status.replace(/^Error:\s*/, '')}. Try again when ready.`, 'error');
     }
-  }, [activeDownloadModelName, downloadProgress, downloading]);
+  }, [activeDownloadModelName, downloadProgress, downloading, addToast, onClose]);
 
   const fetchRecommendations = async () => {
     if (!hardwareInfo) return;
@@ -230,7 +234,12 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
     setDownloadProgress(null);
     setActiveDownloadModelName(modelName);
     setWizardStage(`Starting ${selectedFile.quantization || 'selected'} download…`);
-    onClose?.();
+    // NOTE: do NOT close the wizard here. Previously onClose?.() unmounted this
+    // component immediately, making the entire step-5 progress UI (progress
+    // bar, status text, success/error alerts below) unreachable dead code.
+    // The wizard now stays open and renders live download progress; the user
+    // can still dismiss it with the header ✕ — the backend download keeps
+    // running either way.
     try {
       await downloadHfModel(selectedModel.repo_id, selectedFile.filename, modelName, hfToken || undefined);
     } catch (error) {
@@ -239,9 +248,9 @@ export function ModelWizard({ onClose }: ModelWizardProps) {
       setActiveDownloadModelName(null);
       const errorMsg = String(error);
       if (errorMsg.includes('TLS handshake timeout') || errorMsg.includes('timeout')) {
-        alert('Download failed due to network timeout.\n\nPlease try again. The download will resume from where it left off.');
+        addToast('The connection dropped — try again and the download picks up where it stopped.', 'error');
       } else {
-        alert(`Download failed: ${errorMsg}\n\nPlease check your internet connection and try again.`);
+        addToast(`Download did not start: ${errorMsg}. Check your connection and try again.`, 'error');
       }
     }
   };

@@ -1,10 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CustomTitleBar } from '../components/CustomTitleBar';
 import { ModelLibraryTabs } from '../components/ModelLibraryTabs';
 import { ModelWizard } from '../components/ModelWizard';
 
 export function ModelLibraryPage() {
   const [showWizard, setShowWizard] = useState(false);
+
+  // Lets empty states (e.g. My Library "Model Wizard" button) open the wizard
+  // without prop-drilling through the tabs.
+  useEffect(() => {
+    const openWizard = () => setShowWizard(true);
+    window.addEventListener('openllm:show-model-wizard', openWizard);
+    return () => window.removeEventListener('openllm:show-model-wizard', openWizard);
+  }, []);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#141413]">

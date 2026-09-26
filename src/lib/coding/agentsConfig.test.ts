@@ -168,7 +168,7 @@ Review code carefully.`);
     expect(def.displayName).toBe('reviewer');
     expect(def.description).toBe('Review code');
     expect(def.systemPrompt).toBe('Review code carefully.');
-    expect(def.maxSteps).toBe(25);
+    expect(def.maxTurns).toBe(25);
     expect(Array.isArray(def.allowedTools)).toBe(true);
     expect(def.allowedTools).toContain('write_file');
     expect(def.allowedTools).not.toContain('run_command');

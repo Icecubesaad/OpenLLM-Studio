@@ -16,7 +16,10 @@ function SectionCard({ children }: { children: React.ReactNode }) {
 function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
     <div className="mb-5">
-      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
+      <>
+            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">search</div>
+            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">{children}</h3>
+          </>
       {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
     </div>
   );
@@ -48,7 +51,7 @@ function SettingsInput({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors disabled:opacity-50"
       />
       {hint && <p className="text-[11px] text-[#6c6a64] mt-2">{hint}</p>}
     </div>
@@ -77,7 +80,7 @@ function SettingsSelect({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
-        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[#C15F3C] transition-colors appearance-none cursor-pointer disabled:opacity-50"
+        className="w-full px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] focus:outline-none focus:border-[rgba(250,249,245,0.25)] transition-colors appearance-none cursor-pointer disabled:opacity-50"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>

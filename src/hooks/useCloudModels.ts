@@ -1,16 +1,21 @@
 import { useState, useEffect, useMemo } from 'react';
+import { NINEROUTER_PROXY_BASE_URL } from '../lib/coding/ninerouterKey';
 
 export interface CloudModelInfo {
   id: string;
   name: string;
-  provider: 'openrouter' | 'openai' | 'claude';
+  provider: 'openrouter' | 'openai' | 'claude' | 'ninerouter';
 }
+
+/** Local OpenAI-compatible proxy (9router). Single source: ninerouterKey.ts. */
+export const NINEROUTER_BASE_URL = NINEROUTER_PROXY_BASE_URL;
 
 export interface CategorizedModels {
   local: string[];
   openrouter: CloudModelInfo[];
   openai: CloudModelInfo[];
   claude: CloudModelInfo[];
+  ninerouter: CloudModelInfo[];
 }
 
 export function useCloudModels(
@@ -22,23 +27,34 @@ export function useCloudModels(
   const [openRouterModels, setOpenRouterModels] = useState<CloudModelInfo[]>([]);
   const [openAiModels, setOpenAiModels] = useState<CloudModelInfo[]>([]);
   const [claudeModels, setClaudeModels] = useState<CloudModelInfo[]>([]);
+  const [nineRouterModels, setNineRouterModels] = useState<CloudModelInfo[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     let cancelled = false;
+    // Catalog fetches must never hang the composer: cap the whole batch.
+    // Offline proxy / slow networks settle via abort → helpers return [].
+    const timer = setTimeout(() => ctrl.abort(), 15000);
 
     const fetchAll = async () => {
       setLoading(true);
+      const signal = ctrl.signal;
 
       const promises: Promise<void>[] = [
-        fetchOpenRouterModels().then((models) => {
+        fetchOpenRouterModels(signal).then((models) => {
           if (!cancelled) setOpenRouterModels(models);
+        }),
+        // 9router is a local proxy — always probe it, no key required.
+        // Offline → [] (section stays empty, not an error).
+        fetchNineRouterModels(signal).then((models) => {
+          if (!cancelled) setNineRouterModels(models);
         }),
       ];
 
       if (openAiKey) {
         promises.push(
-          fetchOpenAiModels(openAiKey).then((models) => {
+          fetchOpenAiModels(openAiKey, signal).then((models) => {
             if (!cancelled) setOpenAiModels(models);
           })
         );
@@ -48,7 +64,7 @@ export function useCloudModels(
 
       if (claudeKey) {
         promises.push(
-          fetchClaudeModels(claudeKey).then((models) => {
+          fetchClaudeModels(claudeKey, signal).then((models) => {
             if (!cancelled) setClaudeModels(models);
           })
         );
@@ -57,12 +73,13 @@ export function useCloudModels(
       }
 
       await Promise.allSettled(promises);
+      clearTimeout(timer);
       if (!cancelled) setLoading(false);
     };
 
     fetchAll();
 
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearTimeout(timer); ctrl.abort(); };
   }, [openRouterKey, openAiKey, claudeKey]);
 
   // Stabilize the returned object so components like AgentTab don't re-render
@@ -74,8 +91,9 @@ export function useCloudModels(
       openrouter: openRouterModels,
       openai: openAiModels,
       claude: claudeModels,
+      ninerouter: nineRouterModels,
     }),
-    [localModelsKey, openRouterModels, openAiModels, claudeModels]
+    [localModelsKey, openRouterModels, openAiModels, claudeModels, nineRouterModels]
   );
 
   return {
@@ -84,9 +102,46 @@ export function useCloudModels(
   };
 }
 
-async function fetchOpenRouterModels(): Promise<CloudModelInfo[]> {
+async function fetchNineRouterModels(signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
-    const res = await fetch('https://openrouter.ai/api/v1/models');
+    // The proxy is optional (local dev tool). When it is down, Chrome logs a
+    // red ERR_CONNECTION_REFUSED for every probe — back off so the console
+    // stays readable and the network sees one attempt per minute at most.
+    const downUntil = nineRouterDownUntil();
+    if (Date.now() < downUntil) return [];
+    const res = await fetch(`${NINEROUTER_BASE_URL}/models`, { signal });
+    if (!res.ok) {
+      markNineRouterDown();
+      return [];
+    }
+    const data = await res.json();
+    markNineRouterUp();
+    return (data.data || []).map((m: { id: string; name?: string }) => ({
+      id: m.id,
+      name: m.name || m.id,
+      provider: 'ninerouter' as const,
+    }));
+  } catch {
+    markNineRouterDown();
+    return [];
+  }
+}
+
+let nineRouterCooldownUntil = 0;
+function nineRouterDownUntil(): number {
+  return nineRouterCooldownUntil;
+}
+function markNineRouterDown(): void {
+  nineRouterCooldownUntil = Date.now() + 60_000;
+}
+function markNineRouterUp(): void {
+  nineRouterCooldownUntil = 0;
+}
+
+async function fetchOpenRouterModels(signal: AbortSignal): Promise<CloudModelInfo[]> {
+  try {
+    // Public catalog endpoint — no key required (key only gates inference).
+    const res = await fetch('https://openrouter.ai/api/v1/models', { signal });
     if (!res.ok) return [];
     const data = await res.json();
     return (data.data || []).map((m: { id: string; name?: string }) => ({
@@ -99,10 +154,11 @@ async function fetchOpenRouterModels(): Promise<CloudModelInfo[]> {
   }
 }
 
-async function fetchOpenAiModels(apiKey: string): Promise<CloudModelInfo[]> {
+async function fetchOpenAiModels(apiKey: string, signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
     const res = await fetch('https://api.openai.com/v1/models', {
       headers: { Authorization: `Bearer ${apiKey}` },
+      signal,
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -120,13 +176,14 @@ async function fetchOpenAiModels(apiKey: string): Promise<CloudModelInfo[]> {
   }
 }
 
-async function fetchClaudeModels(apiKey: string): Promise<CloudModelInfo[]> {
+async function fetchClaudeModels(apiKey: string, signal: AbortSignal): Promise<CloudModelInfo[]> {
   try {
     const res = await fetch('https://api.anthropic.com/v1/models', {
       headers: {
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
       },
+      signal,
     });
     if (!res.ok) return [];
     const data = await res.json();

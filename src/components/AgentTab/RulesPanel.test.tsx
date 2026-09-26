@@ -38,7 +38,7 @@ describe('RulesPanel', () => {
     render(<RulesPanel workspaceRoot="/workspace" />);
 
     await waitFor(() => {
-      expect(screen.getByText('No rules found.')).toBeInTheDocument();
+      expect(screen.getByText('No rules found')).toBeInTheDocument();
     });
   });
 
@@ -161,7 +161,7 @@ describe('RulesPanel', () => {
     render(<RulesPanel workspaceRoot="/workspace" />);
 
     await waitFor(() => {
-      expect(screen.getByText('No rules found.')).toBeInTheDocument();
+      expect(screen.getByText('No rules found')).toBeInTheDocument();
     });
   });
 

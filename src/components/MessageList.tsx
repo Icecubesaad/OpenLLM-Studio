@@ -136,7 +136,7 @@ export function MessageList({
       ref={containerRef}
       data-testid="message-list"
       onScroll={handleScroll}
-      className="flex-1 overflow-y-auto px-4 py-7 bg-transparent relative"
+      className="flex-1 overflow-y-auto px-4 py-7 bg-transparent"
     >
       <div className="max-w-3xl mx-auto">
         {messages.map((message, idx) => (
@@ -157,7 +157,6 @@ export function MessageList({
           </div>
         )}
       </div>
-      <div className="sticky bottom-0 left-0 right-0 h-20 -mt-20 pointer-events-none bg-gradient-to-t from-[#141413] via-[#141413] to-transparent z-10" />
     </div>
   );
 }

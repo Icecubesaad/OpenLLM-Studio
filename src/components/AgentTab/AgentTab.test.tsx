@@ -14,6 +14,7 @@ const categorizedModels: CategorizedModels = {
 
 const mockStore = vi.hoisted(() => {
   const state: Record<string, unknown> = {
+    workspaceReady: true,
     setWorkspaceRoot: vi.fn(),
     setActiveMainTab: vi.fn(),
     addToast: vi.fn(),
@@ -41,6 +42,17 @@ const mockStore = vi.hoisted(() => {
     setAgentContextFiles: vi.fn((value: unknown) => {
       state.agentContextFiles = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentContextFiles) : value;
     }),
+    agentTurnChanges: [],
+    clearAgentTurnChanges: vi.fn(() => {
+      state.agentTurnChanges = [];
+    }),
+    recordAgentTurnChanges: vi.fn((value: unknown) => {
+      state.agentTurnChanges = [...(state.agentTurnChanges as unknown[]), ...(Array.isArray(value) ? value : [value])];
+    }),
+    setAgentTurnChanges: vi.fn((value: unknown) => {
+      state.agentTurnChanges = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentTurnChanges) : value;
+    }),
+    agentRefreshNonce: 0,
     agentCommandHistory: [],
     setAgentCommandHistory: vi.fn((value: unknown) => {
       state.agentCommandHistory = typeof value === 'function' ? (value as (prev: unknown) => unknown)(state.agentCommandHistory) : value;
@@ -70,6 +82,11 @@ vi.mock('../../lib/coding/tauri', () => ({
   deleteProject: vi.fn().mockResolvedValue(undefined),
   runGitCommand: vi.fn().mockResolvedValue('main'),
   openFolderDialog: vi.fn().mockResolvedValue(null),
+  // Required at module init by toolExecutor → codebaseIndex; without them the
+  // whole suite fails to load even though AgentTab itself never calls them.
+  globSearch: vi.fn().mockResolvedValue([]),
+  readWorkspaceFile: vi.fn().mockResolvedValue(''),
+  logFlow: vi.fn(),
 }));
 
 vi.mock('./SessionSidebar', () => ({
@@ -82,8 +99,13 @@ vi.mock('./AgentWorkspace', () => ({
   ),
 }));
 
+let agentComposerProps: Record<string, unknown> = {};
+
 vi.mock('./AgentComposer', () => ({
-  AgentComposer: () => <div data-testid="agent-composer" />,
+  AgentComposer: (props: Record<string, unknown>) => {
+    agentComposerProps = props;
+    return <div data-testid="agent-composer" />;
+  },
 }));
 
 let agentChatPanelProps: Record<string, unknown> = {};
@@ -108,8 +130,13 @@ vi.mock('../CodingWindow/TerminalPanel', () => ({
   TerminalPanel: () => <div data-testid="terminal-panel" />,
 }));
 
+let mcpPageProps: Record<string, unknown> = {};
+
 vi.mock('../CodingWindow/McpPage', () => ({
-  McpPage: () => <div data-testid="mcp-page" />,
+  McpPage: (props: Record<string, unknown>) => {
+    mcpPageProps = props;
+    return <div data-testid="mcp-page" />;
+  },
 }));
 
 function getOuterInspectorPanel(): HTMLElement | null {
@@ -137,6 +164,8 @@ describe('AgentTab inspector width persistence', () => {
     localStorage.clear();
     agentChatPanelProps = {};
     agentInspectorProps = {};
+    mcpPageProps = {};
+    window.history.replaceState({}, '', '/');
     resetMockStore();
   });
 
@@ -144,6 +173,8 @@ describe('AgentTab inspector width persistence', () => {
     localStorage.clear();
     agentChatPanelProps = {};
     agentInspectorProps = {};
+    mcpPageProps = {};
+    window.history.replaceState({}, '', '/');
     resetMockStore();
   });
 
@@ -238,6 +269,96 @@ describe('AgentTab inspector width persistence', () => {
       expect(agentInspectorProps.commandHistory).toHaveLength(1);
       expect(agentInspectorProps.commandHistory[0]).toMatchObject({ command: 'npm test', output: 'Tests passed' });
       expect(agentInspectorProps.commandBadgeCount).toBe(1);
+    });
+  });
+
+  it('tags command history with the emitting session, not the currently-active one', async () => {
+    // A run bound to session-a keeps emitting while the user views session-b
+    // (backgrounded run). The history item must be attributed to session-a so
+    // it lands in session-a's Command Output sidebar — never session-b's.
+    mockStore.activeAgentSessionId = 'session-b';
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm test',
+        output: 'Tests passed',
+        sessionId: 'session-a',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
+    });
+    expect(agentInspectorProps.commandHistory[0].sessionId).toBe('session-a');
+  });
+
+  it('bumps gitRefreshKey when the agent runs git through run_command', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'git add -A && git commit -m "feat: x"',
+        output: 'Committing changes',
+      });
+    });
+
+    await waitFor(() => {
+      // Git sidebar card must refresh after shell-level git commands, not just
+      // the dedicated git_* tools.
+      expect(agentInspectorProps.gitRefreshKey).toBeGreaterThan(0);
+    });
+    expect(agentInspectorProps.commandHistory).toHaveLength(1);
+  });
+
+  it('does not bump gitRefreshKey for non-git commands', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.onToolEvent).toBeDefined();
+    });
+
+    act(() => {
+      agentChatPanelProps.onToolEvent?.({
+        type: 'command',
+        command: 'npm run build',
+        output: 'Built',
+      });
+    });
+
+    await waitFor(() => {
+      expect(agentInspectorProps.commandHistory).toHaveLength(1);
+    });
+    expect(agentInspectorProps.gitRefreshKey).toBe(0);
+  });
+
+  it('refreshes the git view after a branch switch from the composer', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(agentComposerProps.onBranchChange).toBeDefined();
+    });
+
+    const before = agentInspectorProps.gitRefreshKey as number;
+    act(() => {
+      (agentComposerProps.onBranchChange as (name: string) => void)('feature-x');
+    });
+
+    // The composer pill shows the new branch AND the git sidebar refreshes so
+    // it does not display stale status after the checkout.
+    await waitFor(() => {
+      expect(agentComposerProps.branchName).toBe('feature-x');
+      expect(agentInspectorProps.gitRefreshKey).toBeGreaterThan(before);
     });
   });
 
@@ -356,6 +477,34 @@ describe('AgentTab inspector width persistence', () => {
     });
   });
 
+  it('does not cover an in-flight reply with a history-loading overlay when a draft is promoted', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    await waitFor(() => {
+      expect(String(agentChatPanelProps.activeSessionId)).toMatch(/^temp-/);
+    });
+    const panel = screen.getByTestId('agent-chat-panel');
+    const draft = (agentChatPanelProps.sessions as Array<Record<string, unknown>>)[0];
+
+    act(() => {
+      (agentChatPanelProps.onRunningChange as (running: boolean) => void)(true);
+      (agentChatPanelProps.onHasMessagesChange as (hasMessages: boolean) => void)(true);
+    });
+    act(() => {
+      (agentChatPanelProps.onSessionsChange as (sessions: unknown[]) => void)([
+        { ...draft, id: 'promoted-session', messages: [{ id: 'user-1', role: 'user', content: 'hello' }] },
+      ]);
+      (agentChatPanelProps.onActiveSessionChange as (id: string) => void)('promoted-session');
+    });
+
+    await waitFor(() => {
+      expect(agentChatPanelProps.activeSessionId).toBe('promoted-session');
+    });
+    expect(screen.getByTestId('agent-chat-panel')).toBe(panel);
+    expect(screen.queryByTestId('chat-loading-overlay')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-load-error')).not.toBeInTheDocument();
+  });
+
   it('renders AgentChatPanel in controlled session mode', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
@@ -367,11 +516,7 @@ describe('AgentTab inspector width persistence', () => {
     });
   });
 
-  it('propagates session mutations via onSessionsChange and persists title renames', async () => {
-    const renameAgentSession = vi.mocked(
-      (await import('../../lib/coding/tauri')).renameAgentSession
-    );
-
+  it('propagates session mutations via onSessionsChange (sync only; renames persist via sidebar handler)', async () => {
     render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
 
     await waitFor(() => {
@@ -391,12 +536,49 @@ describe('AgentTab inspector width persistence', () => {
       (agentChatPanelProps.onSessionsChange as (sessions: unknown[]) => void)([session]);
     });
 
+    // handleSessionsChange only syncs React state + the cross-project cache;
+    // DB persistence for title renames lives in handleRenameSession (wired to
+    // the SessionSidebar), so the sessions-sync path must NOT call the backend.
+    const renameAgentSession = vi.mocked(
+      (await import('../../lib/coding/tauri')).renameAgentSession
+    );
+    expect(renameAgentSession).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(renameAgentSession).toHaveBeenCalledWith('session-1', 'Renamed Chat');
+      expect(agentChatPanelProps.sessions).toHaveLength(1);
     });
-
-    expect(agentChatPanelProps.sessions).toHaveLength(1);
     expect((agentChatPanelProps.sessions as { title: string }[])[0].title).toBe('Renamed Chat');
   });
 
+});
+
+
+
+describe('AgentTab MCP route', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mcpPageProps = {};
+    resetMockStore();
+    window.history.replaceState({}, '', '/#agent/mcp');
+  });
+
+  afterEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('hydrates the MCP surface from the route and follows browser back navigation', async () => {
+    render(<AgentTab workspaceRoot="/workspace" categorizedModels={categorizedModels} />);
+
+    expect(await screen.findByTestId('mcp-page')).toBeInTheDocument();
+    expect(typeof mcpPageProps.onClose).toBe('function');
+
+    act(() => {
+      window.history.replaceState({}, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('mcp-page')).not.toBeInTheDocument();
+      expect(screen.getByTestId('agent-inspector')).toBeInTheDocument();
+    });
+  });
 });

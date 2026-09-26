@@ -7,6 +7,7 @@
  */
 
 import type { AgentMessage, ToolCallResult, ToolResultItem } from './types';
+import { stripImageAttachment } from '../attachments';
 
 export interface ApiChatMessage {
   role: 'user' | 'assistant' | 'system' | 'tool';
@@ -148,7 +149,9 @@ export function buildApiChatHistory(messages: AgentMessage[]): ApiChatMessage[] 
   for (const m of messages) {
     if (m.role === 'user') {
       if (!m.content?.trim()) continue;
-      out.push({ role: 'user', content: m.content });
+      // Image attachments persist an HTML-comment data URL for the UI —
+      // never send that blob back as model context.
+      out.push({ role: 'user', content: stripImageAttachment(m.content) });
       continue;
     }
 

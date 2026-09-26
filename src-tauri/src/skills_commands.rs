@@ -62,27 +62,48 @@ fn parse_skill_frontmatter(content: &str) -> (Option<String>, Option<String>) {
     (name, description)
 }
 
-/// Read the SKILL.md inside a skill directory and extract name/description.
-fn skill_meta(skill_dir: &Path) -> (String, String) {
-    let skill_md = skill_dir.join("SKILL.md");
-    if let Ok(content) = std::fs::read_to_string(&skill_md) {
-        let (name, desc) = parse_skill_frontmatter(&content);
-        let id = skill_dir
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        return (name.unwrap_or(id.clone()), desc.unwrap_or_default());
+/// Resolve the skill definition file inside a skill directory.
+///
+/// Accepts `SKILL.md`, `skill.md`, and `*.SKILL.md` / `*.skill.md` so skills
+/// authored for Claude/Hermes/generic layouts import and list correctly.
+fn skill_definition_file(dir: &Path) -> Option<PathBuf> {
+    for candidate in ["SKILL.md", "skill.md"] {
+        let p = dir.join(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
     }
+    // `*.SKILL.md` / `*.skill.md` fallback (e.g. `react.SKILL.md`).
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".skill.md") && entry.path().is_file() {
+                return Some(entry.path());
+            }
+        }
+    }
+    None
+}
+
+/// Read the skill definition file inside a skill directory and extract name/description.
+fn skill_meta(skill_dir: &Path) -> (String, String) {
     let id = skill_dir
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    (id.clone(), String::new())
+    let Some(skill_md) = skill_definition_file(skill_dir) else {
+        return (id.clone(), String::new());
+    };
+    if let Ok(content) = std::fs::read_to_string(skill_md) {
+        let (name, desc) = parse_skill_frontmatter(&content);
+        return (name.unwrap_or(id.clone()), desc.unwrap_or_default());
+    }
+    (id, String::new())
 }
 
-/// Is `candidate` a skill directory (contains SKILL.md)?
+/// Is `candidate` a skill directory (contains a skill definition file)?
 fn is_skill_dir(dir: &Path) -> bool {
-    dir.join("SKILL.md").is_file()
+    skill_definition_file(dir).is_some()
 }
 
 /// List all globally-installed skills (recursing one level under category dirs).
@@ -163,10 +184,13 @@ fn resolve_global_skill_dir(id: &str) -> Result<PathBuf, String> {
 pub fn add_global_skill_to_project(
     skill_id: String,
     workspace_root: String,
+    workspace_state: tauri::State<'_, crate::policy::WorkspaceState>,
 ) -> Result<String, String> {
     if workspace_root.trim().is_empty() {
         return Err("No workspace open".to_string());
     }
+    let root = workspace_state.require_workspace(&workspace_root)?;
+    let policy = crate::policy::Policy::new(&root)?;
     let src = resolve_global_skill_dir(&skill_id)?;
 
     // Destination: <workspace>/.openllm/skills/<name>
@@ -174,10 +198,15 @@ pub fn add_global_skill_to_project(
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .ok_or_else(|| "Invalid skill name".to_string())?;
-    let dest = PathBuf::from(&workspace_root)
+    let requested_dest = root
         .join(".openllm")
         .join("skills")
         .join(&name);
+    // Validate the complete destination before creating anything. This rejects
+    // an existing or dangling symlink in .openllm/skills and prevents a skill
+    // name or replaced ancestor from redirecting writes outside the project.
+    let dest = policy.require_scope(&requested_dest.to_string_lossy())?;
+    crate::sandbox::validate_path(&dest, true)?;
 
     std::fs::create_dir_all(&dest)
         .map_err(|e| format!("Failed to create skill dir: {e}"))?;
@@ -187,7 +216,10 @@ pub fn add_global_skill_to_project(
         std::fs::read_dir(&src).map_err(|e| format!("Failed to read skill source: {e}"))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("Failed to inspect skill entry: {e}"))?;
+        if file_type.is_symlink() || !file_type.is_file() {
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -197,9 +229,15 @@ pub fn add_global_skill_to_project(
             if file_name.starts_with('.') {
                 continue;
             }
+            let destination_file = policy.require_scope(
+                &dest
+                    .join(&file_name)
+                    .to_string_lossy(),
+            )?;
+            crate::sandbox::validate_path(&destination_file, true)?;
             let content =
                 std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {file_name}: {e}"))?;
-            std::fs::write(dest.join(&file_name), content)
+            std::fs::write(destination_file, content)
                 .map_err(|e| format!("Failed to write {file_name}: {e}"))?;
             copied += 1;
         }
@@ -221,7 +259,14 @@ fn copy_dir_all(src: &Path, dest: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let path = entry.path();
         let target = dest.join(entry.file_name());
-        if path.is_dir() {
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Refusing to copy symlink: {}", path.display()),
+            ));
+        }
+        if file_type.is_dir() {
             copy_dir_all(&path, &target)?;
         } else {
             std::fs::copy(&path, &target)?;
@@ -350,4 +395,159 @@ pub fn import_skill_from_path(source_path: String) -> Result<String, String> {
     }
     copy_dir_all(&src, &dest).map_err(|e| format!("Failed to import '{name}': {e}"))?;
     Ok(name)
+}
+
+/// Maximum directory depth walked by `import_skills_from_path_inner`.
+const MAX_IMPORT_DEPTH: usize = 4;
+
+/// Directories never descended into during bulk import.
+const IMPORT_SKIP_DIRS: [&str; 5] = ["node_modules", ".git", "dist", "build", "target"];
+
+/// Import every skill folder under `source_path` into `root`.
+///
+/// `source_path` may be a single skill folder (imported as-is) or a parent
+/// folder containing several skill subfolders (each is imported). Any directory
+/// containing a skill definition file (`SKILL.md`, `skill.md`, `*.SKILL.md`) is
+/// imported. Existing skill names are reported as errors rather than clobbered.
+///
+/// Returns the list of installed skill ids. Fails only when nothing could be
+/// imported (and gives the reasons).
+#[tauri::command]
+pub fn import_skills_from_path(source_path: String) -> Result<Vec<String>, String> {
+    let src = PathBuf::from(&source_path);
+    if !src.is_dir() {
+        return Err(format!("Not a directory: {source_path}"));
+    }
+    let root = global_skills_root();
+    import_skills_from_path_inner(&src, &root)
+}
+
+/// Testable core of `import_skills_from_path` — root is a parameter so tests
+/// can point it at a temp dir instead of the real global skills root.
+fn import_skills_from_path_inner(src: &Path, root: &Path) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("Failed to create skills root: {e}"))?;
+
+    let mut imported: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    fn walk(
+        dir: &Path,
+        depth: usize,
+        root: &Path,
+        imported: &mut Vec<String>,
+        errors: &mut Vec<String>,
+    ) {
+        if depth > MAX_IMPORT_DEPTH {
+            return;
+        }
+        // A directory that is itself a skill imports as one unit (no descent).
+        if depth > 0 && is_skill_dir(dir) {
+            let Some(name) = dir.file_name().map(|s| s.to_string_lossy().to_string()) else {
+                return;
+            };
+            let dest = root.join(&name);
+            if dest.exists() {
+                errors.push(format!("{name}: already exists in OpenLLM skills"));
+            } else {
+                match copy_dir_all(dir, &dest) {
+                    Ok(()) => imported.push(name),
+                    Err(e) => errors.push(format!("{name}: {e}")),
+                }
+            }
+            return;
+        }
+
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().map(|s| s.to_string_lossy().to_lowercase()) else {
+                continue;
+            };
+            if IMPORT_SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+                continue;
+            }
+            walk(&path, depth + 1, root, imported, errors);
+        }
+    }
+
+    walk(src, 0, root, &mut imported, &mut errors);
+
+    if imported.is_empty() {
+        if errors.is_empty() {
+            Err(format!(
+                "No skills found under: {}",
+                src.to_string_lossy()
+            ))
+        } else {
+            Err(errors.join("; "))
+        }
+    } else {
+        Ok(imported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn bulk_import_imports_every_skill_subfolder() {
+        let src = tempdir().unwrap();
+        for name in ["alpha", "beta", "nested/gamma"] {
+            let dir = src.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: d\n---\n"),
+            )
+            .unwrap();
+        }
+        // Non-skill files at the root must be ignored, not treated as skills.
+        std::fs::write(src.path().join("README.md"), "hello").unwrap();
+        // node_modules must never be descended into.
+        let nm = src.path().join("node_modules").join("ignored");
+        std::fs::create_dir_all(&nm).unwrap();
+        std::fs::write(nm.join("SKILL.md"), "---\nname: Ignored\n---\n").unwrap();
+
+        let dest = tempdir().unwrap();
+        let imported = import_skills_from_path_inner(src.path(), dest.path()).unwrap();
+        let mut sorted = imported.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec!["alpha", "beta", "gamma"]);
+        for name in ["alpha", "beta", "gamma"] {
+            assert!(dest.path().join(name).join("SKILL.md").is_file());
+        }
+    }
+
+    #[test]
+    fn bulk_import_accepts_lowercase_skill_md() {
+        let src = tempdir().unwrap();
+        let dir = src.path().join("lowercase-skill");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("skill.md"), "---\nname: Lower\ndescription: d\n---\n").unwrap();
+
+        let dest = tempdir().unwrap();
+        let imported = import_skills_from_path_inner(src.path(), dest.path()).unwrap();
+        assert_eq!(imported, vec!["lowercase-skill"]);
+        assert!(dest.path().join("lowercase-skill").join("skill.md").is_file());
+    }
+
+    #[test]
+    fn single_skill_folder_imports_itself() {
+        let src = tempdir().unwrap();
+        let dir = src.path().join("solo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: Solo\ndescription: d\n---\n").unwrap();
+
+        let dest = tempdir().unwrap();
+        let imported = import_skills_from_path_inner(src.path(), dest.path()).unwrap();
+        assert_eq!(imported, vec!["solo"]);
+        assert!(dest.path().join("solo").join("SKILL.md").is_file());
+    }
 }

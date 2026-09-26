@@ -78,7 +78,7 @@ export function ChatInterface({
   const selectedModel =
     conversation.id === NEW_CHAT_ID
       ? (draftModelName || conversation.model_name || availableModels[0] || '')
-      : conversation.model_name;
+      : (conversation.model_name || availableModels[0] || '');
 
   // Prefer parent-provided messages once we are on a real conversation; fall
   // back to local optimistic rows for the transient composer.
@@ -151,7 +151,7 @@ export function ChatInterface({
 
     const modelNameForSend = selectedModel || availableModels[0] || '';
     if (!modelNameForSend) {
-      setError('No model selected. Download a model from the Model Library first.');
+      setError('Still getting your models ready — if this persists, pick one from the Model Library.');
       return;
     }
 
@@ -267,7 +267,10 @@ export function ChatInterface({
           modelName,
           outgoingMessages,
           {
-            num_predict: 16384,
+            // Mirror the coding-agent policy: scale the prediction budget with
+            // the configured context window instead of always asking the
+            // runtime for a 16k ceiling it may not have memory for.
+            num_predict: Math.min(16384, Math.max(2048, Math.round((useAppStore.getState().optimizationSettings?.num_ctx ?? 20480) / 8))),
           },
           {
             openRouterKey,
@@ -369,14 +372,21 @@ export function ChatInterface({
   if (availableModels.length === 0 && !(modelOptions && modelOptions.length > 0)) {
     return (
       <div className="flex items-center justify-center h-full bg-[#141413]">
-        <div className="text-center">
+        <div className="text-center max-w-sm px-6">
           <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] flex items-center justify-center">
             <svg className="w-8 h-8 text-[#B1ADA1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
           </div>
-          <p className="text-white text-sm mb-1">No models installed</p>
-          <p className="text-[#B1ADA1] text-xs">Download a model from the Model Library</p>
+          <p className="text-white text-sm mb-1">Getting your models ready…</p>
+          <p className="text-[#B1ADA1] text-xs mb-5">If nothing shows up, grab a free model from the library — it only takes a minute.</p>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
+            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+          >
+            Browse models
+          </button>
         </div>
       </div>
     );
@@ -458,8 +468,11 @@ export function ChatInterface({
   );
 }
 
-function toFriendlyChatError(message: string): string {
-  const normalized = message.toLowerCase();
+function toFriendlyChatError(message: string | null | undefined): string {
+  if (message == null || message === '') {
+    return 'Something went wrong. Please try again.';
+  }
+  const normalized = String(message).toLowerCase();
 
   if (normalized.includes('timed out') || normalized.includes('timeout')) {
     return 'The model took too long to respond. Try a smaller model or send the message again.';

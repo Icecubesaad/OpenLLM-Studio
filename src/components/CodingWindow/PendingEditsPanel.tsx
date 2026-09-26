@@ -1,6 +1,5 @@
 import type { PendingEdit } from '../../lib/coding/types';
-import { DiffViewer, groupDiffIntoHunks } from './DiffViewer';
-import { normalizeLineEndings } from '../../lib/coding/diffStats';
+import { DiffViewer, groupDiffIntoHunks, computeLineDiff } from './DiffViewer';
 
 export interface PendingEditsPanelProps {
   edits: PendingEdit[];
@@ -18,58 +17,10 @@ interface HunkInfo {
   removedCount: number;
 }
 
+/** Build hunk metadata via shared computeLineDiff (includes large-file LCS cap). */
 function buildHunks(oldText: string, newText: string): HunkInfo[] {
-  const oldLines = normalizeLineEndings(oldText).split('\n');
-  const newLines = normalizeLineEndings(newText).split('\n');
-
-  // Fallback empty handling.
-  if (oldLines.length === 1 && oldLines[0] === '' && newLines.length === 1 && newLines[0] === '') {
-    return [];
-  }
-
-  const rows = (() => {
-    if (oldLines.length === 1 && oldLines[0] === '') {
-      return newLines.map((line) => ({ type: 'added' as const, content: line }));
-    }
-    if (newLines.length === 1 && newLines[0] === '') {
-      return oldLines.map((line) => ({ type: 'removed' as const, content: line }));
-    }
-
-    const m = oldLines.length;
-    const n = newLines.length;
-    const dp: number[][] = [Array(n + 1).fill(0), Array(n + 1).fill(0)];
-
-    for (let i = 1; i <= m; i++) {
-      const curr = dp[i % 2];
-      const prev = dp[(i - 1) % 2];
-      curr[0] = 0;
-      for (let j = 1; j <= n; j++) {
-        if (oldLines[i - 1] === newLines[j - 1]) {
-          curr[j] = prev[j - 1] + 1;
-        } else {
-          curr[j] = Math.max(prev[j], curr[j - 1]);
-        }
-      }
-    }
-
-    const result: { type: 'unchanged' | 'added' | 'removed'; content: string }[] = [];
-    let i = m;
-    let j = n;
-    while (i > 0 || j > 0) {
-      if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-        result.unshift({ type: 'unchanged', content: oldLines[i - 1] });
-        i--;
-        j--;
-      } else if (j > 0 && (i === 0 || dp[(i - 1) % 2][j] <= dp[i % 2][j - 1])) {
-        result.unshift({ type: 'added', content: newLines[j - 1] });
-        j--;
-      } else if (i > 0) {
-        result.unshift({ type: 'removed', content: oldLines[i - 1] });
-        i--;
-      }
-    }
-    return result;
-  })();
+  const rows = computeLineDiff(oldText, newText);
+  if (rows.length === 0) return [];
 
   const hunks = groupDiffIntoHunks(rows);
   let rowCursor = 0;

@@ -4,8 +4,12 @@ import { useAppStore } from './store/appStore';
 import { LandingPage } from './pages/LandingPage';
 import { CodingPage } from './pages/CodingPage';
 import { ToastContainer } from './components/ToastContainer';
+import { UpgradeModal } from './components/UpgradeModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/release';
 import { fetchReleaseManifest, listModels } from './lib/tauri';
+import { invoke, invokeUnpinned } from './lib/tauriInvoke';
+import { Onboarding, onboardingDone } from './components/Onboarding';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
@@ -20,36 +24,168 @@ function App() {
   const addToast = useAppStore((s) => s.addToast);
   const setReleaseUpdate = useAppStore((s) => s.setReleaseUpdate);
   const releaseUpdate = useAppStore((s) => s.releaseUpdate);
+  const appSidebarOpen = useAppStore((s) => s.appSidebarOpen ?? true);
   const setInstalledModels = useAppStore((s) => s.setInstalledModels);
+  const secretsReady = useAppStore((s) => s.secretsReady);
+  const secretsError = useAppStore((s) => s.secretsError);
+  const setSecretsReady = useAppStore((s) => s.setSecretsReady);
+  const [secretHydrationRetry, setSecretHydrationRetry] = useState(0);
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
+  const [dbPathError, setDbPathError] = useState<string | null>(null);
+  const [dbPathRetry, setDbPathRetry] = useState(0);
+  const [dbVitals, setDbVitals] = useState<{
+    ok: boolean;
+    open_ms: number; schema_ms: number; write_ms: number; total_ms: number;
+    journal_mode: string; user_version: number; agent_sessions: number; agent_messages: number;
+    error: string | null;
+  } | null>(null);
+  const [vitalsRetry, setVitalsRetry] = useState(0);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const openRouterKey = useAppStore((s) => s.openRouterApiKey);
+
+  useEffect(() => {
+    let cancelled = false;
+    const hydrationRevision = useAppStore.getState().secretHydrationRevision;
+    setSecretsReady(false, null);
+    void invokeUnpinned<Record<string, string>>('get_app_secrets')
+      .then(async (secrets) => {
+        if (cancelled) return;
+
+        // Migrate keys written by pre-vault packaged builds once. Do not
+        // remove a legacy value until native storage confirms the write.
+        const legacySecrets = [
+          ['openrouter', 'openllm-openrouter-api-key'],
+          ['openrouter', 'openllm-recommendation-api-key'],
+          ['claude', 'openllm-claude-api-key'],
+          ['openai', 'openllm-openai-api-key'],
+          ['huggingface', 'openllm-hf-token'],
+          ['huggingface', 'openllm-huggingface-api-key'],
+        ] as const;
+        const migrated = { ...secrets };
+        for (const [name, storageKey] of legacySecrets) {
+          const value = window.localStorage.getItem(storageKey);
+          if (!value) continue;
+          if (!migrated[name]) {
+            await invokeUnpinned('set_app_secret', { name, value });
+            migrated[name] = value;
+          }
+          if (cancelled) return;
+          // If two legacy aliases disagree, retain the un-migrated value
+          // rather than deleting plaintext that was never saved natively.
+          if (migrated[name] === value) {
+            window.localStorage.removeItem(storageKey);
+          }
+        }
+        useAppStore.getState().hydrateAppSecrets(migrated, hydrationRevision);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : String(error);
+          setSecretsReady(false, message);
+          console.error('[App] Failed to load encrypted app secrets:', error);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [secretHydrationRetry, setSecretsReady]);
 
   useEffect(() => {
     const getDbPath = async () => {
       try {
-        // Use the Tauri command to get the correct database path
-        const { invoke } = await import('@tauri-apps/api/core');
         const path = await invoke<string>('get_db_path');
         console.log('[App] Database path:', path);
         setDbPath(path);
+        // Prove the DB actually works before anything can fail at first send:
+        // open + schema + a real write, with timings shown on the load screen.
+        try {
+          const vitals = await invoke<{ ok: boolean; open_ms: number; schema_ms: number; write_ms: number; total_ms: number; journal_mode: string; user_version: number; agent_sessions: number; agent_messages: number; error: string | null }>('db_vitals');
+          console.log('[App] DB vitals:', JSON.stringify(vitals));
+          setDbVitals(vitals);
+        } catch (err) {
+          console.error('[App] DB vitals failed:', err);
+          setDbVitals({ ok: false, open_ms: 0, schema_ms: 0, write_ms: 0, total_ms: 0, journal_mode: '', user_version: 0, agent_sessions: 0, agent_messages: 0, error: err instanceof Error ? err.message : String(err) });
+        }
       } catch (err) {
+        // No silent split-brain fallback: a relative './openllm_studio.db' would
+        // fork chat history away from the real app-data DB. Stay on the loading
+        // screen with the error instead of opening a phantom database.
         console.error('Failed to resolve database path:', err);
-        setDbPath('./openllm_studio.db');
+        setDbPathError(err instanceof Error ? err.message : String(err));
       }
     };
     
     getDbPath();
-  }, []);
+  }, [dbPathRetry, vitalsRetry]);
 
-  // Listen for navigation events from model cards
+  // First-run onboarding: once the environment is ready, show it until a
+  // provider is connected or the user dismisses it.
+  useEffect(() => {
+    if (dbPath && !onboardingDone()) {
+      const t = setTimeout(() => setShowOnboarding(true), 400);
+      return () => clearTimeout(t);
+    }
+  }, [dbPath]);
+
+  // Load optimization settings (incl. num_ctx) at app start so the agent
+  // context dial / budget use Settings → Context Length everywhere — not only
+  // after the user visits the Settings page once.
+  useEffect(() => {
+    if (!dbPath) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { getOptimizationSettings } = await import('./lib/tauri');
+        const settings = await getOptimizationSettings(dbPath);
+        if (!cancelled) {
+          useAppStore.getState().setOptimizationSettings(settings);
+        }
+      } catch (err) {
+        console.error('[App] Failed to load optimization settings:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dbPath]);
+
+  // Listen for navigation events from model cards / upgrade modal
   useEffect(() => {
     const handleNavigateToChat = () => {
       setCurrentPage('chat');
     };
+    const handleNavigateToSettings = () => {
+      setCurrentPage('settings');
+    };
+    const handleNavigateToLibrary = () => {
+      setCurrentPage('library');
+    };
 
     window.addEventListener('navigate-to-chat', handleNavigateToChat);
-    return () => window.removeEventListener('navigate-to-chat', handleNavigateToChat);
+    window.addEventListener('navigate-to-settings', handleNavigateToSettings);
+    window.addEventListener('navigate-to-library', handleNavigateToLibrary);
+    return () => {
+      window.removeEventListener('navigate-to-chat', handleNavigateToChat);
+      window.removeEventListener('navigate-to-settings', handleNavigateToSettings);
+      window.removeEventListener('navigate-to-library', handleNavigateToLibrary);
+    };
   }, []);
+
+  // BE-02: one-time toast when Rust falls back on default optimization settings.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(({ listen }) => {
+      void listen<string>('settings-load-warning', (event) => {
+        addToast(event.payload || 'Optimization settings could not be loaded', 'error');
+      }).then((fn) => {
+        unlisten = fn;
+      }).catch(() => {});
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [addToast]);
 
   useEffect(() => {
     const checkForUpdate = async () => {
@@ -74,8 +210,42 @@ function App() {
 
   // Load models on startup so ChatPage works immediately
   useEffect(() => {
+    if (!secretsReady) return;
     listModels().then(setInstalledModels).catch(() => {});
-  }, [setInstalledModels]);
+  }, [secretsReady, setInstalledModels]);
+
+  // Keep a corrupted/future route from rendering a blank shell. The landing
+  // surface is the safe entry point when no known page matches.
+  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings'] as Page[]).includes(currentPage)
+    ? currentPage
+    : 'landing';
+
+  if (!secretsReady) {
+    return (
+      <div className="flex items-center justify-center h-full bg-[#141413]">
+        <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
+          <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
+          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
+          {secretsError ? (
+            <>
+              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+                Could not load encrypted provider secrets: {secretsError}
+              </p>
+              <button
+                type="button"
+                onClick={() => setSecretHydrationRetry((attempt) => attempt + 1)}
+                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+              >
+                Retry secret storage
+              </button>
+            </>
+          ) : (
+            <p className="text-xs text-[#6c6a64] font-mono">loading secure storage…</p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!dbPath) {
     return (
@@ -84,6 +254,53 @@ function App() {
           <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
           <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
           <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
+          {dbVitals && (
+            <div className="mt-2 flex flex-col items-center gap-1 font-mono text-[11px]">
+              <span className={dbVitals.ok ? 'text-[#7bbf7b]' : 'text-[#E07070]'}>
+                {dbVitals.ok ? '✓' : '✗'} database {' '}
+                <span className="text-[#6c6a64]">
+                  open {dbVitals.open_ms}ms · schema {dbVitals.schema_ms}ms · write {dbVitals.write_ms}ms
+                </span>
+              </span>
+              {dbVitals.ok && (
+                <span className="text-[#4a4843]">
+                  journal {dbVitals.journal_mode || '?'} · v{dbVitals.user_version} · {dbVitals.agent_sessions} sessions · {dbVitals.agent_messages} messages
+                </span>
+              )}
+            </div>
+          )}
+          {dbPathError && (
+            <>
+              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+                Could not resolve the database path: {dbPathError}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDbPath('');
+                  setDbPathError(null);
+                  setDbPathRetry((attempt) => attempt + 1);
+                }}
+                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+              >
+                Retry database connection
+              </button>
+            </>
+          )}
+          {dbVitals && !dbVitals.ok && (
+            <>
+              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
+                Database check failed: {dbVitals.error}
+              </p>
+              <button
+                type="button"
+                onClick={() => { setDbVitals(null); setVitalsRetry((n) => n + 1); }}
+                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
+              >
+                Run database check again
+              </button>
+            </>
+          )}
         </div>
       </div>
     );
@@ -92,22 +309,42 @@ function App() {
   return (
     <div className="h-full overflow-hidden bg-[#141413]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
-      {currentPage === 'landing' ? (
-        <LandingPage onNavigate={setCurrentPage} />
+      {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
+      <UpgradeModal />
+      {showOnboarding && (
+        <Onboarding
+          hasProviderKey={Boolean(openRouterKey)}
+          onFinished={() => setShowOnboarding(false)}
+        />
+      )}
+      {safePage === 'landing' ? (
+        <ErrorBoundary label="Landing" compact>
+          <LandingPage onNavigate={setCurrentPage} />
+        </ErrorBoundary>
       ) : (
         <div className="flex h-full overflow-hidden">
-          <SideNav currentPage={currentPage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          {/* The title-bar logo toggle also collapses the page rail, zcode-style. */}
+          <div
+            className="overflow-hidden transition-[width] duration-200 ease-editorial shrink-0"
+            style={{ width: appSidebarOpen ? 64 : 0 }}
+          >
+            <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
+          </div>
           
-          <div className="flex-1 min-h-0">
-            {currentPage === 'library' && (
-              <Suspense fallback={<PageLoader />}>
-                <ModelLibraryPage />
-              </Suspense>
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {safePage === 'library' && (
+              <ErrorBoundary label="Models" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <ModelLibraryPage />
+                </Suspense>
+              </ErrorBoundary>
             )}
-            {currentPage === 'chat' ? (
-              <Suspense fallback={<PageLoader />}>
-                <ChatPage dbPath={dbPath} />
-              </Suspense>
+            {safePage === 'chat' ? (
+              <ErrorBoundary label="Chat" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <ChatPage dbPath={dbPath} />
+                </Suspense>
+              </ErrorBoundary>
             ) : (
               // Keep ChatPage mounted (hidden) so the active conversation survives
               // navigating to another section and back. State lives in the global
@@ -120,13 +357,17 @@ function App() {
               </div>
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
-            <div style={{ display: currentPage === 'coding' ? '' : 'none' }} className="h-full">
-              <CodingPage />
+            <div style={{ display: safePage === 'coding' ? '' : 'none' }} className="h-full min-h-0 flex flex-col overflow-hidden">
+              <ErrorBoundary label="Code" compact>
+                <CodingPage />
+              </ErrorBoundary>
             </div>
-            {currentPage === 'settings' && (
-              <Suspense fallback={<PageLoader />}>
-                <SettingsPage />
-              </Suspense>
+            {safePage === 'settings' && (
+              <ErrorBoundary label="Settings" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <SettingsPage />
+                </Suspense>
+              </ErrorBoundary>
             )}
           </div>
         </div>
@@ -166,8 +407,6 @@ function SideNav({
   updateAvailable: boolean;
 }) {
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
-  const workspaceRoot = useAppStore((s) => s.workspaceRoot);
-  const setWorkspaceRoot = useAppStore((s) => s.setWorkspaceRoot);
 
   const topItems: NavItem[] = [
     {
@@ -205,7 +444,8 @@ function SideNav({
       label: 'Settings',
       icon: (
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6M9 6h6M9 18h6M4 6h2M4 12h2M4 18h2M18 6h2M18 12h2M18 18h2" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
         </svg>
       ),
     },
@@ -215,17 +455,15 @@ function SideNav({
     const active = currentPage === item.id;
     const showUpdateDot = item.id === 'settings' && updateAvailable;
     
-    const handleClick = async () => {
+    const handleClick = () => {
       onNavigate(item.id);
       if (item.id === 'coding') {
         setActiveMainTab('agent');
-        if (!workspaceRoot) {
-          const { getRecentProjects } = await import('./lib/coding/workspace');
-          const recent = getRecentProjects();
-          if (recent.length > 0) {
-            setWorkspaceRoot(recent[0]);
-          }
-        }
+        // Do NOT auto-open the most recent project here. That resurrected
+        // "deleted" projects from localStorage and re-upserted them into the DB
+        // as soon as the user clicked Code. Workspace is restored only via:
+        // - explicit Open Folder / landing recent click
+        // - openllm-last-workspace-root if the user never cleared it
       }
     };
 
@@ -234,9 +472,9 @@ function SideNav({
         <button
           onClick={handleClick}
           data-testid={`nav-${item.id}`}
-          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus:outline-none active:scale-[0.96] ${
+          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] active:scale-[0.96] ${
             active
-              ? 'bg-[#252320] text-[#faf9f5]'
+              ? 'text-[#faf9f5]'
               : 'text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[#1f1e1b]'
           }`}
           aria-label={item.label}
@@ -262,7 +500,7 @@ function SideNav({
   };
 
   return (
-    <nav className="w-16 bg-[#1a1a18] border-r border-[rgba(250,249,245,0.05)] flex flex-col items-stretch py-4 relative">
+    <nav className="w-16 h-full bg-[#1a1a18] border-r border-[rgba(250,249,245,0.05)] flex flex-col items-stretch py-4 relative">
       <div className="flex flex-col items-stretch gap-1">
         {topItems.map(renderItem)}
       </div>

@@ -1,42 +1,22 @@
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { describe, it, expect } from 'vitest';
 import { EnvironmentVariablesSection } from '../../components/EnvironmentVariablesSection';
-import * as tauri from '../../lib/tauri';
-import * as store from '../../store/appStore';
 
-vi.mock('../../store/appStore', () => ({
-  useAppStore: vi.fn(),
-}));
-vi.mock('../../lib/tauri', () => ({
-  getTeamEnforcementConfig: vi.fn(),
-}));
-
+// After the subagents-branch settings redesign, cloud API keys live in
+// Settings > Integrations (gated by team enforcement there). This component
+// is runtime notes only.
 describe('EnvironmentVariablesSection', () => {
-  beforeEach(() => {
-    vi.mocked(store.useAppStore).mockReturnValue({
-      openRouterApiKey: null,
-      claudeApiKey: null,
-      openAiApiKey: null,
-      setOpenRouterApiKey: vi.fn(),
-      setClaudeApiKey: vi.fn(),
-      setOpenAiApiKey: vi.fn(),
-    } as any);
+  it('renders the runtime notes sections', () => {
+    render(<EnvironmentVariablesSection />);
+    expect(screen.getByText('Parallel Slots')).toBeInTheDocument();
+    expect(screen.getByText('Loaded Models')).toBeInTheDocument();
+    expect(screen.getByText('Flash Attention')).toBeInTheDocument();
   });
 
-  it('renders API key inputs when no force_local_only policy', async () => {
-    vi.mocked(tauri.getTeamEnforcementConfig).mockResolvedValue({ force_local_only: false, enforce_shared_model_host: false, updated_at: 0 });
+  it('no longer renders cloud API key inputs here (moved to Settings > Integrations)', () => {
     render(<EnvironmentVariablesSection />);
-    expect(await screen.findByLabelText(/OpenRouter API Key/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Claude API Key/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/OpenAI API Key/i)).toBeInTheDocument();
-  });
-
-  it('blocks API key inputs when force_local_only is true', async () => {
-    vi.mocked(tauri.getTeamEnforcementConfig).mockResolvedValue({ force_local_only: true, enforce_shared_model_host: false, updated_at: 0 });
-    render(<EnvironmentVariablesSection />);
-    expect(await screen.findByText(/Cloud model API keys are disabled by your team policy/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/OpenRouter API Key/i)).toBeDisabled();
-    expect(screen.getByLabelText(/Claude API Key/i)).toBeDisabled();
-    expect(screen.getByLabelText(/OpenAI API Key/i)).toBeDisabled();
+    expect(screen.queryByLabelText(/OpenRouter API Key/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Claude API Key/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/OpenAI API Key/i)).not.toBeInTheDocument();
   });
 });

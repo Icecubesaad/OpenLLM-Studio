@@ -174,3 +174,34 @@ export function formatMemoryBlock(memory: AgentMemory): string {
   const formatted = memory.entries.map(formatMemoryEntry).join('\n\n');
   return `<project_memory>\n${formatted}\n</project_memory>`;
 }
+
+/**
+ * Load the combined project-memory block for prompt injection.
+ *
+ * Fixes the memory split-brain: the agent's `memory_store` tools write the
+ * knowledge graph in `.openllm/memory.json` (MemoryStore), while the injected
+ * `<project_memory>` block previously read only `.openllm/memory.md`
+ * (memory.ts). The two shared no data, so the agent's own stored memory never
+ * reached its context. This merges both so the injected block reflects the
+ * knowledge graph the agent actually writes, plus the user-edited markdown.
+ */
+export async function loadCombinedMemoryBlock(workspaceRoot: string): Promise<string> {
+  const blocks: string[] = [];
+
+  // 1. User/UI-edited markdown memory (.openllm/memory.md).
+  const mdBlock = formatMemoryBlock(await loadMemory(workspaceRoot));
+  if (mdBlock) blocks.push(mdBlock);
+
+  // 2. Agent knowledge graph (.openllm/memory.json) — what memory_store writes.
+  try {
+    const { getMemoryStore } = await import('./memoryStore');
+    const facts = await getMemoryStore(workspaceRoot).recallAll(50);
+    const kgBlock = getMemoryStore(workspaceRoot).formatRecallBlock(facts);
+    if (kgBlock) blocks.push(kgBlock);
+  } catch {
+    // Knowledge graph unavailable — fall back to markdown memory only.
+  }
+
+  if (blocks.length === 0) return '';
+  return blocks.join('\n\n');
+}

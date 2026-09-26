@@ -29,13 +29,20 @@ export function DatabasePanel({
     setMessages(msgs);
   }, []);
 
+  // Temp draft ids are never persisted — ignore them so selecting a fresh
+  // composer doesn't pin the selection to an id the DB listing can't contain.
+  const effectiveActiveId = activeSessionId && !activeSessionId.startsWith('temp-') ? activeSessionId : null;
+
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const s = await listAgentSessions(workspaceRoot);
       setSessions(s);
-      const id = selectedId ?? s[0]?.id ?? null;
+      // Prefer the live active session; fall back to the sticky selection,
+      // then the first stored row. Re-resolve every refresh so a temp→real
+      // promotion lands on the new row instead of sticking to a stale id.
+      const id = effectiveActiveId ?? selectedId ?? s[0]?.id ?? null;
       setSelectedId(id);
       await loadMessages(id);
     } catch (e) {
@@ -43,7 +50,7 @@ export function DatabasePanel({
     } finally {
       setLoading(false);
     }
-  }, [workspaceRoot, selectedId, loadMessages]);
+  }, [workspaceRoot, effectiveActiveId, selectedId, loadMessages]);
 
   useEffect(() => {
     void refresh();
@@ -51,7 +58,7 @@ export function DatabasePanel({
 
   if (error) {
     return (
-      <div className="p-3 text-[12px] text-red-400">
+      <div className="p-3 text-[12px] text-[#E07070]">
         DB read failed: {error}
         <button onClick={() => void refresh()} className="ml-2 underline">
           Retry

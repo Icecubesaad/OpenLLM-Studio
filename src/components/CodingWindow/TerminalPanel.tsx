@@ -21,6 +21,7 @@ interface TerminalTab {
   id: string;
   title: string;
   shellType: ShellType;
+  workspaceRoot: string;
   terminal: Terminal;
   fitAddon: FitAddon;
   opened: boolean; // track if terminal.open() has been called
@@ -59,6 +60,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
   // Auto-create a terminal when panel first becomes visible
   const hasCreatedInitialRef = useRef(false);
   const prevWorkspaceRef = useRef(workspaceRoot);
+  const workspaceEpochRef = useRef(0);
 
   // Reset auto-create flag when workspace changes so a new terminal
   // is spawned in the correct directory.
@@ -66,6 +68,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
     if (prevWorkspaceRef.current !== workspaceRoot) {
       hasCreatedInitialRef.current = false;
       prevWorkspaceRef.current = workspaceRoot;
+      workspaceEpochRef.current += 1;
     }
   }, [workspaceRoot]);
 
@@ -76,11 +79,13 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
     }
   }, [visible, workspaceRoot]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Dispose all terminals on unmount to prevent memory leaks and
-  // zombie PTY processes.
+  // Dispose all terminals on unmount and stop their backend PTYs too.
   useEffect(() => {
     return () => {
       tabsRef.current.forEach((tab) => {
+        // A tab owns the root it was created under. Do not use the latest
+        // prop here: React runs this cleanup after a workspace switch.
+        void terminalKill(tab.id, tab.workspaceRoot).catch(() => {});
         try {
           tab.terminal.dispose();
         } catch {}
@@ -89,7 +94,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
       });
       tabsRef.current = [];
     };
-  }, []);
+  }, [workspaceRoot]);
 
   // Attach terminal to DOM on mount or tab switch — DOM is always preserved
   // so we never need to re-attach just because visibility changed.
@@ -119,11 +124,11 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
     requestAnimationFrame(() => {
       try {
         tab.fitAddon.fit();
-        terminalResize(tab.id, tab.terminal.cols, tab.terminal.rows).catch(() => {});
+        terminalResize(tab.id, tab.terminal.cols, tab.terminal.rows, tab.workspaceRoot).catch(() => {});
         tab.terminal.focus();
       } catch {}
     });
-  }, [activeTabId]);
+  }, [activeTabId, workspaceRoot]);
 
   // Fit terminal when the container resizes (window resize, panel drag, layout shifts, etc.)
   // RAF-throttled to avoid calling fitAddon.fit() at event rate during fast resize.
@@ -140,7 +145,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
         if (tab) {
           try {
             tab.fitAddon.fit();
-            terminalResize(tab.id, tab.terminal.cols, tab.terminal.rows).catch(() => {});
+            terminalResize(tab.id, tab.terminal.cols, tab.terminal.rows, tab.workspaceRoot).catch(() => {});
           } catch {}
         }
       });
@@ -151,7 +156,7 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
       cancelAnimationFrame(fitRaf);
       observer.disconnect();
     };
-  }, [visible, activeTabId]);
+  }, [visible, activeTabId, workspaceRoot]);
 
   // Close shell menu on click outside
   useEffect(() => {
@@ -166,6 +171,8 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
   const createNewTab = useCallback(async (shellType: ShellType = 'PowerShell') => {
     if (!workspaceRoot) return;
+    const tabWorkspaceRoot = workspaceRoot;
+    const creationEpoch = workspaceEpochRef.current;
 
     terminalCounter++;
     const id = `term-${Date.now()}-${terminalCounter}`;
@@ -218,17 +225,25 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
     // Forward user input to the PTY
     terminal.onData((data) => {
-      terminalWrite(id, data).catch((err) => {
+      terminalWrite(id, data, tabWorkspaceRoot).catch((err) => {
         console.error('Failed to write to terminal:', err);
       });
     });
 
     // Sync PTY size when xterm resizes
     terminal.onResize(({ cols, rows }) => {
-      terminalResize(id, cols, rows).catch(() => {});
+      terminalResize(id, cols, rows, tabWorkspaceRoot).catch(() => {});
     });
 
-    const newTab: TerminalTab = { id, title, shellType, terminal, fitAddon, opened: false };
+    const newTab: TerminalTab = {
+      id,
+      title,
+      shellType,
+      workspaceRoot: tabWorkspaceRoot,
+      terminal,
+      fitAddon,
+      opened: false,
+    };
 
     // Register output handler directly on the bus (one handler per terminal)
     registerTerminalOutput(id, (data: string) => {
@@ -244,7 +259,13 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
 
     // Create the PTY session on the backend
     try {
-      await terminalCreate(id, workspaceRoot, shellType);
+      await terminalCreate(id, tabWorkspaceRoot, tabWorkspaceRoot, shellType);
+      // Workspace changed while the backend PTY was being created. The
+      // switch cleanup may have run before creation completed, so kill again
+      // after the invoke settles to close that race.
+      if (workspaceEpochRef.current !== creationEpoch || !tabsRef.current.includes(newTab)) {
+        void terminalKill(id, tabWorkspaceRoot).catch(() => {});
+      }
     } catch (err) {
       console.error('Failed to create terminal:', err);
       terminal.write(`\x1b[91mFailed to create terminal: ${err}\x1b[0m\r\n`);
@@ -254,7 +275,8 @@ export function TerminalPanel({ workspaceRoot, visible }: TerminalPanelProps) {
   const closeTab = useCallback(
     async (tabId: string) => {
       try {
-        await terminalKill(tabId);
+        const ownedRoot = tabsRef.current.find((tab) => tab.id === tabId)?.workspaceRoot ?? workspaceRoot;
+        await terminalKill(tabId, ownedRoot);
       } catch {}
 
       const closed = tabsRef.current.find((t) => t.id === tabId);

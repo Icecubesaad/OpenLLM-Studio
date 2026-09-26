@@ -67,9 +67,8 @@ describe('GitStatusCard', () => {
     });
   });
 
-  it('warns and shows inline error when committing with an empty message', async () => {
+  it('shows inline error when committing with an empty message', async () => {
     mockStatus('## main\n M src/index.ts');
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     render(<GitStatusCard workspaceRoot="/workspace" />);
 
@@ -80,14 +79,15 @@ describe('GitStatusCard', () => {
     await userEvent.click(screen.getByRole('button', { name: /commit/i }));
 
     expect(screen.getByText(/please enter a commit message/i)).toBeInTheDocument();
-    expect(consoleWarn).toHaveBeenCalledWith('Commit attempted with empty message');
-
-    consoleWarn.mockRestore();
+    expect(runGitCommand).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.arrayContaining(['commit']),
+    );
   });
 
-  it('stages all files, commits, clears message, and refreshes status', async () => {
+  it('stages listed paths (not git add -A), commits, clears message, and refreshes status', async () => {
     mockStatus('## main\n M src/index.ts');
-    runGitCommand.mockResolvedValueOnce(''); // add -A
+    runGitCommand.mockResolvedValueOnce(''); // add -- path
     runGitCommand.mockResolvedValueOnce(''); // commit -m
     mockStatus('## main'); // refresh
 
@@ -102,8 +102,10 @@ describe('GitStatusCard', () => {
     await userEvent.click(screen.getByRole('button', { name: /commit/i }));
 
     await waitFor(() => {
-      expect(runGitCommand).toHaveBeenCalledWith('/workspace', ['add', '-A']);
+      // UX-18: stage explicit paths from status, never `git add -A`.
+      expect(runGitCommand).toHaveBeenCalledWith('/workspace', ['add', '--', 'src/index.ts']);
     });
+    expect(runGitCommand).not.toHaveBeenCalledWith('/workspace', ['add', '-A']);
 
     expect(runGitCommand).toHaveBeenCalledWith('/workspace', ['commit', '-m', 'Initial commit']);
 

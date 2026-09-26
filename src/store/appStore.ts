@@ -7,6 +7,8 @@ import { loadCustomAgents, toAgentDefinition } from '../lib/coding/agentsConfig'
 import type { Project } from '../lib/coding/tauri';
 import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding/types';
 import { AgentPhase } from '../lib/coding/agentState';
+import { invokeUnpinned } from '../lib/tauriInvoke';
+import { enqueueWorkspacePin } from '../lib/workspacePin';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -21,6 +23,30 @@ export interface EditorPreferences {
   lineNumbersEnabled: boolean;
 }
 
+const APP_SECRET_KEYS = {
+  openRouter: 'openrouter',
+  claude: 'claude',
+  openAi: 'openai',
+  huggingFace: 'huggingface',
+} as const;
+
+type WizardProvider = 'openrouter' | 'claude' | 'openai';
+
+function readPersistedWizardProvider(): WizardProvider {
+  const provider = localStorage.getItem('openllm-wizard-provider');
+  return provider === 'openrouter' || provider === 'claude' || provider === 'openai'
+    ? provider
+    : 'openai';
+}
+
+function persistAppSecret(name: string, value: string | null): void {
+  void invokeUnpinned(value ? 'set_app_secret' : 'delete_app_secret', value
+    ? { name, value }
+    : { name }).catch((error) => {
+    console.error(`[appStore] Failed to persist ${name} secret:`, error);
+  });
+}
+
 const DEFAULT_EDITOR_PREFS: EditorPreferences = {
   fontSize: 14,
   fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace",
@@ -31,6 +57,24 @@ const DEFAULT_EDITOR_PREFS: EditorPreferences = {
 };
 
 const EDITOR_PREFS_KEY = 'openllm-editor-preferences';
+
+export function normalizeWorkspaceRoot(path: string | null): string | null {
+  if (!path || !path.trim()) return null;
+  let normalized = path.trim().replace(/\\/g, '/');
+  const isPosixRoot = normalized === '/';
+  const isDriveRoot = /^[A-Za-z]:\/$/.test(normalized);
+  if (!isPosixRoot && !isDriveRoot) normalized = normalized.replace(/\/+$/, '');
+  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized[0].toLowerCase() + normalized.slice(1);
+  return normalized || null;
+}
+
+function readHydratedWorkspaceRoot(): string | null {
+  try {
+    return normalizeWorkspaceRoot(localStorage.getItem('openllm-last-workspace-root'));
+  } catch {
+    return null;
+  }
+}
 
 function loadEditorPreferences(): EditorPreferences {
   try {
@@ -86,16 +130,28 @@ interface AppState {
   openAiApiKey: string | null;
   
   // Selected AI models for wizard
-  wizardProvider: 'openrouter' | 'claude' | 'openai';
+  wizardProvider: WizardProvider;
   openRouterModel: string;
   claudeModel: string;
   openAiModel: string;
+
+  // Secret hydration gates provider consumers during startup.
+  secretsReady: boolean;
+  secretsError: string | null;
+  secretHydrationRevision: number;
 
   // Editor preferences
   editorPreferences: EditorPreferences;
 
   // Workspace / project root
   workspaceRoot: string | null;
+  /** Zed-style unified left sidebar: the title-bar logo toggles it across
+   *  every page — chat history, sessions, and settings nav all obey it. */
+  appSidebarOpen: boolean;
+  toggleAppSidebar: () => void;
+  /** True only after the Rust workspace and sandbox pins have both succeeded. */
+  workspaceReady: boolean;
+  workspaceError: string | null;
 
   // Persisted projects from the backend.
   projects: Project[];
@@ -142,12 +198,10 @@ interface AppState {
   activeFile: string | null;
   editorSelection: string | null;
   agentSessionMessagesVersion: number;
-  /** Loud trust banner: auto-apply file edits is on by default. */
-  agentAutoApplyAcknowledged: boolean;
 
   // Actions
   setEditorPreferences: (prefs: Partial<EditorPreferences>) => void;
-  setWorkspaceRoot: (path: string | null) => void;
+  setWorkspaceRoot: (path: string | null) => Promise<void>;
   setProjects: (projects: Project[]) => void;
   loadProjects: () => Promise<void>;
   setActiveMainTab: (tab: 'editor' | 'agent') => void;
@@ -177,7 +231,9 @@ interface AppState {
   setOpenRouterApiKey: (apiKey: string | null) => void;
   setClaudeApiKey: (apiKey: string | null) => void;
   setOpenAiApiKey: (apiKey: string | null) => void;
-  setWizardProvider: (provider: 'openrouter' | 'claude' | 'openai') => void;
+  hydrateAppSecrets: (secrets: Record<string, string>, expectedRevision?: number) => void;
+  setSecretsReady: (ready: boolean, error?: string | null) => void;
+  setWizardProvider: (provider: WizardProvider) => void;
   setOpenRouterModel: (model: string) => void;
   setClaudeModel: (model: string) => void;
   setOpenAiModel: (model: string) => void;
@@ -189,6 +245,7 @@ interface AppState {
   activateLicense: (key: string) => Promise<{ tier: 'free' | 'pro' | 'team' | 'enterprise' }>;
   checkLicense: () => Promise<void>;
   dismissUpgradeBanner: () => void;
+  setUpgradeBanner: (feature: string | null) => void;
   setTeamConnection: (connection: { host: string; token: string } | null) => void;
 
   // Shared agent state setters
@@ -199,7 +256,6 @@ interface AppState {
   /** Merge applied edits into the turn log (path-keyed; keeps earliest original). */
   recordAgentTurnChanges: (edits: PendingEdit[]) => void;
   clearAgentTurnChanges: () => void;
-  setAgentAutoApplyAcknowledged: (acked: boolean) => void;
   setAgentPhase: (phase: AgentPhase | ((prev: AgentPhase) => AgentPhase)) => void;
   setAgentContextFiles: (files: string[] | ((prev: string[]) => string[])) => void;
   setAgentCommandHistory: (history: CommandHistoryItem[] | ((prev: CommandHistoryItem[]) => CommandHistoryItem[])) => void;
@@ -208,25 +264,82 @@ interface AppState {
   bumpAgentSessionMessagesVersion: () => void;
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
-  // Initial state
-  ...(function hydrateApiState() {
-    const legacyRecommendationApiKey = localStorage.getItem('openllm-recommendation-api-key');
-    const openRouterApiKey = localStorage.getItem('openllm-openrouter-api-key') || legacyRecommendationApiKey;
-    const claudeApiKey = localStorage.getItem('openllm-claude-api-key');
-    const openAiApiKey = localStorage.getItem('openllm-openai-api-key');
-    const savedWizardProvider = localStorage.getItem('openllm-wizard-provider') as 'openrouter' | 'claude' | 'openai' | null;
+const hydratedWorkspaceRoot = readHydratedWorkspaceRoot();
+async function applyWorkspacePin(root: string | null): Promise<void> {
+  if (!root) {
+    await invokeUnpinned('clear_workspace_root');
+    await invokeUnpinned('sandbox_clear');
+    return;
+  }
 
-    return {
-      recommendationApiKey: legacyRecommendationApiKey,
-      openRouterApiKey,
-      claudeApiKey,
-      openAiApiKey,
-      wizardProvider:
-        savedWizardProvider ||
-        (openRouterApiKey ? 'openrouter' : claudeApiKey ? 'claude' : 'openai'),
-    };
-  })(),
+  try {
+    await invokeUnpinned('set_workspace_root', { workspaceRoot: root });
+    try {
+      await invokeUnpinned('sandbox_apply', {
+        workspaceRoot: root,
+        profile: 'workspace',
+        allowedRead: [],
+        allowedWrite: [],
+        // Child processes are network-denied by default. The model/runtime
+        // connection is separate from shell/MCP capabilities.
+        networkEnabled: false,
+      });
+    } catch (sandboxError) {
+      // A sandbox setup failure must NOT clear the workspace pin: every
+      // guarded DB command (agent sessions, message saves) requires the pin,
+      // and dropping it turned a sandbox problem into "messages aren't being
+      // saved" across the whole app. The sandbox stays off for this run;
+      // child-process containment degrades to policy logging in Rust.
+      console.error('[workspace] sandbox_apply failed — continuing without child sandbox:', sandboxError);
+    }
+  } catch (error) {
+    // Only a failed PIN itself (not the sandbox) invalidates the root.
+    await invokeUnpinned('clear_workspace_root').catch(() => undefined);
+    await invokeUnpinned('sandbox_clear').catch(() => undefined);
+    throw error;
+  }
+}
+
+export const useAppStore = create<AppState>((set, get) => {
+  let workspaceTransitionId = 0;
+  const initialWorkspaceTransitionId = hydratedWorkspaceRoot ? ++workspaceTransitionId : 0;
+
+  if (hydratedWorkspaceRoot) {
+    const initialPin = enqueueWorkspacePin(() => applyWorkspacePin(hydratedWorkspaceRoot));
+    void initialPin.then(
+      () => {
+        const state = get();
+        if (
+          initialWorkspaceTransitionId === workspaceTransitionId &&
+          state.workspaceRoot === hydratedWorkspaceRoot
+        ) {
+          set({ workspaceReady: true, workspaceError: null });
+        }
+      },
+      (error: unknown) => {
+        const state = get();
+        if (
+          initialWorkspaceTransitionId === workspaceTransitionId &&
+          state.workspaceRoot === hydratedWorkspaceRoot
+        ) {
+          localStorage.removeItem('openllm-last-workspace-root');
+          set({
+            workspaceRoot: null,
+            workspaceReady: false,
+            workspaceError: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+    );
+  }
+
+  return ({
+  // Initial state
+  recommendationApiKey: null,
+  openRouterApiKey: null,
+  claudeApiKey: null,
+  openAiApiKey: null,
+  wizardProvider: readPersistedWizardProvider(),
   ollamaConnected: false,
   ollamaVersion: null,
   installedModels: [],
@@ -240,16 +353,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   releaseUpdate: null,
   hardwareInfo: null,
   optimizationSettings: null,
-  hfToken: localStorage.getItem('openllm-hf-token'),
+  hfToken: null,
   hfUsername: localStorage.getItem('openllm-hf-username'),
   hfDownloads: new Map(),
   openRouterModel: localStorage.getItem('openllm-openrouter-model') || 'google/gemma-4-27b-it:free',
   claudeModel: localStorage.getItem('openllm-claude-model') || 'claude-sonnet-4-6',
   openAiModel: localStorage.getItem('openllm-openai-model') || 'gpt-5.4',
+  secretsReady: false,
+  secretsError: null,
+  secretHydrationRevision: 0,
 
   editorPreferences: loadEditorPreferences(),
 
-  workspaceRoot: localStorage.getItem('openllm-last-workspace-root'),
+  // Hydrate last workspace, but treat empty/whitespace as null so a cleared
+  // key never becomes a truthy path that re-opens a deleted project.
+  workspaceRoot: hydratedWorkspaceRoot,
+  appSidebarOpen: true,
+  toggleAppSidebar: () => set((s) => ({ appSidebarOpen: !s.appSidebarOpen })),
+  workspaceReady: !hydratedWorkspaceRoot,
+  workspaceError: null,
 
   projects: [],
 
@@ -278,7 +400,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeFile: null,
   editorSelection: null,
   agentSessionMessagesVersion: 0,
-  agentAutoApplyAcknowledged: localStorage.getItem('openllm-agent-auto-apply-acked') === '1',
 
   // Actions
   setActiveMainTab: (tab) => {
@@ -372,12 +493,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   setOptimizationSettings: (settings) => set({ optimizationSettings: settings }),
   
   setHfToken: (token) => {
-    if (token) {
-      localStorage.setItem('openllm-hf-token', token);
-    } else {
-      localStorage.removeItem('openllm-hf-token');
-    }
-    set({ hfToken: token });
+    persistAppSecret(APP_SECRET_KEYS.huggingFace, token);
+    set((state) => ({
+      hfToken: token,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
   
   setHfUsername: (username) => {
@@ -390,42 +510,61 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setRecommendationApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-recommendation-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-recommendation-api-key');
-    }
-    set({ recommendationApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.openRouter, apiKey);
+    set((state) => ({
+      recommendationApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
 
   setOpenRouterApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-openrouter-api-key', apiKey);
-      localStorage.setItem('openllm-recommendation-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-openrouter-api-key');
-      localStorage.removeItem('openllm-recommendation-api-key');
-    }
-    set({ openRouterApiKey: apiKey, recommendationApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.openRouter, apiKey);
+    set((state) => ({
+      openRouterApiKey: apiKey,
+      recommendationApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
 
   setClaudeApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-claude-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-claude-api-key');
-    }
-    set({ claudeApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.claude, apiKey);
+    set((state) => ({
+      claudeApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
 
   setOpenAiApiKey: (apiKey) => {
-    if (apiKey) {
-      localStorage.setItem('openllm-openai-api-key', apiKey);
-    } else {
-      localStorage.removeItem('openllm-openai-api-key');
-    }
-    set({ openAiApiKey: apiKey });
+    persistAppSecret(APP_SECRET_KEYS.openAi, apiKey);
+    set((state) => ({
+      openAiApiKey: apiKey,
+      secretHydrationRevision: state.secretHydrationRevision + 1,
+    }));
   },
+
+  hydrateAppSecrets: (secrets, expectedRevision) => set((state) => {
+    const canHydrate = expectedRevision === undefined
+      || state.secretHydrationRevision === expectedRevision;
+    if (!canHydrate) {
+      return { secretsReady: true, secretsError: null };
+    }
+    return {
+      openRouterApiKey: secrets[APP_SECRET_KEYS.openRouter] ?? state.openRouterApiKey,
+      recommendationApiKey: secrets[APP_SECRET_KEYS.openRouter] ?? state.recommendationApiKey,
+      claudeApiKey: secrets[APP_SECRET_KEYS.claude] ?? state.claudeApiKey,
+      openAiApiKey: secrets[APP_SECRET_KEYS.openAi] ?? state.openAiApiKey,
+      hfToken: secrets[APP_SECRET_KEYS.huggingFace] ?? state.hfToken,
+      // The provider is a user preference, not a derived value from which
+      // keys happen to be present in the vault.
+      secretsReady: true,
+      secretsError: null,
+    };
+  }),
+
+  setSecretsReady: (ready, error = null) => set({
+    secretsReady: ready,
+    secretsError: error,
+  }),
 
   setWizardProvider: (provider) => {
     localStorage.setItem('openllm-wizard-provider', provider);
@@ -469,19 +608,26 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 
+  // App is fully free for now — license activation is intentionally a no-op
+  // stub. Do not wire to Rust LicenseManager until paid tiers launch.
   activateLicense: async (_key) => {
     set({ licenseLoading: true });
-    // Stub: real license activation goes here.
     const tier = 'pro' as const;
     set({ licenseLoading: false, licenseTier: tier });
     return { tier };
   },
 
   checkLicense: async () => {
-    // Stub: real license validation goes here.
+    // No-op while the product is free for everyone.
   },
 
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
+
+  // P1-3: surface the upgrade modal when a Rust gate error fires (e.g.
+  // "requires a higher tier" / "used all N agent sessions this month").
+  // Mounted in App.tsx via <UpgradeModal />.
+  setUpgradeBanner: (feature: string | null) =>
+    set({ showUpgradeBanner: true, upgradeBannerFeature: feature }),
 
   setTeamConnection: (teamConnection) => set({ teamConnection }),
 
@@ -508,9 +654,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   recordAgentTurnChanges: (edits) =>
     set((state) => {
       if (!edits.length) return state;
-      const byPath = new Map(state.agentTurnChanges.map((e) => [e.path.replace(/\\/g, '/').toLowerCase(), e]));
+      // Windows roots are case-insensitive; POSIX roots are not. Lowercasing
+      // every path merged distinct files such as `Foo.ts` and `foo.ts` on
+      // Linux/macOS before the Inspector could review them separately.
+      const root = state.workspaceRoot?.replace(/\\/g, '/') ?? '';
+      const caseInsensitive = /^[A-Za-z]:\//.test(root) || root.startsWith('//');
+      const pathIdentity = (path: string) => {
+        const normalized = path.replace(/\\/g, '/');
+        return caseInsensitive ? normalized.toLowerCase() : normalized;
+      };
+      const byPath = new Map(state.agentTurnChanges.map((e) => [pathIdentity(e.path), e]));
       for (const edit of edits) {
-        const key = edit.path.replace(/\\/g, '/').toLowerCase();
+        const key = pathIdentity(edit.path);
         const prev = byPath.get(key);
         if (prev) {
           // Keep first original so multi-step edits can fully undo.
@@ -530,12 +685,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { agentTurnChanges: Array.from(byPath.values()) };
     }),
   clearAgentTurnChanges: () => set({ agentTurnChanges: [] }),
-  setAgentAutoApplyAcknowledged: (agentAutoApplyAcknowledged) => {
-    try {
-      localStorage.setItem('openllm-agent-auto-apply-acked', agentAutoApplyAcknowledged ? '1' : '0');
-    } catch { /* ignore */ }
-    set({ agentAutoApplyAcknowledged });
-  },
   setAgentPhase: (agentPhase) =>
     set((state) => ({
       agentPhase: typeof agentPhase === 'function' ? agentPhase(state.agentPhase) : agentPhase,
@@ -572,15 +721,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Persist the last active workspace so the "Code" entry point can recall it
     // (UX plan §1 Path A) and re-seed the project selector pill without making
     // the user re-open a folder each launch.
-    const normalized = path
-      ? path.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([A-Za-z]):/, (m) => m.toLowerCase())
-      : path;
-    if (normalized) {
-      localStorage.setItem('openllm-last-workspace-root', normalized);
-    } else {
-      localStorage.removeItem('openllm-last-workspace-root');
-    }
-    set({ workspaceRoot: normalized });
+    // Empty string and whitespace are treated as "no project" (null) so callers
+    // that pass '' after deleting the last project still land on a clean empty state.
+    const normalized = typeof path === 'string' ? normalizeWorkspaceRoot(path) : null;
+    const transitionId = ++workspaceTransitionId;
+    set({ workspaceRoot: normalized, workspaceReady: false, workspaceError: null });
+    const pin = enqueueWorkspacePin(() => applyWorkspacePin(normalized));
+    void pin.then(
+      () => {
+        if (transitionId !== workspaceTransitionId) return;
+        if (normalized) localStorage.setItem('openllm-last-workspace-root', normalized);
+        else localStorage.removeItem('openllm-last-workspace-root');
+        set({ workspaceReady: Boolean(normalized), workspaceError: null });
+      },
+      (error: unknown) => {
+        if (transitionId !== workspaceTransitionId) return;
+        localStorage.removeItem('openllm-last-workspace-root');
+        set({
+          workspaceRoot: null,
+          workspaceReady: false,
+          workspaceError: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+    return pin;
   },
 
   setProjects: (projects) => set({ projects }),
@@ -622,4 +786,5 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch { /* ignore */ }
     set({ lspEnabled: enabled });
   },
-}));
+  });
+});

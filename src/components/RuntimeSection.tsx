@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
 
 interface BinaryStatus {
   variant: string;
@@ -32,7 +33,7 @@ function extractVariantKey(variant: unknown): string {
 }
 
 export function RuntimeSection() {
-  const [statuses, setStatuses] = useState<BinaryStatus[]>([]);
+  const [statuses, setStatuses] = useState<BinaryStatus[] | null>(null);
   const [recommended, setRecommended] = useState<string>('');
   const [downloading, setDownloading] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -74,27 +75,42 @@ export function RuntimeSection() {
     }
   }
 
-  const installedCount = statuses.filter(s => s.installed).length;
+  const installedCount = statuses?.filter(s => s.installed).length ?? 0;
 
   return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      <div className="flex items-center justify-between mb-2">
-        <div>
-          <h3 className="text-sm font-medium text-[#faf9f5]">Runtime Engine</h3>
-          <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">
-            {installedCount} backend{installedCount !== 1 ? 's' : ''} installed
-          </p>
+    <div>
+      <GroupHeader
+        title="Runtime Engine"
+        hint={`${installedCount} backend${installedCount !== 1 ? 's' : ''} installed`}
+        action={
+          <button
+            onClick={() => setExpanded(!expanded)}
+            className="h-9 px-4 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors"
+          >
+            {expanded ? 'Collapse' : 'Manage backends'}
+          </button>
+        }
+      />
+
+      {statuses === null && (
+        <div className="mt-4 space-y-2" data-testid="runtime-loading">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#1a1a18] animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="w-7 h-7 rounded-md bg-[#252320]" />
+                <div className="flex-1 space-y-1.5">
+                  <div className="h-2.5 w-40 rounded bg-[#252320]" />
+                  <div className="h-2 w-56 rounded bg-[#202020]" />
+                </div>
+              </div>
+            </div>
+          ))}
+          <p className="text-center font-mono text-[11px] text-[#6c6a64]">loading runtime engines…</p>
         </div>
-        <button
-          onClick={() => setExpanded(!expanded)}
-          className="text-[11px] font-medium text-[#C15F3C] hover:text-[#D47A5A] transition-colors"
-        >
-          {expanded ? 'Collapse' : 'Manage backends'}
-        </button>
-      </div>
+      )}
 
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(193,95,60,0.24)] rounded-xl">
+        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
           <p className="text-xs text-red-400">{error}</p>
         </div>
       )}
@@ -111,8 +127,8 @@ export function RuntimeSection() {
         </div>
       )}
 
-      {expanded && (
-        <div className="mt-4 space-y-2">
+      {statuses !== null && expanded && (
+        <SettingsGroup>
           {statuses.map((status) => {
             const variantKey = extractVariantKey(status.variant);
             const info = VARIANT_LABELS[variantKey] || { name: variantKey, description: '', size: '' };
@@ -120,42 +136,35 @@ export function RuntimeSection() {
             const isDownloading = downloading === variantKey;
 
             return (
-              <div key={variantKey} className={`p-3 rounded-lg border border-[rgba(250,249,245,0.05)] transition-all ${status.installed ? 'bg-[#252320]' : 'bg-[#1a1a18]'}`}>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    {status.installed ? (
-                      <div className="w-7 h-7 rounded-md bg-[rgba(90,154,110,0.12)] flex items-center justify-center">
-                        <svg className="w-3.5 h-3.5 text-[#5a9a6e]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" /></svg>
-                      </div>
-                    ) : (
-                      <div className="w-7 h-7 rounded-md bg-[#252320] flex items-center justify-center">
-                        <svg className="w-3.5 h-3.5 text-[#6c6a64]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                      </div>
-                    )}
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-[#e8e4dc]">{info.name}</span>
-                        {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(193,95,60,0.12)] text-[#C15F3C] rounded-full">Recommended</span>}
-                        {status.installed && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(90,154,110,0.12)] text-[#5a9a6e] rounded-full">Installed</span>}
-                      </div>
-                      <p className="text-[11px] text-[#6c6a64] mt-0.5">{info.description}</p>
-                    </div>
-                  </div>
-                  {!status.installed && (
-                    <button
-                      onClick={() => handleDownload(variantKey)}
-                      disabled={downloading !== null}
-                      className={`px-3 py-1.5 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#C15F3C]/50 text-white cursor-wait' : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'}`}
-                    >
-                      {isDownloading ? 'Downloading...' : `Download ${info.size}`}
-                    </button>
-                  )}
-                </div>
-              </div>
+              <SettingsRow
+                key={variantKey}
+                title={
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${status.installed ? 'bg-[#5a9a6e]' : 'bg-[#4a4844]'}`}
+                    />
+                    {info.name}
+                    {isRecommended && <span className="px-1.5 py-0.5 text-[10px] font-medium bg-[rgba(250,249,245,0.04)] text-[#a09d96] rounded-full">Recommended</span>}
+                  </span>
+                }
+                description={info.description}
+              >
+                {status.installed ? (
+                  <span className="text-[11px] font-mono text-[#5a9a6e]">installed</span>
+                ) : (
+                  <button
+                    onClick={() => handleDownload(variantKey)}
+                    disabled={downloading !== null}
+                    className={`h-8 px-3 text-[11px] font-medium rounded-lg transition-colors disabled:opacity-50 ${isDownloading ? 'bg-[#C15F3C]/50 text-white cursor-wait' : 'bg-[#C15F3C] hover:bg-[#A84E2F] text-white'}`}
+                  >
+                    {isDownloading ? 'Downloading…' : `Download ${info.size}`}
+                  </button>
+                )}
+              </SettingsRow>
             );
           })}
-          <p className="text-[11px] text-[#6c6a64] mt-3">Binaries are stored in your app data folder and used for local inference.</p>
-        </div>
+          <p className="text-[11px] text-[#6c6a64] px-5 py-3">Binaries are stored in your app data folder and used for local inference.</p>
+        </SettingsGroup>
       )}
     </div>
   );

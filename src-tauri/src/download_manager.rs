@@ -446,7 +446,9 @@ mod tests {
         let manager = DownloadManager::new();
 
         // Cancelling a download that doesn't exist succeeds so the UI can
-        // clear the entry regardless of race conditions.
+        // clear the entry regardless of race conditions, and repeating the
+        // cancellation after completion or another cleanup path has already
+        // removed the download stays safe.
         let result = manager.cancel_download("nonexistent-model").await;
         assert!(result.is_ok());
     }

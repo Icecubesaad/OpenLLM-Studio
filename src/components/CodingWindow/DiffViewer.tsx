@@ -21,7 +21,7 @@ export interface DiffViewerProps {
  */
 function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'): ReactNode {
   const base =
-    tone === 'added' ? 'text-[#86efac]' : tone === 'removed' ? 'text-[#fca5a5]' : 'text-[#B1ADA1]';
+    tone === 'added' ? 'text-[#7AC090]' : tone === 'removed' ? 'text-[#E07070]' : 'text-[#a09d96]';
   // Tokenize roughly: strings, comments, keywords, numbers, rest
   const parts: Array<{ text: string; className: string }> = [];
   const re =
@@ -35,14 +35,14 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
     const tok = m[0];
     let cls = base;
     if (tok.startsWith('//') || tok.startsWith('#') || tok.startsWith('/*')) {
-      cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#94a3b8]';
+      cls = tone === 'unchanged' ? 'text-[#6c6a64]' : 'text-[#6c6a64]';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
-      cls = tone === 'added' ? 'text-[#bbf7d0]' : tone === 'removed' ? 'text-[#fecaca]' : 'text-[#c4b5fd]';
+      cls = tone === 'added' ? 'text-[#A8D8B8]' : tone === 'removed' ? 'text-[#F0AFAF]' : 'text-[#B8A9C9]';
     } else if (/^\d/.test(tok)) {
-      cls = tone === 'added' ? 'text-[#a7f3d0]' : tone === 'removed' ? 'text-[#fbcfe8]' : 'text-[#fcd34d]';
+      cls = tone === 'added' ? 'text-[#C2E5CE]' : tone === 'removed' ? 'text-[#F5C8C8]' : 'text-[#D8B98A]';
     } else if (/^[a-z]/.test(tok)) {
       // keyword
-      cls = tone === 'added' ? 'text-[#4ade80]' : tone === 'removed' ? 'text-[#f87171]' : 'text-[#7dd3fc]';
+      cls = tone === 'added' ? 'text-[#8FCFA4]' : tone === 'removed' ? 'text-[#E88A8A]' : 'text-[#8FA8C4]';
     }
     parts.push({ text: tok, className: cls });
     last = m.index + tok.length;
@@ -65,8 +65,52 @@ function highlightCodeLine(line: string, tone: 'added' | 'removed' | 'unchanged'
 }
 
 /**
+ * Above this many lines on either side, skip O(m×n) LCS and use a cheaper
+ * prefix/suffix line-level fallback (UX-14/15 — avoids jank on large files).
+ */
+export const MAX_LCS_LINES = 2000;
+
+/**
+ * Cheap fallback: match common prefix + suffix, treat the middle as a full
+ * replace. Linear time; good enough for large-file review without freezing UI.
+ */
+function computePrefixSuffixDiff(oldLines: string[], newLines: string[]): DiffLine[] {
+  const m = oldLines.length;
+  const n = newLines.length;
+  let prefix = 0;
+  while (prefix < m && prefix < n && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < m - prefix &&
+    suffix < n - prefix &&
+    oldLines[m - 1 - suffix] === newLines[n - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const result: DiffLine[] = [];
+  for (let i = 0; i < prefix; i++) {
+    result.push({ type: 'unchanged', oldLine: i + 1, newLine: i + 1, content: oldLines[i] });
+  }
+  for (let i = prefix; i < m - suffix; i++) {
+    result.push({ type: 'removed', oldLine: i + 1, content: oldLines[i] });
+  }
+  for (let i = prefix; i < n - suffix; i++) {
+    result.push({ type: 'added', newLine: i + 1, content: newLines[i] });
+  }
+  for (let k = 0; k < suffix; k++) {
+    const oi = m - suffix + k;
+    const ni = n - suffix + k;
+    result.push({ type: 'unchanged', oldLine: oi + 1, newLine: ni + 1, content: oldLines[oi] });
+  }
+  return result;
+}
+
+/**
  * Compute a minimal line-based diff using a simple longest-common-subsequence
  * alignment. Returns a list of unified rows with optional old/new line numbers.
+ * Large inputs fall back to prefix/suffix line-level diff (not word-level).
  */
 export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = normalizeLineEndings(oldText).split('\n');
@@ -84,12 +128,25 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
 
   const m = oldLines.length;
   const n = newLines.length;
-  const dp: number[][] = [Array(n + 1).fill(0), Array(n + 1).fill(0)];
+
+  // UX-14/15: O(m×n) LCS janks on multi-thousand-line files.
+  if (m > MAX_LCS_LINES || n > MAX_LCS_LINES) {
+    return computePrefixSuffixDiff(oldLines, newLines);
+  }
+
+  // Full LCS table. The old 2-row DP + backtrack against dp[(i-1)%2] read
+  // stale rows (only the last two survived the forward pass), producing wrong
+  // hunks on non-trivial diffs whenever the backtrack walked above those two
+  // rows. m*n is capped at 4M cells (~32MB); larger inputs use the
+  // prefix/suffix fallback.
+  if (m * n > 4_000_000) {
+    return computePrefixSuffixDiff(oldLines, newLines);
+  }
+  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
 
   for (let i = 1; i <= m; i++) {
-    const curr = dp[i % 2];
-    const prev = dp[(i - 1) % 2];
-    curr[0] = 0;
+    const curr = dp[i];
+    const prev = dp[i - 1];
     for (let j = 1; j <= n; j++) {
       if (oldLines[i - 1] === newLines[j - 1]) {
         curr[j] = prev[j - 1] + 1;
@@ -112,7 +169,7 @@ export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
       j--;
       oldNum--;
       newNum--;
-    } else if (j > 0 && (i === 0 || dp[(i - 1) % 2][j] <= dp[i % 2][j - 1])) {
+    } else if (j > 0 && (i === 0 || dp[i - 1][j] <= dp[i][j - 1])) {
       result.unshift({ type: 'added', newLine: newNum, content: newLines[j - 1] });
       j--;
       newNum--;
@@ -274,7 +331,8 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
 
   return (
     <div className="flex flex-col h-full min-w-0 text-[12px] font-mono bg-[#0e0e0d] rounded-lg overflow-hidden border border-[rgba(250,249,245,0.06)]" data-testid="diff-viewer">
-      <div className="flex-1 overflow-auto overflow-x-auto min-w-0">
+      <div className="flex-1 overflow-auto min-w-0">
+        <div className="w-max min-w-full">
         {rows.length === 0 ? (
           <div className="px-3 py-2 text-[#6c6a64]">No changes</div>
         ) : (
@@ -297,9 +355,9 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                 key={idx}
                 className={`flex border-b border-[rgba(250,249,245,0.04)] ${
                   isAdded
-                    ? 'bg-[rgba(34,197,94,0.12)] border-l-2 border-l-[#4ade80]'
+                    ? 'bg-[rgba(122,192,144,0.1)] border-l-2 border-l-[#7AC090]'
                     : isRemoved
-                    ? 'bg-[rgba(239,68,68,0.12)] border-l-2 border-l-[#f87171]'
+                    ? 'bg-[rgba(224,112,112,0.1)] border-l-2 border-l-[#E07070]'
                     : 'border-l-2 border-l-transparent'
                 }`}
                 data-diff-row={row.type}
@@ -312,18 +370,19 @@ export function DiffViewer({ oldText, newText, contextLines = 3 }: DiffViewerPro
                 </span>
                 <span
                   className={`flex-shrink-0 w-4 text-center py-0.5 select-none ${
-                    isAdded ? 'text-[#4ade80]' : isRemoved ? 'text-[#f87171]' : 'text-transparent'
+                    isAdded ? 'text-[#7AC090]' : isRemoved ? 'text-[#E07070]' : 'text-transparent'
                   }`}
                 >
                   {isAdded ? '+' : isRemoved ? '−' : ' '}
                 </span>
-                <span className="flex-1 px-2 py-0.5 whitespace-pre overflow-x-auto">
+                <span className="flex-1 px-2 py-0.5 whitespace-pre">
                   {highlightCodeLine(row.content, isAdded ? 'added' : isRemoved ? 'removed' : 'unchanged')}
                 </span>
               </div>
             );
           })
         )}
+        </div>
       </div>
     </div>
   );

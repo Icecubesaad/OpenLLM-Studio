@@ -7,7 +7,7 @@ export function PrioritySupportBadge() {
 
   // The license key is passed as a URL parameter so the support form knows the user is Pro.
   // This is a simple frontend-only integration — no backend required.
-  const supportUrl = `https://tally.so/r/xxx?license_key=pro`;
+  const supportUrl = `https://github.com/Icecubesaad/OpenLLM-Studio/issues/new?labels=priority-support&title=[Pro Support] ...`;
 
   return (
     <a

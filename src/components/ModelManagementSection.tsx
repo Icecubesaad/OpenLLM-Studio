@@ -1,23 +1,7 @@
 import { useModels } from '../hooks/useModels';
 import { useModelDelete } from '../hooks/useModelDelete';
 import { LoadingSpinner } from './LoadingSpinner';
-
-function SectionCard({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      {children}
-    </div>
-  );
-}
-
-function SectionTitle({ children, hint }: { children: React.ReactNode; hint?: string }) {
-  return (
-    <div className="mb-5">
-      <h3 className="text-base font-medium text-[#faf9f5]">{children}</h3>
-      {hint && <p className="text-xs text-[#6c6a64] mt-1">{hint}</p>}
-    </div>
-  );
-}
+import { SettingsGroup, SettingsRow, GroupHeader } from './settings/SettingsKit';
 
 export function ModelManagementSection() {
   const { installedModels, isLoading, error, refreshModels } = useModels();
@@ -28,14 +12,12 @@ export function ModelManagementSection() {
   };
 
   return (
-    <SectionCard>
-      <SectionTitle hint="Remove models you no longer need to free up disk space">
-        Model Management
-      </SectionTitle>
+    <div>
+      <GroupHeader title="Model Management" hint="Remove models you no longer need to free up disk space" />
 
       {error && (
-        <div className="mb-4 p-3 bg-[rgba(193,95,60,0.1)] border border-[rgba(193,95,60,0.3)] rounded-lg">
-          <p className="text-xs text-[#C15F3C]">{error}</p>
+        <div className="mb-4 p-3 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.1)] rounded-lg">
+          <p className="text-xs text-[#a09d96]">{error}</p>
         </div>
       )}
 
@@ -45,16 +27,23 @@ export function ModelManagementSection() {
         </div>
       ) : installedModels.length === 0 ? (
         <div className="py-8 text-center">
-          <div className="w-12 h-12 bg-[rgba(193,95,60,0.08)] rounded-xl flex items-center justify-center mx-auto mb-3 border border-[rgba(193,95,60,0.16)]">
-            <svg className="w-6 h-6 text-[#C15F3C]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
+          <div className="w-12 h-12 bg-[rgba(250,249,245,0.04)] rounded-xl flex items-center justify-center mx-auto mb-3 border border-[rgba(250,249,245,0.08)]">
+            <svg className="w-6 h-6 text-[#a09d96]" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
           </div>
-          <p className="text-sm text-[#a09d96]">No models installed</p>
-          <p className="text-xs text-[#6c6a64] mt-1">Use the Model Library to download models</p>
+          <p className="text-sm text-[#a09d96]">Nothing here yet — your models will show up after your first download</p>
+          <p className="text-xs text-[#6c6a64] mt-1 mb-4">Head to Models → Search, or run the Model Wizard to get set up</p>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
+            className="px-4 py-2 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
+          >
+            Browse models
+          </button>
         </div>
       ) : (
-        <div className="space-y-2">
+        <SettingsGroup>
           {installedModels.map((model) => {
             const sizeInGB = model.size / (1024 * 1024 * 1024);
             const sizeDisplay = sizeInGB >= 1
@@ -67,27 +56,15 @@ export function ModelManagementSection() {
             });
 
             return (
-              <div
+              <SettingsRow
                 key={model.name}
-                className="flex items-center justify-between p-4 bg-[#1a1a18] rounded-xl border border-[rgba(250,249,245,0.05)] hover:border-[rgba(250,249,245,0.1)] transition-colors"
+                title={<span className="truncate">{model.name}{model.source === 'external' && <span className="ml-2 px-1.5 py-0.5 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] rounded text-[10px] text-[#6c6a64]">external</span>}</span>}
+                description={<span className="font-mono">{sizeDisplay} · {modifiedDate}</span>}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-sm font-medium text-[#e8e4dc] truncate">{model.name}</h4>
-                    {model.source === 'external' && (
-                      <span className="px-1.5 py-0.5 bg-[rgba(250,249,245,0.03)] border border-[rgba(250,249,245,0.06)] rounded text-[10px] text-[#6c6a64] flex-shrink-0">
-                        external
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[#6c6a64] font-mono mt-0.5">
-                    {sizeDisplay} · {modifiedDate}
-                  </p>
-                </div>
                 {model.source === 'external' ? (
                   <button
                     disabled
-                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#6c6a64] bg-[rgba(250,249,245,0.03)] rounded-lg opacity-50 cursor-not-allowed whitespace-nowrap"
+                    className="h-8 px-3 text-xs font-medium text-[#6c6a64] rounded-lg opacity-50 cursor-not-allowed"
                     title="External models are managed in Settings > External Model Directories"
                   >
                     External
@@ -96,16 +73,16 @@ export function ModelManagementSection() {
                   <button
                     onClick={() => handleDelete(model.name)}
                     disabled={isDeleting}
-                    className="ml-4 px-3 py-1.5 text-xs font-medium text-[#e0704e] hover:text-[#ff6b4a] bg-[rgba(193,95,60,0.08)] hover:bg-[rgba(193,95,60,0.16)] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                    className="h-8 px-3 text-xs font-medium text-[#E07070] hover:bg-[rgba(224,112,112,0.1)] rounded-lg transition-colors disabled:opacity-50"
                   >
                     Delete
                   </button>
                 )}
-              </div>
+              </SettingsRow>
             );
           })}
-        </div>
+        </SettingsGroup>
       )}
-    </SectionCard>
+    </div>
   );
 }

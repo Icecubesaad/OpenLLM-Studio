@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadMemory, updateMemory, formatMemoryBlock, MEMORY_PATH } from './memory';
+import { loadMemory, updateMemory, formatMemoryBlock, loadCombinedMemoryBlock, MEMORY_PATH } from './memory';
 
 describe('memory', () => {
   let tmpDir: string;
@@ -116,8 +116,7 @@ describe('memory', () => {
   });
 
   describe('formatMemoryBlock', () => {
-    it('returns an empty string for empty memory', () => {
-      expect(formatMemoryBlock({ entries: [] })).toBe('');
+    it('returns an empty string for empty memory', () => {      expect(formatMemoryBlock({ entries: [] })).toBe('');
     });
 
     it('wraps entries in a project_memory block', () => {
@@ -152,6 +151,50 @@ describe('memory', () => {
       expect(parts.length).toBeGreaterThanOrEqual(2);
       expect(block).toContain('One.');
       expect(block).toContain('Two.');
+    });
+  });
+
+  describe('loadCombinedMemoryBlock (split-brain fix)', () => {
+    it('merges the markdown memory and the knowledge-graph memory', async () => {
+      // User/UI-edited markdown memory.
+      await writeMemory(
+        '### Entry md1\nTimestamp: 2026-01-01T00:00:00.000Z\nTags: note\nUser-edited note.\n',
+      );
+      // Agent knowledge graph (.openllm/memory.json) — what memory_store writes.
+      const kgPath = path.join(tmpDir, '.openllm', 'memory.json');
+      await fs.mkdir(path.dirname(kgPath), { recursive: true });
+      await fs.writeFile(
+        kgPath,
+        JSON.stringify({
+          graph: {
+            entities: {
+              project: [
+                {
+                  id: 'kg1',
+                  entity: 'project',
+                  relation: 'prefers',
+                  observation: 'TypeScript over JS',
+                  tags: ['pref'],
+                  timestamp: '2026-01-02T00:00:00.000Z',
+                },
+              ],
+            },
+          },
+          profile: {},
+        }),
+        'utf-8',
+      );
+
+      const block = await loadCombinedMemoryBlock(tmpDir);
+
+      // Both sources must appear in the injected block.
+      expect(block).toContain('User-edited note.');
+      expect(block).toContain('project prefers: TypeScript over JS');
+      expect(block).toContain('<project_memory>');
+    });
+
+    it('returns an empty string when neither memory source exists', async () => {
+      expect(await loadCombinedMemoryBlock(tmpDir)).toBe('');
     });
   });
 });

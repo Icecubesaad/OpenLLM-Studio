@@ -16,14 +16,16 @@ const CATEGORY_LABEL: Record<string, string> = {
   other: 'Other',
 };
 
+// Category dots stay inside the warm-dark palette: the coral accent plus the
+// muted violet/blue already used by the inspector, rather than a rainbow.
 const CATEGORY_DOT: Record<string, string> = {
-  'developer-tools': 'bg-[#7AC090]',
+  'developer-tools': 'bg-[#8C7BC9]',
   data: 'bg-[#C15F3C]',
-  productivity: 'bg-[#D4A85F]',
-  search: 'bg-[#5FA8D4]',
-  browser: 'bg-[#A87AD4]',
-  ai: 'bg-[#D45F8E]',
-  other: 'bg-[#777]',
+  productivity: 'bg-[#6C8FB8]',
+  search: 'bg-[#a09d96]',
+  browser: 'bg-[#8C7BC9]',
+  ai: 'bg-[#A88BC9]',
+  other: 'bg-[#6c6a64]',
 };
 
 function entryInitial(name: string): string {
@@ -35,7 +37,7 @@ export function McpServerCard({ entry, installed, onInstall }: McpServerCardProp
   const dotClass = CATEGORY_DOT[entry.category] ?? 'bg-[#777]';
 
   return (
-    <div className="flex flex-col gap-2 p-3.5 bg-[#1f1e1b] border border-[rgba(250,249,245,0.08)] hover:border-[rgba(250,249,245,0.15)] rounded-lg transition-colors">
+    <div className="flex flex-col gap-2 p-3.5 bg-[rgba(250,249,245,0.02)] hover:bg-[rgba(250,249,245,0.045)] border border-[rgba(250,249,245,0.07)] hover:border-[rgba(250,249,245,0.14)] rounded-lg transition-colors">
       <div className="flex items-start gap-2.5">
         <div
           className={`w-9 h-9 flex-shrink-0 rounded-md bg-[#252320] text-[#faf9f5] flex items-center justify-center text-[15px] font-semibold`}

@@ -1,5 +1,5 @@
 use crate::lsp::manager::LspManager;
-use crate::policy::{require_workspace_within_allowed, WorkspaceState};
+use crate::policy::WorkspaceState;
 
 #[tauri::command]
 pub async fn lsp_start_server(
@@ -17,8 +17,7 @@ pub(crate) async fn lsp_start_server_inner(
     file_path: &str,
     workspace_state: &WorkspaceState,
 ) -> Result<String, String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     let workspace_policy = crate::policy::Policy::new(workspace_root)?;
     let _ = workspace_policy.require_scope(file_path)?;
@@ -42,8 +41,7 @@ pub(crate) async fn lsp_stop_server_inner(
     language: &str,
     workspace_state: &WorkspaceState,
 ) -> Result<(), String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     manager.stop_server(workspace_root, language).await
 }
@@ -76,8 +74,7 @@ pub(crate) async fn lsp_go_to_definition_inner(
     character: u32,
     workspace_state: &WorkspaceState,
 ) -> Result<Vec<crate::lsp::manager::LspDefinitionResult>, String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     let workspace_policy = crate::policy::Policy::new(workspace_root)?;
     let _ = workspace_policy.require_scope(file_path)?;
@@ -115,8 +112,7 @@ pub(crate) async fn lsp_find_references_inner(
     character: u32,
     workspace_state: &WorkspaceState,
 ) -> Result<Vec<crate::lsp::manager::LspReferenceItem>, String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     let workspace_policy = crate::policy::Policy::new(workspace_root)?;
     let _ = workspace_policy.require_scope(file_path)?;
@@ -154,8 +150,7 @@ pub(crate) async fn lsp_hover_inner(
     character: u32,
     workspace_state: &WorkspaceState,
 ) -> Result<crate::lsp::manager::LspHoverResult, String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     let workspace_policy = crate::policy::Policy::new(workspace_root)?;
     let _ = workspace_policy.require_scope(file_path)?;
@@ -179,8 +174,7 @@ pub(crate) async fn lsp_document_symbols_inner(
     file_path: &str,
     workspace_state: &WorkspaceState,
 ) -> Result<Vec<crate::lsp::manager::LspSymbolItem>, String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     let workspace_policy = crate::policy::Policy::new(workspace_root)?;
     let _ = workspace_policy.require_scope(file_path)?;
@@ -207,8 +201,7 @@ pub(crate) async fn lsp_workspace_symbols_inner(
     file_path: &str,
     workspace_state: &WorkspaceState,
 ) -> Result<Vec<crate::lsp::manager::LspSymbolItem>, String> {
-    let allowed_root = workspace_state.get()?;
-    let _ = require_workspace_within_allowed(&allowed_root, workspace_root)?;
+    let _ = workspace_state.require_workspace(workspace_root)?;
 
     let workspace_policy = crate::policy::Policy::new(workspace_root)?;
     let _ = workspace_policy.require_scope(file_path)?;

@@ -1,11 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../tauriInvoke';
 import {
   getPermissionsForTrustLevel,
   loadPermissions,
   TRUST_LEVELS,
 } from './permissions';
 import type { TrustLevel, ToolPermission } from './permissions';
+
+vi.mock('../tauriInvoke', () => ({
+  invoke: vi.fn(),
+}));
 
 describe('permissions', () => {
   describe('TRUST_LEVELS', () => {
@@ -71,17 +75,17 @@ describe('permissions', () => {
       });
     });
 
-    it('medium tier allows writes without confirmation and asks for risky tools', () => {
+    it('medium tier requires confirmation for workspace mutations and risky tools', () => {
       const perms = getPermissionsForTrustLevel('medium');
       expect(perms.write_file).toEqual<ToolPermission>({
         tool: 'write_file',
         allow: true,
-        confirm: false,
+        confirm: true,
       });
       expect(perms.edit_file).toEqual<ToolPermission>({
         tool: 'edit_file',
         allow: true,
-        confirm: false,
+        confirm: true,
       });
       expect(perms.run_command).toEqual<ToolPermission>({
         tool: 'run_command',
@@ -135,8 +139,8 @@ describe('permissions', () => {
       vi.mocked(invoke).mockResolvedValue({});
       const perms = await loadPermissions('/tmp/fake-workspace', 'medium');
       expect(perms.read_file).toBe('allow');
-      expect(perms.write_file).toBe('allow');
-      expect(perms.edit_file).toBe('allow');
+      expect(perms.write_file).toBe('ask');
+      expect(perms.edit_file).toBe('ask');
       expect(perms.run_command).toBe('ask');
       expect(perms.git_commit).toBe('ask');
     });

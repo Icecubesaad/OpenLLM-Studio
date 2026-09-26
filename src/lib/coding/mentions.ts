@@ -1,4 +1,4 @@
-import { listWorkspaceFiles, searchCode } from './tauri';
+import { listWorkspaceFiles, readWorkspaceFile, searchCode } from './tauri';
 import type { SearchResult } from './types';
 import type { GlobMatch, LspSymbolItem } from './tauri';
 
@@ -33,6 +33,9 @@ export interface MentionSuggestionOptions {
 const DEFAULT_MAX_FILE_SIZE = 6000;
 const DEFAULT_MAX_FOLDER_FILES = 20;
 const DEFAULT_SUGGESTION_LIMIT = 8;
+/** Hard cap on total injected mention bytes. Without it a message with many
+ *  @-mentions could inject unbounded file content into the prompt. */
+export const MAX_MENTION_TOTAL_CHARS = 24_000;
 
 /** Detect a trailing "@token" in the text before the caret. */
 export function detectMentionTrigger(text: string, caret: number): string | null {
@@ -204,11 +207,50 @@ export async function expandMentions(message: string, workspaceRoot: string): Pr
     }
   }
 
+  // AgentComposer uses this legacy expansion API. Keep file mentions on that
+  // path as well; otherwise selecting a file suggestion leaves only the raw
+  // token in the prompt while folder/symbol mentions are expanded.
+  const fileRe = /@([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+)(?=$|[\s,);!?])/g;
+  while ((m = fileRe.exec(message)) !== null) {
+    const path = m[1];
+    if (path.startsWith('folder/') || path.startsWith('symbol/')) continue;
+    try {
+      const content = await readWorkspaceFile(path, workspaceRoot);
+      const maxSize = DEFAULT_MAX_FILE_SIZE;
+      const trimmed = content.length > maxSize
+        ? `${content.slice(0, maxSize)}\n... (truncated)`
+        : content;
+      replacements.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        text: `<file path="${escapeXml(path)}">\n${trimmed}\n</file>`,
+      });
+    } catch {
+      // Preserve the original @file token when it cannot be read.
+    }
+  }
+
   replacements.sort((a, b) => a.start - b.start);
+  const kept: typeof replacements = [];
+  let usedChars = 0;
+  let omitted = 0;
+  for (const replacement of replacements) {
+    if (usedChars + replacement.text.length <= MAX_MENTION_TOTAL_CHARS) {
+      kept.push(replacement);
+      usedChars += replacement.text.length;
+    } else {
+      omitted += 1;
+    }
+  }
+
   let result = message;
-  for (let i = replacements.length - 1; i >= 0; i--) {
-    const { start, end, text } = replacements[i];
+  for (let i = kept.length - 1; i >= 0; i--) {
+    const { start, end, text } = kept[i];
     result = result.slice(0, start) + text + result.slice(end);
+  }
+  if (omitted > 0) {
+    const note = `\n(${omitted} mention expansion(s) omitted after the ${MAX_MENTION_TOTAL_CHARS}-character budget)`;
+    if (usedChars + note.length <= MAX_MENTION_TOTAL_CHARS) result += note;
   }
   return result;
 }
@@ -264,19 +306,56 @@ export async function resolveMentions(
 
   if (fileBlocks.length === 0 && symbolLines.length === 0) return text;
 
-  const parts: string[] = [];
-  parts.push(text);
-  parts.push('');
-  parts.push('<attached_files>');
+  // Budget every injected item together. Symbol locations used to bypass the
+  // file-block cap, allowing many @symbol results to grow the prompt without
+  // bound. Keep complete sections where possible and count XML wrappers and
+  // separators as injected characters too.
+  const sections: string[] = [];
+  let omitted = 0;
+  let symbolSection = '';
   if (symbolLines.length > 0) {
-    parts.push('<symbols>');
-    parts.push(...symbolLines);
-    parts.push('</symbols>');
+    const selectedSymbols: string[] = [];
+    for (const line of symbolLines) {
+      const candidate = `<symbols>\n${[...selectedSymbols, line].join('\n')}\n</symbols>`;
+      const withSeparator = sections.length > 0 ? `\n\n${candidate}` : candidate;
+      if (withSeparator.length <= MAX_MENTION_TOTAL_CHARS) {
+        selectedSymbols.push(line);
+      } else {
+        omitted += 1;
+      }
+    }
+    if (selectedSymbols.length > 0) {
+      symbolSection = `<symbols>\n${selectedSymbols.join('\n')}\n</symbols>`;
+      sections.push(symbolSection);
+    }
   }
-  if (fileBlocks.length > 0) {
-    parts.push('');
-    parts.push(fileBlocks.join('\n\n'));
+
+  for (const block of fileBlocks) {
+    const current = sections.join('\n\n');
+    const withSeparator = current ? `${current}\n\n${block}` : block;
+    if (withSeparator.length <= MAX_MENTION_TOTAL_CHARS) {
+      sections.push(block);
+    } else {
+      omitted += 1;
+    }
   }
+
+  if (omitted > 0) {
+    let note = `... (${omitted} mention(s) truncated to the ${MAX_MENTION_TOTAL_CHARS}-char budget)`;
+    // The note is part of the injection budget. Drop whole trailing sections
+    // if necessary rather than silently exceeding the cap.
+    while (sections.length > 0 && `${sections.join('\n\n')}\n\n${note}`.length > MAX_MENTION_TOTAL_CHARS) {
+      sections.pop();
+    }
+    const content = sections.join('\n\n');
+    const separator = content ? '\n\n' : '';
+    const remaining = MAX_MENTION_TOTAL_CHARS - content.length - separator.length;
+    if (note.length > remaining) note = note.slice(0, Math.max(0, remaining));
+    sections.push(note);
+  }
+
+  const parts: string[] = [text, '', '<attached_files>'];
+  if (sections.length > 0) parts.push(sections.join('\n\n'));
   parts.push('</attached_files>');
   return parts.join('\n');
 }

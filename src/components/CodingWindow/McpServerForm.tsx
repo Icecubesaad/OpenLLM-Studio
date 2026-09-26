@@ -219,6 +219,9 @@ export function McpServerForm({
 
   const handleDelete = useCallback(async () => {
     if (!onDelete) return;
+    if (!window.confirm(`Delete MCP server "${editingName}"? Its saved configuration and credentials are removed.`)) {
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
@@ -227,7 +230,7 @@ export function McpServerForm({
     } finally {
       setBusy(false);
     }
-  }, [onDelete]);
+  }, [onDelete, editingName]);
 
   return (
     <div
