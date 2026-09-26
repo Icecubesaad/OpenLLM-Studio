@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-09-26T21:29:25.316Z",
+  "timestamp": "2026-09-26T21:50:15.795Z",
   "passed": 4,
   "failed": 0,
   "total": 4,
@@ -30,7 +30,7 @@
     {
       "taskId": "regression-router-fallback",
       "passed": true,
-      "durationMs": 1,
+      "durationMs": 0,
       "expectations": [
         {
           "type": "output_contains",
