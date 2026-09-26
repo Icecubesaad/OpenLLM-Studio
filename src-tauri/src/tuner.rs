@@ -96,7 +96,9 @@ pub fn select_profile(backend: GpuBackend, vram_gb: f64) -> BackendProfile {
             kv_cache_k: if vram_gb >= 12.0 { "f16" } else { "q8_0" },
             kv_cache_v: if vram_gb >= 12.0 { "f16" } else { "q8_0" },
             cont_batching: false,
-            split_mode: "row",
+            // `row` split mode was removed from llama.cpp; `layer` is the
+            // supported fallback (Intel multi-GPU is not a supported config).
+            split_mode: "layer",
             pin_buffers: false,
         },
         GpuBackend::CpuOnly => BackendProfile {

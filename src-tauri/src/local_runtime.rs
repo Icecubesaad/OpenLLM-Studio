@@ -1656,6 +1656,17 @@ ws ::= [ \t\n]*"#
             .collect();
         let tensor_split = ratios.join(",");
 
+        // Split mode: llama.cpp's real tensor parallelism (`--split-mode tensor`,
+        // PR #19378, in our pinned b9551 builds) scales compute across GPUs but
+        // requires synchronized ops between them — best on homogeneous NVIDIA
+        // setups (fast interconnect). Layer (pipeline) split only fits bigger
+        // models: one GPU computes at a time. Mixed-vendor or non-NVIDIA
+        // multi-GPU keeps `layer` so the slowest card doesn't gate every step.
+        let homogeneous_nvidia = gpus
+            .iter()
+            .all(|g| g.backend == GpuBackend::Nvidia);
+        let split_mode = if homogeneous_nvidia { "tensor" } else { "layer" };
+
         let main_gpu = gpus
             .iter()
             .enumerate()
@@ -1669,7 +1680,7 @@ ws ::= [ \t\n]*"#
 
         vec![
             "--split-mode".to_string(),
-            "layer".to_string(),
+            split_mode.to_string(),
             "--tensor-split".to_string(),
             tensor_split,
             "--main-gpu".to_string(),
@@ -1727,6 +1738,11 @@ ws ::= [ \t\n]*"#
         let server_binary = self.resolve_server_binary()?;
         let num_ctx = options.and_then(|opts| opts.num_ctx).unwrap_or(8192);
         let num_gpu_layers = options.and_then(|opts| opts.num_gpu).unwrap_or(-1);
+        // 512 sits in the measured flat region (ubatch/batch 512–2048 are
+        // within noise; 4096 collapses long-context prefill by ~42%), so the
+        // default matches llama-server's safe zone. Do not raise this to
+        // "improve" throughput without an llama-bench sweep at your context
+        // lengths.
         let batch_size = options.and_then(|opts| opts.num_batch).unwrap_or(512);
         let num_threads = options
             .and_then(|opts| opts.num_thread)
@@ -2744,7 +2760,9 @@ mod tests {
 
         let flags = RuntimeManager::build_gpu_split_flags(hardware.available_gpus.as_deref().unwrap());
 
-        assert!(flags.contains(&"--split-mode".to_string()));
+        // Homogeneous NVIDIA multi-GPU gets real tensor parallelism (compute scales).
+        let mode_idx = flags.iter().position(|a| a == "--split-mode").unwrap();
+        assert_eq!(flags[mode_idx + 1], "tensor");
         assert!(flags.contains(&"--tensor-split".to_string()));
         assert!(flags.contains(&"--main-gpu".to_string()));
 
@@ -2753,6 +2771,36 @@ mod tests {
 
         let main_idx = flags.iter().position(|a| a == "--main-gpu").unwrap();
         assert_eq!(flags[main_idx + 1], "0");
+    }
+
+    #[test]
+    fn spawn_runtime_keeps_layer_split_for_mixed_vendors() {
+        let gpus = vec![
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 4090".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 24.0,
+                vram_total_gb: 24.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-0".to_string(),
+            },
+            GpuDevice {
+                name: "AMD Radeon RX 7900 XTX".to_string(),
+                backend: GpuBackend::Amd,
+                vram_gb: 24.0,
+                vram_total_gb: 24.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-1".to_string(),
+            },
+        ];
+
+        let flags = RuntimeManager::build_gpu_split_flags(&gpus);
+        let mode_idx = flags.iter().position(|a| a == "--split-mode").unwrap();
+        // Mixed vendors: pipeline split isolates the cards instead of forcing
+        // synchronized tensor ops across drivers.
+        assert_eq!(flags[mode_idx + 1], "layer");
     }
 
     #[test]

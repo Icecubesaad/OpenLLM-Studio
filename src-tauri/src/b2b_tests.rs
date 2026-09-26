@@ -1,6 +1,7 @@
 /// Unit tests for the B2B command surface: cluster RPC flags, MTP-aware
 /// speculative decoding, and license feature gating.
 use crate::local_runtime::RuntimeManager;
+use crate::models::GpuBackend;
 
 #[cfg(test)]
 mod cluster_rpc_tests {
@@ -89,6 +90,7 @@ mod gpu_split_tests {
     fn single_gpu_produces_no_split_flags() {
         let gpus = vec![GpuDevice {
             name: "RTX 3060".to_string(),
+            backend: GpuBackend::Nvidia,
             vram_gb: 12.0,
             vram_total_gb: 12.0,
             vram_free_gb: 10.0,
@@ -100,10 +102,11 @@ mod gpu_split_tests {
     }
 
     #[test]
-    fn three_gpus_produce_layer_split_and_tensor_split() {
+    fn homogeneous_nvidia_gpus_produce_tensor_split() {
         let gpus = vec![
             GpuDevice {
                 name: "RTX 3060 #0".to_string(),
+                backend: GpuBackend::Nvidia,
                 vram_gb: 12.0,
                 vram_total_gb: 12.0,
                 vram_free_gb: 10.0,
@@ -112,6 +115,7 @@ mod gpu_split_tests {
             },
             GpuDevice {
                 name: "RTX 3060 #1".to_string(),
+                backend: GpuBackend::Nvidia,
                 vram_gb: 12.0,
                 vram_total_gb: 12.0,
                 vram_free_gb: 10.0,
@@ -120,6 +124,7 @@ mod gpu_split_tests {
             },
             GpuDevice {
                 name: "RTX 3060 #2".to_string(),
+                backend: GpuBackend::Nvidia,
                 vram_gb: 12.0,
                 vram_total_gb: 12.0,
                 vram_free_gb: 10.0,
@@ -129,7 +134,8 @@ mod gpu_split_tests {
         ];
         let flags = RuntimeManager::build_gpu_split_flags(&gpus);
         assert!(flags.contains(&"--split-mode".to_string()));
-        assert!(flags.contains(&"layer".to_string()));
+        // Homogeneous NVIDIA multi-GPU gets real tensor parallelism.
+        assert!(flags.contains(&"tensor".to_string()));
         assert!(flags.contains(&"--tensor-split".to_string()));
         // All three GPUs have equal VRAM → ratios should be "1,1,1"
         let ts_idx = flags.iter().position(|f| f == "--tensor-split").unwrap();
@@ -141,6 +147,7 @@ mod gpu_split_tests {
         let gpus = vec![
             GpuDevice {
                 name: "RTX 3090".to_string(),
+                backend: GpuBackend::Nvidia,
                 vram_gb: 24.0,
                 vram_total_gb: 24.0,
                 vram_free_gb: 20.0,
@@ -149,6 +156,7 @@ mod gpu_split_tests {
             },
             GpuDevice {
                 name: "RTX 3060".to_string(),
+                backend: GpuBackend::Nvidia,
                 vram_gb: 12.0,
                 vram_total_gb: 12.0,
                 vram_free_gb: 10.0,
