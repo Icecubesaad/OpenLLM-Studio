@@ -676,10 +676,18 @@ pub async fn apply_diff(
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<String, String> {
     let root = workspace_state.require_workspace(&workspace_root)?;
-    apply_diff_inner(path, search, replace, root.to_string_lossy().into_owned()).await
+    apply_diff_inner(
+        app_handle,
+        path,
+        search,
+        replace,
+        root.to_string_lossy().into_owned(),
+    )
+    .await
 }
 
 async fn apply_diff_inner(
+    app_handle: tauri::AppHandle,
     path: String,
     search: String,
     replace: String,
@@ -2482,7 +2490,7 @@ pub async fn save_agent_session(
 ) -> Result<SavedAgentSession, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {e}"))?;
-    ensure_agent_tables(&conn)?;
+    ensure_agent_tables(db_path.as_path(), &conn)?;
     ensure_saved_sessions_table(&conn)?;
 
     // Load session metadata
@@ -2619,7 +2627,7 @@ pub async fn restore_agent_session(
 ) -> Result<AgentSession, String> {
     let conn = Connection::open(db_path.as_path())
         .map_err(|e| format!("DB error: {e}"))?;
-    ensure_agent_tables(&conn)?;
+    ensure_agent_tables(db_path.as_path(), &conn)?;
     ensure_saved_sessions_table(&conn)?;
 
     // Load the saved snapshot
