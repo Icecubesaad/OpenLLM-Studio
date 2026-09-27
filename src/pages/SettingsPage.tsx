@@ -58,7 +58,7 @@ import {
 } from '../lib/tauri';
 import { SettingsGroup, SettingsRow, GroupHeader, rowInputClass, rowSelectClass } from '../components/settings/SettingsKit';
 
-type SettingsTab = 'general' | 'models' | 'runtime' | 'integrations' | 'usage' | 'diagnostics' | 'about';
+type SettingsTab = 'general' | 'models' | 'connections' | 'usage' | 'advanced' | 'about';
 
 
 interface OpenRouterModel {
@@ -73,10 +73,9 @@ interface OpenRouterModel {
 const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'general', label: 'General', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' },
   { id: 'models', label: 'Models', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
-  { id: 'runtime', label: 'Runtime', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
-  { id: 'integrations', label: 'Integrations', icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
+  { id: 'connections', label: 'Connections', icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
   { id: 'usage', label: 'Usage', icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' },
-  { id: 'diagnostics', label: 'Diagnostics', icon: 'M9 3v6m0 0v6m0-6h6m-6 0H3m18 0a9 9 0 11-18 0 9 9 0 0118 0z' },
+  { id: 'advanced', label: 'Advanced', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
   { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
 
@@ -376,7 +375,7 @@ export function SettingsPage() {
   useEffect(() => { setOpenAiApiKeyInput(openAiApiKey || ''); }, [openAiApiKey]);
 
   useEffect(() => {
-    if (activeTab === 'integrations') {
+    if (activeTab === 'connections') {
       setLoadingModels(true);
       fetch('https://openrouter.ai/api/v1/models')
         .then(r => r.json())
@@ -628,7 +627,7 @@ export function SettingsPage() {
               <>
                 <div className="mb-6">
                   <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">General</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Hardware, runtime, and performance settings</p>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Your profile, and how the app reaches the internet</p>
                 </div>
                 <GroupHeader title="User" action={<PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>} />
                 <SettingsGroup>
@@ -663,57 +662,11 @@ export function SettingsPage() {
               </>
             )}
 
-            {activeTab === 'runtime' && (
-              <>
-                <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Runtime</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Hardware detection, binary runtimes, and performance tuning</p>
-                </div>
-                <HardwareInfoSection
-                  hardwareInfo={hardwareInfo}
-                  onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
-                  isDetecting={isDetecting}
-                  selectedGpuName={currentSettings?.selected_gpu_name ?? null}
-                  isSavingSelection={isSaving}
-                  onSelectGpu={handleSelectGpu}
-                />
-
-                {isLoading ? (
-                  <SectionCard>
-                    <div className="flex flex-col items-center justify-center py-6">
-                      <img src="/animation-logo.gif" alt="Loading" className="w-12 h-12 rounded-lg object-contain mb-3" />
-                      <p className="text-sm text-[#a09d96]">Loading optimization settings...</p>
-                    </div>
-                  </SectionCard>
-                ) : currentSettings ? (
-                  <OptimizationSettingsSection
-                    settings={currentSettings}
-                    hardwareInfo={hardwareInfo}
-                    onChange={handleSettingsChange}
-                    onSave={handleSaveSettings}
-                    onReset={handleResetSettings}
-                    isSaving={isSaving}
-                  />
-                ) : (
-                  <SectionCard>
-                    <h3 className="text-sm font-medium text-[#faf9f5] mb-2">Optimization Settings</h3>
-                    <p className="text-sm text-[#a09d96] mb-4">
-                      Could not load optimization preferences.{optimizationError ? ` ${optimizationError}` : ''}
-                    </p>
-                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
-                      Retry
-                    </button>
-                  </SectionCard>
-                )}
-
-                <RuntimeSection />
-              </>
-            )}
             {activeTab === 'models' && (
               <>
                 <div className="mb-6">
                   <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Models</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Storage, external directories, and model management</p>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Where your models are saved, and how to add or remove them</p>
                 </div>
                 {dbPath && <ModelStorageSection dbPath={dbPath} />}
 
@@ -723,11 +676,11 @@ export function SettingsPage() {
 
               </>
             )}
-            {activeTab === 'integrations' && (
+            {activeTab === 'connections' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Integrations</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Connect cloud providers and external services</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Connections</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Link Hugging Face, cloud AI services, and web search to the app</p>
                 </div>
 
                 {/* HuggingFace — full width */}
@@ -850,6 +803,71 @@ export function SettingsPage() {
                     </select>
                   </SettingsRow>
                 </SettingsGroup>
+
+                {currentSettings && (
+                  <WebSearchSettingsSection
+                    settings={currentSettings}
+                    onChange={handleSettingsChange}
+                  />
+                )}
+              </>
+            )}
+
+            {activeTab === 'advanced' && (
+              <>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Advanced</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Technical settings — most people never need to change these</p>
+                </div>
+
+                <GroupHeader title="Performance" hint="Fine-tune speed and hardware — the defaults are fine for most people" />
+                <HardwareInfoSection
+                  hardwareInfo={hardwareInfo}
+                  onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
+                  isDetecting={isDetecting}
+                  selectedGpuName={currentSettings?.selected_gpu_name ?? null}
+                  isSavingSelection={isSaving}
+                  onSelectGpu={handleSelectGpu}
+                />
+
+                {isLoading ? (
+                  <SectionCard>
+                    <div className="flex flex-col items-center justify-center py-6">
+                      <img src="/animation-logo.gif" alt="Loading" className="w-12 h-12 rounded-lg object-contain mb-3" />
+                      <p className="text-sm text-[#a09d96]">Loading optimization settings...</p>
+                    </div>
+                  </SectionCard>
+                ) : currentSettings ? (
+                  <OptimizationSettingsSection
+                    settings={currentSettings}
+                    hardwareInfo={hardwareInfo}
+                    onChange={handleSettingsChange}
+                    onSave={handleSaveSettings}
+                    onReset={handleResetSettings}
+                    isSaving={isSaving}
+                  />
+                ) : (
+                  <SectionCard>
+                    <h3 className="text-sm font-medium text-[#faf9f5] mb-2">Optimization Settings</h3>
+                    <p className="text-sm text-[#a09d96] mb-4">
+                      Could not load optimization preferences.{optimizationError ? ` ${optimizationError}` : ''}
+                    </p>
+                    <button onClick={() => { void reloadSettings(); }} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors">
+                      Retry
+                    </button>
+                  </SectionCard>
+                )}
+
+                <RuntimeSection />
+
+                <EnvironmentVariablesSection />
+
+                <GroupHeader title="Troubleshooting" hint="Check the app's health, and back up or restore your data" />
+                <DiagnosticsSection />
+
+                <BackupSection />
+
+                <GroupHeader title="For admins" hint="Team, sign-in, and company device controls — set up by your IT administrator" />
 
                 {/* Team Connection */}
                 <SectionCard>
@@ -1018,36 +1036,14 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </SectionCard>
-
-                {currentSettings && (
-                  <WebSearchSettingsSection
-                    settings={currentSettings}
-                    onChange={handleSettingsChange}
-                  />
-                )}
-                <EnvironmentVariablesSection />
-              </>
-            )}
-
-                        {activeTab === 'diagnostics' && (
-              <>
-                <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Diagnostics</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Logs, health checks, and troubleshooting</p>
-                </div>
-                <DiagnosticsSection />
-
-                <BackupSection />
-
-
               </>
             )}
 
             {activeTab === 'usage' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Usage stats</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Token throughput and per-model breakdown across all turns</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Usage</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">See how much you've used each model</p>
                 </div>
                   <ModelMetricsPanel variant="page" />
               </>
@@ -1057,7 +1053,7 @@ export function SettingsPage() {
               <>
                 <div className="mb-6">
                   <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">About</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">OpenLLM Studio</p>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">The app itself, plus how to report problems and get in touch</p>
                 </div>
                 <SectionCard>
                   <div className="text-center">

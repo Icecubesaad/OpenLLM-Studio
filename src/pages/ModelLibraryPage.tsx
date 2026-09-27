@@ -21,7 +21,7 @@ export function ModelLibraryPage() {
       <div className="flex items-center justify-between px-8 py-5 border-b border-[rgba(250,249,245,0.05)] bg-[#1a1a18]">
         <div>
           <h1 className="font-display text-2xl tracking-display text-[#e8e4dc]">Model Library</h1>
-          <p className="text-xs text-[#6c6a64] font-mono mt-0.5">Manage and discover AI models</p>
+          <p className="text-xs text-[#6c6a64] font-mono mt-0.5">Download and manage your AI models</p>
         </div>
         <div className="flex items-center gap-3">
           <img src="/animation-logo.gif" alt="" className="w-8 h-8 object-contain" />
@@ -29,7 +29,7 @@ export function ModelLibraryPage() {
             onClick={() => setShowWizard(true)}
             className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
           >
-            Model Wizard
+            Get your first model — guided setup
           </button>
         </div>
       </div>
@@ -44,7 +44,7 @@ export function ModelLibraryPage() {
             <div className="flex items-center justify-between px-8 py-5 border-b border-[rgba(250,249,245,0.05)]">
               <div>
                 <h2 className="font-display text-xl tracking-display text-[#e8e4dc]">Model Setup Wizard</h2>
-                <p className="text-xs text-[#6c6a64] font-mono mt-0.5">AI-powered model recommendations</p>
+                <p className="text-xs text-[#6c6a64] font-mono mt-0.5">Answer a few questions — we'll suggest a model that fits your computer</p>
               </div>
               <button
                 onClick={() => setShowWizard(false)}
