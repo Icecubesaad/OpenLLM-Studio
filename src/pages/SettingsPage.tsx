@@ -57,8 +57,10 @@ import {
   type ProxyConfig,
 } from '../lib/tauri';
 import { SettingsGroup, SettingsRow, GroupHeader, rowInputClass, rowSelectClass } from '../components/settings/SettingsKit';
+import { LicenseActivation } from '../components/LicenseActivation';
+import { PrioritySupportBadge } from '../components/PrioritySupportBadge';
 
-type SettingsTab = 'general' | 'models' | 'connections' | 'usage' | 'advanced' | 'about';
+type SettingsTab = 'general' | 'models' | 'connections' | 'usage' | 'performance' | 'team' | 'about';
 
 
 interface OpenRouterModel {
@@ -75,7 +77,8 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'models', label: 'Models', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
   { id: 'connections', label: 'Connections', icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
   { id: 'usage', label: 'Usage', icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' },
-  { id: 'advanced', label: 'Advanced', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
+  { id: 'performance', label: 'Performance', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
+  { id: 'team', label: 'Team & Enterprise', icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z' },
   { id: 'about', label: 'About', icon: 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
 ];
 
@@ -627,9 +630,9 @@ export function SettingsPage() {
               <>
                 <div className="mb-6">
                   <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">General</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Your profile, and how the app reaches the internet</p>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Your profile, and how the app reaches the internet — most people never need the proxy part</p>
                 </div>
-                <GroupHeader title="User" action={<PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>} />
+                <GroupHeader title="Your Profile" action={<PrimaryButton onClick={handleSaveProfile}>Save Profile</PrimaryButton>} />
                 <SettingsGroup>
                   <SettingsRow title="Name" description="Your display name across the app">
                     <input type="text" value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="Your name" className={`${rowInputClass} w-72`} />
@@ -641,6 +644,7 @@ export function SettingsPage() {
 
                 <GroupHeader
                   title="Proxy"
+                  hint="Only needed on managed work or school networks"
                   action={
                     <>
                       <SecondaryButton onClick={handleClearProxy}>Clear</SecondaryButton>
@@ -649,13 +653,13 @@ export function SettingsPage() {
                   }
                 />
                 <SettingsGroup>
-                  <SettingsRow title="HTTP Proxy" description="Applied to model downloads">
+                  <SettingsRow title="HTTP Proxy" description="Send the app's web traffic through this server — usually only needed on work or school networks">
                     <input type="text" value={proxyHttp} onChange={(e) => setProxyHttp(e.target.value)} placeholder="http://proxy:8080" className={`${rowInputClass} w-72`} />
                   </SettingsRow>
-                  <SettingsRow title="HTTPS Proxy" description="Secure traffic through this relay">
+                  <SettingsRow title="HTTPS Proxy" description="For secure (https) addresses — set this too if your network team provided one">
                     <input type="text" value={proxyHttps} onChange={(e) => setProxyHttps(e.target.value)} placeholder="https://proxy:8443" className={`${rowInputClass} w-72`} />
                   </SettingsRow>
-                  <SettingsRow title="No Proxy" description="Hosts that bypass the proxy">
+                  <SettingsRow title="No Proxy" description="Addresses that skip the proxy, like internal company tools">
                     <input type="text" value={proxyNoProxy} onChange={(e) => setProxyNoProxy(e.target.value)} placeholder="localhost,127.0.0.1" className={`${rowInputClass} w-72`} />
                   </SettingsRow>
 </SettingsGroup>
@@ -697,7 +701,7 @@ export function SettingsPage() {
                 )}
 
                 <SettingsGroup>
-                  <SettingsRow title="Model wizard provider" description="The onboarding wizard runs separately from chats — pick which provider it suggests models from">
+                  <SettingsRow title="Model wizard provider" description="The setup wizard suggests models from this AI service">
                     <select value={wizardProvider} onChange={(v) => setWizardProvider(v.target.value as 'openrouter' | 'claude' | 'openai')} className={`${rowSelectClass} w-64`}>
                       <option value="openrouter">OpenRouter</option>
                       <option value="claude">Anthropic Claude</option>
@@ -708,7 +712,7 @@ export function SettingsPage() {
 
                 {/* OpenRouter */}
                 <SettingsGroup>
-                  <SettingsRow title="Status" description="OpenRouter routes local, free, and paid models through one key">
+                  <SettingsRow title="Status" description="One key unlocks many cloud models — free and paid">
                     <span className={`flex items-center gap-1.5 text-[11px] ${openRouterApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${openRouterApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
                       {openRouterApiKey ? 'Connected' : 'Not set'}
@@ -721,14 +725,14 @@ export function SettingsPage() {
                       <PrimaryButton disabled={keysBlocked} onClick={() => { setOpenRouterApiKey(openRouterApiKeyInput.trim() || null); addToast(openRouterApiKeyInput.trim() ? 'OpenRouter key saved' : 'OpenRouter key cleared', 'success'); }}>Save</PrimaryButton>
                     </div>
                   </SettingsRow>
-                  <SettingsRow title="Default model" description="Preselected in the model wizard">
+                  <SettingsRow title="Default model" description="The model the setup wizard picks first">
                     <select value={openRouterModel} onChange={(e) => setOpenRouterModel(e.target.value)} disabled={loadingModels} className={`${rowSelectClass} w-64`}>
                       {(loadingModels ? [{ value: openRouterModel, label: 'Loading models…' }] : [...openRouterModelOptions.freeModels.map(m => ({ value: m.id, label: m.name })), ...openRouterModelOptions.paidModels.map(m => ({ value: m.id, label: m.name }))]).map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}
                     </select>
                   </SettingsRow>
-                  <SettingsRow title="Custom endpoint" description="Route through an OpenAI-compatible proxy instead of openrouter.ai">
+                  <SettingsRow title="Custom endpoint" description="Advanced: use a different server for OpenRouter. Leave empty for normal use">
                     <input type="text" value={customBaseUrl} onChange={(e) => setCustomBaseUrl(e.target.value)} placeholder="http://localhost:8080" className={`${rowInputClass} w-64`} />
                     <SecondaryButton
                       onClick={async () => {
@@ -758,7 +762,7 @@ export function SettingsPage() {
 
                 {/* Anthropic Claude */}
                 <SettingsGroup>
-                  <SettingsRow title="Status" description="Anthropic Claude models via API key">
+                  <SettingsRow title="Status" description="Use Claude cloud models with an Anthropic API key">
                     <span className={`flex items-center gap-1.5 text-[11px] ${claudeApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${claudeApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
                       {claudeApiKey ? 'Connected' : 'Not set'}
@@ -771,7 +775,7 @@ export function SettingsPage() {
                       <PrimaryButton disabled={keysBlocked} onClick={() => { setClaudeApiKey(claudeApiKeyInput.trim() || null); addToast(claudeApiKeyInput.trim() ? 'Claude key saved' : 'Claude key cleared', 'success'); }}>Save</PrimaryButton>
                     </div>
                   </SettingsRow>
-                  <SettingsRow title="Default model" description="Preselected in the model wizard">
+                  <SettingsRow title="Default model" description="The model the setup wizard picks first">
                     <select value={claudeModel} onChange={(e) => setClaudeModel(e.target.value)} className={`${rowSelectClass} w-64`}>
                       {[{ value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' }, { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' }, { value: 'claude-opus-4-6', label: 'Opus 4.6' }].map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -782,7 +786,7 @@ export function SettingsPage() {
 
                 {/* OpenAI */}
                 <SettingsGroup>
-                  <SettingsRow title="Status" description="OpenAI models via API key">
+                  <SettingsRow title="Status" description="Use GPT cloud models with an OpenAI API key">
                     <span className={`flex items-center gap-1.5 text-[11px] ${openAiApiKey ? 'text-[#7bbf7b]' : 'text-[#6c6a64]'}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${openAiApiKey ? 'bg-[#7bbf7b]' : 'bg-[#6c6a64]'}`} />
                       {openAiApiKey ? 'Connected' : 'Not set'}
@@ -795,7 +799,7 @@ export function SettingsPage() {
                       <PrimaryButton disabled={keysBlocked} onClick={() => { setOpenAiApiKey(openAiApiKeyInput.trim() || null); addToast(openAiApiKeyInput.trim() ? 'OpenAI key saved' : 'OpenAI key cleared', 'success'); }}>Save</PrimaryButton>
                     </div>
                   </SettingsRow>
-                  <SettingsRow title="Default model" description="Preselected in the model wizard">
+                  <SettingsRow title="Default model" description="The model the setup wizard picks first">
                     <select value={openAiModel} onChange={(e) => setOpenAiModel(e.target.value)} className={`${rowSelectClass} w-64`}>
                       {[{ value: 'gpt-5.4', label: 'GPT-5.4' }, { value: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' }, { value: 'gpt-5-latest', label: 'GPT-5 Latest' }].map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -813,14 +817,13 @@ export function SettingsPage() {
               </>
             )}
 
-            {activeTab === 'advanced' && (
+            {activeTab === 'performance' && (
               <>
                 <div className="mb-6">
-                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Advanced</h1>
-                  <p className="mt-1 text-[13px] text-[#6c6a64]">Technical settings — most people never need to change these</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Performance</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">How fast the AI runs and how much memory it uses — safe to leave at the defaults</p>
                 </div>
 
-                <GroupHeader title="Performance" hint="Fine-tune speed and hardware — the defaults are fine for most people" />
                 <HardwareInfoSection
                   hardwareInfo={hardwareInfo}
                   onRedetect={() => { redetect(); addToast('Hardware re-detected', 'success'); }}
@@ -862,17 +865,23 @@ export function SettingsPage() {
 
                 <EnvironmentVariablesSection />
 
-                <GroupHeader title="Troubleshooting" hint="Check the app's health, and back up or restore your data" />
                 <DiagnosticsSection />
 
                 <BackupSection />
+              </>
+            )}
 
-                <GroupHeader title="For admins" hint="Team, sign-in, and company device controls — set up by your IT administrator" />
+            {activeTab === 'team' && (
+              <>
+                <div className="mb-6">
+                  <h1 className="text-[26px] font-semibold tracking-tight text-[#faf9f5]">Team & Enterprise</h1>
+                  <p className="mt-1 text-[13px] text-[#6c6a64]">Team sharing, company sign-in, and admin controls — usually set up once by your IT team</p>
+                </div>
 
                 {/* Team Connection */}
-                <SectionCard>
-                  <SectionTitle hint="Connect to a team host to access shared models, sessions, and prompts.">Team Connection</SectionTitle>
-                  <div className="space-y-4">
+                <GroupHeader title="Team Connection" hint="Share models, sessions, and prompts from your team's server" />
+                <SettingsGroup>
+                  <div className="space-y-4 p-4">
                     <p className="text-xs text-[#6c6a64]">
                       Enter the address and auth token provided by your team admin to connect to the shared workspace.
                     </p>
@@ -894,11 +903,12 @@ export function SettingsPage() {
                       </p>
                     )}
                   </div>
-                </SectionCard>
+                </SettingsGroup>
+
                 {/* Team Enforcement */}
-                <SectionCard>
-                  <SectionTitle hint="Sync admin-enforced settings and check feature restrictions.">Team Enforcement</SectionTitle>
-                  <div className="space-y-4">
+                <GroupHeader title="Team Enforcement" hint="Rules your IT admin applies to the whole team" />
+                <SettingsGroup>
+                  <div className="space-y-4 p-4">
                     <div className="flex gap-2">
                       <PrimaryButton onClick={handleSyncEnforcement} loading={enforcementLoading}>Sync Enforcement</PrimaryButton>
                       <SecondaryButton onClick={handleCheckFeature}>Check Feature</SecondaryButton>
@@ -917,12 +927,12 @@ export function SettingsPage() {
                       </div>
                     )}
                   </div>
-                </SectionCard>
+                </SettingsGroup>
 
                 {/* Air-Gap & Compliance */}
-                <SectionCard>
-                  <SectionTitle hint="Restrict outbound network access for compliance.">Air-Gap & Compliance</SectionTitle>
-                  <div className="space-y-4">
+                <GroupHeader title="Air-Gap & Compliance" hint="Restrict where the app can connect — for regulated teams" />
+                <SettingsGroup>
+                  <div className="space-y-4 p-4">
                     <label className="flex items-center gap-3 cursor-pointer">
                       <input type="checkbox" checked={airGapEnabled} onChange={e => setAirGapEnabled(e.target.checked)}
                         className="w-4 h-4 rounded border-gray-600 bg-[#1a1a18] text-[#C15F3C] focus:ring-[#C15F3C]" />
@@ -951,12 +961,12 @@ export function SettingsPage() {
                     </div>
                     <SettingsInput label="User ID to Export" value={exportUserId} onChange={setExportUserId} placeholder="user-123" />
                   </div>
-                </SectionCard>
+                </SettingsGroup>
 
                 {/* SSO Configuration */}
-                <SectionCard>
-                  <SectionTitle hint="Configure OIDC or SAML single sign-on.">SSO Configuration</SectionTitle>
-                  <div className="space-y-4">
+                <GroupHeader title="Single Sign-On (SSO)" hint="Sign in with your company account instead of a separate password" />
+                <SettingsGroup>
+                  <div className="space-y-4 p-4">
                     <div className="flex items-center gap-3">
                       <span className={`text-xs ${ssoEnabled ? 'text-emerald-400' : 'text-[#6c6a64]'}`}>
                         {ssoEnabled ? 'SSO Enabled' : 'SSO Disabled'}
@@ -988,12 +998,12 @@ export function SettingsPage() {
                     <SettingsInput label="OIDC Authorization Code" value={oidcCode} onChange={setOidcCode} placeholder="Paste callback code" />
                     <SecondaryButton onClick={handleCompleteOidc}>Complete OIDC Auth</SecondaryButton>
                   </div>
-                </SectionCard>
+                </SettingsGroup>
 
                 {/* IT Administration */}
-                <SectionCard>
-                  <SectionTitle hint="Deployment config, auto-updates, proxy, and GPO templates.">IT Administration</SectionTitle>
-                  <div className="space-y-4">
+                <GroupHeader title="IT Administration" hint="Deployment, updates, proxy, and Windows GPO templates" />
+                <SettingsGroup>
+                  <div className="space-y-4 p-4">
                     <div>
                       <label className="text-xs font-medium text-[#a09d96] block mb-2">Deployment Config (JSON)</label>
                       <textarea value={deploymentJson} onChange={e => setDeploymentJson(e.target.value)} rows={5}
@@ -1035,7 +1045,7 @@ export function SettingsPage() {
                       <SecondaryButton onClick={handleGenerateItReport}>Generate IT Report</SecondaryButton>
                     </div>
                   </div>
-                </SectionCard>
+                </SettingsGroup>
               </>
             )}
 
@@ -1059,11 +1069,20 @@ export function SettingsPage() {
                   <div className="text-center">
                     <img src="/logo.png" alt="OpenLLM Studio" className="w-16 h-16 mx-auto mb-4 rounded-2xl object-contain" />
                     <h3 className="font-display text-xl tracking-display text-[#e8e4dc]">OpenLLM Studio</h3>
-                    <p className="text-sm text-[#a09d96] mt-1">Version {APP_VERSION}</p>
+                    <div className="flex items-center justify-center gap-2 mt-1">
+                      <p className="text-sm text-[#a09d96]">Version {APP_VERSION}</p>
+                      <PrioritySupportBadge />
+                    </div>
                     <p className="text-xs text-[#6c6a64] mt-4 max-w-sm mx-auto">
                       Your private AI assistant running entirely on your machine. No data leaves your computer.
                     </p>
                   </div>
+                </SectionCard>
+
+                {/* License */}
+                <SectionCard>
+                  <SectionTitle hint="Activate a license key to unlock premium features — or keep using the free tier.">License</SectionTitle>
+                  <LicenseActivation />
                 </SectionCard>
 
                 {/* Report a Bug */}

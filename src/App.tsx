@@ -14,8 +14,9 @@ import { Onboarding, onboardingDone } from './components/Onboarding';
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const TeamAdminPage = lazy(() => import('./pages/TeamAdminPage').then(m => ({ default: m.TeamAdminPage })));
 
-type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings';
+type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings' | 'team';
 
 function App() {
   useOllamaHealth();
@@ -216,7 +217,7 @@ function App() {
 
   // Keep a corrupted/future route from rendering a blank shell. The landing
   // surface is the safe entry point when no known page matches.
-  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings'] as Page[]).includes(currentPage)
+  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings', 'team'] as Page[]).includes(currentPage)
     ? currentPage
     : 'landing';
 
@@ -369,6 +370,13 @@ function App() {
                 </Suspense>
               </ErrorBoundary>
             )}
+            {safePage === 'team' && (
+              <ErrorBoundary label="Team" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <TeamAdminPage />
+                </Suspense>
+              </ErrorBoundary>
+            )}
           </div>
         </div>
       )}
@@ -439,6 +447,15 @@ function SideNav({
   ];
 
   const bottomItems: NavItem[] = [
+    {
+      id: 'team',
+      label: 'Team',
+      icon: (
+        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z" />
+        </svg>
+      ),
+    },
     {
       id: 'settings',
       label: 'Settings',

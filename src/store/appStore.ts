@@ -9,6 +9,7 @@ import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding
 import { AgentPhase } from '../lib/coding/agentState';
 import { invokeUnpinned } from '../lib/tauriInvoke';
 import { enqueueWorkspacePin } from '../lib/workspacePin';
+import { activateLicense as activateLicenseCmd, getLicenseInfo } from '../lib/tauri';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -608,17 +609,35 @@ export const useAppStore = create<AppState>((set, get) => {
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 
-  // App is fully free for now — license activation is intentionally a no-op
-  // stub. Do not wire to Rust LicenseManager until paid tiers launch.
-  activateLicense: async (_key) => {
+  // License activation goes through the Rust LicenseManager (Whop
+  // validation, offline grace). The backend tier is capitalized
+  // ('Free' | 'Pro' | ...) — lowercase it for the store's shape.
+  activateLicense: async (key) => {
     set({ licenseLoading: true });
-    const tier = 'pro' as const;
-    set({ licenseLoading: false, licenseTier: tier });
-    return { tier };
+    try {
+      const info = await activateLicenseCmd(key);
+      const tier = info.tier.toLowerCase() as 'free' | 'pro' | 'team' | 'enterprise';
+      set({ licenseLoading: false, licenseTier: tier, licenseEmail: info.email ?? null });
+      return { tier };
+    } catch (error) {
+      set({ licenseLoading: false });
+      throw error;
+    }
   },
 
   checkLicense: async () => {
-    // No-op while the product is free for everyone.
+    try {
+      const info = await getLicenseInfo();
+      if (info) {
+        set({
+          licenseTier: info.tier.toLowerCase() as 'free' | 'pro' | 'team' | 'enterprise',
+          licenseEmail: info.email ?? null,
+        });
+      }
+    } catch {
+      // Leave the cached tier on validation errors — offline grace is the
+      // Rust LicenseManager's job.
+    }
   },
 
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),
