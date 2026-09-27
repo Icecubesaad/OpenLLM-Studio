@@ -1,4 +1,5 @@
 import { codingAgentChat } from './tauri';
+import { foldSystemMessages } from './messageCompat';
 import { CODING_TOOLS } from './tools';
 import { ToolExecutor } from './toolExecutor';
 import { getAgent, SUBAGENT_RESTRICTED_TOOLS, SUBAGENT_REQUIRED_TOOLS, MAX_SUBAGENT_DEPTH, getMaxSubagentsPerSession } from './agents';
@@ -1431,9 +1432,9 @@ export async function runSubagent(params: SubagentParams): Promise<SubagentResul
       const subagentStreamId = `${mutexSessionId}__${activityId}`;
       response = await callWithMutex(async () => {
         if (apiKey) {
-          return await codingAgentChat(effectiveModel, apiMessages, toolDefs, apiKey, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
+          return await codingAgentChat(effectiveModel, foldSystemMessages(apiMessages), toolDefs, apiKey, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
         }
-        return await codingAgentChat(effectiveModel, apiMessages, toolDefs, undefined, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
+        return await codingAgentChat(effectiveModel, foldSystemMessages(apiMessages), toolDefs, undefined, null, undefined, signal, subagentStreamId, MODEL_TURN_TIMEOUT_MS);
       }, mutexSessionId, signal);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);

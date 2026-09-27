@@ -11,7 +11,9 @@ import { vi } from 'vitest';
 import type { ChatCompletionResult, FileNode } from '../src/lib/coding/tauri';
 import type { ToolCallResult } from '../src/lib/coding/types';
 
-const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+// QA_BASE_URL lets the real-model QA suites (and a local llama-server
+// endpoint) redirect the fetch target without going through OpenRouter.
+const OPENROUTER_BASE_URL = process.env.QA_BASE_URL || 'https://openrouter.ai/api/v1';
 
 function resolveInWorkspace(target: string, workspaceRoot: string): string {
   const { resolve } = require('node:path') as typeof import('node:path');
@@ -192,7 +194,7 @@ vi.mock('../src/lib/coding/tauri', async (importOriginal) => {
       // Reasoning models spend tokens on invisible thinking before any
       // visible content — a 2k cap exhausts mid-reasoning and yields a null
       // content field.
-      max_tokens: 16384,
+      max_tokens: Number(process.env.QA_MAX_TOKENS ?? 16384),
       // Route through the cheap FP8 host when configured (e.g. QA_PROVIDER=
       // "baidu/fp8"). Pinned with fallbacks off so a run's pricing is
       // deterministic instead of drifting to an expensive provider.

@@ -41,6 +41,7 @@ import {
   saveProjectContextMap,
 } from '../../lib/coding/projectLocalState';
 import { addRecentProject } from '../../lib/coding/workspace';
+import { normalizeWorkspacePath } from '../../lib/coding/pathCompat';
 import {
   cleanupBackgroundSubagents,
   evictFinishedSubagentActivities,
@@ -64,23 +65,13 @@ function newCommandId(): string {
     : `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function normalizeRoot(root: string | null | undefined): string | null {
-  if (root == null || typeof root !== 'string') return null;
-  const trimmed = root.trim();
-  if (!trimmed) return null;
-  let normalized = trimmed
-    .replace(/^\\\\\?\\/, '')
-    .replace(/\\/g, '/')
-    .replace(/\/+$/, '');
-  // Preserve case on POSIX paths. Only Windows path identity is
-  // case-insensitive; lowercasing every root made Linux/macOS projects fail.
-  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized.toLowerCase();
-  return normalized || null;
-}
+// One canonical normalizer shared with the store and SessionSidebar (and
+// matching the Rust backend's form). Local drift between the three old
+// copies produced duplicate project rows for the same folder.
+const normalizeRoot = normalizeWorkspacePath;
 
 function workspaceRootKey(root: string): string {
-  const normalized = normalizeRoot(root) ?? root;
-  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+  return normalizeWorkspacePath(root) ?? root;
 }
 
 const MCP_ROUTE_HASH = '#agent/mcp';
@@ -147,6 +138,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   const activeSessionId = useAppStore((s) => s.activeAgentSessionId);
   const setActiveSessionId = useAppStore((s) => s.setActiveAgentSessionId);
   const [projects, setProjects] = useState<Project[]>([]);
+  // Gate on the first successful project-list load before auto-upserting the
+  // hydrated workspace (see the upsert effect below).
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const hasLoadedProjectsRef = useRef(false);
   const [showTerminal, setShowTerminal] = useState(false);
   const TERMINAL_HEIGHT_KEY = 'openllm:agentTerminalHeight';
   const [terminalHeight, setTerminalHeight] = useState(() => {
@@ -436,6 +431,17 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     setIsLoadingProjects(true);
     try {
       const dbProjects = await listProjects();
+      if (!hasLoadedProjectsRef.current) {
+        hasLoadedProjectsRef.current = true;
+        setProjectsLoaded(true);
+        if (dbProjects.length === 0 && useAppStore.getState().workspaceRoot) {
+          // Empty database + a hydrated last-workspace pointer means the DB
+          // was wiped. Treat the DB as the source of truth and drop the
+          // pointer so the hydrated workspace does not resurrect itself.
+          localStorage.removeItem('openllm-last-workspace-root');
+          setWorkspaceRoot(null);
+        }
+      }
       const normalizedProjects = dedupeProjects(dbProjects);
       setProjects(normalizedProjects);
       // Session IPC is intentionally pinned to the active workspace. Loading
@@ -452,7 +458,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
       loadingProjectsRef.current = false;
       setIsLoadingProjects(false);
     }
-  }, [addToast]);
+  }, [addToast, setWorkspaceRoot]);
 
   // Move the given project to the top of the sidebar list locally (without a
   // full backend round-trip) so the "most recent project" ordering updates
@@ -460,7 +466,11 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
   const touchProject = useCallback((root: string) => {
     setProjects((prev) => {
       if (prev.length === 0) return prev;
-      const idx = prev.findIndex((p) => normalizeRoot(p.workspace_root) === root);
+      // The caller may hand us a raw path (mixed case / backslashes) —
+      // compare in canonical form or the lookup misses and the project
+      // renders out of order.
+      const target = normalizeRoot(root) ?? root;
+      const idx = prev.findIndex((p) => normalizeRoot(p.workspace_root) === target);
       if (idx <= 0) return prev; // already on top or not present
       const next = prev.slice();
       const [moved] = next.splice(idx, 1);
@@ -469,8 +479,12 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
     });
   }, []);
 
+  // The upsert is gated on the first project-list load: on a wiped database
+  // the localStorage last-workspace pointer hydrates a workspace and this
+  // effect would resurrect the project row before the list ever loaded —
+  // the "I deleted the database but the project is still there" bug.
   useEffect(() => {
-    if (workspaceRoot) {
+    if (workspaceRoot && projectsLoaded) {
       const projectName = workspaceRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'Unknown Project';
       // Persist last-opened (fire-and-forget). Update the local list order in
       // place; do NOT trigger the full reload below, which re-sorts + refetches
@@ -478,7 +492,7 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
       upsertProject(workspaceRoot, projectName).catch(() => {});
       touchProject(workspaceRoot);
     }
-  }, [workspaceRoot, touchProject]);
+  }, [workspaceRoot, touchProject, projectsLoaded]);
 
   // Initial load only — populate the project/session sidebar once on mount.
   // Subsequent ordering changes are handled in-place by touchProject so the
@@ -1061,7 +1075,10 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
       normalized.replace(/\\/g, '/').split('/').filter(Boolean).pop() ||
       normalized;
     // Count chats that will be cascade-deleted (from the local cache).
-    const chatCount = (projectSessions.get(normalized) ?? sessions)
+    // Never fall back to the CURRENT project's sessions here: this counts
+    // another project's chats for the delete confirm, and the old fallback
+    // reported the open project's chat count for every unvisited project.
+    const chatCount = (projectSessions.get(normalized) ?? [])
       .filter((s) => !s.id.startsWith('temp-'))
       .length;
     // PM-01: cascade deletes all sessions + messages — name the consequence.
@@ -1096,15 +1113,18 @@ export function AgentTab({ workspaceRoot: rawWorkspaceRoot, categorizedModels, m
 
     try {
       await deleteProject(normalized);
-    } catch (err) {
-      addToast(
+      } catch (err) {
+        addToast(
         `Project files were reset, but database deletion failed: ${err instanceof Error ? err.message : String(err)}`,
         'error',
       );
       return;
     }
 
-    for (const session of (projectSessions.get(normalized) ?? sessions)) {
+    // Same isolation rule as the count above — clearing rewind points for
+    // the current project's sessions while deleting another project bled
+    // state across projects.
+    for (const session of (projectSessions.get(normalized) ?? [])) {
       if (!session.id.startsWith('temp-')) clearRewindPoints(session.id);
     }
 

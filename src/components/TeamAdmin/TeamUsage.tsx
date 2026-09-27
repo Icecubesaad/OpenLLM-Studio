@@ -1,55 +1,39 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-
-interface UsageStats {
-  total_completions: number;
-  total_prompt_tokens: number;
-  total_completion_tokens: number;
-  total_tokens: number;
-  total_duration_ms: number;
-  total_cost_cents: number;
-}
-
-interface UsageByMember {
-  user_id: string;
-  completions: number;
-  total_tokens: number;
-  total_cost_cents: number;
-  last_active: string | null;
-}
-
-interface UsageByModel {
-  model_name: string;
-  completions: number;
-  total_tokens: number;
-  total_cost_cents: number;
-}
+import type { UsageStats, UsageByMember, UsageByModel, TeamBillingStats } from '../../lib/types';
+import { getTeamBillingStats } from '../../lib/tauri';
 
 export function TeamUsage() {
   const [stats, setStats] = useState<UsageStats | null>(null);
   const [byMember, setByMember] = useState<UsageByMember[]>([]);
   const [byModel, setByModel] = useState<UsageByModel[]>([]);
   const [loading, setLoading] = useState(true);
-  const [period, setPeriod] = useState<'all' | 'today' | 'week' | 'month'>('all');
+  const [billing, setBilling] = useState<TeamBillingStats | null>(null);
+  const [billingPeriod, setBillingPeriod] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
       try {
-        const [s, m, mod] = await Promise.all([
+        const [s, m, mod, b] = await Promise.all([
           invoke<UsageStats>('get_usage_stats', { query: null }),
           invoke<UsageByMember[]>('get_usage_by_member'),
           invoke<UsageByModel[]>('get_usage_by_model'),
+          getTeamBillingStats(billingPeriod),
         ]);
         setStats(s);
         setByMember(m);
         setByModel(mod);
+        setBilling(b);
       } catch { /* empty */ } finally { setLoading(false); }
     };
     load();
     const interval = setInterval(load, 30_000);
     return () => clearInterval(interval);
-  }, [period]);
+  }, [billingPeriod]);
 
   const fmtTokens = (n: number) => {
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -73,14 +57,12 @@ export function TeamUsage() {
           <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Usage &amp; Analytics</h2>
           <p className="text-sm text-[#a09d96] mt-1">Per-member token tracking, model usage, and cost attribution.</p>
         </div>
-        <div className="flex gap-1 bg-[#252320] rounded-lg border border-[rgba(250,249,245,0.07)] p-0.5">
-          {(['all', 'today', 'week', 'month'] as const).map(p => (
-            <button key={p} onClick={() => setPeriod(p)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${period === p ? 'bg-[#C15F3C] text-white' : 'text-[#6c6a64] hover:text-[#e8e4dc]'}`}>
-              {p === 'all' ? 'All Time' : p.charAt(0).toUpperCase() + p.slice(1)}
-            </button>
-          ))}
-        </div>
+        <input
+          type="month"
+          value={billingPeriod}
+          onChange={(e) => setBillingPeriod(e.target.value)}
+          className="px-3 py-1.5 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-lg text-xs text-[#e8e4dc] focus:border-[#C15F3C] outline-none"
+        />
       </div>
 
       {/* Summary Cards */}
@@ -89,6 +71,21 @@ export function TeamUsage() {
         <SummaryCard label="Total Tokens" value={loading ? '…' : fmtTokens(stats?.total_tokens ?? 0)} sub={`${fmtTokens(stats?.total_prompt_tokens ?? 0)} prompt · ${fmtTokens(stats?.total_completion_tokens ?? 0)} completion`} />
         <SummaryCard label="Total Time" value={loading ? '…' : fmtDuration(stats?.total_duration_ms ?? 0)} />
         <SummaryCard label="Cloud Cost" value={loading ? '…' : fmtCost(stats?.total_cost_cents ?? 0)} />
+      </div>
+
+      {/* Billing Summary */}
+      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-medium text-[#faf9f5]">Billing Summary</h3>
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+          <SummaryCard label="Seats" value={loading ? '…' : String(billing?.seats ?? 0)} />
+          <SummaryCard label="Active Users" value={loading ? '…' : String(billing?.active_users ?? 0)} />
+          <SummaryCard label="Period Tokens" value={loading ? '…' : fmtTokens(billing?.total_tokens ?? 0)} />
+          <SummaryCard label="Compute Cost" value={loading ? '…' : fmtCost(billing?.estimated_cost_cents ?? 0)} />
+          <SummaryCard label="Seat Cost" value={loading ? '…' : fmtCost(billing?.seat_cost_cents ?? 0)} />
+          <SummaryCard label="Total Due" value={loading ? '…' : fmtCost(billing?.total_due_cents ?? 0)} />
+        </div>
       </div>
 
       {/* By Member */}

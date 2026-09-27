@@ -9,6 +9,8 @@ import type { ChatSession, PendingEdit, CommandHistoryItem } from '../lib/coding
 import { AgentPhase } from '../lib/coding/agentState';
 import { invokeUnpinned } from '../lib/tauriInvoke';
 import { enqueueWorkspacePin } from '../lib/workspacePin';
+import { activateLicense as activateLicenseCmd, getLicenseInfo } from '../lib/tauri';
+import { normalizeWorkspacePath } from '../lib/coding/pathCompat';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -59,13 +61,11 @@ const DEFAULT_EDITOR_PREFS: EditorPreferences = {
 const EDITOR_PREFS_KEY = 'openllm-editor-preferences';
 
 export function normalizeWorkspaceRoot(path: string | null): string | null {
-  if (!path || !path.trim()) return null;
-  let normalized = path.trim().replace(/\\/g, '/');
-  const isPosixRoot = normalized === '/';
-  const isDriveRoot = /^[A-Za-z]:\/$/.test(normalized);
-  if (!isPosixRoot && !isDriveRoot) normalized = normalized.replace(/\/+$/, '');
-  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized[0].toLowerCase() + normalized.slice(1);
-  return normalized || null;
+  // Delegate to the shared canonical normalizer so the store, AgentTab,
+  // SessionSidebar and the Rust backend agree on one root form. The old
+  // store-only form lowercased just the drive letter and drifted from the
+  // agent surfaces, producing duplicate project rows for the same folder.
+  return normalizeWorkspacePath(path);
 }
 
 function readHydratedWorkspaceRoot(): string | null {
@@ -608,17 +608,35 @@ export const useAppStore = create<AppState>((set, get) => {
 
   setReleaseUpdate: (releaseUpdate) => set({ releaseUpdate }),
 
-  // App is fully free for now — license activation is intentionally a no-op
-  // stub. Do not wire to Rust LicenseManager until paid tiers launch.
-  activateLicense: async (_key) => {
+  // License activation goes through the Rust LicenseManager (Whop
+  // validation, offline grace). The backend tier is capitalized
+  // ('Free' | 'Pro' | ...) — lowercase it for the store's shape.
+  activateLicense: async (key) => {
     set({ licenseLoading: true });
-    const tier = 'pro' as const;
-    set({ licenseLoading: false, licenseTier: tier });
-    return { tier };
+    try {
+      const info = await activateLicenseCmd(key);
+      const tier = info.tier.toLowerCase() as 'free' | 'pro' | 'team' | 'enterprise';
+      set({ licenseLoading: false, licenseTier: tier, licenseEmail: info.email ?? null });
+      return { tier };
+    } catch (error) {
+      set({ licenseLoading: false });
+      throw error;
+    }
   },
 
   checkLicense: async () => {
-    // No-op while the product is free for everyone.
+    try {
+      const info = await getLicenseInfo();
+      if (info) {
+        set({
+          licenseTier: info.tier.toLowerCase() as 'free' | 'pro' | 'team' | 'enterprise',
+          licenseEmail: info.email ?? null,
+        });
+      }
+    } catch {
+      // Leave the cached tier on validation errors — offline grace is the
+      // Rust LicenseManager's job.
+    }
   },
 
   dismissUpgradeBanner: () => set({ showUpgradeBanner: false, upgradeBannerFeature: null }),

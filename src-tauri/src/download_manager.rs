@@ -444,9 +444,11 @@ mod tests {
     #[tokio::test]
     async fn test_cancel_nonexistent_download_is_idempotent() {
         let manager = DownloadManager::new();
-        
-        // Cancellation is safe to repeat after completion or another cleanup
-        // path has already removed the download.
+
+        // Cancelling a download that doesn't exist succeeds so the UI can
+        // clear the entry regardless of race conditions, and repeating the
+        // cancellation after completion or another cleanup path has already
+        // removed the download stays safe.
         let result = manager.cancel_download("nonexistent-model").await;
         assert!(result.is_ok());
     }

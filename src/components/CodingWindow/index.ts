@@ -1,9 +1,6 @@
-export { CodeEditor } from './CodeEditor';
-export { FileExplorer } from './FileExplorer';
 export { DiffViewer } from './DiffViewer';
 export { AgentChatPanel } from './AgentChatPanel';
 export { CodingWindow } from './CodingWindow';
-export { SearchPanel } from './SearchPanel';
 export { McpPage } from './McpPage';
 export { McpInstalledTab } from './McpInstalledTab';
 export { McpMarketplaceTab } from './McpMarketplaceTab';

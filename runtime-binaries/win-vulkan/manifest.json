@@ -1,0 +1,6 @@
+{
+  "os": "win",
+  "backend": "vulkan",
+  "download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b9551/llama-b9551-bin-win-vulkan-x64.zip",
+  "binaries": ["llama-server.exe", "llama-cli.exe", "rpc-server.exe"]
+}

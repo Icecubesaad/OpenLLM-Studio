@@ -1,20 +1,35 @@
-# Phase 5 Step 3 — Final TypeScript Check & Completion Criteria Review
+# Review: B2B-Layer + opencode-parity harness merge
 
-**Date:** 2026-07-04
-**Branch:** opencode-parity
-**Reviewer:** Kimchi Review Agent
+**Date:** 2026-07-18
+**Branch:** b2b-merge
+**Verdict:** MERGED
+- `website/src/components/landing/LandingCTA.tsx` contains `navigate("/pricing")`.
+- `website/src/pages/Landing.tsx` contains `/pricing` and `/enterprise` navigation links.
 
-## Verdict
+## Spot-check findings
 
-APPROVED
+No obvious JSX syntax errors (mismatched braces, unclosed tags, or missing imports) were found in the modified files:
 
-## TypeScript Check
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/pages/Pricing.tsx`
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/pages/Enterprise.tsx`
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/App.tsx`
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/components/landing/LandingHero.tsx`
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/components/landing/LandingFeatures.tsx`
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/components/landing/LandingCTA.tsx`
+- `/mnt/c/Users/saadq/OneDrive/Documents/code/startups/OPENLLM/website/src/pages/Landing.tsx`
 
-```bash
-node ./node_modules/typescript/bin/tsc --noEmit
-```
+## Notes
 
-Exit code: `0` (no errors).
+- The internal `/pricing` and `/enterprise` links in `Landing.tsx` use standard `<a>` tags. This causes a full page reload rather than client-side navigation, but it does not prevent the build from succeeding and was not flagged as a build-blocking issue.
+- A few unused imports remain in `Landing.tsx` (`Cpu`, `ArrowRight`, `useEffect`). These are lint-level observations and do not block approval.
+
+## Recommendation
+
+Approve the step. Re-run `npm run build --workspace=website` in an environment with Node/npm when available to confirm the build passes dynamically.
+
+## Merge Note
+
+This file was generated during the merge of `ver/B2B-Layer` (B2B cluster/SSO/team-host) into `opencode-parity` (agentic harness) on branch `b2b-merge`. Both upstream review docs were consolidated here.
 
 ## Completion Criteria Review
 

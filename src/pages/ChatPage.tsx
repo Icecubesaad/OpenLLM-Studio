@@ -6,6 +6,7 @@ import { useConversations } from '../hooks/useConversations';
 import { useMessages } from '../hooks/useMessages';
 import { deleteConversation, updateConversation, getMessages } from '../lib/tauri';
 import { useCloudModels } from '../hooks/useCloudModels';
+import { SemanticSearchPanel } from '../components/Search';
 import { type ModelOption } from '../lib/modelOptions';
 import { detectProvider } from '../lib/modelOptions';
 import { getCloudModelDescription } from '../lib/cloudModels';
@@ -269,6 +270,10 @@ export function ChatPage({ dbPath }: ChatPageProps) {
                 })}
               </div>
             )}
+          </div>
+
+          <div className="p-2 pt-4 border-t border-[rgba(250,249,245,0.07)]">
+            <SemanticSearchPanel dbPath={dbPath} workspacePath="" />
           </div>
         </div>
 

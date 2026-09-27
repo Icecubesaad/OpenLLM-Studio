@@ -1,11 +1,27 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useAppStore } from '../store/appStore';
+import { validateLicensePeriodic, getWhopCheckoutUrl } from '../lib/tauri';
 
 export function LicenseActivation() {
   const { licenseTier, licenseEmail, licenseLoading, activateLicense, checkLicense, addToast } = useAppStore();
   const [key, setKey] = useState('');
   const [activating, setActivating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastValidated, setLastValidated] = useState<string | null>(null);
+
+  useEffect(() => {
+    const runValidation = async () => {
+      try {
+        await validateLicensePeriodic();
+        setLastValidated(new Date().toLocaleString());
+      } catch (e) {
+        console.error('License validation failed:', e);
+      }
+    };
+    runValidation();
+    const interval = setInterval(runValidation, 24 * 60 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, []);
 
   const isProOrAbove = licenseTier !== 'free';
 
@@ -39,6 +55,10 @@ export function LicenseActivation() {
         <p className="text-xs text-[#6c6a64] mb-4">Licensed to {licenseEmail}</p>
       )}
 
+      {lastValidated && (
+        <p className="text-[10px] text-[#6c6a64]">Last validated: {lastValidated}</p>
+      )}
+
       {!isProOrAbove ? (
         <div className="space-y-4">
           <p className="text-xs text-[#6c6a64]">
@@ -62,6 +82,27 @@ export function LicenseActivation() {
             </button>
           </div>
           {error && <p className="text-xs text-red-400">{error}</p>}
+          <div className="pt-2 border-t border-[rgba(250,249,245,0.07)]">
+            <p className="text-[10px] text-[#6c6a64] mb-2">Need a license?</p>
+            <div className="flex flex-wrap gap-2">
+              {['pro', 'pro_plus', 'team'].map((t) => (
+                <button
+                  key={t}
+                  onClick={async () => {
+                    try {
+                      const url = await getWhopCheckoutUrl(t);
+                      window.open(url, '_blank');
+                    } catch (e) {
+                      console.error(e);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-[10px] font-medium transition-colors"
+                >
+                  Buy {t === 'pro_plus' ? 'Pro+' : t.charAt(0).toUpperCase() + t.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="flex items-center gap-3">
             <button onClick={() => checkLicense()} className="text-xs text-[#6c6a64] hover:text-[#a09d96] underline transition-colors">
               {licenseLoading ? 'Checking...' : 'Refresh license'}
