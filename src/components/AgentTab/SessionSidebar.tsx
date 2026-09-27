@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatSession } from '../../lib/coding/types';
 import type { Project } from '../../lib/coding/tauri';
+import { normalizeWorkspacePath } from '../../lib/coding/pathCompat';
 
 export type AgentMode = 'plan' | 'build' | 'auto';
 
@@ -39,19 +40,9 @@ interface SessionSidebarProps {
 /** Maximum sessions shown per project before collapsing behind "View all". */
 const MAX_SESSIONS_PER_PROJECT = 5;
 
-function normalizeRoot(root: string | null | undefined): string | null {
-  if (root == null || typeof root !== 'string') return null;
-  const trimmed = root.trim();
-  if (!trimmed) return null;
-  let normalized = trimmed
-    .replace(/^\\\\\?\\/, '')
-    .replace(/\\/g, '/')
-    .replace(/\/+$/, '');
-  // Keep POSIX path casing intact. Only drive-letter paths are
-  // case-insensitive; lowercasing Linux/macOS roots breaks project lookups.
-  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized.toLowerCase();
-  return normalized || null;
-}
+// One canonical normalizer shared with AgentTab and the store — local drift
+// between the copies produced duplicate project rows for the same folder.
+const normalizeRoot = normalizeWorkspacePath;
 
 function formatRelativeTime(date?: Date | string): string {
   if (!date) return '';

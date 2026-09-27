@@ -10,6 +10,7 @@ import { AgentPhase } from '../lib/coding/agentState';
 import { invokeUnpinned } from '../lib/tauriInvoke';
 import { enqueueWorkspacePin } from '../lib/workspacePin';
 import { activateLicense as activateLicenseCmd, getLicenseInfo } from '../lib/tauri';
+import { normalizeWorkspacePath } from '../lib/coding/pathCompat';
 
 export interface ReleaseUpdateInfo extends ReleaseManifest {
   detectedAt: string;
@@ -60,13 +61,11 @@ const DEFAULT_EDITOR_PREFS: EditorPreferences = {
 const EDITOR_PREFS_KEY = 'openllm-editor-preferences';
 
 export function normalizeWorkspaceRoot(path: string | null): string | null {
-  if (!path || !path.trim()) return null;
-  let normalized = path.trim().replace(/\\/g, '/');
-  const isPosixRoot = normalized === '/';
-  const isDriveRoot = /^[A-Za-z]:\/$/.test(normalized);
-  if (!isPosixRoot && !isDriveRoot) normalized = normalized.replace(/\/+$/, '');
-  if (/^[A-Za-z]:\//.test(normalized)) normalized = normalized[0].toLowerCase() + normalized.slice(1);
-  return normalized || null;
+  // Delegate to the shared canonical normalizer so the store, AgentTab,
+  // SessionSidebar and the Rust backend agree on one root form. The old
+  // store-only form lowercased just the drive letter and drifted from the
+  // agent surfaces, producing duplicate project rows for the same folder.
+  return normalizeWorkspacePath(path);
 }
 
 function readHydratedWorkspaceRoot(): string | null {
