@@ -3,7 +3,7 @@ use crate::cluster::ClusterRegistry;
 use crate::error::AppError;
 use crate::model_store;
 use crate::models::{
-    ChatMessage, ChatOptions, GpuDevice, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
+    ChatMessage, ChatOptions, GpuBackend, GpuDevice, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
 };
 use crate::prefix_cache::PrefixCache;
 use crate::team_client::TeamClient;
@@ -1637,7 +1637,9 @@ ws ::= [ \t\n]*"#
     /// normalized so the largest GPU is 1.0. The GPU with the most VRAM is
     /// selected as the main GPU. Returns an empty vector for a single GPU or
     /// CPU-only inference.
-    fn build_gpu_split_flags(gpus: &[GpuDevice]) -> Vec<String> {
+    // pub(crate): the flag builders are also asserted by b2b_tests and the
+    // integration test module (cluster RPC wiring contracts).
+    pub(crate) fn build_gpu_split_flags(gpus: &[GpuDevice]) -> Vec<String> {
         if gpus.len() <= 1 {
             return Vec::new();
         }
@@ -1695,7 +1697,7 @@ ws ::= [ \t\n]*"#
     /// Passing multiple `--rpc` flags is incorrect — only the last one is
     /// honoured. There is no `token@host:port` auth syntax in llama.cpp RPC;
     /// auth is enforced at the network/TLS layer instead (see cluster_tls.rs).
-    fn build_cluster_flags(cluster_urls: &[String]) -> Vec<String> {
+    pub(crate) fn build_cluster_flags(cluster_urls: &[String]) -> Vec<String> {
         if cluster_urls.is_empty() {
             return Vec::new();
         }

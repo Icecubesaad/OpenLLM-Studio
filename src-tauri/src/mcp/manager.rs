@@ -1160,7 +1160,7 @@ mod tests {
         )
         .unwrap();
 
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         let tools = manager
             .list_all_tools(Some(workspace.path().to_str().unwrap()))
             .await
@@ -1199,7 +1199,7 @@ mod tests {
     async fn switching_workspace_clears_scoped_state() {
         let first = tempdir().unwrap();
         let second = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
 
         manager
             .activate_workspace(Some(first.path().to_str().unwrap()))
@@ -1236,7 +1236,7 @@ mod tests {
     #[tokio::test]
     async fn tool_authorization_is_exact_and_single_use() {
         let workspace = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         let workspace_path = workspace.path().canonicalize().unwrap();
         let token = Uuid::new_v4().to_string();
         manager.tool_authorizations.lock().await.insert(
@@ -1284,7 +1284,7 @@ mod tests {
     #[tokio::test]
     async fn expired_authorization_is_rejected_and_reaped() {
         let workspace = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         let token = "expired".to_string();
         manager.tool_authorizations.lock().await.insert(
             token.clone(),
@@ -1313,7 +1313,7 @@ mod tests {
     async fn authorization_rejects_cross_workspace_without_consuming() {
         let first = tempdir().unwrap();
         let second = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         let token = "cross-workspace".to_string();
         manager.tool_authorizations.lock().await.insert(
             token.clone(),
@@ -1350,7 +1350,7 @@ mod tests {
     #[tokio::test]
     async fn authorization_does_not_survive_manager_restart() {
         let workspace = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager.tool_authorizations.lock().await.insert(
             "restart".to_string(),
             ToolAuthorization {
@@ -1362,7 +1362,7 @@ mod tests {
         );
         drop(manager);
 
-        let restarted = McpManager::new();
+        let restarted = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         assert!(
             !restarted
                 .consume_tool_authorization(
@@ -1377,7 +1377,7 @@ mod tests {
 
     #[tokio::test]
     async fn server_state_replacement_revokes_authorizations_and_cache() {
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager.tool_authorizations.lock().await.insert(
             "server-token".to_string(),
             ToolAuthorization {
@@ -1407,7 +1407,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_instance_removal_preserves_circuit_breaker_state() {
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         for _ in 0..CIRCUIT_FAILURE_THRESHOLD {
             manager.record_circuit_failure("broken").await;
         }
@@ -1433,7 +1433,7 @@ mod tests {
             .spawn()
             .unwrap();
         let transport = StdioTransport::from_child(child).unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager
             .activate_workspace(Some(workspace.path().to_str().unwrap()))
             .await
@@ -1509,7 +1509,7 @@ mod tests {
             .spawn()
             .unwrap();
         let transport = StdioTransport::from_child(child).unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager
             .activate_workspace(Some(workspace.path().to_str().unwrap()))
             .await
@@ -1550,7 +1550,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_revokes_state_and_allows_a_clean_restart() {
         let workspace = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager
             .activate_workspace(Some(workspace.path().to_str().unwrap()))
             .await
@@ -1575,7 +1575,7 @@ mod tests {
         let workspace = tempdir().unwrap();
         let child = workspace.path().join("child");
         std::fs::create_dir(&child).unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager
             .activate_workspace(Some(workspace.path().to_str().unwrap()))
             .await
@@ -1592,7 +1592,7 @@ mod tests {
     async fn switching_workspace_revokes_tool_authorizations() {
         let first = tempdir().unwrap();
         let second = tempdir().unwrap();
-        let manager = McpManager::new();
+        let manager = McpManager::new(std::env::temp_dir().join("openllm-mcp-test.db"));
         manager
             .activate_workspace(Some(first.path().to_str().unwrap()))
             .await
