@@ -5,6 +5,7 @@ interface HfModelFileListProps {
   repoId: string;
   files: HfModelFile[];
   hardwareInfo: HardwareInfo | null;
+  /** Called to start a download, and again to cancel it while it runs. */
   onDownload: (filename: string) => void;
   downloads: Map<string, HfDownloadProgress>;
   installedModels: Model[];
@@ -13,44 +14,37 @@ interface HfModelFileListProps {
 export function HfModelFileList({ repoId, files, hardwareInfo, onDownload, downloads, installedModels }: HfModelFileListProps) {
   if (files.length === 0) {
     return (
-      <div className="text-center py-8 text-dark-text-secondary">
-        No GGUF files found for this model
-      </div>
+      <p className="py-8 text-[13px] text-[#8d9cac]">
+        This repository has no GGUF files, so it can’t run here. Try another model, or search for one with “GGUF” in its name.
+      </p>
     );
   }
 
-  // Group files by quantization quality (already sorted from backend)
-  const recommendedQuantization = hardwareInfo
-    ? getRecommendedQuantization(hardwareInfo.vram_gb)
-    : null;
+  const recommendedQuantization = hardwareInfo ? getRecommendedQuantization(hardwareInfo.vram_gb) : null;
+  // Only one file gets the amber button: the first match that fits.
+  const recommendedFile = recommendedQuantization
+    ? files.find((f) => f.quantization?.includes(recommendedQuantization))?.filename
+    : undefined;
 
   return (
-    <div className="space-y-3">
+    <ul className="border-t border-[rgba(214,228,243,0.07)]">
       {files.map((file) => {
-        const isRecommended = recommendedQuantization && file.quantization?.includes(recommendedQuantization);
         const modelName = deriveModelName(repoId, file.filename);
         const isInstalled = installedModels.some((installed) => installed.name === modelName);
-        
+
         return (
-          <div key={file.filename} className={isRecommended ? 'ring-2 ring-dark-accent rounded-lg' : ''}>
-            {isRecommended && (
-              <div className="px-3 py-1 bg-dark-accent text-white text-xs font-medium rounded-t-lg">
-                Recommended for your hardware
-              </div>
-            )}
-            <HfModelFileItem
-              file={file}
-              hardwareInfo={hardwareInfo}
-              onDownload={() => onDownload(file.filename)}
-              downloadProgress={Array.from(downloads.values()).find(
-                (d) => d.model_name === modelName
-              )}
-              isInstalled={isInstalled}
-            />
-          </div>
+          <HfModelFileItem
+            key={file.filename}
+            file={file}
+            hardwareInfo={hardwareInfo}
+            onDownload={() => onDownload(file.filename)}
+            downloadProgress={Array.from(downloads.values()).find((d) => d.model_name === modelName)}
+            isInstalled={isInstalled}
+            recommended={file.filename === recommendedFile}
+          />
         );
       })}
-    </div>
+    </ul>
   );
 }
 

@@ -9,7 +9,7 @@
  * - Skip (reject and tell the agent to wrap up / generate final summary)
  */
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 export type ApprovalTier = 'read-only' | 'workspace-write' | 'network' | 'dangerous';
 
@@ -47,40 +47,59 @@ interface ApprovalDialogProps {
   onResolve: (resolution: ApprovalResolution) => void;
 }
 
-const TIER_STYLES: Record<ApprovalTier, { badge: string; label: string; icon: React.ReactNode }> = {
+interface TierInfo {
+  label: string;
+  consequence: string;
+  chip: string;
+  frame: string;
+  icon: React.ReactNode;
+}
+
+const ICON_PROPS = { className: 'w-3.5 h-3.5', fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24', 'aria-hidden': true } as const;
+
+/** Risk wording is plain on purpose: what will happen, not an internal tier name. */
+const TIER_INFO: Record<ApprovalTier, TierInfo> = {
   'read-only': {
-    badge: 'bg-[#5a9a6e]/20 text-[#7AC090]',
     label: 'Read-only',
+    consequence: 'Reads files or output. Nothing in your project changes.',
+    chip: 'bg-[rgba(95,211,179,0.12)] text-[#5fd3b3]',
+    frame: 'border-[rgba(247,164,29,0.45)]',
     icon: (
-      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
       </svg>
     ),
   },
   'workspace-write': {
-    badge: 'bg-[#D4A843]/20 text-[#D4A843]',
     label: 'Workspace write',
+    consequence: 'Creates, edits or deletes files inside this project.',
+    chip: 'bg-[rgba(230,210,90,0.12)] text-[#e6d25a]',
+    frame: 'border-[rgba(247,164,29,0.45)]',
     icon: (
-      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
       </svg>
     ),
   },
-  'network': {
-    badge: 'bg-[#4F86E5]/20 text-[#4F86E5]',
+  network: {
     label: 'Network',
+    consequence: 'Sends or fetches data over the internet. Data leaves this machine.',
+    chip: 'bg-[rgba(247,164,29,0.14)] text-[#ffc15e]',
+    frame: 'border-[rgba(247,164,29,0.45)]',
     icon: (
-      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064" />
       </svg>
     ),
   },
-  'dangerous': {
-    badge: 'bg-[#E07070]/20 text-[#E07070]',
+  dangerous: {
     label: 'Dangerous',
+    consequence: 'Could delete data or change your system. Read the command before you allow it.',
+    chip: 'bg-[rgba(224,112,112,0.14)] text-[#e07070]',
+    frame: 'border-[rgba(224,112,112,0.6)]',
     icon: (
-      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <svg {...ICON_PROPS}>
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
       </svg>
     ),
@@ -101,109 +120,167 @@ function getCommandPrefix(command?: string): string {
   return tokens[0];
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || '');
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd
+      aria-hidden="true"
+      className="rounded border border-current/30 px-1 font-mono text-[10px] leading-4 opacity-70"
+    >
+      {children}
+    </kbd>
+  );
+}
+
 export function ApprovalDialog({ request, onResolve }: ApprovalDialogProps): React.ReactElement {
-  const style = TIER_STYLES[request.tier];
+  const info = TIER_INFO[request.tier];
+  const dangerous = request.tier === 'dangerous';
   const prefix = getCommandPrefix(request.command);
   const preview = request.preview;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const resolveRef = useRef(onResolve);
+  resolveRef.current = onResolve;
+
+  // Bring a new request into view; the agent is blocked until it is answered.
+  useEffect(() => {
+    const el = rootRef.current;
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  }, [request.id]);
+
+  // Keyboard: Ctrl/Cmd+Enter allows once, Esc denies. Both stay out of the way
+  // while the user is typing a follow-up (there Enter sends and Esc stops the
+  // agent), and Esc ignores other dialogs, so nothing fires by accident.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      const typing = isEditableTarget(target) && !(target instanceof HTMLTextAreaElement && target.value.trim() === '');
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !dangerous && !typing) {
+        e.preventDefault();
+        resolveRef.current('allow');
+      } else if (
+        e.key === 'Escape' &&
+        (target === document.body || (target instanceof Node && rootRef.current?.contains(target)))
+      ) {
+        e.preventDefault();
+        resolveRef.current('deny');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dangerous]);
+
+  const secondaryBtn =
+    'click-scale flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-[#8d9cac] transition-colors hover:bg-[rgba(214,228,243,0.07)] hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]';
+
   return (
-    <div className="rounded-xl border border-[rgba(250,249,245,0.07)] bg-[#1a1a18] overflow-hidden" data-testid="approval-dialog">
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[rgba(250,249,245,0.07)]">
-        {style.icon}
-        <span className="text-[11px] text-[#B1ADA1] font-medium">Approve action</span>
-        <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded ${style.badge}`}>{style.label}</span>
+    <div
+      ref={rootRef}
+      role="alertdialog"
+      aria-label={`Approval needed: ${request.title}`}
+      className={`overflow-hidden rounded-[14px] border bg-[#151e27] shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)] ${info.frame}`}
+      data-testid="approval-dialog"
+    >
+      <div className="flex items-center gap-2 px-4 pt-3.5">
+        <span className="text-[12px] font-medium text-[#ffc15e]">Approval needed</span>
+        <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${info.chip}`}>
+          {info.icon}
+          {info.label}
+        </span>
       </div>
-      <div className="px-3 py-2 bg-[#141413] space-y-1">
-        <p className="text-[12px] text-[#e8e4dc]">{request.title}</p>
-        <p className="text-[11px] text-[#B1ADA1]">{request.description}</p>
+      <div className="space-y-1.5 px-4 pb-3 pt-2">
+        <p className="text-[14px] font-medium text-[#eef3f8]">{request.title}</p>
+        <p className="text-[13px] leading-relaxed text-[#8d9cac]">{request.description}</p>
         {(request.displayCommand || request.command) && (
-          <code className="block mt-1 text-[11px] text-[#e8e4dc] font-mono break-all">
+          <code className="mt-1 block max-h-28 overflow-auto rounded-[6px] bg-[#070b10] px-2.5 py-2 font-mono text-[12px] leading-relaxed text-[#d6dfe9] break-all">
             {request.displayCommand || request.command}
           </code>
         )}
         {preview && (
-          <div className="mt-2 rounded-lg border border-[rgba(250,249,245,0.08)] bg-[#1a1a18] overflow-hidden">
-            <div className="px-2.5 py-1.5 text-[10px] uppercase tracking-[0.12em] text-[#8e8a82] border-b border-[rgba(250,249,245,0.06)]">
+          <div className="mt-2 overflow-hidden rounded-[10px] border border-[rgba(214,228,243,0.08)] bg-[#070b10]">
+            <div className="border-b border-[rgba(214,228,243,0.07)] px-2.5 py-1.5 text-[12px] font-medium text-[#8d9cac]">
               Proposed {preview.path ? `change · ${preview.path}` : 'change'}
             </div>
             {preview.kind === 'replacement' ? (
-              <div className="max-h-48 overflow-auto text-[11px] font-mono leading-relaxed">
+              <div className="max-h-48 overflow-auto font-mono text-[12px] leading-relaxed">
                 <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(224,112,112,0.08)] px-2.5 py-2 text-[#e7aaaa]">
                   {preview.before ? `- ${preview.before}` : '- (empty)'}
                 </pre>
-                <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(122,192,144,0.08)] px-2.5 py-2 text-[#a8d8b8]">
+                <pre className="m-0 whitespace-pre-wrap break-words bg-[rgba(95,211,179,0.08)] px-2.5 py-2 text-[#a8e0cf]">
                   {preview.after ? `+ ${preview.after}` : '+ (empty)'}
                 </pre>
               </div>
             ) : (
-              <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-[11px] leading-relaxed text-[#d8d3ca]">
+              <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-[12px] leading-relaxed text-[#d6dfe9]">
                 {preview.kind === 'content' ? preview.content : preview.patch}
               </pre>
             )}
           </div>
         )}
+        <p className={`pt-0.5 text-[12px] ${dangerous ? 'text-[#e07070]' : 'text-[#627181]'}`}>{info.consequence}</p>
       </div>
-      <div className="flex flex-wrap items-center gap-2 px-3 py-2">
-        {/* Allow once */}
+      <div className="flex flex-wrap items-center gap-2 border-t border-[rgba(214,228,243,0.07)] px-3 py-2.5">
         <button
+          type="button"
           onClick={() => onResolve('allow')}
-          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#5a9a6e]/20 hover:bg-[#5a9a6e]/30 text-[#7AC090] text-[11px] font-medium rounded-lg transition-all"
-          title="Run this command once"
+          aria-label="Allow once"
+          title={dangerous ? 'Run this once' : `Run this once (${IS_MAC ? '⌘' : 'Ctrl'}+Enter)`}
+          className={`click-scale flex items-center gap-2 rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+            dangerous
+              ? 'border border-[rgba(224,112,112,0.5)] text-[#e07070] hover:bg-[rgba(224,112,112,0.12)]'
+              : 'bg-[#f7a41d] text-[#1b1203] hover:bg-[#e0920f]'
+          }`}
         >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
           Allow once
+          {!dangerous && <Kbd>{IS_MAC ? '⌘↵' : 'Ctrl↵'}</Kbd>}
         </button>
-
-        {/* Allow prefix */}
-        {prefix && !request.command?.startsWith('__') && (
-          <button
-            onClick={() => onResolve('allow-prefix')}
-            className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#D4A843]/10 hover:bg-[#D4A843]/20 text-[#D4A843] text-[11px] font-medium rounded-lg transition-all"
-            title={`Allow all "${prefix}" commands for the rest of this session`}
-          >
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            Allow "{prefix}" commands
-          </button>
-        )}
-
-        {/* Allow all for session */}
         <button
-          onClick={() => onResolve('allow-session')}
-          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#4F86E5]/10 hover:bg-[#4F86E5]/20 text-[#4F86E5] text-[11px] font-medium rounded-lg transition-all"
-          title="Automatically approve all commands for the rest of this session"
-        >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-          Auto-approve session
-        </button>
-
-        {/* Deny — agent must try a different approach */}
-        <button
+          type="button"
           onClick={() => onResolve('deny')}
-          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#252320] hover:bg-[#2c2a26] text-[#B1ADA1] text-[11px] font-medium rounded-lg transition-all"
-          title="Reject — the agent will try a different approach"
+          aria-label="Deny"
+          title="Reject. The agent will try a different approach (Esc)"
+          className={`click-scale flex items-center gap-2 rounded-[10px] border border-[rgba(214,228,243,0.14)] px-3.5 py-1.5 text-[12px] font-medium text-[#eef3f8] transition-colors hover:bg-[rgba(214,228,243,0.07)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+            dangerous ? 'bg-[#1c2733]' : ''
+          }`}
         >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
           Deny
+          <Kbd>Esc</Kbd>
         </button>
 
-        {/* Skip — skip this command only, agent continues */}
-        <button
-          onClick={() => onResolve('skip')}
-          className="click-scale flex items-center gap-1 px-3 py-1.5 bg-[#E07070]/10 hover:bg-[#E07070]/20 text-[#E07070] text-[11px] font-medium rounded-lg transition-all ml-auto"
-          title="Skip this command — the agent will continue with the next task"
-        >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-          </svg>
-          Skip
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          {prefix && !request.command?.startsWith('__') && (
+            <button
+              type="button"
+              onClick={() => onResolve('allow-prefix')}
+              className={secondaryBtn}
+              title={`Allow every "${prefix}" command for the rest of this session`}
+            >
+              Allow &quot;{prefix}&quot; commands
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onResolve('allow-session')}
+            className={secondaryBtn}
+            title="Approve every action without asking for the rest of this session"
+          >
+            Auto-approve session
+          </button>
+          <button
+            type="button"
+            onClick={() => onResolve('skip')}
+            className={secondaryBtn}
+            title="Skip this one action. The agent continues with the next step"
+          >
+            Skip
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -191,7 +191,7 @@ Guidelines:
 
   // ─── Natural Language Input Bar (reused across all panel states) ───
   const inputBar = (
-    <div className="flex-shrink-0 px-3 py-2.5 border-t border-[rgba(250,249,245,0.06)] bg-[rgba(250,249,245,0.02)]">
+    <div className="flex-shrink-0 px-3 py-2.5 border-t border-[rgba(214,228,243,0.06)] bg-[rgba(214,228,243,0.02)]">
       <form onSubmit={handleAddRule} className="flex items-center gap-2">
         <div className="relative flex-1">
           <input
@@ -200,13 +200,13 @@ Guidelines:
             onChange={(e) => { setNewRuleInput(e.target.value); setGenerateError(null); }}
             disabled={isGenerating}
             placeholder="Add a rule — e.g. &quot;Always use TypeScript interfaces&quot;"
-            className="w-full bg-[rgba(250,249,245,0.04)] border border-[rgba(250,249,245,0.08)] rounded-lg pl-3 pr-3 py-2 text-[12px] text-[#e8e4dc] placeholder:text-[#4a4844] focus:outline-none focus:border-[rgba(250,249,245,0.2)] focus:bg-[rgba(250,249,245,0.06)] disabled:opacity-50 transition-all"
+            className="w-full bg-[rgba(214,228,243,0.04)] border border-[rgba(214,228,243,0.08)] rounded-lg pl-3 pr-3 py-2 text-[12px] text-[#d6dfe9] placeholder:text-[#627181] focus:outline-none focus:border-[rgba(214,228,243,0.2)] focus:bg-[rgba(214,228,243,0.06)] disabled:opacity-50 transition-all"
           />
         </div>
         <button
           type="submit"
           disabled={!newRuleInput.trim() || isGenerating}
-          className="flex-shrink-0 px-3 py-2 rounded-lg bg-[rgba(250,249,245,0.06)] text-[#a09d96] hover:text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.12)] disabled:opacity-30 disabled:cursor-not-allowed transition-all text-[11px] font-medium flex items-center gap-1.5"
+          className="flex-shrink-0 px-3 py-2 rounded-lg bg-[rgba(214,228,243,0.06)] text-[#8d9cac] hover:text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.12)] disabled:opacity-30 disabled:cursor-not-allowed transition-all text-[11px] font-medium flex items-center gap-1.5"
           title="Add rule to AGENTS.md"
         >
           {isGenerating ? (
@@ -228,7 +228,7 @@ Guidelines:
         </button>
       </form>
       {generateError && (
-        <p className="text-[10px] text-[#E07070] mt-1.5 px-0.5">{generateError}</p>
+        <p className="text-[10px] text-[#e07070] mt-1.5 px-0.5">{generateError}</p>
       )}
     </div>
   );
@@ -236,7 +236,7 @@ Guidelines:
   if (loading) {
     return (
       <div className="flex flex-col h-full">
-        <div className="flex-1 flex items-center justify-center text-[12px] text-[#4a4844]">
+        <div className="flex-1 flex items-center justify-center text-[12px] text-[#627181]">
           <div className="flex items-center gap-2">
             <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
@@ -255,14 +255,14 @@ Guidelines:
       <div className="flex flex-col h-full">
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
           <div className="w-12 h-12 rounded-xl bg-[rgba(224,112,112,0.06)] flex items-center justify-center mb-3">
-            <RulesIcon className="w-5 h-5 text-[#E07070]" />
+            <RulesIcon className="w-5 h-5 text-[#e07070]" />
           </div>
-          <p className="text-[13px] text-[#a09d96] mb-1.5">Failed to load rules</p>
-          <p className="text-[11px] text-[#6c6a64] max-w-[220px] break-words">{error}</p>
+          <p className="text-[13px] text-[#8d9cac] mb-1.5">Failed to load rules</p>
+          <p className="text-[11px] text-[#627181] max-w-[220px] break-words">{error}</p>
           <button
             type="button"
             onClick={() => setRefreshKey((key) => key + 1)}
-            className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(250,249,245,0.06)] text-[11px] font-medium text-[#a09d96] hover:text-[#faf9f5] hover:bg-[rgba(250,249,245,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C]"
+            className="mt-3 px-3 py-1.5 rounded-lg bg-[rgba(214,228,243,0.06)] text-[11px] font-medium text-[#8d9cac] hover:text-[#eef3f8] hover:bg-[rgba(214,228,243,0.1)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
           >
             Retry
           </button>
@@ -276,13 +276,13 @@ Guidelines:
     return (
       <div className="flex flex-col h-full">
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
-          <div className="w-12 h-12 rounded-xl bg-[rgba(250,249,245,0.03)] flex items-center justify-center mb-3">
-            <RulesIcon className="w-5 h-5 text-[#4a4844]" />
+          <div className="w-12 h-12 rounded-xl bg-[rgba(214,228,243,0.03)] flex items-center justify-center mb-3">
+            <RulesIcon className="w-5 h-5 text-[#627181]" />
           </div>
-          <p className="text-[13px] text-[#6c6a64] mb-1.5">No rules found</p>
-          <p className="text-[11px] text-[#4a4844] max-w-[260px] mb-4 leading-relaxed">
+          <p className="text-[13px] text-[#627181] mb-1.5">No rules found</p>
+          <p className="text-[11px] text-[#627181] max-w-[260px] mb-4 leading-relaxed">
             Type a rule below and the AI will create{' '}
-            <span className="font-mono text-[#6c6a64]">AGENTS.md</span> for you automatically.
+            <span className="font-mono text-[#627181]">AGENTS.md</span> for you automatically.
           </p>
           <button
             type="button"
@@ -294,7 +294,7 @@ Guidelines:
                 console.error('Failed to create AGENTS.md', err);
               }
             }}
-            className="px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(250,249,245,0.05)] text-[#e8e4dc] hover:bg-[rgba(250,249,245,0.1)] transition-colors border border-[rgba(250,249,245,0.08)]"
+            className="px-3 py-1.5 text-[12px] font-medium rounded-lg bg-[rgba(214,228,243,0.05)] text-[#d6dfe9] hover:bg-[rgba(214,228,243,0.1)] transition-colors border border-[rgba(214,228,243,0.08)]"
           >
             Create AGENTS.md
           </button>
@@ -307,11 +307,11 @@ Guidelines:
   const selectedRule = rules.find((rule) => rule.id === activeSelectedId) ?? rules[0];
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#111110]">
+    <div className="w-full h-full flex flex-col bg-[#101820]">
       {/* Main content area */}
       <div className="flex-1 min-h-0 flex">
         {/* Rule list */}
-        <div className="w-1/3 min-w-0 h-full overflow-y-auto border-r border-[rgba(250,249,245,0.05)]">
+        <div className="w-1/3 min-w-0 h-full overflow-y-auto border-r border-[rgba(214,228,243,0.05)]">
           <div className="p-2 space-y-1">
             {rules.map((rule) => {
               const isSelected = rule.id === selectedRule.id;
@@ -322,15 +322,15 @@ Guidelines:
                   onClick={() => handleSelect(rule.id)}
                   className={`w-full text-left px-2 py-1.5 rounded-lg transition-colors border ${
                     isSelected
-                      ? 'bg-[rgba(250,249,245,0.08)] border-[rgba(250,249,245,0.08)]'
-                      : 'hover:bg-[rgba(250,249,245,0.04)] border-transparent'
+                      ? 'bg-[rgba(214,228,243,0.08)] border-[rgba(214,228,243,0.08)]'
+                      : 'hover:bg-[rgba(214,228,243,0.04)] border-transparent'
                   }`}
                   title={rule.path}
                 >
-                  <div className={`text-[12px] truncate ${isSelected ? 'text-[#e8e4dc]' : 'text-[#a09d96]'}`}>
+                  <div className={`text-[12px] truncate ${isSelected ? 'text-[#d6dfe9]' : 'text-[#8d9cac]'}`}>
                     {rule.name}
                   </div>
-                  <div className="text-[9px] text-[#4a4844] mt-0.5 truncate">{rule.source}</div>
+                  <div className="text-[9px] text-[#627181] mt-0.5 truncate">{rule.source}</div>
                 </button>
               );
             })}
@@ -339,15 +339,15 @@ Guidelines:
 
         {/* Rule preview */}
         <div className="w-2/3 min-w-0 h-full flex flex-col">
-          <div className="flex-shrink-0 px-3 py-2 border-b border-[rgba(250,249,245,0.05)]">
+          <div className="flex-shrink-0 px-3 py-2 border-b border-[rgba(214,228,243,0.05)]">
             <div className="flex items-center gap-2 min-w-0">
-              <RulesIcon className="w-4 h-4 text-[#6c6a64]" />
-              <span className="text-[12px] font-medium text-[#e8e4dc] truncate">{selectedRule.name}</span>
+              <RulesIcon className="w-4 h-4 text-[#627181]" />
+              <span className="text-[12px] font-medium text-[#d6dfe9] truncate">{selectedRule.name}</span>
             </div>
-            <div className="text-[10px] text-[#4a4844] truncate mt-0.5">{selectedRule.path}</div>
+            <div className="text-[10px] text-[#627181] truncate mt-0.5">{selectedRule.path}</div>
           </div>
           <div className="flex-1 min-h-0 overflow-auto">
-            <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#a09d96]">
+            <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all text-[#8d9cac]">
               <code>{selectedRule.content}</code>
             </pre>
           </div>

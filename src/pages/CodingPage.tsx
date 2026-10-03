@@ -20,10 +20,10 @@ export function CodingPage() {
   const { models, loading: modelsLoading } = useCloudModels(openRouterApiKey, openAiApiKey, claudeApiKey, localModels);
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#0A0A0A]">
-      {/* Title bar no longer exposes the Editor/Agent switch — the agentic
-          tab is the sole workspace. The editor tab code stays mounted in
-          CodingWindow (hidden) for future reuse. */}
+    <div className="flex flex-col h-full min-h-0 bg-[#070b10]">
+      {/* The agentic workspace (AgentTab) is the sole coding surface,
+          Codex-style. The legacy IDE pane was removed — AgentTab owns
+          projects, MCP, terminal, and sessions. */}
       <CustomTitleBar />
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         <CodingWindow categorizedModels={models} modelsLoading={modelsLoading} />

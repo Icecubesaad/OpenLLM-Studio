@@ -1,4 +1,5 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useOllamaHealth } from './hooks/useOllamaHealth';
 import { useAppStore } from './store/appStore';
 import { LandingPage } from './pages/LandingPage';
@@ -10,12 +11,16 @@ import { APP_VERSION, RELEASE_MANIFEST_URL, isRemoteVersionNewer } from './lib/r
 import { fetchReleaseManifest, listModels } from './lib/tauri';
 import { invoke, invokeUnpinned } from './lib/tauriInvoke';
 import { Onboarding, onboardingDone } from './components/Onboarding';
+import { BrandMark } from './components/brand/BrandMark';
+import { BootScreen, BootButton } from './components/brand/BootScreen';
+import { useDelayedFlag } from './components/brand/motion';
 
 const ModelLibraryPage = lazy(() => import('./pages/ModelLibraryPage').then(m => ({ default: m.ModelLibraryPage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const TeamAdminPage = lazy(() => import('./pages/TeamAdminPage').then(m => ({ default: m.TeamAdminPage })));
 
-type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings';
+type Page = 'landing' | 'library' | 'chat' | 'coding' | 'settings' | 'team';
 
 function App() {
   useOllamaHealth();
@@ -32,16 +37,19 @@ function App() {
   const [secretHydrationRetry, setSecretHydrationRetry] = useState(0);
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [dbPath, setDbPath] = useState<string>('');
+  // Path is resolved before the health check finishes; it only becomes the
+  // active dbPath once the database has proven it can open and write.
+  const [pendingDbPath, setPendingDbPath] = useState<string>('');
   const [dbPathError, setDbPathError] = useState<string | null>(null);
-  const [dbPathRetry, setDbPathRetry] = useState(0);
-  const [dbVitals, setDbVitals] = useState<{
-    ok: boolean;
-    open_ms: number; schema_ms: number; write_ms: number; total_ms: number;
-    journal_mode: string; user_version: number; agent_sessions: number; agent_messages: number;
-    error: string | null;
-  } | null>(null);
-  const [vitalsRetry, setVitalsRetry] = useState(0);
+  const [dbRetry, setDbRetry] = useState(0);
+  const [dbVitals, setDbVitals] = useState<DbVitals | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  // The shell mounts on first departure from the landing screen and then stays
+  // mounted, so navigating Home never tears down a running agent or a chat.
+  const shellMounted = useRef(false);
+  const chatOpened = useRef(false);
+  const libraryOpened = useRef(false);
+  const lastShellPage = useRef<Page>('coding');
   const openRouterKey = useAppStore((s) => s.openRouterApiKey);
 
   useEffect(() => {
@@ -92,40 +100,42 @@ function App() {
   }, [secretHydrationRetry, setSecretsReady]);
 
   useEffect(() => {
-    const getDbPath = async () => {
+    let cancelled = false;
+    (async () => {
+      let path: string;
       try {
-        const path = await invoke<string>('get_db_path');
-        console.log('[App] Database path:', path);
-        setDbPath(path);
-        // Prove the DB actually works before anything can fail at first send:
-        // open + schema + a real write, with timings shown on the load screen.
-        try {
-          const vitals = await invoke<{ ok: boolean; open_ms: number; schema_ms: number; write_ms: number; total_ms: number; journal_mode: string; user_version: number; agent_sessions: number; agent_messages: number; error: string | null }>('db_vitals');
-          console.log('[App] DB vitals:', JSON.stringify(vitals));
-          setDbVitals(vitals);
-        } catch (err) {
-          console.error('[App] DB vitals failed:', err);
-          setDbVitals({ ok: false, open_ms: 0, schema_ms: 0, write_ms: 0, total_ms: 0, journal_mode: '', user_version: 0, agent_sessions: 0, agent_messages: 0, error: err instanceof Error ? err.message : String(err) });
-        }
+        path = await invoke<string>('get_db_path');
       } catch (err) {
         // No silent split-brain fallback: a relative './openllm_studio.db' would
-        // fork chat history away from the real app-data DB. Stay on the loading
+        // fork chat history away from the real app-data DB. Stay on the boot
         // screen with the error instead of opening a phantom database.
         console.error('Failed to resolve database path:', err);
-        setDbPathError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) setDbPathError(err instanceof Error ? err.message : String(err));
+        return;
       }
+      if (cancelled) return;
+      setPendingDbPath(path);
+      // Prove the DB works (open + schema + a real write) before anything can
+      // fail at first send.
+      try {
+        const vitals = await invoke<DbVitals>('db_vitals');
+        if (cancelled) return;
+        setDbVitals(vitals);
+        if (vitals.ok) setDbPath(path);
+      } catch (err) {
+        console.error('[App] DB vitals failed:', err);
+        if (!cancelled) setDbVitals({ ...EMPTY_VITALS, ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
-    
-    getDbPath();
-  }, [dbPathRetry, vitalsRetry]);
+  }, [dbRetry]);
 
-  // First-run onboarding: once the environment is ready, show it until a
-  // provider is connected or the user dismisses it.
+  // First-run onboarding: show it as soon as the workspace is ready, until a
+  // provider is connected or the user skips.
   useEffect(() => {
-    if (dbPath && !onboardingDone()) {
-      const t = setTimeout(() => setShowOnboarding(true), 400);
-      return () => clearTimeout(t);
-    }
+    if (dbPath && !onboardingDone()) setShowOnboarding(true);
   }, [dbPath]);
 
   // Load optimization settings (incl. num_ctx) at app start so the agent
@@ -152,7 +162,13 @@ function App() {
 
   // Listen for navigation events from model cards / upgrade modal
   useEffect(() => {
-    const handleNavigateToChat = () => {
+    const handleNavigateToChat = (event: Event) => {
+      // "Use in chat" names the model it wants; ChatPage may not be mounted
+      // yet, so leave the choice where it can read it on mount.
+      const model = (event as CustomEvent<{ model?: string }>).detail?.model;
+      if (model) {
+        try { window.localStorage.setItem('selected-model', model); } catch { /* storage unavailable */ }
+      }
       setCurrentPage('chat');
     };
     const handleNavigateToSettings = () => {
@@ -216,98 +232,77 @@ function App() {
 
   // Keep a corrupted/future route from rendering a blank shell. The landing
   // surface is the safe entry point when no known page matches.
-  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings'] as Page[]).includes(currentPage)
+  const safePage: Page = (['landing', 'library', 'chat', 'coding', 'settings', 'team'] as Page[]).includes(currentPage)
     ? currentPage
     : 'landing';
 
   if (!secretsReady) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#141413]">
-        <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
-          <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
-          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
-          {secretsError ? (
-            <>
-              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
-                Could not load encrypted provider secrets: {secretsError}
-              </p>
-              <button
-                type="button"
-                onClick={() => setSecretHydrationRetry((attempt) => attempt + 1)}
-                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
-              >
-                Retry secret storage
-              </button>
-            </>
-          ) : (
-            <p className="text-xs text-[#6c6a64] font-mono">loading secure storage…</p>
-          )}
-        </div>
-      </div>
+      <BootScreen
+        status={secretsError ? 'Secure storage did not unlock.' : 'Unlocking secure storage…'}
+        error={secretsError ? `Could not load encrypted provider secrets: ${secretsError}` : null}
+        actions={
+          secretsError ? (
+            <BootButton onClick={() => setSecretHydrationRetry((attempt) => attempt + 1)}>
+              Retry secret storage
+            </BootButton>
+          ) : undefined
+        }
+      />
     );
   }
 
   if (!dbPath) {
+    const dbFailed = Boolean(dbVitals && !dbVitals.ok);
     return (
-      <div className="flex items-center justify-center h-full bg-[#141413]">
-        <div className="flex flex-col items-center gap-4 animate-fade-in-soft">
-          <img src="/animation-logo.gif" alt="OpenLLM Studio" className="w-20 h-20 rounded-md object-contain" />
-          <p className="font-display text-2xl text-[#e8e4dc] tracking-display">OpenLLM Studio</p>
-          <p className="text-xs text-[#6c6a64] font-mono">loading workspace…</p>
-          {dbVitals && (
-            <div className="mt-2 flex flex-col items-center gap-1 font-mono text-[11px]">
-              <span className={dbVitals.ok ? 'text-[#7bbf7b]' : 'text-[#E07070]'}>
-                {dbVitals.ok ? '✓' : '✗'} database {' '}
-                <span className="text-[#6c6a64]">
-                  open {dbVitals.open_ms}ms · schema {dbVitals.schema_ms}ms · write {dbVitals.write_ms}ms
-                </span>
-              </span>
-              {dbVitals.ok && (
-                <span className="text-[#4a4843]">
-                  journal {dbVitals.journal_mode || '?'} · v{dbVitals.user_version} · {dbVitals.agent_sessions} sessions · {dbVitals.agent_messages} messages
-                </span>
-              )}
-            </div>
-          )}
-          {dbPathError && (
+      <BootScreen
+        status={dbPathError || dbFailed ? 'Your workspace could not open.' : 'Opening your workspace…'}
+        error={
+          dbPathError
+            ? `Could not resolve the database path: ${dbPathError}`
+            : dbFailed
+              ? `Database check failed: ${dbVitals?.error ?? 'unknown error'}`
+              : null
+        }
+        actions={
+          dbPathError ? (
+            <BootButton
+              onClick={() => {
+                setDbPathError(null);
+                setDbRetry((n) => n + 1);
+              }}
+            >
+              Retry database connection
+            </BootButton>
+          ) : dbFailed ? (
             <>
-              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
-                Could not resolve the database path: {dbPathError}
-              </p>
-              <button
-                type="button"
+              <BootButton
                 onClick={() => {
-                  setDbPath('');
-                  setDbPathError(null);
-                  setDbPathRetry((attempt) => attempt + 1);
+                  setDbVitals(null);
+                  setDbRetry((n) => n + 1);
                 }}
-                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
-              >
-                Retry database connection
-              </button>
-            </>
-          )}
-          {dbVitals && !dbVitals.ok && (
-            <>
-              <p className="text-xs text-[#E07070] font-mono max-w-[420px] text-center">
-                Database check failed: {dbVitals.error}
-              </p>
-              <button
-                type="button"
-                onClick={() => { setDbVitals(null); setVitalsRetry((n) => n + 1); }}
-                className="rounded-lg bg-[#252320] px-3 py-1.5 text-xs text-[#e8e4dc] hover:bg-[#302d29]"
               >
                 Run database check again
-              </button>
+              </BootButton>
+              {pendingDbPath && (
+                <BootButton onClick={() => setDbPath(pendingDbPath)}>Continue anyway</BootButton>
+              )}
             </>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+        details={dbVitals ? <DbVitalsDetails vitals={dbVitals} /> : undefined}
+      />
     );
   }
 
+  if (safePage !== 'landing') shellMounted.current = true;
+  if (safePage === 'chat') chatOpened.current = true;
+  if (safePage === 'library') libraryOpened.current = true;
+  if (safePage !== 'landing') lastShellPage.current = safePage;
+  const onLanding = safePage === 'landing';
+
   return (
-    <div className="h-full overflow-hidden bg-[#141413]">
+    <div className="h-full overflow-hidden bg-[#0b1118]">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       {/* P1-3: surfaces the upgrade modal when a Rust gate error fires. */}
       <UpgradeModal />
@@ -317,48 +312,56 @@ function App() {
           onFinished={() => setShowOnboarding(false)}
         />
       )}
-      {safePage === 'landing' ? (
-        <ErrorBoundary label="Landing" compact>
-          <LandingPage onNavigate={setCurrentPage} />
+      {onLanding && (
+        <ErrorBoundary label="Home" compact>
+          <LandingPage
+            onNavigate={setCurrentPage}
+            resume={shellMounted.current ? { label: PAGE_LABELS[lastShellPage.current], go: () => setCurrentPage(lastShellPage.current) } : undefined}
+          />
         </ErrorBoundary>
-      ) : (
-        <div className="flex h-full overflow-hidden">
-          {/* The title-bar logo toggle also collapses the page rail, zcode-style. */}
+      )}
+      {shellMounted.current && (
+        <div className="flex h-full overflow-hidden" style={{ display: onLanding ? 'none' : undefined }}>
+          {/* The title-bar logo toggle also collapses the page rail. */}
           <div
-            className="overflow-hidden transition-[width] duration-200 ease-editorial shrink-0"
+            className={`shrink-0 transition-[width] duration-200 ${appSidebarOpen ? '' : 'overflow-hidden'}`}
             style={{ width: appSidebarOpen ? 64 : 0 }}
           >
             <SideNav currentPage={safePage} onNavigate={setCurrentPage} updateAvailable={Boolean(releaseUpdate)} />
           </div>
-          
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {safePage === 'library' && (
-              <ErrorBoundary label="Models" compact>
-                <Suspense fallback={<PageLoader />}>
-                  <ModelLibraryPage />
-                </Suspense>
-              </ErrorBoundary>
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {/* Models stays mounted once opened: its listeners are what finish
+                a download that is still running after the user navigates away. */}
+            {(safePage === 'library' || libraryOpened.current) && (
+              <div
+                className="h-full min-h-0 flex-col overflow-hidden"
+                style={{ display: safePage === 'library' ? 'flex' : 'none' }}
+              >
+                <ErrorBoundary label="Models" compact>
+                  <Suspense fallback={<PageLoader />}>
+                    <ModelLibraryPage active={safePage === 'library'} />
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
             )}
-            {safePage === 'chat' ? (
-              <ErrorBoundary label="Chat" compact>
-                <Suspense fallback={<PageLoader />}>
-                  <ChatPage dbPath={dbPath} />
-                </Suspense>
-              </ErrorBoundary>
-            ) : (
-              // Keep ChatPage mounted (hidden) so the active conversation survives
-              // navigating to another section and back. State lives in the global
-              // store, so this preserves the open chat without a DB re-read.
-              // It still needs its own Suspense boundary because ChatPage is lazy.
-              <div style={{ display: 'none' }} className="h-full">
-                <Suspense fallback={null}>
-                  <ChatPage dbPath={dbPath} />
-                </Suspense>
+            {/* Chat stays mounted once opened so the open conversation and any
+                reply that is still streaming survive a trip to another page. */}
+            {(safePage === 'chat' || chatOpened.current) && (
+              <div
+                className="h-full min-h-0 flex-col overflow-hidden"
+                style={{ display: safePage === 'chat' ? 'flex' : 'none' }}
+              >
+                <ErrorBoundary label="Chat" compact>
+                  <Suspense fallback={<PageLoader />}>
+                    <ChatPage dbPath={dbPath} />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             )}
             {/* Keep CodingPage always mounted to preserve terminal/PTY sessions across page switches */}
-            <div style={{ display: safePage === 'coding' ? '' : 'none' }} className="h-full min-h-0 flex flex-col overflow-hidden">
-              <ErrorBoundary label="Code" compact>
+            <div style={{ display: safePage === 'coding' ? '' : 'none' }} className="flex h-full min-h-0 flex-col overflow-hidden">
+              <ErrorBoundary label="Agent" compact>
                 <CodingPage />
               </ErrorBoundary>
             </div>
@@ -369,6 +372,13 @@ function App() {
                 </Suspense>
               </ErrorBoundary>
             )}
+            {safePage === 'team' && (
+              <ErrorBoundary label="Team" compact>
+                <Suspense fallback={<PageLoader />}>
+                  <TeamAdminPage />
+                </Suspense>
+              </ErrorBoundary>
+            )}
           </div>
         </div>
       )}
@@ -376,16 +386,74 @@ function App() {
   );
 }
 
-function PageLoader() {
+const PAGE_LABELS: Record<Page, string> = {
+  landing: 'Home',
+  coding: 'the agent',
+  chat: 'chat',
+  library: 'models',
+  settings: 'settings',
+  team: 'team',
+};
+
+interface DbVitals {
+  ok: boolean;
+  open_ms: number;
+  schema_ms: number;
+  write_ms: number;
+  total_ms: number;
+  journal_mode: string;
+  user_version: number;
+  agent_sessions: number;
+  agent_messages: number;
+  error: string | null;
+}
+
+const EMPTY_VITALS: DbVitals = {
+  ok: true,
+  open_ms: 0,
+  schema_ms: 0,
+  write_ms: 0,
+  total_ms: 0,
+  journal_mode: '',
+  user_version: 0,
+  agent_sessions: 0,
+  agent_messages: 0,
+  error: null,
+};
+
+function DbVitalsDetails({ vitals }: { vitals: DbVitals }) {
+  const rows: Array<[string, string]> = [
+    ['Database', vitals.ok ? 'ready' : 'failed'],
+    ['Open', `${vitals.open_ms} ms`],
+    ['Schema', `${vitals.schema_ms} ms`],
+    ['Write', `${vitals.write_ms} ms`],
+    ['Journal mode', vitals.journal_mode || 'unknown'],
+    ['Schema version', String(vitals.user_version)],
+    ['Sessions', String(vitals.agent_sessions)],
+    ['Messages', String(vitals.agent_messages)],
+  ];
   return (
-    <div className="flex items-center justify-center h-full bg-[#1a1a18]">
-      <div className="flex flex-col items-center gap-3 animate-fade-in-soft">
-        <img
-          src="/animation-logo.gif"
-          alt="Loading"
-          className="w-32 h-32 object-contain"
-        />
-        <p className="text-xs text-[#6c6a64] font-mono">loading…</p>
+    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-[#627181]">{label}</dt>
+          <dd className="text-right text-[#d6dfe9]">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function PageLoader() {
+  // Route chunks load in well under a second; only show the loader if one
+  // actually takes a moment.
+  const visible = useDelayedFlag(true, 250);
+  if (!visible) return <div className="h-full bg-[#0b1118]" />;
+  return (
+    <div className="flex h-full items-center justify-center bg-[#0b1118]">
+      <div className="flex items-center gap-3 text-[13px] text-[#8d9cac]" role="status">
+        <BrandMark size={22} spinning />
+        Loading…
       </div>
     </div>
   );
@@ -394,8 +462,37 @@ function PageLoader() {
 interface NavItem {
   id: Page;
   label: string;
-  icon: React.ReactNode;
+  icon: ReactNode;
 }
+
+function NavIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg
+      className="h-5 w-5"
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 24 24"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+const TOP_ITEMS: NavItem[] = [
+  { id: 'landing', label: 'Home', icon: <NavIcon><path d="M3.5 11.2 12 4l8.5 7.2M5.5 9.8V19a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.8M10 20v-5.5h4V20" /></NavIcon> },
+  { id: 'coding', label: 'Agent', icon: <NavIcon><path d="m5 8 4.5 4L5 16M12.5 17H19" /><rect x="2.5" y="3.5" width="19" height="17" rx="3" /></NavIcon> },
+  { id: 'chat', label: 'Chat', icon: <NavIcon><path d="M20.5 11.5a7.7 7.7 0 0 1-8.2 7.6 8.6 8.6 0 0 1-3-.6L4 20l1.4-4.3a7.6 7.6 0 0 1-.9-4.2A7.9 7.9 0 0 1 12.5 4a8 8 0 0 1 8 7.5Z" /></NavIcon> },
+  { id: 'library', label: 'Models', icon: <NavIcon><path d="M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5ZM3.5 12 12 16.5 20.5 12M3.5 16 12 20.5 20.5 16" /></NavIcon> },
+];
+
+const BOTTOM_ITEMS: NavItem[] = [
+  { id: 'team', label: 'Team', icon: <NavIcon><path d="M16 19v-1.2a3.8 3.8 0 0 0-3.8-3.8H7.8A3.8 3.8 0 0 0 4 17.8V19M10 11a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4ZM20 19v-1.2a3.8 3.8 0 0 0-2.8-3.7M15.5 4.8a3.2 3.2 0 0 1 0 6.2" /></NavIcon> },
+  { id: 'settings', label: 'Settings', icon: <NavIcon><path d="M4 7h8m4 0h4M4 17h3m4 0h9" /><circle cx="14" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></NavIcon> },
+];
 
 function SideNav({
   currentPage,
@@ -407,107 +504,69 @@ function SideNav({
   updateAvailable: boolean;
 }) {
   const setActiveMainTab = useAppStore((s) => s.setActiveMainTab);
+  const [tip, setTip] = useState<{ label: string; x: number; y: number } | null>(null);
 
-  const topItems: NavItem[] = [
-    {
-      id: 'library',
-      label: 'Models',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'chat',
-      label: 'Chat',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'coding',
-      label: 'Code',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="m9 8-5 4 5 4M15 8l5 4-5 4M13 6l-2 12" />
-        </svg>
-      ),
-    },
-  ];
-
-  const bottomItems: NavItem[] = [
-    {
-      id: 'settings',
-      label: 'Settings',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.6}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-      ),
-    },
-  ];
+  const showTip = (label: string, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setTip({ label, x: r.right + 10, y: r.top + r.height / 2 });
+  };
 
   const renderItem = (item: NavItem) => {
     const active = currentPage === item.id;
-    const showUpdateDot = item.id === 'settings' && updateAvailable;
-    
-    const handleClick = () => {
-      onNavigate(item.id);
-      if (item.id === 'coding') {
-        setActiveMainTab('agent');
-        // Do NOT auto-open the most recent project here. That resurrected
-        // "deleted" projects from localStorage and re-upserted them into the DB
-        // as soon as the user clicked Code. Workspace is restored only via:
-        // - explicit Open Folder / landing recent click
-        // - openllm-last-workspace-root if the user never cleared it
-      }
-    };
+    const hasUpdate = item.id === 'settings' && updateAvailable;
+    const accessibleName = hasUpdate ? `${item.label}, update available` : item.label;
 
     return (
-      <div key={item.id} className="relative group">
-        <button
-          onClick={handleClick}
-          data-testid={`nav-${item.id}`}
-          className={`group/btn relative w-12 h-12 mx-auto flex flex-col items-center justify-center gap-1 rounded-xl transition-[background-color,color,transform] duration-200 ease-editorial focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C15F3C] active:scale-[0.96] ${
-            active
-              ? 'text-[#faf9f5]'
-              : 'text-[#6c6a64] hover:text-[#e8e4dc] hover:bg-[#1f1e1b]'
-          }`}
-          aria-label={item.label}
-          aria-current={active ? 'page' : undefined}
-        >
-          <span
-            className={`absolute -left-2 top-1/2 -translate-y-1/2 h-5 w-0.5 rounded-r-full bg-[#C15F3C] transition-all duration-300 ease-editorial ${
-              active ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
-            }`}
-          />
-          {showUpdateDot && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#C15F3C] ring-2 ring-[#1a1a18]" />
-          )}
-          <span className={`transition-transform duration-300 ease-editorial ${active ? 'text-[#C15F3C]' : ''}`}>
-            {item.icon}
-          </span>
-        </button>
-        <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2 py-1 rounded-md bg-[#252320] border border-[rgba(250,249,245,0.07)] text-[11px] font-medium text-[#e8e4dc] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-50">
-          {item.label}
-        </span>
-      </div>
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          onNavigate(item.id);
+          // Do NOT auto-open the most recent project here: that resurrected
+          // "deleted" projects from localStorage. The workspace is restored
+          // only through an explicit open or a recent-project click.
+          if (item.id === 'coding') setActiveMainTab('agent');
+        }}
+        onMouseEnter={(e) => showTip(accessibleName, e.currentTarget)}
+        onMouseLeave={() => setTip(null)}
+        onFocus={(e) => showTip(accessibleName, e.currentTarget)}
+        onBlur={() => setTip(null)}
+        data-testid={`nav-${item.id}`}
+        aria-label={accessibleName}
+        aria-current={active ? 'page' : undefined}
+        className={`relative mx-auto flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] ${
+          active ? 'bg-[#1c2733] text-[#f7a41d]' : 'text-[#8d9cac] hover:bg-[#151e27] hover:text-[#eef3f8]'
+        }`}
+      >
+        {active && <span aria-hidden="true" className="absolute -left-[11px] top-2 bottom-2 w-[3px] rounded-r-full bg-[#f7a41d]" />}
+        {item.icon}
+        {hasUpdate && (
+          <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#f7a41d] ring-2 ring-[#101820]" />
+        )}
+      </button>
     );
   };
 
   return (
-    <nav className="w-16 bg-[#1a1a18] border-r border-[rgba(250,249,245,0.05)] flex flex-col items-stretch py-4 relative">
-      <div className="flex flex-col items-stretch gap-1">
-        {topItems.map(renderItem)}
-      </div>
+    <nav
+      aria-label="Main"
+      className="relative flex h-full w-16 flex-col items-stretch border-r border-[rgba(214,228,243,0.07)] bg-[#101820] py-3"
+    >
+      <div className="flex flex-col items-stretch gap-1.5">{TOP_ITEMS.map(renderItem)}</div>
       <div className="flex-1" />
-      <div className="flex flex-col items-stretch gap-1">
-        {bottomItems.map(renderItem)}
-      </div>
+      <div className="flex flex-col items-stretch gap-1.5">{BOTTOM_ITEMS.map(renderItem)}</div>
+      {/* Portaled so the collapsing rail wrapper can never clip it. */}
+      {tip &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{ left: tip.x, top: tip.y }}
+            className="pointer-events-none fixed z-[200] -translate-y-1/2 whitespace-nowrap rounded-md border border-[rgba(214,228,243,0.12)] bg-[#1c2733] px-2 py-1 text-[12px] font-medium text-[#eef3f8] shadow-[0_6px_18px_rgba(0,0,0,0.4)]"
+          >
+            {tip.label}
+          </div>,
+          document.body,
+        )}
     </nav>
   );
 }

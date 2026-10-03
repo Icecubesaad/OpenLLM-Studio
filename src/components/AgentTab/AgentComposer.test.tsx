@@ -125,7 +125,7 @@ describe('AgentComposer model dropdown', () => {
 
   it('displays a local model id when a local model is selected', () => {
     renderComposer({ selectedModel: 'qwen2' });
-    expect(screen.getByText('qwen2')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Model: qwen2' })).toBeInTheDocument();
   });
 
   it('opens the dropdown and calls onModelChange with the selected model id', async () => {
@@ -156,12 +156,11 @@ describe('AgentComposer context chips', () => {
     mockedRunGitCommand.mockClear();
   });
 
-  it('renders the project name as a non-interactive label (not a button)', () => {
-    renderComposer({ projectName: 'my-cool-project', hasMessages: false });
-    const label = screen.getByText('my-cool-project');
-    expect(label).toBeInTheDocument();
-    // The chip must not be a clickable button (it used to open the folder dialog).
-    expect(label.closest('button')).toBeNull();
+  it('shows the engine strip with the model name and quantization when the id carries one', () => {
+    renderComposer({ selectedModel: 'qwen2.5-coder:7b-instruct-q4_K_M' });
+    const strip = screen.getByTestId('engine-strip');
+    expect(strip).toHaveTextContent('qwen2.5-coder:7b-instruct');
+    expect(strip).toHaveTextContent('Q4_K_M');
   });
 
   it('keeps the branch pill interactive', () => {

@@ -28,6 +28,7 @@ impl OptimizationCalculator {
                 use_flash_attention: true,
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
+                available_gpus: hardware.available_gpus.clone(),
                 use_no_mmap: true,  // dedicated GPU: avoid mmap page-fault jitter
                 // SG-1: allow concurrent subagent inference when VRAM permits.
                 // --cont-batching (default) handles fewer concurrent requests
@@ -59,6 +60,7 @@ impl OptimizationCalculator {
                 use_flash_attention: false,
                 use_speculative_decoding: false,
                 use_prompt_caching: true,
+                available_gpus: hardware.available_gpus.clone(),
                 use_no_mmap: false, // CPU: mmap can speed cold load
                 parallel_slots: 1,
                 cache_type_k: "auto".to_string(),
@@ -132,6 +134,7 @@ impl OptimizationCalculator {
             use_fit: settings.use_fit,
             n_cpu_moe: settings.n_cpu_moe,
             ubatch_size: settings.ubatch_size,
+            available_gpus: hardware.and_then(|h| h.available_gpus.clone()),
         }
     }
 

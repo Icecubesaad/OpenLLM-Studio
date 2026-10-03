@@ -1770,8 +1770,17 @@ describe('AgentRunner', () => {
 
     await runner.run([{ role: 'user', content: 'fix the bug and run tests' }]);
 
+    // foldSystemMessages merges mid-history system messages into the head
+    // system message (strict OpenAI-compatible servers reject system messages
+    // after the first entry), so detect the WM block wherever it lives.
     const wmBlocks = captured.flatMap((msgs) =>
-      msgs.filter((m) => m.content?.startsWith('[WORKING MEMORY]')),
+      msgs
+        .filter((m) => m.content?.includes('[WORKING MEMORY]'))
+        .map((m) => {
+          const content = m.content ?? '';
+          const idx = content.indexOf('[WORKING MEMORY]');
+          return { content: idx >= 0 ? content.slice(idx) : content };
+        }),
     );
     expect(wmBlocks.length).toBeGreaterThan(0);
     // The final working-memory block (after compaction fired) must be a full

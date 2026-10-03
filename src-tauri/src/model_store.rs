@@ -307,10 +307,17 @@ pub fn scan_external_path_for_gguf(path: &Path) -> Result<Vec<Model>, AppError> 
         scan_dir(path, 0, &mut models, &mut file_count);
     }
 
-    // A split GGUF contributes one file per shard, but the picker needs one
-    // model entry. Preserve the first result for every derived model name.
-    let mut seen_names = std::collections::HashSet::new();
-    models.retain(|model| seen_names.insert(model.name.clone()));
+    // A split/sharded GGUF contributes one file per shard, but the picker
+    // needs one model entry. Deduplicate by derived model name: keep the
+    // first occurrence and accumulate the total size across shards.
+    let mut unique: std::collections::HashMap<String, Model> = std::collections::HashMap::new();
+    for model in models {
+        unique
+            .entry(model.name.clone())
+            .and_modify(|existing| existing.size += model.size)
+            .or_insert(model);
+    }
+    let models: Vec<Model> = unique.into_values().collect();
 
     eprintln!(
         "[scan_external] found {} models, scanned {} gguf files",
@@ -330,8 +337,8 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    // An explicitly selected root may itself be hidden (including tempfile
-    // roots); only skip hidden descendants.
+    // An explicitly selected root may itself be hidden (e.g., tempfile roots
+    // or hidden import folders); only skip hidden descendants while recursing.
     if depth > 0 && dir_name.starts_with('.') {
         return;
     }
@@ -359,6 +366,7 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
         // Skip symlinks — only when we're sure it IS one. Use the stdlib
         // method that doesn't panic on unavailable metadata (e.g. OneDrive).
         if path.is_symlink() {
+            eprintln!("[scan_dir debug] skipping symlink: {}", path.display());
             continue;
         }
 
@@ -366,6 +374,7 @@ fn scan_dir(dir: &Path, depth: usize, models: &mut Vec<Model>, file_count: &mut 
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
+        eprintln!("[scan_dir debug] entry: {} is_dir={} is_file={}", path.display(), path.is_dir(), path.is_file());
 
         if path.is_dir() {
             if file_name.starts_with('.') {
@@ -582,8 +591,9 @@ fn find_gguf_in_dir(
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
 
-    // An explicitly selected root may itself be hidden; only skip hidden
-    // descendants while walking it.
+    // An explicitly selected root may itself be hidden (often a hidden
+    // tempdir or dot-folder import); only skip hidden descendants while
+    // walking it.
     if depth > 0 && dir_name.starts_with('.') {
         return Ok(None);
     }
@@ -709,18 +719,12 @@ fn scan_ollama_dir(root: &Path, models: &mut Vec<Model>, file_count: &mut usize)
     let manifests_dir = root.join("manifests");
     let blobs_dir = root.join("blobs");
     eprintln!("[scan_ollama] scanning ollama dir: {}", root.display());
-    scan_ollama_manifests(
-        &manifests_dir,
-        &manifests_dir,
-        &blobs_dir,
-        models,
-        file_count,
-    );
+    scan_ollama_manifests(&manifests_dir, &manifests_dir, &blobs_dir, models, file_count);
 }
 
 fn scan_ollama_manifests(
-    dir: &Path,
     manifests_root: &Path,
+    dir: &Path,
     blobs_dir: &Path,
     models: &mut Vec<Model>,
     file_count: &mut usize,
@@ -741,7 +745,7 @@ fn scan_ollama_manifests(
         let path = entry.path();
 
         if path.is_dir() {
-            scan_ollama_manifests(&path, manifests_root, blobs_dir, models, file_count);
+            scan_ollama_manifests(manifests_root, &path, blobs_dir, models, file_count);
         } else if path.is_file() {
             *file_count += 1;
             if *file_count > 500 {
@@ -1029,7 +1033,7 @@ mod tests {
                 {
                     "mediaType": "application/vnd.ollama.image.model",
                     "digest": digest,
-                    "size": 4661211424i64
+                    "size": 4661211424_i64
                 },
                 {
                     "mediaType": "application/vnd.ollama.image.license",

@@ -1,10 +1,19 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "@fontsource-variable/bricolage-grotesque/wdth.css";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
 import "./lib/monaco-setup";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./index.css";
 import "streamdown/styles.css";
+import { installTauriBrowserShim } from "./lib/tauriBrowserShim";
+
+if (import.meta.env.DEV) installTauriBrowserShim();
 
 // APP-04: Capture unhandled errors / rejections so silent Tauri invoke
 // failures surface instead of becoming "it just stopped working".

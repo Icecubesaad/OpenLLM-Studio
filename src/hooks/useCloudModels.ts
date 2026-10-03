@@ -182,6 +182,9 @@ async function fetchClaudeModels(apiKey: string, signal: AbortSignal): Promise<C
       headers: {
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
+        // The webview is a browser origin; Anthropic rejects its CORS
+        // preflight (and the model list comes back empty) without this.
+        'anthropic-dangerous-direct-browser-access': 'true',
       },
       signal,
     });

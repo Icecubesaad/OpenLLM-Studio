@@ -14,6 +14,7 @@ import {
   type ChatCompletionResult,
   readWorkspaceFile,
 } from './tauri';
+import { foldSystemMessages } from './messageCompat';
 import { parseToolCallsFromResponse } from './toolCallParser';
 import { getToolsForModel, adaptToolsForModel, type AgentMode } from './tools';
 import { AgentPhase } from './agentState';
@@ -1774,7 +1775,7 @@ export class AgentRunner {
             try {
               result = await brain.wrapLlmCall(() => codingAgentChat(
                 modelName,
-                chatMessages,
+                foldSystemMessages(chatMessages),
                 getToolsForPhase(currentPhase, step),
                 apiKey,
                 provParam,

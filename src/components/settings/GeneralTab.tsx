@@ -1,0 +1,174 @@
+import { useEffect, useMemo, useState } from 'react';
+import { getUserProfile, setUserProfile } from '../../lib/tauri';
+import { isLikelyEmail, isValidHttpUrl, loadProxySettings, saveProxySettings, type ProxyForm } from '../../lib/enterpriseIpc';
+import { BackupSection } from '../BackupSection';
+import {
+  Button,
+  Field,
+  PageHeader,
+  SaveStatus,
+  Section,
+  SettingsGroup,
+  SettingsRow,
+  TextInput,
+  useSaveState,
+} from './SettingsKit';
+
+const EMPTY_PROXY: ProxyForm = { httpProxy: '', httpsProxy: '', noProxy: '' };
+
+export function GeneralTab() {
+  const [profile, setProfile] = useState({ name: '', email: '' });
+  const [profileBase, setProfileBase] = useState({ name: '', email: '' });
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [proxy, setProxy] = useState<ProxyForm>(EMPTY_PROXY);
+  const [proxyBase, setProxyBase] = useState<ProxyForm>(EMPTY_PROXY);
+  const [proxyLoadError, setProxyLoadError] = useState<string | null>(null);
+  const profileSave = useSaveState();
+  const proxySave = useSaveState();
+
+  useEffect(() => {
+    let cancelled = false;
+    getUserProfile()
+      .then((p) => {
+        if (cancelled) return;
+        const next = { name: p?.name ?? '', email: p?.email ?? '' };
+        setProfile(next);
+        setProfileBase(next);
+      })
+      .catch((e) => !cancelled && setProfileLoadError(String(e)));
+    loadProxySettings()
+      .then((p) => {
+        if (cancelled) return;
+        setProxy(p);
+        setProxyBase(p);
+      })
+      .catch((e) => !cancelled && setProxyLoadError(String(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const profileDirty = profile.name !== profileBase.name || profile.email !== profileBase.email;
+  const emailError = profile.email.trim() && !isLikelyEmail(profile.email.trim()) ? 'Enter an email like you@company.com.' : null;
+
+  const proxyDirty = useMemo(
+    () => proxy.httpProxy !== proxyBase.httpProxy || proxy.httpsProxy !== proxyBase.httpsProxy || proxy.noProxy !== proxyBase.noProxy,
+    [proxy, proxyBase],
+  );
+  const proxyErrors = {
+    httpProxy: proxy.httpProxy.trim() && !isValidHttpUrl(proxy.httpProxy.trim()) ? 'Start with http:// or https://, for example http://proxy:8080.' : null,
+    httpsProxy: proxy.httpsProxy.trim() && !isValidHttpUrl(proxy.httpsProxy.trim()) ? 'Start with http:// or https://, for example https://proxy:8443.' : null,
+  };
+  const proxyInvalid = Boolean(proxyErrors.httpProxy || proxyErrors.httpsProxy);
+
+  const saveProfile = async () => {
+    const next = { name: profile.name.trim(), email: profile.email.trim() };
+    const result = await profileSave.run(() => setUserProfile(next.name, next.email));
+    if (result.ok) {
+      setProfile(next);
+      setProfileBase(next);
+    }
+  };
+
+  const saveProxy = async () => {
+    const next: ProxyForm = {
+      httpProxy: proxy.httpProxy.trim(),
+      httpsProxy: proxy.httpsProxy.trim(),
+      noProxy: proxy.noProxy.trim(),
+    };
+    const result = await proxySave.run(() => saveProxySettings(next));
+    if (result.ok) {
+      setProxy(next);
+      setProxyBase(next);
+    }
+  };
+
+  const clearProxy = async () => {
+    const result = await proxySave.run(() => saveProxySettings(EMPTY_PROXY));
+    if (result.ok) {
+      setProxy(EMPTY_PROXY);
+      setProxyBase(EMPTY_PROXY);
+    }
+  };
+
+  const proxyConfigured = Boolean(proxyBase.httpProxy || proxyBase.httpsProxy || proxyBase.noProxy);
+
+  return (
+    <div>
+      <PageHeader title="General" description="Your profile, how Studio reaches the internet, and backups of your data." />
+
+      <Section id="profile" title="Profile" description="Shown in the app and attached to exports from this computer.">
+        {profileLoadError && <p className="mb-2 text-[12px] text-[#e07070]">Couldn’t load your saved profile: {profileLoadError}</p>}
+        <SettingsGroup>
+          <SettingsRow title="Name" labelFor="profile-name" description="How you appear in Studio.">
+            <TextInput
+              id="profile-name"
+              value={profile.name}
+              onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))}
+              placeholder="Your name"
+              autoComplete="name"
+              className="w-[280px]"
+            />
+          </SettingsRow>
+          <SettingsRow title="Email" labelFor="profile-email" description="Used for support and license messages.">
+            <div className="w-[280px] max-w-full">
+              <TextInput
+                id="profile-email"
+                type="email"
+                value={profile.email}
+                onChange={(e) => setProfile((p) => ({ ...p, email: e.target.value }))}
+                placeholder="you@company.com"
+                autoComplete="email"
+                aria-invalid={emailError ? true : undefined}
+                aria-describedby={emailError ? 'profile-email-error' : undefined}
+              />
+              {emailError && (
+                <p id="profile-email-error" role="alert" className="mt-1.5 text-[12px] text-[#e07070]">
+                  {emailError}
+                </p>
+              )}
+            </div>
+          </SettingsRow>
+        </SettingsGroup>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={() => void saveProfile()} disabled={!profileDirty || Boolean(emailError)} loading={profileSave.saving}>
+            Save profile
+          </Button>
+          <SaveStatus state={profileSave.state} error={profileSave.error} savedText="Profile saved" fix="Try again." />
+        </div>
+      </Section>
+
+      <Section
+        id="proxy"
+        title="Network proxy"
+        description="Only needed on company or school networks that route web traffic through a proxy. Leave blank otherwise."
+      >
+        {proxyLoadError && <p className="mb-2 text-[12px] text-[#e07070]">Couldn’t load your saved proxy settings: {proxyLoadError}</p>}
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field label="HTTP proxy" htmlFor="proxy-http" error={proxyErrors.httpProxy}>
+            <TextInput id="proxy-http" value={proxy.httpProxy} onChange={(e) => setProxy((p) => ({ ...p, httpProxy: e.target.value }))} placeholder="http://proxy:8080" spellCheck={false} aria-invalid={proxyErrors.httpProxy ? true : undefined} />
+          </Field>
+          <Field label="HTTPS proxy" htmlFor="proxy-https" error={proxyErrors.httpsProxy}>
+            <TextInput id="proxy-https" value={proxy.httpsProxy} onChange={(e) => setProxy((p) => ({ ...p, httpsProxy: e.target.value }))} placeholder="https://proxy:8443" spellCheck={false} aria-invalid={proxyErrors.httpsProxy ? true : undefined} />
+          </Field>
+          <Field label="Skip the proxy for" htmlFor="proxy-skip" hint="Comma-separated hosts, like internal tools." className="md:col-span-2">
+            <TextInput id="proxy-skip" value={proxy.noProxy} onChange={(e) => setProxy((p) => ({ ...p, noProxy: e.target.value }))} placeholder="localhost,127.0.0.1" spellCheck={false} />
+          </Field>
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={() => void saveProxy()} disabled={!proxyDirty || proxyInvalid} loading={proxySave.saving}>
+            Save proxy
+          </Button>
+          <Button variant="ghost" onClick={() => void clearProxy()} disabled={proxySave.saving || (!proxyConfigured && !proxyDirty)}>
+            Clear proxy
+          </Button>
+          <SaveStatus state={proxySave.state} error={proxySave.error} savedText="Proxy settings saved" fix="Check the addresses and try again." />
+        </div>
+      </Section>
+
+      <div className="mt-10">
+        <BackupSection />
+      </div>
+    </div>
+  );
+}

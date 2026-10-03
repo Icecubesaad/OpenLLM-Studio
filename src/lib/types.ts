@@ -177,4 +177,310 @@ export interface ChatOptions {
   num_gpu?: number;
   num_batch?: number;
   num_thread?: number;
+  /** When true, request that the backend distribute inference across the cluster. */
+  cluster?: boolean;
 }
+
+// Semantic search types
+export interface SemanticSearchResult {
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  content: string;
+  score: number;
+}
+
+export interface IndexingStats {
+  files_indexed: number;
+  chunks_indexed: number;
+  chunks_deleted: number;
+  errors: string[];
+}
+
+export type InferenceBackend = 'llama_cpp' | 'vllm' | 'sglang';
+
+export interface SharedInferenceEndpoint {
+  id: string;
+  backend: InferenceBackend;
+  name: string;
+  base_url: string;
+  model: string;
+  api_key?: string;
+  health_url?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TeamEnforcementConfig {
+  force_local_only: boolean;
+  enforce_shared_model_host: boolean;
+  shared_model_host_url?: string;
+  allowed_models?: string[];
+  blocked_cloud_providers?: string[];
+  endpoint_id?: string;
+  endpoint?: SharedInferenceEndpoint;
+  updated_at: number;
+}
+
+// Agent session save/resume types
+export interface AgentSession {
+  id: string;
+  title: string;
+  model_name: string;
+  workspace_root: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentMessageRow {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  tool_calls_json?: string;
+  created_at: string;
+}
+
+export interface SavedAgentSession {
+  id: string;
+  session_id: string;
+  title: string;
+  model_name: string;
+  workspace_root: string;
+  checkpoint_ref?: string;
+  messages: AgentMessageRow[];
+  tool_calls: unknown[];
+  metadata: Record<string, unknown>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface GitBridgeSettings {
+  workspace_root: string;
+  remote_name: string;
+  default_branch: string;
+  pr_template?: string;
+  updated_at: number;
+}
+
+export interface GitBridgeRemote {
+  id: string;
+  workspace_root: string;
+  remote_name: string;
+  remote_url: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface GitBranchRequest {
+  workspace_root: string;
+  branch_name: string;
+  base_branch?: string;
+}
+
+export interface GitCommitRequest {
+  workspace_root: string;
+  message: string;
+  files?: string[];
+}
+
+export interface GitPushRequest {
+  workspace_root: string;
+  remote_name?: string;
+  branch_name: string;
+}
+
+export interface GitPullRequest {
+  workspace_root: string;
+  remote_name?: string;
+  branch_name?: string;
+}
+
+export interface CreatePrRequest {
+  workspace_root: string;
+  title: string;
+  body?: string;
+  head_branch: string;
+  base_branch?: string;
+}
+
+export interface TeamUsageRow {
+  period: string;
+  user_id: string;
+  model_name: string;
+  provider?: string;
+  completions: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_cents: number;
+  updated_at: string;
+}
+
+export interface TeamUsageReport {
+  period: string;
+  rows: TeamUsageRow[];
+  total_completions: number;
+  total_tokens: number;
+  total_cost_cents: number;
+}
+
+export interface DataResidencyConfig {
+  data_region: string;
+  residency_requirement: string;
+  offline_mode: boolean;
+  air_gapped: boolean;
+  updated_at: number;
+}
+
+export interface EvidenceArtifact {
+  id: string;
+  control: string;
+  title: string;
+  generated_at: string;
+  format: string;
+  payload: string;
+}
+
+export interface Soc2EvidencePackage {
+  generated_at: string;
+  organization: string | null;
+  period_start: string;
+  period_end: string;
+  sha256: string;
+  artifacts: EvidenceArtifact[];
+}
+
+export interface UsageStats {
+  total_completions: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  total_duration_ms: number;
+  total_cost_cents: number;
+}
+
+export interface UsageByMember {
+  user_id: string;
+  completions: number;
+  total_tokens: number;
+  total_cost_cents: number;
+  last_active?: string;
+}
+
+export interface UsageByModel {
+  model_name: string;
+  completions: number;
+  total_tokens: number;
+  total_cost_cents: number;
+}
+
+export interface TeamBillingStats {
+  period: string;
+  seats: number;
+  active_users: number;
+  total_completions: number;
+  total_tokens: number;
+  estimated_cost_cents: number;
+  seat_cost_cents: number;
+  total_due_cents: number;
+  by_member: UsageByMember[];
+  by_model: UsageByModel[];
+}
+
+export type TeamRole = 'admin' | 'member' | 'viewer';
+
+export interface TeamMember {
+  id: string;
+  email: string;
+  name: string;
+  role: TeamRole;
+  status: string;
+  invited_by?: string;
+  joined_at?: number;
+}
+
+export interface SeatInvite {
+  id: string;
+  email: string;
+  role: TeamRole;
+  token: string;
+  invited_by?: string;
+  expires_at: number;
+  created_at: number;
+}
+
+export interface InviteMemberRequest {
+  email: string;
+  name?: string;
+  role: TeamRole;
+}
+
+export interface UpdateRoleRequest {
+  member_id: string;
+  role: TeamRole;
+}
+
+// Cluster Mode types
+export type ClusterGpuBackend = 'nvidia' | 'amd' | 'intel' | 'apple_metal' | 'cpu_only';
+export type ClusterNodeStatus = 'online' | 'offline' | 'busy' | 'unknown';
+
+export interface ClusterWorker {
+  id: string;
+  host: string;
+  port: number;
+  os: string;
+  gpuBackend: ClusterGpuBackend;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  status: ClusterNodeStatus;
+  loadedModels: string[];
+}
+
+export interface AddWorkerRequest {
+  id: string;
+  host: string;
+  port: number;
+  os: string;
+  gpuBackend: ClusterGpuBackend;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  loadedModels?: string[];
+}
+
+export interface WorkerAddResponse {
+  worker: ClusterWorker;
+  authToken: string;
+}
+
+export interface ClusterStatus {
+  enabled: boolean;
+  workerCount: number;
+}
+
+export interface ClusterMetrics {
+  timestamp: string;
+  tokensPerSecond: number;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  queueDepth: number;
+  prefixCacheHitRate: number;
+}
+
+export interface ClusterTlsState {
+  enabled: boolean;
+  certFingerprint: string;
+  certExpiresAt?: string;
+  rotationInProgress: boolean;
+}
+
+export type ClusterAuditEventLevel = 'info' | 'warn' | 'error';
+
+export interface ClusterAuditEvent {
+  id: number;
+  timestamp: string;
+  level: ClusterAuditEventLevel;
+  message: string;
+  actor?: string | null;
+}
+

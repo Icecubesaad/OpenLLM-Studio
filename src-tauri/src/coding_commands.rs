@@ -1,3 +1,4 @@
+use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
 use crate::policy::{Policy, WorkspaceState};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -7,8 +8,192 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::io::{AsyncRead, AsyncReadExt};
+
+// ─── Agent semantic search tool ───
+use crate::semantic_search::{semantic_search_command, SemanticSearchResult};
+
+/// OpenAI-compatible function schema for the `semantic_search` agent tool.
+pub const SEMANTIC_SEARCH_TOOL_SCHEMA: &str = r#"{
+  "type": "function",
+  "function": {
+    "name": "semantic_search",
+    "description": "Search the codebase with a natural language query. Returns the most semantically similar code chunks across indexed files. Use this when the user asks about concepts, behavior, or intent rather than an exact string match.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Natural language search query describing the code or concept you are looking for."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum number of chunks to return (default 10, max 50).",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "workspace_path": {
+          "type": "string",
+          "description": "Absolute path to the workspace to search. Defaults to the active workspace if omitted."
+        },
+        "model_path": {
+          "type": "string",
+          "description": "Optional absolute path to a local GGUF embedding model. If omitted, the configured embedding model is used."
+        }
+      },
+      "required": ["query"]
+    }
+  }
+}"#;
+
+/// Registry of agent-callable tools exposed by this module.
+pub fn agent_tool_schemas() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::from_str(SEMANTIC_SEARCH_TOOL_SCHEMA).unwrap_or_else(|_| serde_json::json!({})),
+    ]
+}
+
+/// Returns true if the workspace has been indexed for semantic search.
+fn is_workspace_indexed(db_path: &std::path::Path, workspace_path: &str) -> Result<bool, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("DB error: {e}"))?;
+    crate::semantic_search::ensure_search_tables(&conn)
+        .map_err(|e| format!("Schema error: {e}"))?;
+    let indexed: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM semantic_search_config WHERE workspace_path = ?1 AND last_indexed_at IS NOT NULL LIMIT 1",
+            rusqlite::params![workspace_path],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(indexed.is_some())
+}
+
+/// Resolve the embedding model path used by the semantic search tool.
+/// Falls back to searching known directories for a local embedding GGUF.
+fn resolve_embedding_model_path(
+    db_path: &std::path::Path,
+    model_path_override: Option<String>,
+) -> Result<String, String> {
+    if let Some(path) = model_path_override {
+        if std::path::Path::new(&path).exists() {
+            return Ok(path);
+        }
+        return Err(format!("Provided embedding model path does not exist: {path}"));
+    }
+
+    // Try the configured model download path first.
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(conn) = Connection::open(db_path) {
+        if let Ok(settings) = crate::db::get_optimization_settings(&conn) {
+            if let Some(download_path) = settings.model_download_path {
+                search_dirs.push(PathBuf::from(download_path));
+            }
+        }
+    }
+
+    // Fall back to the default app models directory.
+    if let Some(app_data) = dirs::data_dir() {
+        search_dirs.push(app_data.join("com.openllm.app").join("models"));
+        search_dirs.push(app_data.join("openllm").join("models"));
+    }
+
+    // Known embedding model filename patterns (local GGUF).
+    let known_patterns: &[&str] = &[
+        "nomic-embed-text",
+        "bge-small-en",
+        "bge-base-en",
+        "gte-small",
+        "e5-small",
+        "all-MiniLM",
+    ];
+
+    for dir in &search_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| format!("Failed to read model directory {}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".gguf") && known_patterns.iter().any(|p| name.contains(p)) {
+                return Ok(entry.path().to_string_lossy().to_string());
+            }
+        }
+    }
+
+    Err("No local embedding model found. Configure a model path or index the workspace first.".to_string())
+}
+
+/// Agent tool handler for semantic search.
+#[tauri::command]
+pub async fn tool_semantic_search(
+    _app_handle: tauri::AppHandle,
+    license_manager: tauri::State<'_, crate::license_manager::LicenseManager>,
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    query: String,
+    limit: Option<usize>,
+    workspace_path: Option<String>,
+    model_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    // Gate by license: Pro/Team/Enterprise only.
+    license_manager.require_feature(crate::license_manager::Feature::SemanticSearch)?;
+
+    let resolved_workspace = workspace_path
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+
+    if resolved_workspace.is_empty() {
+        return Err("No workspace path provided and unable to determine current directory.".to_string());
+    }
+
+    // Gate by index status.
+    if !is_workspace_indexed(db_path.as_path(), &resolved_workspace)? {
+        return Err(format!(
+            "Workspace {} has not been indexed for semantic search. Run index_workspace first.",
+            resolved_workspace
+        ));
+    }
+
+    let resolved_limit = limit.unwrap_or(10).clamp(1, 50);
+    let resolved_model = resolve_embedding_model_path(db_path.as_path(), model_path)?;
+
+    let results: Vec<SemanticSearchResult> = semantic_search_command(
+        license_manager,
+        db_path.as_path().to_string_lossy().to_string(),
+        resolved_workspace.clone(),
+        query.clone(),
+        resolved_limit,
+        resolved_model,
+    )
+    .await?;
+
+    let result_count = results.len();
+    let payload = serde_json::json!({
+        "results": results,
+    });
+
+    // Audit log emission for Team/Enterprise tiers.
+    let audit_details = serde_json::json!({
+        "tool": "semantic_search",
+        "query": query,
+        "result_count": result_count,
+        "workspace_path": resolved_workspace,
+    })
+    .to_string();
+    log_audit_event_at_path(
+        db_path.as_path(),
+        "agent_tool_call",
+        AuditSeverity::Info,
+        None,
+        None,
+        None,
+        &audit_details,
+    );
+
+    Ok(payload)
+}
+
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -334,15 +519,20 @@ pub async fn open_file_dialog(app_handle: tauri::AppHandle) -> Result<Option<Str
 /// Read a file's contents as text
 #[tauri::command]
 pub async fn read_workspace_file(
+    app_handle: tauri::AppHandle,
     path: String,
     workspace_root: String,
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<String, String> {
     let root = workspace_state.require_workspace(&workspace_root)?;
-    read_workspace_file_inner(path, root.to_string_lossy().into_owned()).await
+    read_workspace_file_inner(app_handle, path, root.to_string_lossy().into_owned()).await
 }
 
-async fn read_workspace_file_inner(path: String, workspace_root: String) -> Result<String, String> {
+async fn read_workspace_file_inner(
+    app_handle: tauri::AppHandle,
+    path: String,
+    workspace_root: String,
+) -> Result<String, String> {
     let validated = validate_path(&path, &workspace_root)?;
 
     if !validated.is_file() {
@@ -354,9 +544,13 @@ async fn read_workspace_file_inner(path: String, workspace_root: String) -> Resu
     // operations are exposed.
     let _ = crate::sandbox::validate_path(&validated, false)?;
 
-    tokio::fs::read_to_string(&validated)
+    let result = tokio::fs::read_to_string(&validated)
         .await
-        .map_err(|e| format!("Failed to read file: {}", e))
+        .map_err(|e| format!("Failed to read file: {}", e))?;
+
+    log_file_access(&app_handle, &path, "read", None);
+
+    Ok(result)
 }
 
 /// Write content to a file (file may or may not exist yet)
@@ -388,9 +582,11 @@ async fn write_workspace_file_inner(
     // SEC: sandbox write-scope check on the resolved path.
     let _ = crate::sandbox::validate_path(&validated, true)?;
 
-    tokio::fs::write(&validated, content)
+    tokio::fs::write(&validated, &content)
         .await
-        .map_err(|e| format!("Failed to write file: {}", e))
+        .map_err(|e| format!("Failed to write file: {}", e))?;
+
+    Ok(())
 }
 
 /// List files and directories at a given path
@@ -472,6 +668,7 @@ async fn list_workspace_files_inner(
 /// Apply a search/replace diff to a file with fuzzy matching
 #[tauri::command]
 pub async fn apply_diff(
+    app_handle: tauri::AppHandle,
     path: String,
     search: String,
     replace: String,
@@ -479,10 +676,18 @@ pub async fn apply_diff(
     workspace_state: tauri::State<'_, WorkspaceState>,
 ) -> Result<String, String> {
     let root = workspace_state.require_workspace(&workspace_root)?;
-    apply_diff_inner(path, search, replace, root.to_string_lossy().into_owned()).await
+    apply_diff_inner(
+        app_handle,
+        path,
+        search,
+        replace,
+        root.to_string_lossy().into_owned(),
+    )
+    .await
 }
 
 async fn apply_diff_inner(
+    app_handle: tauri::AppHandle,
     path: String,
     search: String,
     replace: String,
@@ -506,6 +711,8 @@ async fn apply_diff_inner(
     tokio::fs::write(&validated, &new_content)
         .await
         .map_err(|e| format!("Failed to write file: {}", e))?;
+
+    log_file_access(&app_handle, &path, "apply_diff", Some(replace.len()));
 
     Ok(new_content)
 }
@@ -563,14 +770,16 @@ async fn delete_workspace_path_inner(path: String, workspace_root: String) -> Re
     if validated.is_dir() {
         tokio::fs::remove_dir_all(&validated)
             .await
-            .map_err(|e| format!("Failed to delete directory: {}", e))
+            .map_err(|e| format!("Failed to delete directory: {}", e))?;
     } else if validated.is_file() {
         tokio::fs::remove_file(&validated)
             .await
-            .map_err(|e| format!("Failed to delete file: {}", e))
+            .map_err(|e| format!("Failed to delete file: {}", e))?;
     } else {
-        Err(format!("Path does not exist: {}", validated.display()))
+        return Err(format!("Path does not exist: {}", validated.display()));
     }
+
+    Ok(())
 }
 
 /// Rename or move a file/directory within the workspace
@@ -606,7 +815,9 @@ async fn rename_workspace_path_inner(
 
     tokio::fs::rename(&validated_old, &validated_new)
         .await
-        .map_err(|e| format!("Failed to rename: {}", e))
+        .map_err(|e| format!("Failed to rename: {}", e))?;
+
+    Ok(())
 }
 
 /// Duplicate a file or directory within the workspace.
@@ -1157,6 +1368,30 @@ pub async fn coding_agent_chat(
             .map_err(|e| format!("Chat failed: {}", e))?
     };
 
+    // Audit log for Team/Enterprise tiers.
+    let tool_names: Vec<String> = result
+        .tool_calls
+        .iter()
+        .map(|tc| tc.function.name.clone())
+        .collect();
+    let details = serde_json::json!({
+        "model": model_name,
+        "provider": if is_openrouter { "openrouter" } else if is_openai { "openai" } else if is_claude { "claude" } else { "local" },
+        "tool_count": result.tool_calls.len(),
+        "tool_names": tool_names,
+        "tokens": result.metrics.as_ref().map(|m| m.eval_tokens + m.prompt_tokens),
+    })
+    .to_string();
+    log_audit_event_at_path(
+        db_path.as_path(),
+        "tool_call",
+        AuditSeverity::Info,
+        None,
+        None,
+        None,
+        &details,
+    );
+
     // Record usage metrics for per-member tracking
     if let Some(metrics) = &result.metrics {
         let provider_str = if provider == "openrouter"
@@ -1617,6 +1852,25 @@ pub fn ensure_agent_tables(db_path: &std::path::Path, conn: &Connection) -> Resu
     Ok(())
 }
 
+fn ensure_saved_sessions_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS saved_sessions (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            checkpoint_ref TEXT,
+            messages_json TEXT NOT NULL,
+            tool_calls_json TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_saved_sessions_workspace ON saved_sessions(workspace_root);
+        CREATE INDEX IF NOT EXISTS idx_saved_sessions_session_id ON saved_sessions(session_id);"
+    ).map_err(|e| format!("Create saved_sessions error: {}", e))
+}
 
 /// Data-dependent schema repair: orphan cleanup, legacy FK rebuild, and the
 /// workspace-roots migration. These scan table data, so they run ONCE per
@@ -1702,6 +1956,8 @@ pub(crate) fn ensure_all_schema(conn: &Connection) -> Result<(), String> {
     // Startup/verification path: conn-only, so run the DDL unconditionally
     // (the per-process cache path needs the db file path).
     ensure_agent_tables_unconditional(conn)?;
+    crate::commands::ensure_optimization_settings_schema(conn)?;
+    let _ = crate::license_manager::ensure_license_tables(conn);
     repair_agent_data_schema(conn)
 }
 
@@ -1844,6 +2100,21 @@ pub struct AgentMessageRow {
     pub tool_calls_json: Option<String>,
     pub created_at: String,
     pub attachment_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedAgentSession {
+    pub id: String,
+    pub session_id: String,
+    pub title: String,
+    pub model_name: String,
+    pub workspace_root: String,
+    pub checkpoint_ref: Option<String>,
+    pub messages: Vec<AgentMessageRow>,
+    pub tool_calls: Vec<serde_json::Value>,
+    pub metadata: serde_json::Value,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// Verify that a session belongs to the currently pinned workspace before any
@@ -2207,6 +2478,248 @@ pub async fn delete_agent_session(
         rusqlite::params![session_id],
     )
     .map_err(|e| format!("Delete session error: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    session_id: String,
+    title: String,
+    checkpoint_ref: Option<String>,
+) -> Result<SavedAgentSession, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_agent_tables(db_path.as_path(), &conn)?;
+    ensure_saved_sessions_table(&conn)?;
+
+    // Load session metadata
+    let (model_name, workspace_root): (String, String) = conn.query_row(
+        "SELECT model_name, workspace_root FROM agent_sessions WHERE id = ?1",
+        rusqlite::params![session_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|e| format!("Session not found: {e}"))?;
+
+    // Load messages
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, role, content, tool_calls_json, created_at, attachment_name FROM agent_messages WHERE session_id = ?1 ORDER BY created_at ASC"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let messages: Vec<AgentMessageRow> = stmt
+        .query_map(rusqlite::params![session_id], |row| {
+            Ok(AgentMessageRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                tool_calls_json: row.get(4)?,
+                created_at: row.get(5)?,
+                attachment_name: row.get(6)?,
+            })
+        })
+        .map_err(|e| format!("Query error: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Row error: {e}"))?;
+
+    // Build snapshot
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().timestamp();
+    let tool_calls: Vec<serde_json::Value> = messages
+        .iter()
+        .filter_map(|m| {
+            m.tool_calls_json
+                .as_ref()
+                .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(s).ok())
+        })
+        .flatten()
+        .collect();
+    let metadata = serde_json::json!({ "message_count": messages.len() });
+
+    let messages_json = serde_json::to_string(&messages)
+        .map_err(|e| format!("Serialize messages error: {e}"))?;
+    let tool_calls_json = serde_json::to_string(&tool_calls)
+        .map_err(|e| format!("Serialize tool calls error: {e}"))?;
+    let metadata_json = serde_json::to_string(&metadata)
+        .map_err(|e| format!("Serialize metadata error: {e}"))?;
+
+    conn.execute(
+        "INSERT INTO saved_sessions (id, session_id, title, model_name, workspace_root, checkpoint_ref, messages_json, tool_calls_json, metadata_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            id, session_id, title, model_name, workspace_root, checkpoint_ref,
+            messages_json, tool_calls_json, metadata_json, now, now
+        ],
+    ).map_err(|e| format!("Insert saved session error: {e}"))?;
+
+    Ok(SavedAgentSession {
+        id,
+        session_id,
+        title,
+        model_name,
+        workspace_root,
+        checkpoint_ref,
+        messages,
+        tool_calls,
+        metadata,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+#[tauri::command]
+pub fn list_saved_sessions(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    workspace_root: String,
+) -> Result<Vec<SavedAgentSession>, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_saved_sessions_table(&conn)?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, title, model_name, workspace_root, checkpoint_ref, messages_json, tool_calls_json, metadata_json, created_at, updated_at
+         FROM saved_sessions
+         WHERE lower(replace(workspace_root, '\\', '/')) = lower(replace(?1, '\\', '/'))
+         ORDER BY updated_at DESC"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+
+    let rows = stmt.query_map(rusqlite::params![workspace_root], |row| {
+        let messages_json: String = row.get(6)?;
+        let tool_calls_json: String = row.get(7)?;
+        let metadata_json: String = row.get(8)?;
+        let messages: Vec<AgentMessageRow> = serde_json::from_str(&messages_json).unwrap_or_default();
+        let tool_calls: Vec<serde_json::Value> = serde_json::from_str(&tool_calls_json).unwrap_or_default();
+        let metadata: serde_json::Value = serde_json::from_str(&metadata_json).unwrap_or_else(|_| serde_json::json!({}));
+        Ok(SavedAgentSession {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            title: row.get(2)?,
+            model_name: row.get(3)?,
+            workspace_root: row.get(4)?,
+            checkpoint_ref: row.get(5)?,
+            messages,
+            tool_calls,
+            metadata,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+        })
+    }).map_err(|e| format!("Query error: {e}"))?;
+
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Row error: {e}"))
+}
+
+#[tauri::command]
+pub fn delete_saved_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    id: String,
+) -> Result<(), String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_saved_sessions_table(&conn)?;
+    conn.execute("DELETE FROM saved_sessions WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| format!("Delete error: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn restore_agent_session(
+    db_path: tauri::State<'_, std::path::PathBuf>,
+    saved_session_id: String,
+) -> Result<AgentSession, String> {
+    let conn = Connection::open(db_path.as_path())
+        .map_err(|e| format!("DB error: {e}"))?;
+    ensure_agent_tables(db_path.as_path(), &conn)?;
+    ensure_saved_sessions_table(&conn)?;
+
+    // Load the saved snapshot
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, title, model_name, workspace_root, checkpoint_ref, messages_json, tool_calls_json, metadata_json, created_at, updated_at
+         FROM saved_sessions WHERE id = ?1"
+    ).map_err(|e| format!("Prepare error: {e}"))?;
+    let saved: SavedAgentSession = stmt.query_row(rusqlite::params![saved_session_id], |row| {
+        let messages_json: String = row.get(6)?;
+        let tool_calls_json: String = row.get(7)?;
+        let metadata_json: String = row.get(8)?;
+        let messages: Vec<AgentMessageRow> = serde_json::from_str(&messages_json).unwrap_or_default();
+        let tool_calls: Vec<serde_json::Value> = serde_json::from_str(&tool_calls_json).unwrap_or_default();
+        let metadata: serde_json::Value = serde_json::from_str(&metadata_json).unwrap_or_else(|_| serde_json::json!({}));
+        Ok(SavedAgentSession {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            title: row.get(2)?,
+            model_name: row.get(3)?,
+            workspace_root: row.get(4)?,
+            checkpoint_ref: row.get(5)?,
+            messages,
+            tool_calls,
+            metadata,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+        })
+    }).map_err(|e| format!("Saved session not found: {e}"))?;
+
+    // Restore the git checkpoint if one was captured.
+    if let Some(ref checkpoint_ref) = saved.checkpoint_ref {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["reset", "--hard", checkpoint_ref])
+            .current_dir(&saved.workspace_root);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd.output().map_err(|e| format!("Failed to run git reset: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Failed to restore checkpoint {checkpoint_ref}: {stderr}"));
+        }
+    }
+
+    // Create a new agent session from the snapshot.
+    let new_session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let title = format!("{} (restored)", saved.title);
+    conn.execute(
+        "INSERT INTO agent_sessions (id, title, model_name, workspace_root, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![new_session_id, title, saved.model_name, saved.workspace_root, now, now],
+    ).map_err(|e| format!("Create session error: {e}"))?;
+
+    // Replay messages into the new session, preserving original content/tool_calls.
+    for msg in saved.messages {
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, new_session_id, msg.role, msg.content, msg.tool_calls_json, now],
+        ).map_err(|e| format!("Insert restored message error: {e}"))?;
+    }
+
+    Ok(AgentSession {
+        id: new_session_id,
+        title,
+        model_name: saved.model_name,
+        workspace_root: saved.workspace_root,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+// ─── Project Persistence ───
+
+fn ensure_project_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS projects (
+            workspace_root TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            last_opened_at TEXT NOT NULL
+        )",
+        [],
+    )
+    .map_err(|e| format!("Create projects error: {e}"))?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_projects_last_opened_at ON projects(last_opened_at DESC)",
+        [],
+    )
+    .map_err(|e| format!("Create projects index error: {e}"))?;
     Ok(())
 }
 
@@ -3665,6 +4178,51 @@ mod tests {
     }
 
     #[test]
+    fn agent_tool_schemas_includes_semantic_search() {
+        let schemas = agent_tool_schemas();
+        let names: Vec<String> = schemas
+            .iter()
+            .filter_map(|s| s.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).map(String::from))
+            .collect();
+        assert!(names.contains(&"semantic_search".to_string()), "agent_tool_schemas() should include semantic_search");
+    }
+}
+
+// ─── Audit helpers ───
+
+/// Log a workspace file access event for Team/Enterprise tiers.
+///
+/// The helper resolves the canonical app database path from the app handle,
+/// so file-operation commands do not need to accept an extra `db_path`
+/// argument from the frontend.
+fn log_file_access(
+    app_handle: &tauri::AppHandle,
+    path: &str,
+    action: &str,
+    size: Option<usize>,
+) {
+    let db_path = match app_handle.path().app_data_dir() {
+        Ok(dir) => dir.join("openllm_studio.db"),
+        Err(_) => return,
+    };
+    let details = serde_json::json!({
+        "path": path,
+        "action": action,
+        "size": size,
+    })
+    .to_string();
+    log_audit_event_at_path(
+        &db_path,
+        "file_access",
+        AuditSeverity::Info,
+        None,
+        None,
+        None,
+        &details,
+    );
+}
+
+    #[test]
     fn validate_path_rejects_parent_dir_traversal() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -4276,7 +4834,6 @@ mod tests {
 
         assert!(result.is_err(), "expected outside path to be rejected");
     }
-}
 
 mod search_code_relative {
     use super::*;

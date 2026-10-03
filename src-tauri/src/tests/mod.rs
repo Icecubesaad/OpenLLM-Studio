@@ -135,6 +135,37 @@ mod optimization_tests {
     }
 }
 
+#[cfg(test)]
+mod local_runtime_tests {
+    use crate::local_runtime::RuntimeManager;
+
+    #[tokio::test]
+    async fn test_is_remote_host_healthy_no_host_returns_false() {
+        let tmp = std::env::temp_dir();
+        let mgr = RuntimeManager::new(
+            tmp.clone(),
+            tmp.clone(),
+            tmp.join(format!("test_runtime_{}.db", std::process::id())),
+            None,
+        );
+        assert!(!mgr.is_remote_host_healthy().await);
+    }
+
+    #[tokio::test]
+    async fn test_is_remote_host_healthy_unreachable_host_returns_false() {
+        let tmp = std::env::temp_dir();
+        let mgr = RuntimeManager::new(
+            tmp.clone(),
+            tmp.clone(),
+            tmp.join(format!("test_runtime_{}.db", std::process::id())),
+            None,
+        );
+        mgr.set_remote_host(Some("http://127.0.0.1:1".to_string()), None)
+            .await;
+        assert!(!mgr.is_remote_host_healthy().await);
+    }
+}
+
 // Helper functions for tests
 fn format_bytes(bytes: u64) -> String {
     const KB: u64 = 1024;

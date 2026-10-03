@@ -1,135 +1,266 @@
-import { useState, useEffect } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useState } from 'react';
+import { listTeamMembers, inviteTeamMember, revokeSeat, updateMemberRole } from '../../lib/tauri';
+import { useAppStore } from '../../store/appStore';
+import { useLicenseSnapshot } from '../../hooks/useLicenseSnapshot';
+import { UNLIMITED_SEATS } from '../../lib/licenseState';
+import { openExternalUrl } from '../../lib/coding/tauri';
+import { isLikelyEmail } from '../../lib/enterpriseIpc';
+import { SUPPORT_EMAIL } from '../LicenseActivation';
+import type { TeamMember, TeamRole } from '../../lib/types';
+import {
+  Button,
+  ConfirmDialog,
+  Field,
+  Notice,
+  PageHeader,
+  Panel,
+  Select,
+  StatusPill,
+  TableShell,
+  TextInput,
+  errorMessage,
+  tdClass,
+  thClass,
+} from '../settings/SettingsKit';
+import { DataState, explainAdminError, shortDate, useAdminData } from './teamKit';
 
-interface TeamMember {
-  id: string;
-  email: string;
-  name: string;
-  role: string;
-  status: string;
-  joined_at: string;
-  last_active: string | null;
-}
+const ROLES: TeamRole[] = ['admin', 'member', 'viewer'];
+const ROLE_LABEL: Record<TeamRole, string> = { admin: 'Admin', member: 'Member', viewer: 'Viewer' };
 
 export function TeamMembers() {
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [loading, setLoading] = useState(true);
+  const addToast = useAppStore((s) => s.addToast);
+  const license = useLicenseSnapshot();
+  const { data, loading, error, reload } = useAdminData<TeamMember[]>(() => listTeamMembers());
+  const members = data ?? [];
   const [showInvite, setShowInvite] = useState(false);
+  const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<TeamRole>('member');
+  const [inviting, setInviting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingRevoke, setPendingRevoke] = useState<TeamMember | null>(null);
+  const [revoking, setRevoking] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const data = await invoke<TeamMember[]>('list_team_members');
-      setMembers(data);
-    } catch { /* empty */ } finally { setLoading(false); }
+  const active = members.filter((m) => m.status === 'active').length;
+  const invited = members.filter((m) => m.status === 'invited').length;
+  const seatLimit = license.snapshot?.seatLimit ?? null;
+  const limited = seatLimit !== null && seatLimit < UNLIMITED_SEATS;
+  const seatsFull = limited && members.length >= (seatLimit as number);
+  const emailInvalid = inviteEmail.trim() !== '' && !isLikelyEmail(inviteEmail.trim());
+
+  const resetInvite = () => {
+    setShowInvite(false);
+    setInviteName('');
+    setInviteEmail('');
+    setInviteRole('member');
   };
-
-  useEffect(() => { load(); }, []);
 
   const handleInvite = async () => {
-    if (!inviteEmail.trim()) return;
+    if (!inviteEmail.trim() || emailInvalid) return;
+    setInviting(true);
+    setActionError(null);
     try {
-      await invoke('invite_team_member', { email: inviteEmail.trim() });
-      setInviteEmail('');
-      setShowInvite(false);
-      await load();
-    } catch (e) { console.error(e); }
+      await inviteTeamMember({ email: inviteEmail.trim(), name: inviteName.trim() || undefined, role: inviteRole });
+      addToast(`Invited ${inviteEmail.trim()}`, 'success');
+      resetInvite();
+      await reload();
+    } catch (e) {
+      setActionError(explainAdminError(errorMessage(e)));
+    } finally {
+      setInviting(false);
+    }
   };
 
-  const handleRevoke = async (id: string) => {
+  const handleRole = async (m: TeamMember, role: TeamRole) => {
+    setActionError(null);
     try {
-      await invoke('revoke_team_member', { memberId: id });
-      await load();
-    } catch (e) { console.error(e); }
+      await updateMemberRole({ member_id: m.id, role });
+      addToast(`${m.name} is now ${ROLE_LABEL[role].toLowerCase()}`, 'success');
+    } catch (e) {
+      setActionError(explainAdminError(errorMessage(e)));
+    }
+    await reload();
   };
 
-  const activeCount = members.filter(m => m.status === 'active').length;
-  const invitedCount = members.filter(m => m.status === 'invited').length;
+  const handleRevoke = async () => {
+    if (!pendingRevoke) return;
+    setRevoking(true);
+    setActionError(null);
+    try {
+      await revokeSeat(pendingRevoke.id);
+      addToast(`Removed ${pendingRevoke.name}`, 'success');
+      setPendingRevoke(null);
+      await reload();
+    } catch (e) {
+      setActionError(explainAdminError(errorMessage(e)));
+      setPendingRevoke(null);
+    } finally {
+      setRevoking(false);
+    }
+  };
 
   return (
-    <>
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="font-display text-2xl tracking-display text-[#e8e4dc]">Team Members</h2>
-          <p className="text-sm text-[#a09d96] mt-1">{activeCount} active · {invitedCount} pending · {members.length} total</p>
-        </div>
-        <button onClick={() => setShowInvite(true)} className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-2">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" /></svg>
-          Invite Member
-        </button>
-      </div>
+    <div>
+      <PageHeader
+        title="Members"
+        description={
+          <>
+            {active} active, {invited} pending
+            {limited ? (
+              <>
+                {' · '}
+                <span className="tabular-nums">
+                  {members.length} of {seatLimit} seats used
+                </span>
+              </>
+            ) : null}
+            . Admins can invite and remove members and change roles.
+          </>
+        }
+        action={
+          <Button variant="primary" onClick={() => setShowInvite(true)} disabled={seatsFull}>
+            Invite a member
+          </Button>
+        }
+      />
 
-      {showInvite && (
-        <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6 space-y-4">
-          <div className="flex gap-3">
-            <input type="email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)}
-              placeholder="colleague@company.com"
-              className="flex-1 px-4 py-3 bg-[#1a1a18] border border-[rgba(250,249,245,0.07)] rounded-xl text-sm text-[#e8e4dc] placeholder-[#6c6a64] focus:outline-none focus:border-[#C15F3C] transition-colors"
-              onKeyDown={e => e.key === 'Enter' && handleInvite()} autoFocus />
-            <button onClick={handleInvite} disabled={!inviteEmail.trim()}
-              className="px-4 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50">Send Invite</button>
-            <button onClick={() => { setShowInvite(false); setInviteEmail(''); }}
-              className="px-4 py-2.5 bg-[#252320] hover:bg-[#2A2A30] border border-[rgba(250,249,245,0.07)] text-[#e8e4dc] rounded-lg text-xs font-medium transition-colors">Cancel</button>
-          </div>
+      {seatsFull && (
+        <div className="mb-4">
+          <Notice
+            tone="warn"
+            title="All seats are in use"
+            action={
+              <Button size="sm" onClick={() => openExternalUrl(`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Add seats to my team license')}`)}>
+                Ask for more seats
+              </Button>
+            }
+          >
+            Your license includes {seatLimit} seats and all are taken, including pending invites. Remove a member or add seats to invite more people.
+          </Notice>
         </div>
       )}
 
-      <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] overflow-hidden">
-        {loading ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#6c6a64]">Loading...</p></div>
-        ) : members.length === 0 ? (
-          <div className="p-8 text-center"><p className="text-sm text-[#6c6a64]">No team members yet. Invite someone to get started.</p></div>
-        ) : (
-          <table className="w-full">
-            <thead>
-              <tr className="border-b border-[rgba(250,249,245,0.05)]">
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">Member</th>
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">Role</th>
-                <th className="text-left px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">Status</th>
-                <th className="text-right px-5 py-3 text-[11px] font-medium text-[#6c6a64] uppercase tracking-wider">Actions</th>
+      {actionError && (
+        <div className="mb-4">
+          <Notice tone="danger" title="That didn’t go through">
+            {actionError}
+          </Notice>
+        </div>
+      )}
+
+      {showInvite && (
+        <div className="mb-5">
+          <Panel>
+            <div className="grid gap-4 md:grid-cols-[1fr_1fr_160px]">
+              <Field label="Name" htmlFor="invite-name" hint="Optional.">
+                <TextInput id="invite-name" value={inviteName} onChange={(e) => setInviteName(e.target.value)} placeholder="Alice" autoFocus />
+              </Field>
+              <Field label="Email" htmlFor="invite-email" error={emailInvalid ? 'Enter an email like alice@company.com.' : null}>
+                <TextInput
+                  id="invite-email"
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleInvite()}
+                  placeholder="alice@company.com"
+                  aria-invalid={emailInvalid ? true : undefined}
+                />
+              </Field>
+              <Field label="Role" htmlFor="invite-role">
+                <Select id="invite-role" value={inviteRole} onChange={(e) => setInviteRole(e.target.value as TeamRole)} className="w-full">
+                  {ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {ROLE_LABEL[r]}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <Button variant="primary" onClick={() => void handleInvite()} disabled={!inviteEmail.trim() || emailInvalid} loading={inviting}>
+                Send invite
+              </Button>
+              <Button variant="ghost" onClick={resetInvite} disabled={inviting}>
+                Cancel
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      )}
+
+      <DataState
+        loading={loading}
+        error={error}
+        onRetry={() => void reload()}
+        hasData={data !== null}
+        empty={data !== null && members.length === 0}
+        emptyTitle="No members yet"
+        emptyDescription="Invite the people who should use your shared models and sessions."
+        emptyAction={
+          <Button variant="primary" onClick={() => setShowInvite(true)}>
+            Invite a member
+          </Button>
+        }
+      >
+        <TableShell caption="Team members">
+          <thead>
+            <tr className="border-b border-[rgba(214,228,243,0.07)]">
+              <th className={thClass}>Member</th>
+              <th className={thClass}>Role</th>
+              <th className={thClass}>Status</th>
+              <th className={thClass}>Joined</th>
+              <th className={`${thClass} text-right`}>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[rgba(214,228,243,0.06)]">
+            {members.map((m) => (
+              <tr key={m.id}>
+                <td className={tdClass}>
+                  <p className="font-medium text-[#eef3f8]">{m.name}</p>
+                  <p className="text-[12px] text-[#8d9cac]">{m.email}</p>
+                </td>
+                <td className={tdClass}>
+                  <Select
+                    value={m.role}
+                    aria-label={`Role for ${m.name}`}
+                    onChange={(e) => void handleRole(m, e.target.value as TeamRole)}
+                    className="w-[120px]"
+                  >
+                    {ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABEL[r]}
+                      </option>
+                    ))}
+                  </Select>
+                </td>
+                <td className={tdClass}>
+                  <StatusPill tone={m.status === 'active' ? 'ok' : m.status === 'invited' ? 'warn' : 'danger'}>
+                    {m.status === 'invited' ? 'Invite pending' : m.status === 'active' ? 'Active' : m.status}
+                  </StatusPill>
+                </td>
+                <td className={`${tdClass} tabular-nums text-[#8d9cac]`}>{shortDate(m.joined_at)}</td>
+                <td className={`${tdClass} text-right`}>
+                  <Button variant="ghost" size="sm" onClick={() => setPendingRevoke(m)} aria-label={`Remove ${m.name}`}>
+                    Remove
+                  </Button>
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[rgba(250,249,245,0.05)]">
-              {members.map(m => (
-                <tr key={m.id} className="hover:bg-[rgba(250,249,245,0.03)] transition-colors">
-                  <td className="px-5 py-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-[#252320] border border-[rgba(250,249,245,0.07)] flex items-center justify-center">
-                        <span className="text-xs font-medium text-[#a09d96]">{m.name.charAt(0).toUpperCase()}</span>
-                      </div>
-                      <div>
-                        <p className="text-sm font-medium text-[#e8e4dc]">{m.name}</p>
-                        <p className="text-[11px] text-[#6c6a64]">{m.email}</p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-5 py-3">
-                    <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                      m.role === 'admin' ? 'bg-amber-900/20 text-amber-400 border border-amber-800/30' : 'bg-gray-800/30 text-gray-400 border border-gray-700/30'
-                    }`}>{m.role}</span>
-                  </td>
-                  <td className="px-5 py-3">
-                    <span className={`inline-flex items-center gap-1.5 text-xs ${
-                      m.status === 'active' ? 'text-emerald-400' : m.status === 'invited' ? 'text-amber-400' : 'text-red-400'
-                    }`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${
-                        m.status === 'active' ? 'bg-emerald-500' : m.status === 'invited' ? 'bg-amber-500' : 'bg-red-500'
-                      }`} />
-                      {m.status}
-                    </span>
-                  </td>
-                  <td className="px-5 py-3 text-right">
-                    {m.status !== 'revoked' && m.role !== 'admin' && (
-                      <button onClick={() => handleRevoke(m.id)} className="text-[11px] text-red-400/60 hover:text-red-400 transition-colors">Revoke</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </>
+            ))}
+          </tbody>
+        </TableShell>
+      </DataState>
+
+      <ConfirmDialog
+        open={pendingRevoke !== null}
+        title={`Remove ${pendingRevoke?.name ?? 'this member'}?`}
+        description="They lose access to shared models and sessions and free up a seat. You can invite them again later."
+        confirmLabel="Remove member"
+        busy={revoking}
+        onConfirm={() => void handleRevoke()}
+        onCancel={() => !revoking && setPendingRevoke(null)}
+      />
+    </div>
   );
 }

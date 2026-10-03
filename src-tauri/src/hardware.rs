@@ -79,24 +79,8 @@ impl HardwareDetector {
     async fn detect_gpu_inventory(&self) -> Result<Vec<GpuDevice>, AppError> {
         match self.platform {
             Platform::Windows => self.detect_windows_gpu_inventory().await,
-            Platform::MacOS => {
-                let (name, backend, vram_gb, is_shared_memory) = self.detect_macos_gpu().await?;
-                Ok(vec![GpuDevice {
-                    name,
-                    backend,
-                    vram_gb,
-                    is_shared_memory,
-                }])
-            }
-            Platform::Linux => {
-                let (name, backend, vram_gb, is_shared_memory) = self.detect_linux_gpu().await?;
-                Ok(vec![GpuDevice {
-                    name,
-                    backend,
-                    vram_gb,
-                    is_shared_memory,
-                }])
-            }
+            Platform::MacOS => self.detect_macos_gpu_inventory().await,
+            Platform::Linux => self.detect_linux_gpu_inventory().await,
         }
     }
 
@@ -116,7 +100,10 @@ impl HardwareDetector {
             name: "CPU Only".to_string(),
             backend: GpuBackend::CpuOnly,
             vram_gb: 0.0,
+            vram_total_gb: 0.0,
+            vram_free_gb: 0.0,
             is_shared_memory: false,
+            device_id: String::new(),
         })
     }
 
@@ -296,14 +283,19 @@ impl HardwareDetector {
                             continue;
                         }
                         let parts: Vec<&str> = line.split(',').collect();
-                        if parts.len() >= 2 {
+                        if parts.len() >= 3 {
                             let name = parts[0].trim().to_string();
-                            let vram_mb = parse_nvidia_vram_mb(parts[1]);
+                            let total_mb = parse_nvidia_vram_mb(parts[1]);
+                            let free_mb = parse_nvidia_vram_mb(parts[2]);
+                            let total_gb = round_gb(total_mb / 1024.0);
                             detected_gpus.push(GpuDevice {
                                 name,
                                 backend: GpuBackend::Nvidia,
-                                vram_gb: round_gb(vram_mb / 1024.0),
+                                vram_gb: total_gb,
+                                vram_total_gb: total_gb,
+                                vram_free_gb: round_gb(free_mb / 1024.0),
                                 is_shared_memory: false,
+                                device_id: String::new(),
                             });
                         }
                     }
@@ -357,11 +349,15 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                     if parts.len() >= 2 {
                         let name = parts[0].trim().to_string();
                         let vram_bytes: f64 = parts[1].trim().parse().unwrap_or(0.0);
+                        let total_gb = round_gb(vram_bytes / 1_073_741_824.0);
                         detected_gpus.push(GpuDevice {
-                            backend: classify_windows_gpu_backend(&name, round_gb(vram_bytes / 1_073_741_824.0)),
+                            backend: classify_windows_gpu_backend(&name, total_gb),
                             is_shared_memory: is_integrated_gpu(&name),
                             name,
-                            vram_gb: round_gb(vram_bytes / 1_073_741_824.0),
+                            vram_gb: total_gb,
+                            vram_total_gb: total_gb,
+                            vram_free_gb: 0.0,
+                            device_id: String::new(),
                         });
                     }
                 }
@@ -408,11 +404,15 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                             line.to_string()
                         };
 
+                        let total_gb = round_gb(vram_bytes / 1_073_741_824.0);
                         detected_gpus.push(GpuDevice {
-                            backend: classify_windows_gpu_backend(&name, round_gb(vram_bytes / 1_073_741_824.0)),
+                            backend: classify_windows_gpu_backend(&name, total_gb),
                             is_shared_memory: is_integrated_gpu(&name),
                             name,
-                            vram_gb: round_gb(vram_bytes / 1_073_741_824.0),
+                            vram_gb: total_gb,
+                            vram_total_gb: total_gb,
+                            vram_free_gb: 0.0,
+                            device_id: String::new(),
                         });
                     }
                 }
@@ -443,6 +443,9 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                         is_shared_memory: is_integrated_gpu(&name),
                         name,
                         vram_gb: 0.0,
+                        vram_total_gb: 0.0,
+                        vram_free_gb: 0.0,
+                        device_id: String::new(),
                     });
                 }
             }
@@ -458,7 +461,10 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
                 name: "CPU Only".to_string(),
                 backend: GpuBackend::CpuOnly,
                 vram_gb: 0.0,
+                vram_total_gb: 0.0,
+                vram_free_gb: 0.0,
                 is_shared_memory: false,
+                device_id: String::new(),
             }]);
         }
 
@@ -524,73 +530,18 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         Ok(round_gb(free_kb / 1_048_576.0))
     }
 
-    /// macOS GPU detection
-    async fn detect_macos_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
+    /// macOS GPU detection: enumerate all Metal GPUs from system_profiler
+    async fn detect_macos_gpu_inventory(&self) -> Result<Vec<GpuDevice>, AppError> {
         match self
             .execute_command("system_profiler", &["SPDisplaysDataType"])
             .await
         {
             Ok(output) => {
-                let chipset_regex = Regex::new(r"Chipset Model:\s*(.+)")?;
-                let name = chipset_regex
-                    .captures(&output)
-                    .and_then(|cap| cap.get(1))
-                    .map(|m| m.as_str().trim().to_string())
-                    .unwrap_or_else(|| {
-                        eprintln!("Warning: Could not parse GPU name from system_profiler");
-                        "Unknown GPU".to_string()
-                    });
-
-                let is_apple_silicon = Regex::new(r"Apple M[1-9]\d*")
-                    .map(|re| re.is_match(&name))
-                    .unwrap_or(false);
-
-                let backend = if is_apple_silicon {
-                    GpuBackend::AppleMetal
-                } else if name.contains("NVIDIA") {
-                    GpuBackend::Nvidia
-                } else if name.contains("AMD") || name.contains("Radeon") {
-                    GpuBackend::Amd
-                } else {
-                    eprintln!("Warning: Unknown GPU type, falling back to CPU-only");
-                    GpuBackend::CpuOnly
-                };
-
-                // Apple Silicon uses shared memory
-                let is_shared = is_apple_silicon;
-
-                let vram_regex = Regex::new(r"VRAM.*:\s*(\d+)\s*([GM])B")?;
-                let mut vram_gb = vram_regex
-                    .captures(&output)
-                    .map(|cap| {
-                        let value: f64 = cap.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
-                        let unit = cap.get(2).map(|m| m.as_str()).unwrap_or("G");
-                        if unit == "G" { value } else { value / 1024.0 }
-                    })
-                    .unwrap_or(0.0);
-
-                // Fallback: some macOS versions output VRAM as just "8GB" without a preceding "VRAM:" label
-                // or with different spacing. Try a broader match anywhere in the GPU display block.
-                if vram_gb == 0.0 {
-                    let fallback_regex = Regex::new(r"(\d+)\s*([GM])B").ok();
-                    if let Some(re) = fallback_regex.as_ref() {
-                        vram_gb = re.captures_iter(&output)
-                            .filter_map(|cap| {
-                                let value: f64 = cap.get(1)?.as_str().parse().ok()?;
-                                let unit = cap.get(2)?.as_str();
-                                let gb = if unit == "G" { value } else { value / 1024.0 };
-                                // VRAM is typically between 1-48 GB on modern GPUs
-                                if gb >= 0.5 && gb <= 48.0 { Some(gb) } else { None }
-                            })
-                            .max_by(|a, b| a.partial_cmp(b).unwrap())
-                            .unwrap_or(0.0);
-                    }
-                    if vram_gb == 0.0 {
-                        eprintln!("Warning: Could not parse VRAM from system_profiler");
-                    }
+                let gpus = parse_macos_gpu_inventory(&output);
+                if !gpus.is_empty() {
+                    return Ok(gpus);
                 }
-
-                return Ok((name, backend, vram_gb, is_shared));
+                eprintln!("Warning: Could not parse any GPU from system_profiler");
             }
             Err(e) => {
                 eprintln!("Warning: system_profiler failed: {}", e);
@@ -598,7 +549,15 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         }
 
         eprintln!("Warning: GPU detection failed, falling back to CPU-only mode");
-        Ok(("CPU Only".to_string(), GpuBackend::CpuOnly, 0.0, false))
+        Ok(vec![GpuDevice {
+            name: "CPU Only".to_string(),
+            backend: GpuBackend::CpuOnly,
+            vram_gb: 0.0,
+            vram_total_gb: 0.0,
+            vram_free_gb: 0.0,
+            is_shared_memory: false,
+            device_id: String::new(),
+        }])
     }
 
     /// macOS RAM detection
@@ -658,30 +617,59 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         }
     }
 
-    /// Linux GPU detection
-    async fn detect_linux_gpu(&self) -> Result<(String, GpuBackend, f64, bool), AppError> {
+    /// Linux GPU detection: enumerate all GPUs.
+    /// NVIDIA GPUs are enumerated via nvidia-smi; if none are found, fall back
+    /// to single-GPU detection for AMD/Intel/Vulkan.
+    async fn detect_linux_gpu_inventory(&self) -> Result<Vec<GpuDevice>, AppError> {
+        let mut detected_gpus: Vec<GpuDevice> = Vec::new();
+
         // Try nvidia-smi first
         match self
             .execute_command(
                 "nvidia-smi",
-                &["--query-gpu=name,memory.total", "--format=csv,noheader"],
+                &[
+                    "--query-gpu=name,memory.total,memory.free,gpu_uuid",
+                    "--format=csv,noheader",
+                ],
             )
             .await
         {
             Ok(output) => {
-                let parts: Vec<&str> = output.trim().split(',').collect();
-                if parts.len() >= 2 {
-                    let name = parts[0].trim().to_string();
-                    let vram_mb = parse_nvidia_vram_mb(parts[1]);
-                    let vram_gb = vram_mb / 1024.0;
-                    return Ok((name, GpuBackend::Nvidia, vram_gb, false));
-                } else {
-                    eprintln!("Warning: nvidia-smi returned unexpected format: {}", output);
+                for line in output.lines() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let parts: Vec<&str> = line.split(',').collect();
+                    if parts.len() >= 3 {
+                        let name = parts[0].trim().to_string();
+                        let total_mb = parse_nvidia_vram_mb(parts[1]);
+                        let free_mb = if parts.len() >= 3 {
+                            parse_nvidia_vram_mb(parts[2])
+                        } else {
+                            0.0
+                        };
+                        let device_id = parts.get(3).map(|s| s.trim().to_string()).unwrap_or_default();
+                        let total_gb = round_gb(total_mb / 1024.0);
+                        detected_gpus.push(GpuDevice {
+                            name,
+                            backend: GpuBackend::Nvidia,
+                            vram_gb: total_gb,
+                            vram_total_gb: total_gb,
+                            vram_free_gb: round_gb(free_mb / 1024.0),
+                            is_shared_memory: false,
+                            device_id,
+                        });
+                    }
                 }
             }
             Err(e) => {
                 eprintln!("nvidia-smi not available: {}", e);
             }
+        }
+
+        if !detected_gpus.is_empty() {
+            return Ok(detected_gpus);
         }
 
         // Try rocm-smi
@@ -690,29 +678,44 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
             .await
         {
             Ok(output) => {
-                let name_regex = Regex::new(r"GPU\[\d+\]\s*:\s*(.+)")?;
+                let name_regex = Regex::new(r"GPU\[(\d+)\]\s*:\s*(.+)")?;
                 let vram_regex = Regex::new(r"VRAM Total Memory.*:\s*(\d+)")?;
 
-                let name = name_regex
-                    .captures(&output)
-                    .and_then(|cap| cap.get(1))
-                    .map(|m| m.as_str().trim().to_string())
-                    .unwrap_or_else(|| {
-                        eprintln!("Warning: Could not parse AMD GPU name");
-                        "AMD GPU".to_string()
-                    });
+                let mut names: Vec<(String, String)> = Vec::new();
+                for cap in name_regex.captures_iter(&output) {
+                    let index = cap.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+                    let name = cap
+                        .get(2)
+                        .map(|m| m.as_str().trim().to_string())
+                        .unwrap_or_else(|| "AMD GPU".to_string());
+                    names.push((index, name));
+                }
 
-                let vram_mb: f64 = vram_regex
-                    .captures(&output)
-                    .and_then(|cap| cap.get(1))
-                    .and_then(|m| m.as_str().parse().ok())
-                    .unwrap_or_else(|| {
-                        eprintln!("Warning: Could not parse AMD GPU VRAM");
-                        0.0
-                    });
+                let mut vrams: Vec<f64> = Vec::new();
+                for cap in vram_regex.captures_iter(&output) {
+                    let mb: f64 = cap
+                        .get(1)
+                        .and_then(|m| m.as_str().parse().ok())
+                        .unwrap_or(0.0);
+                    vrams.push(round_gb(mb / 1024.0));
+                }
 
-                let vram_gb = vram_mb / 1024.0;
-                return Ok((name, GpuBackend::Amd, vram_gb, false));
+                for (i, (index, name)) in names.iter().enumerate() {
+                    let total_gb = *vrams.get(i).unwrap_or(&0.0);
+                    detected_gpus.push(GpuDevice {
+                        name: name.clone(),
+                        backend: GpuBackend::Amd,
+                        vram_gb: total_gb,
+                        vram_total_gb: total_gb,
+                        vram_free_gb: 0.0,
+                        is_shared_memory: false,
+                        device_id: format!("rocm:{}", index),
+                    });
+                }
+
+                if !detected_gpus.is_empty() {
+                    return Ok(detected_gpus);
+                }
             }
             Err(e) => {
                 eprintln!("rocm-smi not available: {}", e);
@@ -722,12 +725,28 @@ Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-
         // Fallback: read AMD VRAM from the kernel DRM sysfs interface.
         // Available on all modern amdgpu drivers without rocm-smi installed.
         if let Ok(vram_gb) = detect_amd_vram_sysfs() {
-            return Ok(("AMD GPU".to_string(), GpuBackend::Amd, vram_gb, false));
+            return Ok(vec![GpuDevice {
+                name: "AMD GPU".to_string(),
+                backend: GpuBackend::Amd,
+                vram_gb,
+                vram_total_gb: vram_gb,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: String::new(),
+            }]);
         }
 
         // Fallback to CPU-only
         eprintln!("Warning: No GPU detected, falling back to CPU-only mode");
-        Ok(("CPU Only".to_string(), GpuBackend::CpuOnly, 0.0, false))
+        Ok(vec![GpuDevice {
+            name: "CPU Only".to_string(),
+            backend: GpuBackend::CpuOnly,
+            vram_gb: 0.0,
+            vram_total_gb: 0.0,
+            vram_free_gb: 0.0,
+            is_shared_memory: false,
+            device_id: String::new(),
+        }])
     }
 
     /// Linux RAM detection
@@ -918,7 +937,10 @@ pub fn estimate_usable_vram_gb_for_runtime(
         name: String::new(),
         backend: backend.clone(),
         vram_gb,
+        vram_total_gb: vram_gb,
+        vram_free_gb: 0.0,
         is_shared_memory,
+        device_id: String::new(),
     })
 }
 
@@ -1000,6 +1022,108 @@ fn parse_nvidia_vram_mb(raw: &str) -> f64 {
     cleaned.parse::<f64>().unwrap_or(0.0)
 }
 
+/// Parse the system_profiler SPDisplaysDataType output into a list of GPUs.
+/// Each GPU block starts with a 4-space-indented header line and contains
+/// `Chipset Model`, optional `VRAM`/`VRAM (Total)`, and `Metal Support`.
+fn parse_macos_gpu_inventory(output: &str) -> Vec<GpuDevice> {
+    let mut gpus = Vec::new();
+    let chipset_regex = Regex::new(r"Chipset Model:\s*(.+)").ok();
+    let vram_regex = Regex::new(r"VRAM(?:\s*\(Total\))?\s*:\s*(\d+)\s*([GM])B").ok();
+    let generic_gb_regex = Regex::new(r"(\d+)\s*([GM])B").ok();
+
+    // Split output into display adapter blocks. A block starts with a line that
+    // has exactly 4 leading spaces followed by non-whitespace (the adapter name).
+    let mut current_block: Vec<&str> = Vec::new();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+
+    for line in output.lines() {
+        if line.starts_with("    ") && !line.starts_with("     ") && !line.trim().is_empty() {
+            if !current_block.is_empty() {
+                blocks.push(current_block);
+            }
+            current_block = vec![line];
+        } else if !current_block.is_empty() {
+            current_block.push(line);
+        }
+    }
+    if !current_block.is_empty() {
+        blocks.push(current_block);
+    }
+
+    for (index, block) in blocks.iter().enumerate() {
+        let block_text = block.join("\n");
+
+        let name = chipset_regex
+            .as_ref()
+            .and_then(|re| re.captures(&block_text))
+            .and_then(|cap| cap.get(1))
+            .map(|m| m.as_str().trim().to_string())
+            .unwrap_or_else(|| {
+                block
+                    .first()
+                    .map(|line| line.trim().trim_end_matches(':').to_string())
+                    .unwrap_or_else(|| format!("GPU {}", index))
+            });
+
+        let is_apple_silicon = name.starts_with("Apple M");
+        let backend = if is_apple_silicon {
+            GpuBackend::AppleMetal
+        } else if name.contains("NVIDIA") {
+            GpuBackend::Nvidia
+        } else if name.contains("AMD") || name.contains("Radeon") {
+            GpuBackend::Amd
+        } else if name.contains("Intel") {
+            GpuBackend::Intel
+        } else {
+            GpuBackend::CpuOnly
+        };
+
+        // Metal-capable GPUs are the ones we care about; skip blocks without Metal support
+        // unless they are Apple Silicon (always Metal).
+        let has_metal = block_text.contains("Metal Support") || is_apple_silicon;
+        if backend == GpuBackend::CpuOnly && !has_metal {
+            continue;
+        }
+
+        let mut vram_gb = vram_regex
+            .as_ref()
+            .and_then(|re| re.captures(&block_text))
+            .map(|cap| {
+                let value: f64 = cap.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+                let unit = cap.get(2).map(|m| m.as_str()).unwrap_or("G");
+                if unit == "G" { value } else { value / 1024.0 }
+            })
+            .unwrap_or(0.0);
+
+        if vram_gb == 0.0 {
+            if let Some(re) = generic_gb_regex.as_ref() {
+                vram_gb = re
+                    .captures_iter(&block_text)
+                    .filter_map(|cap| {
+                        let value: f64 = cap.get(1)?.as_str().parse().ok()?;
+                        let unit = cap.get(2)?.as_str();
+                        let gb = if unit == "G" { value } else { value / 1024.0 };
+                        if gb >= 0.5 && gb <= 128.0 { Some(gb) } else { None }
+                    })
+                    .max_by(|a, b| a.partial_cmp(b).unwrap())
+                    .unwrap_or(0.0);
+            }
+        }
+
+        gpus.push(GpuDevice {
+            name,
+            backend,
+            vram_gb,
+            vram_total_gb: vram_gb,
+            vram_free_gb: 0.0,
+            is_shared_memory: is_apple_silicon,
+            device_id: format!("metal:{}", index),
+        });
+    }
+
+    gpus
+}
+
 /// Attempt to read AMD GPU VRAM from the kernel DRM sysfs interface.
 /// Returns VRAM in GB if successful, Err otherwise.
 /// Path: /sys/class/drm/card{N}/device/mem_info_vram_total
@@ -1055,6 +1179,8 @@ fn dedupe_gpus(gpus: Vec<GpuDevice>) -> Vec<GpuDevice> {
         match deduped.get_mut(&key) {
             Some(existing) => {
                 existing.vram_gb = existing.vram_gb.max(gpu.vram_gb);
+                existing.vram_total_gb = existing.vram_total_gb.max(gpu.vram_total_gb);
+                existing.vram_free_gb = existing.vram_free_gb.max(gpu.vram_free_gb);
                 existing.is_shared_memory = existing.is_shared_memory && gpu.is_shared_memory;
                 if backend_priority(&gpu.backend) > backend_priority(&existing.backend) {
                     existing.backend = gpu.backend;
@@ -1075,15 +1201,15 @@ fn windows_nvidia_smi_commands() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (
             "nvidia-smi",
-            vec!["--query-gpu=name,memory.total", "--format=csv,noheader"],
+            vec!["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"],
         ),
         (
             r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
-            vec!["--query-gpu=name,memory.total", "--format=csv,noheader"],
+            vec!["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"],
         ),
         (
             r"C:\Windows\System32\nvidia-smi.exe",
-            vec!["--query-gpu=name,memory.total", "--format=csv,noheader"],
+            vec!["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"],
         ),
     ]
 }
@@ -1226,13 +1352,19 @@ mod tests {
                 name: "AMD Radeon(TM) Graphics".to_string(),
                 backend: GpuBackend::Amd,
                 vram_gb: 0.5,
+                vram_total_gb: 0.5,
+                vram_free_gb: 0.0,
                 is_shared_memory: true,
+                device_id: String::new(),
             },
             GpuDevice {
                 name: "NVIDIA GeForce RTX 4080".to_string(),
                 backend: GpuBackend::Nvidia,
                 vram_gb: 16.0,
+                vram_total_gb: 16.0,
+                vram_free_gb: 0.0,
                 is_shared_memory: false,
+                device_id: String::new(),
             },
         ];
 
@@ -1247,18 +1379,60 @@ mod tests {
                 name: "AMD Radeon RX 7800 XT".to_string(),
                 backend: GpuBackend::Amd,
                 vram_gb: 4.0,
+                vram_total_gb: 4.0,
+                vram_free_gb: 0.0,
                 is_shared_memory: false,
+                device_id: String::new(),
             },
             GpuDevice {
                 name: "AMD Radeon RX 7800 XT".to_string(),
                 backend: GpuBackend::Amd,
                 vram_gb: 16.0,
+                vram_total_gb: 16.0,
+                vram_free_gb: 0.0,
                 is_shared_memory: false,
+                device_id: String::new(),
             },
         ];
 
         let deduped = dedupe_gpus(gpus);
         assert_eq!(deduped.len(), 1);
         assert_eq!(deduped[0].vram_gb, 16.0);
+    }
+
+    #[tokio::test]
+    async fn hardware_inventory_returns_all_gpus() {
+        let detector = HardwareDetector::new();
+        let gpus = detector.detect_gpu_inventory().await.expect("GPU inventory detection should not fail");
+
+        assert!(
+            !gpus.is_empty(),
+            "detect_gpu_inventory must return at least one GPU entry"
+        );
+
+        for gpu in &gpus {
+            assert!(
+                gpu.vram_total_gb >= 0.0,
+                "GPU {} must report a non-negative total VRAM",
+                gpu.name
+            );
+            assert!(
+                gpu.vram_free_gb >= 0.0,
+                "GPU {} must report a non-negative free VRAM",
+                gpu.name
+            );
+            assert!(
+                gpu.vram_free_gb <= gpu.vram_total_gb,
+                "GPU {} free VRAM ({}) must not exceed total VRAM ({})",
+                gpu.name,
+                gpu.vram_free_gb,
+                gpu.vram_total_gb
+            );
+            assert!(
+                (gpu.vram_gb - gpu.vram_total_gb).abs() < 0.001,
+                "GPU {} vram_gb must match vram_total_gb",
+                gpu.name
+            );
+        }
     }
 }

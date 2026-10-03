@@ -33,6 +33,30 @@ describe('redactSecrets', () => {
     expect(redactSecrets(text)).toContain('[REDACTED_PRIVATE_KEY]');
   });
 
+  it('redacts provider keys that contain hyphens and underscores', () => {
+    const body = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWx';
+    expect(redactSecrets(`ANTHROPIC_API_KEY=sk-ant-api03-${body}`)).toBe('ANTHROPIC_API_KEY=[REDACTED_ANTHROPIC_KEY]');
+    expect(redactSecrets(`key sk-proj-${body}`)).toBe('key [REDACTED_OPENAI_KEY]');
+    expect(redactSecrets(`sk-or-v1-${'a1b2c3d4'.repeat(8)}`)).toBe('[REDACTED_OPENROUTER_KEY]');
+  });
+
+  it('redacts Hugging Face, Google and fine-grained GitHub tokens', () => {
+    expect(redactSecrets(`token hf_${'AbCd1234'.repeat(4)}`)).toBe('token [REDACTED_HUGGINGFACE_TOKEN]');
+    expect(redactSecrets(`AIza${'Sy'.repeat(17)}A`)).toBe('[REDACTED_GOOGLE_API_KEY]');
+    expect(redactSecrets(`github_pat_11ABCDEFG0123456789_${'abcdefghij'.repeat(3)}`)).toBe('[REDACTED_GITHUB_TOKEN]');
+    expect(redactSecrets(`ghs_${'a1b2c3d4e'.repeat(4)}`)).toBe('[REDACTED_GITHUB_TOKEN]');
+  });
+
+  it('redacts only the credentials of a URL with embedded user:password', () => {
+    expect(redactSecrets('git clone https://deploy:hunter2hunter2@example.com/org/repo.git'))
+      .toBe('git clone https://[REDACTED_BASIC_AUTH]@example.com/org/repo.git');
+  });
+
+  it('does not redact label:identifier text such as exception names', () => {
+    const text = 'error:ConnectionRefusedErrorException while dialing localhost';
+    expect(redactSecrets(text)).toBe(text);
+  });
+
   it('does not redact short non-secret strings', () => {
     const text = 'hello world test 123';
     expect(redactSecrets(text)).toBe(text);
@@ -166,5 +190,19 @@ describe('defaultSafetyPolicy', () => {
   it('requires approval for dangerous tools', () => {
     const policy = defaultSafetyPolicy();
     expect(policy.requireApprovalFor).toContain('run_command');
+  });
+});
+
+describe('parseAgentsMd bullet styles', () => {
+  it('reads boundaries written with *, + and numbered bullets', () => {
+    const markdown = [
+      '## Trust boundaries',
+      '* Never write to `.env`',
+      '+ Block `run_command` in `prod/`',
+      '1. Never touch `secrets/`',
+    ].join('\n');
+    const policy = parseAgentsMd(markdown);
+    expect(policy.boundaries).toHaveLength(3);
+    expect(policy.boundaries.every((b) => b.block)).toBe(true);
   });
 });
