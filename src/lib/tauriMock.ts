@@ -228,6 +228,29 @@ export const mockHandlers: Record<
     return path;
   },
 
+  // Plausible usage telemetry so the engine strip and metrics views render in
+  // browser dev mode.
+  get_usage_stats: async () => ({
+    total_completions: 42,
+    total_prompt_tokens: 184_000,
+    total_completion_tokens: 61_000,
+    total_tokens: 245_000,
+    total_duration_ms: 1_420_000,
+    total_cost_cents: 0,
+  }),
+  get_usage_by_model: async () => [
+    { model_name: 'qwen2.5-coder:7b-instruct', completions: 42, total_tokens: 245_000, total_cost_cents: 0 },
+  ],
+  get_usage_recent: async (args) => {
+    const limit = Math.min(Number(args.limit ?? 40), 200);
+    return Array.from({ length: limit }, (_, i) => ({
+      model_name: 'qwen2.5-coder:7b-instruct',
+      completion_tokens: 600 + (i % 7) * 40,
+      duration_ms: 14_000 + (i % 5) * 700,
+      created_at: new Date(Date.now() - i * 3_600_000).toISOString(),
+    }));
+  },
+
   check_ollama_health: async () => ({ version: 'dev' }),
   list_models: async () => [],
   get_loaded_model: async () => null,

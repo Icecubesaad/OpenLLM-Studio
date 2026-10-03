@@ -1,23 +1,22 @@
 import { useAppStore } from '../store/appStore';
+import { PLAN_LABEL, parseTier } from '../lib/licenseState';
+import { openExternalUrl } from '../lib/coding/tauri';
+import { SUPPORT_EMAIL } from './LicenseActivation';
 
+/** Paid plans get a private support channel (email), not a public issue tracker. */
 export function PrioritySupportBadge() {
-  const { licenseTier } = useAppStore();
+  const licenseTier = useAppStore((s) => s.licenseTier);
+  const tier = parseTier(licenseTier);
+  if (tier === 'free') return null;
 
-  if (licenseTier !== 'pro') return null;
-
-  // The license key is passed as a URL parameter so the support form knows the user is Pro.
-  // This is a simple frontend-only integration — no backend required.
-  const supportUrl = `https://github.com/Icecubesaad/OpenLLM-Studio/issues/new?labels=priority-support&title=[Pro Support] ...`;
-
+  const subject = encodeURIComponent(`[${PLAN_LABEL[tier]} support] `);
   return (
-    <a
-      href={supportUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-300 bg-blue-900/20 border border-blue-800/40 rounded-full hover:bg-blue-900/30 transition-colors"
+    <button
+      type="button"
+      onClick={() => openExternalUrl(`mailto:${SUPPORT_EMAIL}?subject=${subject}`)}
+      className="inline-flex h-6 items-center gap-1.5 rounded-md bg-[rgba(214,228,243,0.06)] px-2 text-[12px] font-medium text-[#d6dfe9] transition-colors hover:bg-[rgba(214,228,243,0.1)] focus-visible:rounded-md"
     >
-      <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
-      Pro Support
-    </a>
+      Priority support
+    </button>
   );
 }

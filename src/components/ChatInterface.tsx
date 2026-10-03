@@ -5,12 +5,13 @@ import { sendChatMessage, stopChatGeneration, createConversation, updateConversa
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
 import { ErrorBanner } from './ErrorBanner';
+import { ChatEngineStrip } from './ChatEngineStrip';
 import type { Conversation, InferenceMetrics, Message } from '../lib/types';
 import { useAppStore } from '../store/appStore';
-import type { ModelOption } from '../lib/modelOptions';
+import { detectProvider, type ModelOption } from '../lib/modelOptions';
 import { NEW_CHAT_ID } from '../pages/ChatPage';
 
-const STATUS_LABEL = 'Generating…';
+const STATUS_LABEL = 'Thinking…';
 
 interface ChatInterfaceProps {
   dbPath: string;
@@ -80,20 +81,27 @@ export function ChatInterface({
       ? (draftModelName || conversation.model_name || availableModels[0] || '')
       : (conversation.model_name || availableModels[0] || '');
 
-  // Prefer parent-provided messages once we are on a real conversation; fall
-  // back to local optimistic rows for the transient composer.
-  const messages =
-    conversation.id === NEW_CHAT_ID || messagesFromProps.length === 0
-      ? (localMessages.length > 0 ? localMessages : messagesFromProps)
-      : messagesFromProps;
+  // Optimistic rows belong to the conversation they were sent in; never show
+  // them inside a different one. Rows the database already returns are not
+  // shown twice, and rows it has not caught up with yet stay visible, so a
+  // slow persist or a stale reload can never make a sent message vanish.
+  const dbMessages = conversation.id === NEW_CHAT_ID ? [] : messagesFromProps;
+  const pendingLocal = withoutPersisted(
+    localMessages.filter((m) => m.conversation_id === conversation.id),
+    dbMessages,
+  );
+  const messages = pendingLocal.length > 0 ? [...dbMessages, ...pendingLocal] : dbMessages;
 
-  // Drop local optimistic copies once the parent is serving real messages for
-  // the active conversation (after select + refresh).
+  // A reply streams into the conversation it was sent from; if the user opens
+  // another chat meanwhile, that chat must not show it.
+  const streamingHere = isStreaming && activeSendIdRef.current === conversation.id;
+
+  // Errors and speed stats belong to one conversation.
   useEffect(() => {
-    if (conversation.id !== NEW_CHAT_ID && messagesFromProps.length > 0) {
-      setLocalMessages([]);
-    }
-  }, [conversation.id, messagesFromProps.length]);
+    if (isStreamingRef.current) return;
+    setError(null);
+    setCurrentMetrics(null);
+  }, [conversation.id]);
 
   useEffect(() => {
     const unlistenRef: { current: (() => void) | null } = { current: null };
@@ -313,9 +321,19 @@ export function ChatInterface({
 
       // Background reconcile with DB (ids may change; content is the same so
       // the list shouldn't jump). Don't block the UI on this.
-      void Promise.resolve(onRefreshMessages(resolvedConversationId)).catch((err) => {
-        console.error('[ChatInterface] Refresh after send failed:', err);
-      });
+      // Optimistic copies are dropped only after that reload lands: the store
+      // copy alone is not proof, since a reload that races the first persist
+      // can overwrite it.
+      void Promise.resolve(onRefreshMessages(resolvedConversationId))
+        .then(() => {
+          const persisted = useAppStore.getState().messagesByConversation.get(resolvedConversationId);
+          if (persisted && persisted.length > 0) {
+            setLocalMessages((prev) => prev.filter((m) => m.conversation_id !== resolvedConversationId));
+          }
+        })
+        .catch((err) => {
+          console.error('[ChatInterface] Refresh after send failed:', err);
+        });
     } catch (err) {
       const errString = typeof err === 'string' ? err : (err instanceof Error ? err.message : JSON.stringify(err));
       const errorMessage = errString || 'Failed to send message';
@@ -371,62 +389,74 @@ export function ChatInterface({
 
   if (availableModels.length === 0 && !(modelOptions && modelOptions.length > 0)) {
     return (
-      <div className="flex items-center justify-center h-full bg-[#141413]">
-        <div className="text-center max-w-sm px-6">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#1f1e1b] border border-[rgba(250,249,245,0.10)] flex items-center justify-center">
-            <svg className="w-8 h-8 text-[#B1ADA1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-            </svg>
+      <div className="flex h-full items-center justify-center bg-[#0b1118]">
+        <div className="max-w-md px-6">
+          <h2 className="font-display text-[28px] leading-tight text-[#eef3f8]">Chat needs a model</h2>
+          <p className="mt-3 text-[14px] leading-relaxed text-[#8d9cac]">
+            Download an open model to run on this computer, or connect a provider key in Settings. If you just added one, give it a moment to appear.
+          </p>
+          <div className="mt-6 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
+              className="rounded-[10px] bg-[#f7a41d] px-4 py-2.5 text-[13px] font-medium text-[#1b1203] transition-colors hover:bg-[#e0920f] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc15e]"
+            >
+              Add a model
+            </button>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-settings'))}
+              className="rounded-[10px] px-3 py-2.5 text-[13px] text-[#8d9cac] transition-colors hover:text-[#eef3f8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d]"
+            >
+              Open settings
+            </button>
           </div>
-          <p className="text-white text-sm mb-1">Getting your models ready…</p>
-          <p className="text-[#B1ADA1] text-xs mb-5">If nothing shows up, grab a free model from the library — it only takes a minute.</p>
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent('navigate-to-library'))}
-            className="px-5 py-2.5 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded-lg text-xs font-medium transition-colors"
-          >
-            Browse models
-          </button>
         </div>
       </div>
     );
   }
 
+  const selectedProvider = modelOptions?.find((m) => m.id === selectedModel)?.provider ?? detectProvider(selectedModel);
+  const engineStrip = <ChatEngineStrip modelId={selectedModel} provider={selectedProvider} metrics={currentMetrics} />;
+
   if (messages.length === 0 && !isStreaming) {
+    const privacyLine =
+      selectedProvider === 'local'
+        ? 'Runs on this computer. Your messages are not sent anywhere.'
+        : 'Messages are sent to the provider you picked. Choose a local model to keep them on this computer.';
     return (
-      <div className="flex flex-col h-full bg-[#141413]">
+      <div className="flex h-full flex-col bg-[#0b1118]">
         {error && (
-          <div className="p-4 w-full max-w-3xl mx-auto">
+          <div className="mx-auto w-full max-w-3xl p-4">
             <ErrorBanner message={error} onRetry={undefined} onDismiss={() => setError(null)} />
           </div>
         )}
-        <div className="flex-1 flex flex-col items-center justify-center px-6">
-          <div className="flex flex-col items-center gap-6 max-w-2xl w-full animate-fade-in-soft">
-            <div className="flex items-center justify-center gap-3">
-              <svg className="w-8 h-8 text-[#C15F3C]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
-              </svg>
-              <h1 className="font-display text-4xl text-[#e8e4dc] tracking-display text-center">
-                What are we building today?
-              </h1>
+        <div className="flex flex-1 flex-col justify-center px-6 pb-[8vh]">
+          <div className="mx-auto w-full max-w-3xl">
+            <div className="px-1">
+              <h1 className="font-display text-[28px] leading-tight text-[#eef3f8]">New chat</h1>
+              <p className="mt-1.5 text-[14px] text-[#8d9cac]">{privacyLine}</p>
             </div>
-            <ChatInput
-              onSend={handleSend}
-              onStop={() => void stopChatGeneration()}
-              disabled={!('__TAURI_INTERNALS__' in window) || isStreaming}
-              isGenerating={isStreaming}
-              selectedModel={selectedModel}
-              availableModels={availableModels}
-              modelOptions={modelOptions}
-              onModelChange={handleModelChange}
-              quickActions={[
-                { label: 'Code', prompt: 'Help me write some code for ' },
-                { label: 'Write', prompt: 'Help me write ' },
-                { label: 'Learn', prompt: 'Explain ' },
-                { label: 'Life stuff', prompt: 'Help me with ' },
-              ]}
-              position="center"
-            />
+            <div className="mt-5">
+              <ChatInput
+                onSend={handleSend}
+                onStop={handleStop}
+                disabled={!('__TAURI_INTERNALS__' in window)}
+                isGenerating={isStreaming}
+                selectedModel={selectedModel}
+                availableModels={availableModels}
+                modelOptions={modelOptions}
+                onModelChange={handleModelChange}
+                engineStrip={engineStrip}
+                quickActions={[
+                  { label: 'Explain a concept', prompt: 'Explain ' },
+                  { label: 'Write a function', prompt: 'Write a function that ' },
+                  { label: 'Summarize text', prompt: 'Summarize the following:\n\n' },
+                  { label: 'Draft an email', prompt: 'Draft an email to ' },
+                ]}
+                position="center"
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -434,9 +464,9 @@ export function ChatInterface({
   }
 
   return (
-    <div className="flex flex-col h-full bg-[#141413]">
+    <div className="flex h-full flex-col bg-[#0b1118]">
       {error && (
-        <div className="p-4 w-full max-w-3xl mx-auto">
+        <div className="mx-auto w-full max-w-3xl p-4">
           <ErrorBanner
             message={error}
             onRetry={lastSubmittedMessage ? handleRetry : undefined}
@@ -447,8 +477,8 @@ export function ChatInterface({
 
       <MessageList
         messages={messages}
-        streamingContent={streamingContent}
-        isLoading={isLoadingMessages || (isStreaming && !streamingContent)}
+        streamingContent={streamingHere ? streamingContent : ''}
+        isLoading={isLoadingMessages || (streamingHere && !streamingContent)}
         statusLabel={statusLabel}
         metrics={currentMetrics}
       />
@@ -457,15 +487,29 @@ export function ChatInterface({
         onSend={handleSend}
         onStop={handleStop}
         disabled={false}
-        placeholder="Message"
+        placeholder="Write a message"
         selectedModel={selectedModel}
         availableModels={availableModels}
         modelOptions={modelOptions}
         onModelChange={handleModelChange}
         isGenerating={isStreaming}
+        engineStrip={engineStrip}
       />
     </div>
   );
+}
+
+/** Optimistic rows that the persisted list does not contain yet (matched by role and text, one-to-one). */
+function withoutPersisted(local: Message[], persisted: Message[]): Message[] {
+  const used = new Set<number>();
+  return local.filter((l) => {
+    const idx = persisted.findIndex((p, i) => !used.has(i) && p.role === l.role && p.content === l.content);
+    if (idx >= 0) {
+      used.add(idx);
+      return false;
+    }
+    return true;
+  });
 }
 
 function toFriendlyChatError(message: string | null | undefined): string {

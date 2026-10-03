@@ -8,79 +8,78 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Anthropic-spirited warm-dark theme. The whole app is dark; cream
-        // is only used as ink (text) on dark, never as a surface.
+        // Slate + sodium-amber. The whole app is dark; ink is only ever text.
         ink: {
           // Cream-tinted whites used as text on dark surfaces. NEVER use these
           // as a background — they're the warm-text counterpart to the cool
           // surface stack.
-          DEFAULT: '#faf9f5',     // primary text on dark (warm white)
-          soft: '#e8e4dc',        // secondary text
-          muted: '#a09d96',        // tertiary / metadata
-          faint: '#6c6a64',        // captions, hints
-          dim: '#4a4844',          // disabled
+          DEFAULT: '#eef3f8',     // primary text on dark (warm white)
+          soft: '#d6dfe9',        // secondary text
+          muted: '#8d9cac',        // tertiary / metadata
+          faint: '#627181',        // captions, hints
+          dim: '#3e4a59',          // disabled
         },
         canvas: {
           // Warm-dark surface stack. Replaces the previous cool greys.
-          DEFAULT: '#141413',    // app body floor — warm near-black
-          raised: '#1a1a18',     // sidebars, side nav
-          surface: '#1f1e1b',    // cards, panels, chat surface
-          elevated: '#252320',   // hover / active surface
-          inset: '#0e0e0d',      // input wells, code-block bg
-          hairline: 'rgba(250,249,245,0.07)',     // 1px dividers
-          'hairline-strong': 'rgba(250,249,245,0.12)',
+          DEFAULT: '#0b1118',    // app body floor — warm near-black
+          raised: '#101820',     // sidebars, side nav
+          surface: '#151e27',    // cards, panels, chat surface
+          elevated: '#1c2733',   // hover / active surface
+          inset: '#070b10',      // input wells, code-block bg
+          hairline: 'rgba(214,228,243,0.07)',     // 1px dividers
+          'hairline-strong': 'rgba(214,228,243,0.12)',
         },
         coral: {
-          DEFAULT: '#C15F3C',     // signature accent (kept exactly as before)
-          strong: '#A84E2F',
-          soft: '#D47A5A',
-          tint: 'rgba(193,95,60,0.12)',
-          glow: 'rgba(193,95,60,0.22)',
+          DEFAULT: '#f7a41d',     // signature accent — sodium amber
+          strong: '#e0920f',
+          soft: '#ffc15e',
+          tint: 'rgba(247,164,29,0.12)',
+          glow: 'rgba(247,164,29,0.22)',
         },
         // Legacy aliases — preserved so existing class names keep working
         dark: {
-          bg: '#141413',
-          'bg-secondary': '#1a1a18',
-          surface: '#1f1e1b',
-          'surface-hover': '#252320',
-          border: 'rgba(250,249,245,0.10)',
-          'border-light': 'rgba(250,249,245,0.16)',
-          text: '#faf9f5',
-          'text-secondary': '#a09d96',
-          'text-muted': '#6c6a64',
-          accent: '#C15F3C',
-          'accent-hover': '#A84E2F',
-          'accent-light': '#D47A5A',
+          bg: '#0b1118',
+          'bg-secondary': '#101820',
+          surface: '#151e27',
+          'surface-hover': '#1c2733',
+          border: 'rgba(214,228,243,0.10)',
+          'border-light': 'rgba(214,228,243,0.16)',
+          text: '#eef3f8',
+          'text-secondary': '#8d9cac',
+          'text-muted': '#627181',
+          accent: '#f7a41d',
+          'accent-hover': '#e0920f',
+          'accent-light': '#ffc15e',
           success: '#5db872',
           'success-hover': '#4ea862',
           danger: '#c64545',
           'danger-hover': '#b03535',
           warning: '#d4a017',
         },
-        crail: '#C15F3C',
-        cloudy: '#a09d96',
+        crail: '#f7a41d',
+        cloudy: '#8d9cac',
       },
       fontFamily: {
-        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-        display: ['"EB Garamond"', '"Cormorant Garamond"', '"Tiempos Headline"', 'Garamond', '"Times New Roman"', 'serif'],
-        mono: ['"JetBrains Mono"', '"Cascadia Code"', '"Fira Code"', 'Consolas', 'monospace'],
+        sans: ['"IBM Plex Sans"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+        display: ['"Bricolage Grotesque Variable"', '"IBM Plex Sans"', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', '"JetBrains Mono"', '"Cascadia Code"', '"Fira Code"', 'Consolas', 'monospace'],
       },
       letterSpacing: {
-        'display': '-0.02em',
-        'display-tight': '-0.035em',
+        'display': '-0.03em',
+        'display-tight': '-0.04em',
       },
       borderRadius: {
-        // Anthropic radius scale: 8 / 12 / 16. Existing classes (rounded-xl etc.) keep working.
+        // 8 / 12 / 16 — controls / panels / hero surfaces.
         'card': '12px',
         'cta': '8px',
         'hero': '16px',
       },
       boxShadow: {
         // Color-block first; shadows rare. These are deliberately subtle.
-        'glow': '0 0 30px rgba(193, 95, 60, 0.20)',
-        'glow-sm': '0 0 15px rgba(193, 95, 60, 0.18)',
-        'lift': '0 1px 0 rgba(250,249,245,0.04) inset, 0 12px 32px -8px rgba(0,0,0,0.55)',
-        'inner-soft': 'inset 0 1px 0 rgba(250,249,245,0.04)',
+        'glow': '0 0 30px rgba(247,164,29, 0.20)',
+        'glow-sm': '0 0 15px rgba(247,164,29, 0.18)',
+        'lift': '0 1px 0 rgba(214,228,243,0.04) inset, 0 12px 32px -8px rgba(0,0,0,0.55)',
+        'inner-soft': 'inset 0 1px 0 rgba(214,228,243,0.04)',
       },
       backdropBlur: {
         'xs': '2px',

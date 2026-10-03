@@ -240,10 +240,10 @@ export function McpServerForm({
       }}
     >
       <div
-        className="w-full max-w-xl p-4 bg-[#1f1e1b] border border-[rgba(250,249,245,0.08)] rounded-lg shadow-2xl"
+        className="w-full max-w-xl p-4 bg-[#151e27] border border-[rgba(214,228,243,0.08)] rounded-lg shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
-      <div className="text-[11px] uppercase tracking-[0.15em] text-[#777] mb-2">
+      <div className="text-[11px] text-[#8d9cac] mb-2">
         {editingName ? 'Edit server' : 'Add server'}
       </div>
       <div className="flex flex-col gap-2">
@@ -252,7 +252,7 @@ export function McpServerForm({
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Server name (e.g. github)"
-          className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
+          className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
         />
         <div className="flex items-center gap-1 text-[10px]" role="group" aria-label="Transport">
           {(['stdio', 'sse'] as TransportType[]).map((t) => (
@@ -263,8 +263,8 @@ export function McpServerForm({
               aria-pressed={transport === t}
               className={`click-scale px-2 py-0.5 rounded border transition-all ${
                 transport === t
-                  ? 'border-[#C15F3C] text-[#C15F3C]'
-                  : 'border-[rgba(250,249,245,0.08)] text-[#777] hover:text-white'
+                  ? 'border-[#f7a41d] text-[#f7a41d]'
+                  : 'border-[rgba(214,228,243,0.08)] text-[#8d9cac] hover:text-white'
               }`}
             >
               {t}
@@ -279,7 +279,7 @@ export function McpServerForm({
               value={command}
               onChange={(e) => setCommand(e.target.value)}
               placeholder="Command (e.g. npx)"
-              className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
+              className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
             />
             <label className="sr-only" htmlFor="mcp-args">Args</label>
             <input
@@ -287,13 +287,13 @@ export function McpServerForm({
               value={argsText}
               onChange={(e) => setArgsText(e.target.value)}
               placeholder="Args (shell-style, e.g. -y pkg --flag=val)"
-              className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
+              className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
             />
             {pathArgsText !== '' && (
               <>
-                <label className="text-[10px] text-[#a09d96] flex items-center gap-1.5" htmlFor="mcp-pathargs">
+                <label className="text-[10px] text-[#8d9cac] flex items-center gap-1.5" htmlFor="mcp-pathargs">
                   <span>Path arguments</span>
-                  <span className="text-[#777]">(one per line, appended to args)</span>
+                  <span className="text-[#8d9cac]">(one per line, appended to args)</span>
                 </label>
                 <textarea
                   id="mcp-pathargs"
@@ -301,7 +301,7 @@ export function McpServerForm({
                   onChange={(e) => setPathArgsText(e.target.value)}
                   rows={Math.min(5, pathArgsText.split('\n').length + 1)}
                   placeholder="/Users/me/Documents"
-                  className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono resize-none"
+                  className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono resize-none"
                 />
               </>
             )}
@@ -314,7 +314,7 @@ export function McpServerForm({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="URL (e.g. http://localhost:3000/sse)"
-              className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
+              className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
             />
           </>
         )}
@@ -323,7 +323,7 @@ export function McpServerForm({
           <div className="flex flex-col gap-1.5">
             {envSchema.map((v) => (
               <div key={v.key} className="flex flex-col gap-0.5">
-                <label className="text-[10px] text-[#a09d96] flex items-center gap-1.5">
+                <label className="text-[10px] text-[#8d9cac] flex items-center gap-1.5">
                   <span className="font-mono">{v.key}</span>
                   {v.required && <span className="text-[#e57373]">required</span>}
                   {v.helpUrl && (
@@ -331,7 +331,7 @@ export function McpServerForm({
                       href={v.helpUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-[#C15F3C] hover:underline"
+                      className="text-[#f7a41d] hover:underline"
                     >
                       get key
                     </a>
@@ -346,7 +346,7 @@ export function McpServerForm({
                     setEnvText(envToText(next));
                   }}
                   placeholder={v.placeholder ?? v.label}
-                  className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
+                  className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono"
                 />
               </div>
             ))}
@@ -360,7 +360,7 @@ export function McpServerForm({
               onChange={(e) => setEnvText(e.target.value)}
               placeholder="Env (KEY=value per line)"
               rows={3}
-              className="bg-[#141413] border border-[rgba(250,249,245,0.08)] focus:border-[#C15F3C] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono resize-none"
+              className="bg-[#0b1118] border border-[rgba(214,228,243,0.08)] focus:border-[#f7a41d] text-[12px] text-white rounded px-2 py-1.5 focus:outline-none placeholder-[#555] font-mono resize-none"
             />
           </>
         )}
@@ -374,7 +374,7 @@ export function McpServerForm({
             type="button"
             onClick={handleSubmit}
             disabled={busy}
-            className="click-scale px-3 py-1 bg-[#C15F3C] hover:bg-[#A84E2F] text-white rounded text-[11px] font-medium transition-colors disabled:opacity-50"
+            className="click-scale px-3 py-1 bg-[#f7a41d] hover:bg-[#e0920f] text-[#1b1203] rounded text-[11px] font-medium transition-colors disabled:opacity-50"
           >
             {editingName ? 'Save' : 'Add'}
           </button>
@@ -392,7 +392,7 @@ export function McpServerForm({
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="click-scale px-3 py-1 bg-transparent text-[#a09d96] hover:text-white rounded text-[11px] transition-colors disabled:opacity-50"
+            className="click-scale px-3 py-1 bg-transparent text-[#8d9cac] hover:text-white rounded text-[11px] transition-colors disabled:opacity-50"
           >
             Cancel
           </button>

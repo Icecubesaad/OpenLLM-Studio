@@ -1,53 +1,49 @@
-/* Inter (UI) + JetBrains Mono (code) + EB Garamond (display serif) */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=EB+Garamond:ital,wght@0,400;0,500;1,400&display=swap');
+/* Fonts are bundled (see main.tsx) — the app is local-first and must not call a font CDN. */
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* Mono font utility — used in coding window chrome */
+/* Mono — code, paths, telemetry */
 .font-mono,
 .font-code {
-  font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-  font-feature-settings: 'liga' 1, 'calt' 1;
+  font-family: 'IBM Plex Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  font-feature-settings: 'calt' 1;
 }
 
-/* Editorial display serif — used for hero headlines + empty states.
-   Always weight 400 with negative tracking. */
+/* Display — headlines and empty states */
 .font-display {
-  font-family: 'EB Garamond', 'Cormorant Garamond', 'Tiempos Headline', Garamond, 'Times New Roman', serif;
-  font-weight: 400;
-  letter-spacing: -0.022em;
-  font-feature-settings: 'liga' 1, 'kern' 1;
+  font-family: 'Bricolage Grotesque Variable', 'IBM Plex Sans', sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  font-variation-settings: 'opsz' 48, 'wdth' 92;
 }
 
 :root {
-  /* ─── Anthropic-spirited warm-dark tokens ─── */
-  --accent-crail: #C15F3C;
-  --accent-crail-light: #D47A5A;
-  --accent-crail-dark: #A84E2F;
-  --accent-crail-tint: rgba(193, 95, 60, 0.12);
-  --accent-crail-glow: rgba(193, 95, 60, 0.22);
+  /* ─── Slate + sodium-amber tokens ─── */
+  --accent-crail: #f7a41d;
+  --accent-crail-light: #ffc15e;
+  --accent-crail-dark: #e0920f;
+  --accent-crail-tint: rgba(247, 164, 29, 0.14);
+  --accent-crail-glow: rgba(247, 164, 29, 0.24);
+  --accent-ink: #1b1203;        /* text on amber fills */
+  --signal: #5fd3b3;            /* local / online / healthy */
 
-  /* Warm-dark surface stack — every surface is a darker warm-charcoal,
-     not a cool grey. The ink (text) is cream-tinted to match. */
-  --canvas: #141413;            /* body floor */
-  --canvas-raised: #1a1a18;     /* nav rails, side panels */
-  --canvas-surface: #1f1e1b;    /* cards, chat surface */
-  --canvas-elevated: #252320;   /* hover / active */
-  --canvas-inset: #0e0e0d;      /* input wells, code-block bg */
+  --canvas: #0b1118;            /* body floor */
+  --canvas-raised: #101820;     /* rails, side panels */
+  --canvas-surface: #151e27;    /* cards, chat surface */
+  --canvas-elevated: #1c2733;   /* hover / active */
+  --canvas-inset: #070b10;      /* input wells, code blocks */
 
-  /* Cream-tinted ink */
-  --ink: #faf9f5;
-  --ink-soft: #e8e4dc;
-  --ink-muted: #a09d96;
-  --ink-faint: #6c6a64;
-  --ink-dim: #4a4844;
+  --ink: #eef3f8;
+  --ink-soft: #d6dfe9;
+  --ink-muted: #8d9cac;
+  --ink-faint: #627181;
+  --ink-dim: #3e4a59;
 
-  /* Hairline overlays — single-elevation 1px borders done with low-alpha cream */
-  --hairline: rgba(250, 249, 245, 0.07);
-  --hairline-strong: rgba(250, 249, 245, 0.12);
-  --hairline-coral: rgba(193, 95, 60, 0.32);
+  --hairline: rgba(214, 228, 243, 0.07);
+  --hairline-strong: rgba(214, 228, 243, 0.12);
+  --hairline-coral: rgba(247, 164, 29, 0.34);
 
   /* ─── Legacy aliases (kept so existing components don't break) ─── */
   --bg-dark: var(--canvas);
@@ -56,8 +52,8 @@
   --surface-dark-hover: var(--canvas-elevated);
   --text-primary: var(--ink);
   --text-muted: var(--ink-muted);
-  --glass-bg: rgba(31, 30, 27, 0.82);
-  --glass-border: rgba(250, 249, 245, 0.10);
+  --glass-bg: rgba(21, 30, 39, 0.82);
+  --glass-border: rgba(214,228,243, 0.10);
   --background: var(--canvas);
   --foreground: var(--ink);
   --card: var(--canvas-surface);
@@ -67,7 +63,7 @@
   --border: var(--hairline);
   --input: var(--hairline-strong);
   --primary: var(--accent-crail);
-  --primary-foreground: #FFFFFF;
+  --primary-foreground: #1b1203;
   --radius: 0.625rem;
 }
 
@@ -78,20 +74,20 @@ body,
   overflow: hidden;
 }
 
-/* Base styles — warm-dark theme */
+/* Base styles */
 body {
   background: var(--canvas);
   color: var(--ink);
   margin: 0;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   letter-spacing: -0.005em;
   overscroll-behavior: none;
-  /* Subtle radial warmth — barely perceptible but lifts the canvas */
+  /* Faint amber bloom lifts the canvas corner */
   background-image: radial-gradient(
     1200px 800px at 80% -10%,
-    rgba(193, 95, 60, 0.035) 0%,
+    rgba(247,164,29, 0.035) 0%,
     transparent 60%
   );
   background-attachment: fixed;
@@ -105,13 +101,13 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 code {
-  font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', source-code-pro, Menlo, Monaco, Consolas, monospace;
+  font-family: 'IBM Plex Mono', 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
   font-feature-settings: 'liga' 1, 'calt' 1;
 }
 
 /* Selection — warm coral tint */
 ::selection {
-  background: rgba(193, 95, 60, 0.32);
+  background: rgba(247,164,29, 0.32);
   color: var(--ink);
 }
 
@@ -134,11 +130,11 @@ code {
 *:hover::-webkit-scrollbar-thumb,
 *:focus::-webkit-scrollbar-thumb,
 *:active::-webkit-scrollbar-thumb {
-  background: rgba(250, 249, 245, 0.08);
+  background: rgba(214,228,243, 0.08);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(250, 249, 245, 0.18);
+  background: rgba(214,228,243, 0.18);
 }
 
 ::-webkit-scrollbar-corner { background: transparent; }
@@ -159,7 +155,7 @@ code {
 }
 
 *:hover, *:focus, *:active {
-  scrollbar-color: rgba(250, 249, 245, 0.10) transparent;
+  scrollbar-color: rgba(214,228,243, 0.10) transparent;
 }
 
 /* Coral focus-visible ring used app-wide */
@@ -212,20 +208,20 @@ code {
 }
 
 .glass-coral {
-  background: rgba(193, 95, 60, 0.1);
+  background: rgba(247,164,29, 0.1);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(193, 95, 60, 0.3);
+  border: 1px solid rgba(247,164,29, 0.3);
 }
 
 /* Crail glow effect */
 .glow-crail {
-  box-shadow: 0 0 30px rgba(193, 95, 60, 0.2),
-              0 0 60px rgba(193, 95, 60, 0.1);
+  box-shadow: 0 0 30px rgba(247,164,29, 0.2),
+              0 0 60px rgba(247,164,29, 0.1);
 }
 
 .glow-crail-sm {
-  box-shadow: 0 0 15px rgba(193, 95, 60, 0.25);
+  box-shadow: 0 0 15px rgba(247,164,29, 0.25);
 }
 
 /* Animation delays for loading spinner */
@@ -272,10 +268,10 @@ code {
 /* Pulse glow animation */
 @keyframes pulse-glow {
   0%, 100% {
-    box-shadow: 0 0 10px rgba(193, 95, 60, 0.2);
+    box-shadow: 0 0 10px rgba(247,164,29, 0.2);
   }
   50% {
-    box-shadow: 0 0 25px rgba(193, 95, 60, 0.4);
+    box-shadow: 0 0 25px rgba(247,164,29, 0.4);
   }
 }
 
@@ -361,12 +357,12 @@ code {
 /* Focus ring */
 .focus-ring:focus {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(193, 95, 60, 0.5);
+  box-shadow: 0 0 0 2px rgba(247,164,29, 0.5);
 }
 
 /* Gradient text */
 .gradient-text {
-  background: linear-gradient(135deg, #C15F3C 0%, #D47A5A 100%);
+  background: linear-gradient(135deg, #f7a41d 0%, #ffc15e 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
@@ -407,7 +403,7 @@ code {
 
 [data-streamdown='code-block-actions'] {
   border-color: var(--hairline) !important;
-  background: rgba(20, 20, 19, 0.92) !important;
+  background: rgba(11,17,24, 0.92) !important;
 }
 
 [data-streamdown='code-block-body'] {
@@ -461,9 +457,16 @@ code {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image: radial-gradient(rgba(250,249,245,0.025) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(214,228,243,0.025) 1px, transparent 1px);
   background-size: 3px 3px;
   border-radius: inherit;
   opacity: 0.5;
   mix-blend-mode: overlay;
+}
+
+/* Brand mark loading sweep */
+@keyframes brand-mark-spin { to { transform: rotate(360deg); } }
+.brand-mark-spin { animation: brand-mark-spin 2.4s cubic-bezier(0.5, 0, 0.5, 1) infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark-spin { animation: none; }
 }

@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '../tauriInvoke';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { FileNode, SearchResult, ToolCallResult } from './types';
+import type { SavedAgentSession } from '../types';
 
 async function invalidateHybridIndexAfterMutation(workspaceRoot: string): Promise<void> {
   try {
@@ -841,4 +842,29 @@ export async function loadPermissions(workspaceRoot: string): Promise<Record<str
 
 export async function savePermission(workspaceRoot: string, toolName: string, permission: string): Promise<void> {
   return await invoke<void>('save_permission', { workspaceRoot, toolName, permission });
+}
+
+export async function saveAgentSession(sessionId: string, title: string, checkpointRef?: string | null): Promise<SavedAgentSession> {
+  return await invoke<SavedAgentSession>('save_agent_session', { sessionId, title, checkpointRef: checkpointRef ?? null });
+}
+
+export async function listSavedSessions(workspaceRoot: string): Promise<SavedAgentSession[]> {
+  return await invoke<SavedAgentSession[]>('list_saved_sessions', { workspaceRoot });
+}
+
+export async function deleteSavedSession(id: string): Promise<void> {
+  return await invoke<void>('delete_saved_session', { id });
+}
+
+export async function restoreAgentSession(savedSessionId: string): Promise<AgentSession> {
+  return await invoke<AgentSession>('restore_agent_session', { savedSessionId });
+}
+
+export async function toolSemanticSearch(query: string, options?: { limit?: number; workspacePath?: string; modelPath?: string }): Promise<unknown> {
+  return await invoke<unknown>('tool_semantic_search', {
+    query,
+    limit: options?.limit ?? null,
+    workspacePath: options?.workspacePath ?? null,
+    modelPath: options?.modelPath ?? null,
+  });
 }

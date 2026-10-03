@@ -1,8 +1,13 @@
+use crate::audit_logger::{log_audit_event_at_path, AuditSeverity};
+use crate::cluster::ClusterRegistry;
 use crate::error::AppError;
 use crate::model_store;
 use crate::models::{
-    ChatMessage, ChatOptions, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
+    ChatMessage, ChatOptions, GpuBackend, GpuDevice, InferenceMetrics, LoadedModel, Model, OllamaVersion, RuntimeSpawnParams,
 };
+use crate::prefix_cache::PrefixCache;
+use crate::team_client::TeamClient;
+use crate::team_host::{SharedInferenceEndpoint, TeamEnforcementConfig};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
@@ -114,6 +119,21 @@ pub struct RuntimeManager {
     /// Set once at startup. Both chat and coding agent use these
     /// so the runtime is never restarted when switching modes.
     cached_spawn_params: Mutex<Option<RuntimeSpawnParams>>,
+    /// Remote team host URL (e.g. http://192.168.1.50:9876).
+    /// When set, inference is routed to the team host instead of
+    /// spawning a local llama-server.
+    remote_host: Arc<Mutex<Option<String>>>,
+    /// Auth token for the remote team host.
+    remote_token: Arc<Mutex<Option<String>>>,
+    /// Currently selected shared inference endpoint (vLLM/SGLang/llama.cpp RPC).
+    /// When set alongside remote_host, it carries the model name and API key to use.
+    inference_endpoint: Arc<Mutex<Option<SharedInferenceEndpoint>>>,
+    /// Optional team client for enforcement config and shared model host routing.
+    team_client: Option<std::sync::Arc<TeamClient>>,
+    /// Optional cluster registry containing local and remote RPC workers.
+    cluster_registry: Arc<Mutex<Option<ClusterRegistry>>>,
+    /// Shared prefix cache for KV state reuse across agent/coding loops.
+    prefix_cache: Arc<Mutex<PrefixCache>>,
 }
 
 /// Speculative decoding configuration for the new --spec-type API (llama.cpp b10098+).
@@ -216,10 +236,15 @@ fn parse_runtime_version(stdout: &str) -> Option<String> {
 }
 
 impl RuntimeManager {
-    pub fn new(model_root: PathBuf, runtime_root: PathBuf, db_path: PathBuf) -> Self {
+    pub fn new(
+        model_root: PathBuf,
+        runtime_root: PathBuf,
+        db_path: PathBuf,
+        team_client: Option<std::sync::Arc<TeamClient>>,
+    ) -> Self {
         Self {
             model_root,
-            runtime_root,
+            runtime_root: runtime_root.clone(),
             db_path,
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
@@ -230,6 +255,173 @@ impl RuntimeManager {
             runtime_lock: Arc::new(Mutex::new(())),
             last_metrics: Arc::new(Mutex::new(None)),
             cached_spawn_params: Mutex::new(None),
+            remote_host: Arc::new(Mutex::new(None)),
+            remote_token: Arc::new(Mutex::new(None)),
+            inference_endpoint: Arc::new(Mutex::new(None)),
+            team_client,
+            cluster_registry: Arc::new(Mutex::new(None)),
+            prefix_cache: Arc::new(Mutex::new(PrefixCache::new(
+                runtime_root.join(".cache"),
+            ))),
+        }
+    }
+
+    /// Attach a cluster registry so the runtime can discover and use RPC workers.
+    pub async fn set_cluster_registry(&self, registry: Option<ClusterRegistry>) {
+        *self.cluster_registry.lock().await = registry;
+    }
+
+    /// Return the current shared prefix-cache hit/miss metrics.
+    pub async fn prefix_cache_metrics(&self) -> crate::prefix_cache::PrefixCacheMetrics {
+        self.prefix_cache.lock().await.metrics()
+    }
+
+    /// Gracefully shut down the active local llama-server process, if any.
+    pub async fn shutdown(&self) -> Result<(), AppError> {
+        let mut state = self.state.lock().await;
+        if let Some(active) = state.take() {
+            let mut process = active.process;
+            let _ = process.start_kill();
+            let _ = process.wait().await;
+        }
+        Ok(())
+    }
+
+    /// Apply a team enforcement config to routing decisions.
+    pub async fn apply_team_enforcement(&self, config: TeamEnforcementConfig) -> Result<(), crate::error::AppError> {
+        let mut host = self.remote_host.lock().await;
+        let mut token = self.remote_token.lock().await;
+        let mut endpoint = self.inference_endpoint.lock().await;
+        if config.force_local_only {
+            *host = None;
+            *token = None;
+            *endpoint = None;
+        } else if config.enforce_shared_model_host {
+            if let Some(ep) = config.endpoint {
+                *host = Some(ep.base_url.clone());
+                *token = ep.api_key.clone();
+                *endpoint = Some(ep);
+            } else if let Some(url) = config.shared_model_host_url {
+                // Legacy/backward-compatible path: URL only, no endpoint metadata.
+                *host = Some(url);
+                *token = None;
+                *endpoint = None;
+            } else {
+                return Err(crate::error::AppError::RuntimeError(
+                    "Team policy enforces a shared model host but no host URL or endpoint was provided".to_string(),
+                ));
+            }
+        } else {
+            // No enforcement; keep existing manual remote_host settings.
+            *endpoint = None;
+        }
+        Ok(())
+    }
+
+    /// Set the selected shared inference endpoint directly.
+    pub async fn set_inference_endpoint(&self, endpoint: Option<SharedInferenceEndpoint>) {
+        *self.inference_endpoint.lock().await = endpoint;
+    }
+
+    /// Read the currently selected shared inference endpoint, if any.
+    pub async fn inference_endpoint(&self) -> Option<SharedInferenceEndpoint> {
+        self.inference_endpoint.lock().await.clone()
+    }
+
+    /// Read the current team enforcement config and apply it.
+    pub async fn apply_team_enforcement_from_client(&self) -> Result<(), crate::error::AppError> {
+        if let Some(client) = self.team_client.as_ref() {
+            if let Some(config) = client.enforcement_config() {
+                return self.apply_team_enforcement(config).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Set the remote team host for shared inference.
+    /// When set, stream_chat_completion routes to the host instead of local.
+    pub async fn set_remote_host(&self, host: Option<String>, token: Option<String>) {
+        let mut h = self.remote_host.lock().await;
+        let mut t = self.remote_token.lock().await;
+        let mut ep = self.inference_endpoint.lock().await;
+        *h = host;
+        *t = token;
+        *ep = None;
+    }
+
+    /// Check if a remote team host is configured.
+    pub async fn has_remote_host(&self) -> bool {
+        self.remote_host.lock().await.is_some()
+    }
+
+    /// Check whether the currently configured remote host or shared inference
+    /// endpoint is reachable. Uses the endpoint's custom health URL if set,
+    /// otherwise falls back to `<base_url>/models`.
+    pub async fn is_remote_host_healthy(&self) -> bool {
+        let (url, api_key) = {
+            let endpoint = self.inference_endpoint.lock().await;
+            if let Some(ep) = endpoint.as_ref() {
+                (ep.health_check_url(), ep.api_key.clone())
+            } else {
+                let host = self.remote_host.lock().await;
+                match host.as_ref() {
+                    Some(h) => (format!("{}/models", h.trim_end_matches('/')), None),
+                    None => return false,
+                }
+            }
+        };
+
+        let timeout = std::time::Duration::from_secs(5);
+        let mut request = self.client.get(&url);
+        if let Some(key) = api_key {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+
+        match tokio::time::timeout(timeout, request.send()).await {
+            Ok(Ok(response)) => response.status().is_success(),
+            _ => false,
+        }
+    }
+
+    /// Same as is_remote_host_healthy but returns an error describing why the
+    /// endpoint is unhealthy.
+    pub async fn check_remote_host_health(&self) -> Result<(), crate::error::AppError> {
+        let (url, api_key) = {
+            let endpoint = self.inference_endpoint.lock().await;
+            if let Some(ep) = endpoint.as_ref() {
+                (ep.health_check_url(), ep.api_key.clone())
+            } else {
+                let host = self.remote_host.lock().await;
+                match host.as_ref() {
+                    Some(h) => (format!("{}/models", h.trim_end_matches('/')), None),
+                    None => return Err(crate::error::AppError::RuntimeError(
+                        "No remote host or shared inference endpoint is configured".to_string(),
+                    )),
+                }
+            }
+        };
+
+        let timeout = std::time::Duration::from_secs(5);
+        let mut request = self.client.get(&url);
+        if let Some(key) = api_key {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+
+        let response = tokio::time::timeout(timeout, request.send())
+            .await
+            .map_err(|_| crate::error::AppError::RuntimeError(
+                format!("Health check timed out after 5s: {url}")
+            ))?
+            .map_err(|e| crate::error::AppError::RuntimeError(
+                format!("Health check request failed for {url}: {e}")
+            ))?;
+
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(crate::error::AppError::RuntimeError(
+                format!("Health check returned {} for {url}", response.status())
+            ))
         }
     }
 
@@ -341,6 +533,46 @@ impl RuntimeManager {
         &self,
         model_name: &str,
     ) -> Result<String, AppError> {
+        // If a shared endpoint is configured and healthy, skip local loading.
+        // The actual routing decision is made in stream_chat_completion; this
+        // helper is only used when we need a local llama-server.
+        let endpoint_healthy = self.is_remote_host_healthy().await;
+        if let Some(client) = self.team_client.as_ref() {
+            if let Some(config) = client.enforcement_config() {
+                if config.enforce_shared_model_host && endpoint_healthy {
+                    return Ok(model_name.to_string());
+                }
+            }
+        }
+        if let Some(ep) = self.inference_endpoint.lock().await.as_ref() {
+            if endpoint_healthy {
+                return Ok(ep.model.clone());
+            }
+        }
+
+        // Audit log for Team/Enterprise tiers.
+        let spawn = self.cached_spawn_params.lock().await;
+        let spawn_params = spawn.clone();
+        drop(spawn);
+        let details = serde_json::json!({
+            "model": model_name,
+            "num_ctx": spawn_params.as_ref().map(|s| s.num_ctx).unwrap_or(200000),
+            "num_gpu": spawn_params.as_ref().map(|s| s.num_gpu).unwrap_or(0),
+            "num_batch": spawn_params.as_ref().map(|s| s.num_batch).unwrap_or(512),
+            "num_thread": spawn_params.as_ref().map(|s| s.num_thread).unwrap_or_else(default_thread_count),
+            "flash_attention": spawn_params.as_ref().map(|s| s.use_flash_attention).unwrap_or(false),
+        })
+        .to_string();
+        log_audit_event_at_path(
+            &self.db_path,
+            "model_load",
+            AuditSeverity::Info,
+            None,
+            None,
+            None,
+            &details,
+        );
+
         // Serialize model load/unload to prevent two concurrent callers from
         // both killing and respawning the runtime simultaneously.
         let _lock = self.runtime_lock.lock().await;
@@ -912,7 +1144,67 @@ ws ::= [ \t\n]*"#
     ) -> Result<crate::models::ChatCompletionResult, AppError> {
         let cancellation = self.begin_generation(model_name, request_id)?;
 
-        let base_url = self.ensure_model_loaded(model_name).await?;
+        // Decide whether to route to a shared inference endpoint / remote host or
+        // load a local model. If an enforced shared endpoint is configured but
+        // unhealthy, fall back to local with a logged warning.
+        let (base_url, remote_token, effective_model, is_local) = {
+            let enforced = self.team_client.as_ref().and_then(|c| c.enforcement_config());
+            let endpoint = self.inference_endpoint.lock().await.clone();
+            let manual_host = self.remote_host.lock().await.clone();
+            let manual_token = self.remote_token.lock().await.clone();
+
+            let mut chosen_url: Option<String> = None;
+            let mut chosen_token: Option<String> = None;
+            let mut chosen_model: Option<String> = None;
+            let mut chosen_local = true;
+
+            if let Some(config) = enforced {
+                if config.force_local_only {
+                    // local-only enforcement: ignore any shared endpoint.
+                } else if let Some(ep) = config.endpoint.or(endpoint.clone()) {
+                    if self.is_remote_host_healthy().await {
+                        chosen_url = Some(ep.base_url.clone());
+                        chosen_token = ep.api_key.clone();
+                        chosen_model = Some(ep.model.clone());
+                        chosen_local = false;
+                    } else {
+                        eprintln!("[RUNTIME] Shared inference endpoint {} is unhealthy; fallback to local model", ep.base_url);
+                    }
+                } else if let Some(url) = config.shared_model_host_url.clone().or(manual_host.clone()) {
+                    if self.is_remote_host_healthy().await {
+                        chosen_url = Some(url);
+                        chosen_token = None;
+                        chosen_local = false;
+                    } else {
+                        eprintln!("[RUNTIME] Shared model host {} is unhealthy; fallback to local model", url);
+                    }
+                }
+            } else if let Some(ep) = endpoint {
+                if self.is_remote_host_healthy().await {
+                    chosen_url = Some(ep.base_url.clone());
+                    chosen_token = ep.api_key.clone();
+                    chosen_model = Some(ep.model.clone());
+                    chosen_local = false;
+                } else {
+                    eprintln!("[RUNTIME] Shared inference endpoint {} is unhealthy; fallback to local model", ep.base_url);
+                }
+            } else if let Some(host) = manual_host {
+                if self.is_remote_host_healthy().await {
+                    chosen_url = Some(host);
+                    chosen_token = manual_token;
+                    chosen_local = false;
+                } else {
+                    eprintln!("[RUNTIME] Remote host unhealthy; fallback to local model");
+                }
+            }
+
+            if let Some(url) = chosen_url {
+                (url, chosen_token, chosen_model.unwrap_or_else(|| model_name.to_string()), chosen_local)
+            } else {
+                let local_url = self.ensure_model_loaded(model_name).await?;
+                (local_url, None, model_name.to_string(), true)
+            }
+        };
 
         // Prepend a system prompt if one isn't already present
         let messages_with_system: Vec<ChatMessage>;
@@ -932,13 +1224,13 @@ ws ::= [ \t\n]*"#
 
         self.stream_openai_compatible(
             &base_url,
-            None,
-            model_name,
+            remote_token.as_deref(),
+            &effective_model,
             effective_messages,
             options,
             tools,
             force_grammar,
-            true,  // is_local
+            is_local,
             false, // omit_max_tokens
             cancellation.token(),
             on_token,
@@ -1340,6 +1632,105 @@ ws ::= [ \t\n]*"#
         Ok(())
     }
 
+    /// Build llama-server multi-GPU split arguments when more than one GPU is
+    /// available. Ratios are proportional to each GPU's total VRAM and
+    /// normalized so the largest GPU is 1.0. The GPU with the most VRAM is
+    /// selected as the main GPU. Returns an empty vector for a single GPU or
+    /// CPU-only inference.
+    // pub(crate): the flag builders are also asserted by b2b_tests and the
+    // integration test module (cluster RPC wiring contracts).
+    pub(crate) fn build_gpu_split_flags(gpus: &[GpuDevice]) -> Vec<String> {
+        if gpus.len() <= 1 {
+            return Vec::new();
+        }
+
+        let max_vram = gpus
+            .iter()
+            .map(|g| g.vram_total_gb)
+            .fold(0.0, f64::max);
+        if max_vram <= 0.0 {
+            return Vec::new();
+        }
+
+        let ratios: Vec<String> = gpus
+            .iter()
+            .map(|g| format!("{:.6}", g.vram_total_gb / max_vram))
+            .collect();
+        let tensor_split = ratios.join(",");
+
+        // Split mode: llama.cpp's real tensor parallelism (`--split-mode tensor`,
+        // PR #19378, in our pinned b9551 builds) scales compute across GPUs but
+        // requires synchronized ops between them — best on homogeneous NVIDIA
+        // setups (fast interconnect). Layer (pipeline) split only fits bigger
+        // models: one GPU computes at a time. Mixed-vendor or non-NVIDIA
+        // multi-GPU keeps `layer` so the slowest card doesn't gate every step.
+        let homogeneous_nvidia = gpus
+            .iter()
+            .all(|g| g.backend == GpuBackend::Nvidia);
+        let split_mode = if homogeneous_nvidia { "tensor" } else { "layer" };
+
+        let main_gpu = gpus
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                a.vram_total_gb
+                    .partial_cmp(&b.vram_total_gb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+
+        vec![
+            "--split-mode".to_string(),
+            split_mode.to_string(),
+            "--tensor-split".to_string(),
+            tensor_split,
+            "--main-gpu".to_string(),
+            main_gpu.to_string(),
+        ]
+    }
+
+    /// Build llama-server arguments for a cluster of distributed backends.
+    ///
+    /// llama.cpp's `--rpc` flag takes a SINGLE comma-separated list of
+    /// `host:port` endpoints (e.g. `--rpc 192.168.1.10:50052,192.168.1.11:50052`).
+    /// Passing multiple `--rpc` flags is incorrect — only the last one is
+    /// honoured. There is no `token@host:port` auth syntax in llama.cpp RPC;
+    /// auth is enforced at the network/TLS layer instead (see cluster_tls.rs).
+    pub(crate) fn build_cluster_flags(cluster_urls: &[String]) -> Vec<String> {
+        if cluster_urls.is_empty() {
+            return Vec::new();
+        }
+
+        // Strip any `token@` prefix that rpc_addr_with_auth may have added —
+        // llama.cpp RPC has no URL-embedded auth. The token is validated by
+        // the application's cluster discovery layer, not by llama-server.
+        let clean_urls: Vec<String> = cluster_urls
+            .iter()
+            .map(|url| {
+                // `token@host:port` → `host:port`
+                if let Some(idx) = url.rfind('@') {
+                    url[idx + 1..].to_string()
+                } else {
+                    url.clone()
+                }
+            })
+            .collect();
+
+        // Filter out local pseudo-URLs (local://, http://localhost:*) — the
+        // main host uses its own local devices; only remote workers go in --rpc.
+        let remote_urls: Vec<String> = clean_urls
+            .into_iter()
+            .filter(|u| !u.starts_with("local://") && !u.starts_with("http://localhost:"))
+            .collect();
+
+        if remote_urls.is_empty() {
+            return Vec::new();
+        }
+
+        vec!["--rpc".to_string(), remote_urls.join(",")]
+    }
+
     async fn spawn_runtime_process(
         &self,
         model_path: &Path,
@@ -1349,6 +1740,11 @@ ws ::= [ \t\n]*"#
         let server_binary = self.resolve_server_binary()?;
         let num_ctx = options.and_then(|opts| opts.num_ctx).unwrap_or(8192);
         let num_gpu_layers = options.and_then(|opts| opts.num_gpu).unwrap_or(-1);
+        // 512 sits in the measured flat region (ubatch/batch 512–2048 are
+        // within noise; 4096 collapses long-context prefill by ~42%), so the
+        // default matches llama-server's safe zone. Do not raise this to
+        // "improve" throughput without an llama-bench sweep at your context
+        // lengths.
         let batch_size = options.and_then(|opts| opts.num_batch).unwrap_or(512);
         let num_threads = options
             .and_then(|opts| opts.num_thread)
@@ -1567,6 +1963,27 @@ ws ::= [ \t\n]*"#
             command.arg("--no-mmap");
         }
 
+        if num_gpu_layers != 0 {
+            let params = self.cached_spawn_params.lock().await;
+            if let Some(spawn) = params.as_ref() {
+                if let Some(ref gpus) = spawn.available_gpus {
+                    for flag in Self::build_gpu_split_flags(gpus) {
+                        command.arg(flag);
+                    }
+                }
+                // Clone the registry (it is Arc-based) and release the runtime
+                // manager lock before any await calls.
+                let maybe_registry = self.cluster_registry.lock().await.clone();
+                if let Some(registry) = maybe_registry {
+                    let nodes = registry.list_nodes().await;
+                    let urls: Vec<String> = nodes.iter().map(|n| n.rpc_addr_with_auth()).collect();
+                    for flag in Self::build_cluster_flags(&urls) {
+                        command.arg(flag);
+                    }
+                }
+            }
+        }
+
         command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
@@ -1575,6 +1992,10 @@ ws ::= [ \t\n]*"#
         {
             command.creation_flags(CREATE_NO_WINDOW);
         }
+
+        // Ensure the llama-server process is terminated if the RuntimeManager
+        // is dropped or shut down, so we don't leak GPU memory.
+        command.kill_on_drop(true);
 
         let mut child = command.spawn().map_err(|e| {
             AppError::RuntimeError(format!(
@@ -2110,8 +2531,325 @@ impl RuntimeManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_runtime_version, RuntimeManager};
+    use super::*;
+    use crate::models::{GpuBackend, HardwareInfo};
+    use crate::team_host::{InferenceBackend, SharedInferenceEndpoint};
     use std::path::PathBuf;
+    use tempfile::tempdir;
+
+    fn sample_endpoint() -> SharedInferenceEndpoint {
+        SharedInferenceEndpoint {
+            id: "ep-1".to_string(),
+            backend: InferenceBackend::Vllm,
+            name: "shared-vllm".to_string(),
+            base_url: "http://vllm-host:8000".to_string(),
+            model: "meta-llama/Llama-3.1-8B-Instruct".to_string(),
+            api_key: Some("secret-key".to_string()),
+            health_url: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn enforce_model_host_routes_to_shared_host() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        assert!(!manager.has_remote_host().await);
+        manager.apply_team_enforcement(TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://shared-host:9876".to_string()),
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
+            updated_at: 0,
+        }).await.unwrap();
+        assert!(manager.has_remote_host().await);
+    }
+
+    #[tokio::test]
+    async fn enforce_model_host_local_only_clears_host() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        manager.set_remote_host(Some("http://old-host:1234".to_string()), None).await;
+        assert!(manager.has_remote_host().await);
+        manager.apply_team_enforcement(TeamEnforcementConfig {
+            force_local_only: true,
+            enforce_shared_model_host: false,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
+            updated_at: 0,
+        }).await.unwrap();
+        assert!(!manager.has_remote_host().await);
+    }
+
+    #[tokio::test]
+    async fn enforce_model_host_prefers_embedded_endpoint() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        let ep = sample_endpoint();
+        manager.apply_team_enforcement(TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://legacy-host:9876".to_string()),
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: Some(ep.clone()),
+            updated_at: 0,
+        }).await.unwrap();
+        assert!(manager.has_remote_host().await);
+        let stored = manager.inference_endpoint().await.unwrap();
+        assert_eq!(stored.base_url, ep.base_url);
+        assert_eq!(stored.model, ep.model);
+        assert_eq!(stored.api_key, ep.api_key);
+    }
+
+    #[tokio::test]
+    async fn set_remote_host_clears_inference_endpoint() {
+        let dir = tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+        manager.set_inference_endpoint(Some(sample_endpoint())).await;
+        assert!(manager.inference_endpoint().await.is_some());
+        manager.set_remote_host(Some("http://manual-host:1234".to_string()), Some("tok".to_string())).await;
+        assert!(manager.inference_endpoint().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn shared_endpoint_routing_sets_model_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+
+        let ep = crate::team_host::SharedInferenceEndpoint {
+            id: "ep-1".to_string(),
+            backend: crate::team_host::InferenceBackend::Vllm,
+            name: "vLLM".to_string(),
+            base_url: "http://localhost:8000/v1".to_string(),
+            model: "team-model".to_string(),
+            api_key: Some("sk-secret".to_string()),
+            health_url: None,
+            created_at: 1,
+            updated_at: 2,
+        };
+
+        manager.set_inference_endpoint(Some(ep.clone())).await;
+        let fetched = manager.inference_endpoint().await.unwrap();
+        assert_eq!(fetched.model, "team-model");
+        assert_eq!(fetched.api_key, Some("sk-secret".to_string()));
+
+        manager.apply_team_enforcement(crate::team_host::TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: Some("ep-1".to_string()),
+            endpoint: Some(ep),
+            updated_at: 3,
+        }).await.unwrap();
+
+        assert!(manager.has_remote_host().await);
+        let endpoint = manager.inference_endpoint().await.unwrap();
+        assert_eq!(endpoint.base_url, "http://localhost:8000/v1");
+    }
+
+    #[tokio::test]
+    async fn shared_endpoint_cleared_by_force_local_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = RuntimeManager::new(
+            dir.path().join("models"),
+            dir.path().join("runtime"),
+            dir.path().join("db"),
+            None,
+        );
+
+        manager.apply_team_enforcement(crate::team_host::TeamEnforcementConfig {
+            force_local_only: false,
+            enforce_shared_model_host: true,
+            shared_model_host_url: Some("http://host:1234".to_string()),
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
+            updated_at: 1,
+        }).await.unwrap();
+        assert!(manager.has_remote_host().await);
+
+        manager.apply_team_enforcement(crate::team_host::TeamEnforcementConfig {
+            force_local_only: true,
+            enforce_shared_model_host: false,
+            shared_model_host_url: None,
+            allowed_models: None,
+            blocked_cloud_providers: None,
+            endpoint_id: None,
+            endpoint: None,
+            updated_at: 2,
+        }).await.unwrap();
+        assert!(!manager.has_remote_host().await);
+        assert!(manager.inference_endpoint().await.is_none());
+    }
+
+    #[test]
+    fn spawn_runtime_uses_tensor_split_for_multiple_gpus() {
+        let gpus = vec![
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 4090".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 24.0,
+                vram_total_gb: 24.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-0".to_string(),
+            },
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 3090".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 12.0,
+                vram_total_gb: 12.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-1".to_string(),
+            },
+        ];
+
+        let hardware = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 4090".to_string(),
+            gpu_backend: GpuBackend::Nvidia,
+            vram_gb: 24.0,
+            ram_gb: 64.0,
+            cpu_cores: 16,
+            os: None,
+            cpu_name: None,
+            cpu_vendor: None,
+            available_ram_gb: None,
+            usable_ram_gb: None,
+            usable_vram_gb: None,
+            disk_space_gb: None,
+            is_shared_memory: Some(false),
+            selected_gpu_name: Some("NVIDIA GeForce RTX 4090".to_string()),
+            available_gpus: Some(gpus),
+        };
+
+        let flags = RuntimeManager::build_gpu_split_flags(hardware.available_gpus.as_deref().unwrap());
+
+        // Homogeneous NVIDIA multi-GPU gets real tensor parallelism (compute scales).
+        let mode_idx = flags.iter().position(|a| a == "--split-mode").unwrap();
+        assert_eq!(flags[mode_idx + 1], "tensor");
+        assert!(flags.contains(&"--tensor-split".to_string()));
+        assert!(flags.contains(&"--main-gpu".to_string()));
+
+        let split_idx = flags.iter().position(|a| a == "--tensor-split").unwrap();
+        assert_eq!(flags[split_idx + 1], "1.000000,0.500000");
+
+        let main_idx = flags.iter().position(|a| a == "--main-gpu").unwrap();
+        assert_eq!(flags[main_idx + 1], "0");
+    }
+
+    #[test]
+    fn spawn_runtime_keeps_layer_split_for_mixed_vendors() {
+        let gpus = vec![
+            GpuDevice {
+                name: "NVIDIA GeForce RTX 4090".to_string(),
+                backend: GpuBackend::Nvidia,
+                vram_gb: 24.0,
+                vram_total_gb: 24.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-0".to_string(),
+            },
+            GpuDevice {
+                name: "AMD Radeon RX 7900 XTX".to_string(),
+                backend: GpuBackend::Amd,
+                vram_gb: 24.0,
+                vram_total_gb: 24.0,
+                vram_free_gb: 0.0,
+                is_shared_memory: false,
+                device_id: "GPU-1".to_string(),
+            },
+        ];
+
+        let flags = RuntimeManager::build_gpu_split_flags(&gpus);
+        let mode_idx = flags.iter().position(|a| a == "--split-mode").unwrap();
+        // Mixed vendors: pipeline split isolates the cards instead of forcing
+        // synchronized tensor ops across drivers.
+        assert_eq!(flags[mode_idx + 1], "layer");
+    }
+
+    #[test]
+    fn runtime_includes_rpc_endpoints_when_workers_present() {
+        let urls = vec![
+            "192.168.1.10:50052".to_string(),
+            "192.168.1.11:50052".to_string(),
+        ];
+        let flags = RuntimeManager::build_cluster_flags(&urls);
+        // llama.cpp expects a single `--rpc` flag with comma-separated endpoints.
+        assert_eq!(
+            flags,
+            vec![
+                "--rpc".to_string(),
+                "192.168.1.10:50052,192.168.1.11:50052".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_cluster_flags_strips_token_prefix() {
+        let urls = vec![
+            "abc123@192.168.1.10:50052".to_string(),
+            "def456@192.168.1.11:50052".to_string(),
+        ];
+        let flags = RuntimeManager::build_cluster_flags(&urls);
+        assert_eq!(
+            flags,
+            vec![
+                "--rpc".to_string(),
+                "192.168.1.10:50052,192.168.1.11:50052".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_cluster_flags_filters_local_urls() {
+        let urls = vec![
+            "local://gpu0".to_string(),
+            "192.168.1.11:50052".to_string(),
+        ];
+        let flags = RuntimeManager::build_cluster_flags(&urls);
+        assert_eq!(
+            flags,
+            vec!["--rpc".to_string(), "192.168.1.11:50052".to_string()]
+        );
+    }
 
     #[test]
     fn parses_version_from_prefix() {
@@ -2136,7 +2874,12 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_one_request_does_not_cancel_another() {
-        let manager = RuntimeManager::new(PathBuf::new(), PathBuf::new(), PathBuf::new());
+        let manager = RuntimeManager::new(
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            None,
+        );
         let first = manager
             .begin_generation("model", Some("first".to_string()))
             .unwrap();
@@ -2155,7 +2898,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_old_request_cannot_remove_a_new_request_with_the_same_id() {
-        let manager = RuntimeManager::new(PathBuf::new(), PathBuf::new(), PathBuf::new());
+        let manager = RuntimeManager::new(
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            None,
+        );
         let old = manager
             .begin_generation("model", Some("reused".to_string()))
             .unwrap();

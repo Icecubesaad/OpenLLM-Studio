@@ -23,7 +23,7 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
   const pct = Math.min(100, Math.max(0, (used / safeBudget) * 100));
   const danger = pct >= 85;
   const warn = pct >= 70 && !danger;
-  const color = danger ? '#E07070' : warn ? '#D4A843' : '#5a9a6e';
+  const color = danger ? '#e07070' : warn ? '#e6d25a' : '#3fb596';
 
   const stroke = Math.max(2, Math.round(size / 12));
   const r = (size - stroke) / 2;
@@ -42,7 +42,7 @@ export function ContextDial({ used, budget, size = 34 }: ContextDialProps) {
           cy={size / 2}
           r={r}
           fill="none"
-          stroke="rgba(250,249,245,0.08)"
+          stroke="rgba(214,228,243,0.08)"
           strokeWidth={stroke}
         />
         <circle

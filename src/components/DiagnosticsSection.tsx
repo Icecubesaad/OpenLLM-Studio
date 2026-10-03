@@ -2,19 +2,30 @@ import { useState } from 'react';
 import { APP_VERSION } from '../lib/release';
 import { checkForUpdates, getCrashLog, type UpdateCheckResult } from '../lib/updater';
 import { getSandboxStatus, type SandboxStatus } from '../lib/coding/tauri';
+import {
+  Button,
+  Notice,
+  Section,
+  SettingsGroup,
+  SettingsRow,
+  StatusPill,
+  errorMessage,
+} from './settings/SettingsKit';
 
-function StatusBadge({ tone, children }: { tone: 'green' | 'orange' | 'red' | 'muted'; children: React.ReactNode }) {
-  const tones: Record<string, string> = {
-    green: 'bg-[rgba(90,154,110,0.12)] text-[#5a9a6e]',
-    orange: 'bg-[rgba(250,249,245,0.04)] text-[#a09d96]',
-    red: 'bg-[rgba(190,80,80,0.12)] text-[#BE5050]',
-    muted: 'bg-[rgba(250,249,245,0.05)] text-[#6c6a64]',
-  };
-  return (
-    <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${tones[tone]}`}>
-      {children}
-    </span>
-  );
+function updateDescription(result: UpdateCheckResult | null): string {
+  if (!result) return 'Checks for a newer release.';
+  switch (result.status) {
+    case 'update-available':
+      return `Version ${result.update.version} is available.`;
+    case 'up-to-date':
+      return `You’re on the latest version (${APP_VERSION}).`;
+    case 'unconfigured':
+      return 'This build has no update server set up, so it can’t check for updates.';
+    case 'error':
+      return `The update check failed: ${result.message}. Check your connection and try again.`;
+    default:
+      return 'Checks for a newer release.';
+  }
 }
 
 export function DiagnosticsSection() {
@@ -22,7 +33,9 @@ export function DiagnosticsSection() {
   const [checkResult, setCheckResult] = useState<UpdateCheckResult | null>(null);
   const [log, setLog] = useState<string | null>(null);
   const [logLoading, setLogLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
+  const [sandboxLoading, setSandboxLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleCheck = async () => {
@@ -32,7 +45,7 @@ export function DiagnosticsSection() {
     try {
       setCheckResult(await checkForUpdates());
     } catch (e) {
-      setError(`Update check failed: ${e}`);
+      setError(`Update check failed: ${errorMessage(e)}`);
     } finally {
       setChecking(false);
     }
@@ -41,129 +54,94 @@ export function DiagnosticsSection() {
   const handleViewLog = async () => {
     setLogLoading(true);
     setError(null);
+    setCopied(false);
     try {
       setLog(await getCrashLog(200));
     } catch (e) {
-      setError(`Could not read crash log: ${e}`);
+      setError(`Couldn’t read the crash log: ${errorMessage(e)}`);
     } finally {
       setLogLoading(false);
     }
   };
 
+  const handleCopyLog = async () => {
+    if (!log) return;
+    try {
+      await navigator.clipboard.writeText(log);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Couldn’t copy to the clipboard. Select the text and copy it manually.');
+    }
+  };
+
   const handleSandboxStatus = async () => {
+    setSandboxLoading(true);
     setError(null);
     try {
       setSandbox(await getSandboxStatus());
     } catch (e) {
-      setError(`Sandbox status unavailable: ${e}`);
+      setError(`Sandbox status isn’t available: ${errorMessage(e)}`);
+    } finally {
+      setSandboxLoading(false);
     }
   };
 
-  return (
-    <div className="bg-[#1f1e1b] rounded-xl border border-[rgba(250,249,245,0.07)] p-6">
-      <div className="flex items-center justify-between mb-2">
-        <div>
-          <>
-            <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-[#a09d96]">diagnostics</div>
-            <h3 className="mt-1 font-display text-lg tracking-display text-[#faf9f5]">Diagnostics & Updates</h3>
-          </>
-          <p className="text-xs text-[#6c6a64] mt-0.5 font-mono">v{APP_VERSION}</p>
-        </div>
-        <StatusBadge tone="muted">beta</StatusBadge>
-      </div>
+  const sandboxText =
+    sandbox === null
+      ? 'Contains the agent’s commands and file access to your project folder.'
+      : sandbox.degraded
+        ? `Partly active: file access is limited to the project, but commands can’t run${sandbox.child_enforcement.reason ? ` (${sandbox.child_enforcement.reason})` : ''}.`
+        : sandbox.active
+          ? `Active with the “${sandbox.profile}” profile, limited to the open project.`
+          : 'Off. File operations are still limited to the open project.';
 
+  return (
+    <Section id="diagnostics" title="Updates and diagnostics" description={`Studio ${APP_VERSION}`}>
       {error && (
-        <div className="mt-3 p-3 bg-[#252320] border border-[rgba(250,249,245,0.08)] rounded-xl">
-          <p className="text-xs text-red-400">{error}</p>
+        <div className="mb-3">
+          <Notice tone="danger">{error}</Notice>
         </div>
       )}
-
-      {/* Updates */}
-      <div className="mt-4 p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#252320]">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#e8e4dc]">Application updates</p>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5">
-              {checkResult?.status === 'update-available'
-                ? `New version ${checkResult.update.version} available`
-                : checkResult?.status === 'up-to-date'
-                  ? 'You are running the latest version'
-                  : checkResult?.status === 'unconfigured'
-                    ? 'Auto-update server not configured yet'
-                    : checkResult?.status === 'error'
-                      ? `Update check failed: ${checkResult.message}`
-                      : 'Checks for a new release through the auto-update pipeline'}
-            </p>
-          </div>
-          <button
-            onClick={() => void handleCheck()}
-            disabled={checking}
-            className="flex-shrink-0 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#C15F3C] hover:bg-[#A84E2F] text-white transition-colors disabled:opacity-50"
-          >
+      <SettingsGroup>
+        <SettingsRow title="Application updates" description={updateDescription(checkResult)}>
+          <Button onClick={() => void handleCheck()} loading={checking}>
             {checking ? 'Checking…' : 'Check for updates'}
-          </button>
-        </div>
+          </Button>
+        </SettingsRow>
         {checkResult?.status === 'update-available' && checkResult.update.body && (
-          <p className="mt-2 text-[11px] text-[#a09d96] whitespace-pre-wrap border-t border-[rgba(250,249,245,0.05)] pt-2">
+          <p className="whitespace-pre-wrap border-t border-[rgba(214,228,243,0.07)] py-3 text-[12px] leading-relaxed text-[#8d9cac]">
             {checkResult.update.body.slice(0, 500)}
           </p>
         )}
-      </div>
 
-      {/* Crash log */}
-      <div className="mt-3 p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#252320]">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#e8e4dc]">Crash log</p>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5">
-              Panics and backend errors captured locally — useful when reporting issues
-            </p>
-          </div>
-          <button
-            onClick={() => void handleViewLog()}
-            disabled={logLoading}
-            className="flex-shrink-0 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors disabled:opacity-50"
-          >
+        <SettingsRow title="Crash log" description="Errors Studio recorded on this computer. Useful to attach when you report a problem.">
+          {log && (
+            <Button variant="ghost" onClick={() => void handleCopyLog()}>
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+          )}
+          <Button onClick={() => void handleViewLog()} loading={logLoading}>
             {logLoading ? 'Reading…' : log ? 'Refresh' : 'View log'}
-          </button>
-        </div>
-        {log && (
-          <pre className="mt-3 p-3 bg-[#111110] rounded-lg text-[11px] font-mono text-[#a09d96] whitespace-pre-wrap break-all max-h-64 overflow-auto">
-            {log}
+          </Button>
+        </SettingsRow>
+        {log !== null && (
+          <pre className="mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[#070b10] p-3 font-mono text-[11px] text-[#8d9cac]">
+            {log.trim() ? log : 'The crash log is empty. Nothing has gone wrong recently.'}
           </pre>
         )}
-      </div>
 
-      {/* Sandbox */}
-      <div className="mt-3 p-3 rounded-lg border border-[rgba(250,249,245,0.05)] bg-[#252320]">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#e8e4dc]">Sandbox</p>
-            <p className="text-[11px] text-[#6c6a64] mt-0.5">
-              {sandbox === null
-                ? 'OS-level containment for agent commands and file access'
-                : sandbox.degraded
-                  ? `Degraded — workspace policy is active, but child commands are unavailable${sandbox.child_enforcement.reason ? `: ${sandbox.child_enforcement.reason}` : ''}`
-                : sandbox.active
-                  ? `Active — profile "${sandbox.profile}" pinned to the opened workspace`
-                  : 'Inactive — file ops remain workspace-scoped'}
-            </p>
-          </div>
-          <button
-            onClick={() => void handleSandboxStatus()}
-            className="flex-shrink-0 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#3a3833] hover:bg-[#4a4844] text-[#e8e4dc] transition-colors"
-          >
-            Refresh
-          </button>
-        </div>
-        {sandbox !== null && (
-          <div className="mt-2">
-            <StatusBadge tone={sandbox.active ? 'green' : sandbox.degraded ? 'orange' : 'muted'}>
-              {sandbox.active ? 'containment active' : sandbox.degraded ? 'degraded — child execution blocked' : 'containment off'}
-            </StatusBadge>
-          </div>
-        )}
-      </div>
-    </div>
+        <SettingsRow title="Sandbox" description={sandboxText}>
+          {sandbox !== null && (
+            <StatusPill tone={sandbox.active ? 'ok' : sandbox.degraded ? 'warn' : 'neutral'}>
+              {sandbox.active ? 'Active' : sandbox.degraded ? 'Partly active' : 'Off'}
+            </StatusPill>
+          )}
+          <Button onClick={() => void handleSandboxStatus()} loading={sandboxLoading}>
+            {sandbox === null ? 'Check status' : 'Refresh'}
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+    </Section>
   );
 }

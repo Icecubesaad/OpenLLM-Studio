@@ -40,7 +40,15 @@ export function useMessages(dbPath: string, conversationId: string | null) {
     setError(null);
     try {
       const msgs = await getMessages(dbPath, conversationId);
-      setMessagesInStore(conversationId, msgs);
+      // A load that started before the user sent a message must not erase it:
+      // keep local messages that are still saving (or failed to save) and are
+      // not in the database result yet.
+      const { messagesByConversation, pendingMessages, failedMessages } = useAppStore.getState();
+      const persisted = new Set(msgs.map((m) => m.id));
+      const unsaved = (messagesByConversation.get(conversationId) ?? []).filter(
+        (m) => !persisted.has(m.id) && (pendingMessages.has(m.id) || failedMessages.has(m.id)),
+      );
+      setMessagesInStore(conversationId, unsaved.length > 0 ? [...msgs, ...unsaved] : msgs);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to load messages';
       setError(errorMessage);

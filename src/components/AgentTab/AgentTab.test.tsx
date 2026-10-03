@@ -161,6 +161,8 @@ function resetMockStore() {
 
 describe('AgentTab inspector width persistence', () => {
   beforeEach(() => {
+    // The inspector only opens by default on windows >= 1100px wide (jsdom is 1024).
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
     localStorage.clear();
     agentChatPanelProps = {};
     agentInspectorProps = {};

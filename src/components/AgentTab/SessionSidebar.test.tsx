@@ -88,7 +88,7 @@ describe('SessionSidebar', () => {
     renderSessionSidebar();
 
     expect(screen.getByTestId('session-search-input')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Filter tasks...')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Filter tasks…')).toBeInTheDocument();
   });
 
   it('filters sessions by title when typing in the search input', async () => {
@@ -146,13 +146,13 @@ describe('SessionSidebar', () => {
     expect(screen.getByRole('button', { name: /Bar session/i })).toBeInTheDocument();
   });
 
-  it('shows "No project open" Open project button when workspaceRoot is null', async () => {
+  it('shows "No folder open" Open folder button when workspaceRoot is null', async () => {
     const user = userEvent.setup();
     const { onOpenProject } = renderSessionSidebar({ workspaceRoot: null });
 
-    expect(screen.getByText('No project open')).toBeInTheDocument();
+    expect(screen.getByText('No folder open')).toBeInTheDocument();
 
-    const button = screen.getByRole('button', { name: /Open project/i });
+    const button = screen.getByRole('button', { name: /Open folder/i });
     await user.click(button);
     expect(onOpenProject).toHaveBeenCalledTimes(1);
   });

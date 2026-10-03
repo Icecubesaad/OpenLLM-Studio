@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { ApprovalDialog } from './ApprovalDialog';
 
 describe('ApprovalDialog', () => {
@@ -50,5 +50,56 @@ describe('ApprovalDialog', () => {
 
     expect(screen.getByText(/- const enabled = false;/)).toBeInTheDocument();
     expect(screen.getByText(/\+ const enabled = true;/)).toBeInTheDocument();
+  });
+
+  it('states what the action does in plain words', () => {
+    render(
+      <ApprovalDialog
+        request={{ id: 'a3', tier: 'network', title: 'Fetch page', description: 'Wants to fetch a URL.' }}
+        onResolve={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Data leaves this machine/)).toBeInTheDocument();
+  });
+
+  it('allows once on Ctrl+Enter and denies on Escape', () => {
+    const onResolve = vi.fn();
+    render(
+      <ApprovalDialog
+        request={{ id: 'a4', tier: 'workspace-write', title: 'Edit', description: 'Edit a file.' }}
+        onResolve={onResolve}
+      />,
+    );
+    fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+    expect(onResolve).toHaveBeenLastCalledWith('allow');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onResolve).toHaveBeenLastCalledWith('deny');
+  });
+
+  it('never allows a dangerous action from the keyboard shortcut', () => {
+    const onResolve = vi.fn();
+    render(
+      <ApprovalDialog
+        request={{ id: 'a5', tier: 'dangerous', title: 'Run', description: 'Delete things.', command: 'rm -rf build' }}
+        onResolve={onResolve}
+      />,
+    );
+    fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+    expect(onResolve).not.toHaveBeenCalled();
+  });
+
+  it('ignores Escape while the user is typing in a field', () => {
+    const onResolve = vi.fn();
+    render(
+      <>
+        <input aria-label="draft" />
+        <ApprovalDialog
+          request={{ id: 'a6', tier: 'workspace-write', title: 'Edit', description: 'Edit a file.' }}
+          onResolve={onResolve}
+        />
+      </>,
+    );
+    fireEvent.keyDown(screen.getByLabelText('draft'), { key: 'Escape' });
+    expect(onResolve).not.toHaveBeenCalled();
   });
 });

@@ -200,7 +200,7 @@ describe('Agentic tab — project delete wiring (casing fix)', () => {
     // store. Simulate that handoff so the empty-state path still runs hooks
     // cleanly (no fewer-hooks-than-expected crash).
     rerender(<AgentTab workspaceRoot={null} categorizedModels={categorizedModels} />);
-    expect(screen.getByText('Open a project to start')).toBeInTheDocument();
+    expect(screen.getByText('Open a folder to start')).toBeInTheDocument();
   });
 
   it('does not re-seed a deleted project (deleteProject is called exactly once for one delete)', async () => {

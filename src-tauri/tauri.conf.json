@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://localhost:* ws://localhost:* http://127.0.0.1:* https://openrouter.ai https://api.openai.com https://api.anthropic.com https://api.together.xyz https://api.cohere.com https://api.jina.ai https://huggingface.co https://registry.smithery.ai; img-src 'self' blob: data: asset:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://localhost:* ws://localhost:* http://127.0.0.1:* https://openrouter.ai https://api.openai.com https://api.anthropic.com https://api.together.xyz https://api.cohere.com https://api.jina.ai https://huggingface.co https://registry.smithery.ai; img-src 'self' blob: data: asset:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; frame-src 'none'"
     }
   },
   "plugins": {

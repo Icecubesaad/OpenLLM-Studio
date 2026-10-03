@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fermentId": "019f2084-b19a-745c-b8c1-c1849e52f48e",
+  "phaseId": "phase-3",
+  "phaseName": "Implement session save/resume",
+  "attempt": 1,
+  "timestamp": "2026-07-02T03:07:07.396Z",
+  "goal": "Persist full agent session state to SQLite and resume after restart",
+  "summary": "Phase 3 complete: created saved_sessions table and Rust type; added save/list/delete commands; added restore_agent_session that replays messages and restores git checkpoint; added SavedSessions UI panel with restore/delete and a TeamAdmin tab; added unit tests.",
+  "stepSummaries": "  1. Add sessions table with serialized messages, tool_calls, checkpoint_ref, model, workspace_root [verified]\n  2. Add save_agent_session and list_saved_sessions commands [verified]\n  3. Add restore_agent_session command that reloads conversation and workspace checkpoint [verified]\n  4. Add UI panel in TeamAdmin or Chat for save/resume/delete checkpoints [verified]",
+  "diffAvailable": false,
+  "diffFilesChanged": "(git unavailable)",
+  "flags": [],
+  "derivedGrade": "A",
+  "reviewerRationale": "All gates pass; project checks validate.",
+  "gateVerdicts": [
+    {
+      "id": "F1",
+      "verdict": "pass",
+      "rationale": "All steps implemented code and tests; verification includes grep and file existence checks",
+      "evidence": "All four steps terminal with file modifications and tests"
+    },
+    {
+      "id": "F2",
+      "verdict": "pass",
+      "rationale": "Phase output (save/restore commands and UI) directly fulfills the session recovery success criterion",
+      "evidence": "SavedSessions component calls restoreAgentSession and deleteSavedSession"
+    },
+    {
+      "id": "F3",
+      "verdict": "pass",
+      "rationale": "Nothing deferred",
+      "evidence": "n/a"
+    }
+  ],
+  "projectChecks": {
+    "discovered": true,
+    "anyFailed": false,
+    "commands": [
+      {
+        "kind": "test",
+        "command": "npm test",
+        "exitCode": 0,
+        "durationMs": 12,
+        "timedOut": false
+      }
+    ]
+  }
+}

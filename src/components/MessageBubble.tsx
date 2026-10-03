@@ -1,7 +1,7 @@
+import { useEffect, useRef, useState } from 'react';
 import type { Message } from '../lib/types';
-import { cn } from '../lib/utils';
 import { resolveAttachmentName, stripAttachmentMarker } from '../lib/coding/types';
-import { MarkdownMessage } from './MarkdownMessage';
+import { MarkdownMessage, copyText } from './MarkdownMessage';
 
 interface MessageBubbleProps {
   message: Message;
@@ -11,25 +11,45 @@ function getFilePreview(name: string) {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
   const label = (ext === 'pdf' ? 'PDF' : ext.toUpperCase().slice(0, 4) || 'FILE');
   return (
-    <div className="w-9 h-9 rounded-md bg-[#3a3a3a] flex items-center justify-center flex-shrink-0">
-      <span className="text-[10px] font-bold text-white leading-none">{label}</span>
+    <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-[#2a3747]">
+      <span className="text-[10px] font-semibold leading-none text-[#eef3f8]">{label}</span>
     </div>
   );
 }
 
 export function AttachmentCard({ name }: { name: string }) {
   return (
-    <div className="inline-flex items-center gap-3 bg-[#2a2a2a] rounded-lg p-2 pr-3 max-w-[240px] mb-2">
+    <div className="mb-2 inline-flex max-w-[240px] items-center gap-3 rounded-lg bg-[#1c2733] p-2 pr-3">
       {getFilePreview(name)}
-      <div className="flex flex-col min-w-0">
-        <span className="text-[12.5px] text-[#e8e4dc] truncate font-medium">
-          {name}
-        </span>
-        <span className="text-[10.5px] text-[#8a8a85]">
-          Attached document
-        </span>
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate text-[12.5px] font-medium text-[#d6dfe9]">{name}</span>
+        <span className="text-[11px] text-[#627181]">Attached document</span>
       </div>
     </div>
+  );
+}
+
+function CopyMessageButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+
+  const handleCopy = async () => {
+    if (!(await copyText(text))) return;
+    setCopied(true);
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1400);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      aria-label={copied ? 'Message copied' : 'Copy message'}
+      className="rounded-md px-2 py-1 text-[12px] text-[#627181] opacity-0 transition-opacity hover:bg-[rgba(214,228,243,0.07)] hover:text-[#d6dfe9] focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#f7a41d] group-hover/msg:opacity-100"
+    >
+      {copied ? 'Copied' : 'Copy'}
+    </button>
   );
 }
 
@@ -50,11 +70,9 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           </div>
         )}
         {(textContent || !attachmentName) && (
-          <div className="max-w-[82%] rounded-2xl rounded-br-md px-4 py-2.5 bg-[#1F1F1F] border border-[rgba(250,249,245,0.07)] text-[#E8E8E8]">
+          <div className="max-w-[82%] rounded-[14px] rounded-br-[4px] border border-[rgba(214,228,243,0.07)] bg-[#18222d] px-4 py-2.5 text-[#eef3f8]">
             {textContent && (
-              <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap">
-                {textContent}
-              </p>
+              <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">{textContent}</p>
             )}
           </div>
         )}
@@ -62,14 +80,14 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     );
   }
 
-  // Assistant message: flat text, no bubble, serif font
+  // Assistant message: flat text on the canvas, no bubble.
   return (
-    <div className={cn('mb-7 flex items-start')}>
-      <div className="min-w-0 w-full px-1 py-1">
-        <MarkdownMessage
-          content={message.content}
-          className="font-display text-lg text-[#e8e4dc] leading-relaxed prose-p:leading-relaxed prose-p:text-[#e8e4dc] prose-headings:font-display prose-headings:text-[#e8e4dc] prose-strong:text-[#e8e4dc] prose-em:text-[#e8e4dc]"
-        />
+    <div className="group/msg mb-6 flex flex-col items-start">
+      <div className="w-full min-w-0 px-1 py-1">
+        <MarkdownMessage content={message.content} />
+      </div>
+      <div className="mt-0.5 px-1">
+        <CopyMessageButton text={message.content} />
       </div>
     </div>
   );

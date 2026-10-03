@@ -2,7 +2,14 @@
 
 // Module declarations
 pub mod app_logging;
+pub mod audit_logger;
+pub mod cluster;
+pub mod cluster_commands;
+pub mod cluster_tls;
 pub mod coding_commands;
+pub mod command_gating_tests;
+#[cfg(test)]
+pub mod b2b_tests;
 pub mod commands;
 pub mod d1_client;
 pub mod db;
@@ -12,25 +19,32 @@ pub mod error;
 pub mod file_watcher;
 pub mod hardware;
 pub mod huggingface;
+pub mod it_admin;
 pub mod license_manager;
 pub mod llama_binaries;
 pub mod local_runtime;
 pub mod lsp;
 pub mod mcp;
+pub mod metrics_aggregator;
 pub mod model_recommender;
 pub mod model_store;
 pub mod models;
 pub mod optimization;
 pub mod permissions;
+pub mod prefix_cache;
 pub mod policy;
 pub mod sandbox;
 pub mod search_commands;
+pub mod secure_key_storage;
+pub mod semantic_search;
 pub mod secret_vault;
 pub mod skills_commands;
+pub mod sso;
 pub mod team_client;
 pub mod team_host;
 pub mod telemetry;
 pub mod terminal;
+pub mod tuner;
 pub mod usage_tracker;
 pub mod web_commands;
 
@@ -59,6 +73,25 @@ fn cleanup_temp_files(model_root: &std::path::Path) -> Result<(), std::io::Error
         }
     }
     Ok(())
+}
+
+fn is_air_gapped_launch(db_path: &std::path::Path) -> bool {
+    if std::env::var("OPENLLM_AIR_GAPPED").ok().map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false) {
+        return true;
+    }
+    let conn = match rusqlite::Connection::open(db_path) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let json: Option<String> = conn
+        .query_row("SELECT config_json FROM deployment_config WHERE id = 1", [], |row| row.get(0))
+        .ok();
+    if let Some(json) = json {
+        if let Ok(config) = serde_json::from_str::<crate::it_admin::DeploymentConfig>(&json) {
+            return config.air_gap;
+        }
+    }
+    false
 }
 
 fn sqlite_database_is_readable(path: &std::path::Path) -> bool {
@@ -784,9 +817,20 @@ pub fn run() {
             let _ = cleanup_temp_files(&model_root);
             let _ = cleanup_temp_files(&actual_model_root);
             println!("[SETUP] step: RuntimeManager::new...");
-            app.manage(local_runtime::RuntimeManager::new(actual_model_root, runtime_root, db_path.clone()));
-            println!("[SETUP] step: runtime manager registered");
 
+            // Create and register TeamClient as Arc<TeamClient> so RuntimeManager and
+            // commands share one instance.
+            let team_client = std::sync::Arc::new(crate::team_client::TeamClient::new());
+            app.manage(team_client.clone());
+            
+            app.manage(local_runtime::RuntimeManager::new(
+                actual_model_root,
+                runtime_root,
+                db_path.clone(),
+                Some(team_client.clone()),
+            ));
+            
+            println!("[SETUP] step: runtime manager registered");
             // Apply optimization settings from DB to runtime before any model loads.
             // This ensures users' context/batch/GPU preferences are respected on first model load,
             // not just on subsequent saves via the Settings page.
@@ -888,6 +932,10 @@ pub fn run() {
                 vitals.error
             );
 
+            // Determine whether this launch is air-gapped from environment or deployment config.
+            let air_gapped = is_air_gapped_launch(&db_path_for_team);
+            tracing::info!("Air-gapped launch: {air_gapped}");
+            app.manage(air_gapped);
             // Create and register LicenseManager for B2B feature gating
             println!("[SETUP] step: LicenseManager::new...");
             let license_manager = crate::license_manager::LicenseManager::new(db_path_clone);
@@ -900,7 +948,6 @@ pub fn run() {
             // Create team host (stopped by default) and client
             let team_host = std::sync::RwLock::new(None::<crate::team_host::TeamHost>);
             app.manage(team_host);
-            app.manage(crate::team_client::TeamClient::new());
 
             // Ensure team host tables exist
             println!("[SETUP] step: ensure_tables...");
@@ -955,9 +1002,9 @@ pub fn run() {
             // Workspace root state used by backend scope guards.
             app.manage(crate::policy::WorkspaceState::new());
 
-            // Create MCP manager for external tool integration.
+            // Create MCP manager for external tool integration
             // Servers are started lazily on the first tool call or tools/list request.
-            let mcp_manager = mcp::McpManager::new();
+            let mcp_manager = mcp::McpManager::new(db_path_for_team.clone());
             app.manage(mcp_manager);
             println!("[SETUP] step: mcp ok");
 
@@ -1093,6 +1140,13 @@ pub fn run() {
             coding_commands::truncate_agent_messages,
             coding_commands::rename_agent_session,
             coding_commands::delete_agent_session,
+            coding_commands::save_agent_session,
+            coding_commands::list_saved_sessions,
+            coding_commands::delete_saved_session,
+            coding_commands::restore_agent_session,
+            coding_commands::upsert_project,
+            coding_commands::list_projects,
+            coding_commands::delete_project,
             coding_commands::create_workspace_directory,
             coding_commands::delete_workspace_path,
             coding_commands::rename_workspace_path,
@@ -1100,11 +1154,14 @@ pub fn run() {
             coding_commands::git_checkpoint,
             coding_commands::git_commit_workspace,
             coding_commands::run_git_command,
+            commands::git_get_status,
+            commands::git_create_branch,
+            commands::git_commit_changes,
+            commands::git_push_branch,
+            commands::git_pull_branch,
+            commands::git_create_pull_request,
             coding_commands::run_checkpoint_git_command,
             coding_commands::agent_log,
-            coding_commands::list_projects,
-            coding_commands::upsert_project,
-            coding_commands::delete_project,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,
@@ -1120,6 +1177,10 @@ pub fn run() {
             search_commands::glob_search,
             search_commands::grep_search,
             search_commands::run_tests,
+            semantic_search::get_embedding_models,
+            semantic_search::index_workspace_command,
+            semantic_search::semantic_search_command,
+            coding_commands::tool_semantic_search,
             coding_commands::load_permissions,
             coding_commands::save_permission,
             policy::set_workspace_root,
@@ -1174,35 +1235,68 @@ pub fn run() {
             commands::activate_license,
             commands::get_license_info,
             commands::get_feature_flags,
+            commands::get_whop_checkout_url,
+            commands::handle_whop_webhook,
+            commands::validate_license_periodic,
             // Team host commands
             commands::start_team_host,
             commands::stop_team_host,
             commands::get_team_host_status,
+            commands::connect_team_host,
+            commands::disconnect_team_host,
+            commands::is_using_remote_host,
             // Admin / compliance commands
             commands::query_audit_events,
+            commands::export_audit_events,
+            commands::set_air_gap_mode,
+            commands::check_url_allowed,
+            commands::generate_access_control_report,
+            commands::generate_soc2_evidence_package,
+            commands::render_custom_compliance_report,
+            commands::log_access_event,
+            commands::get_data_residency_config,
+            commands::set_data_residency_config,
+
             commands::list_agent_sessions_count,
             // Team member management
             commands::list_team_members,
             commands::invite_team_member,
-            commands::revoke_team_member,
+            commands::revoke_seat,
+            commands::update_member_role,
             // Prompt library
             commands::list_prompts,
             commands::create_prompt,
             commands::delete_prompt,
+            commands::update_prompt,
+            commands::get_prompt_versions,
+            commands::rollback_prompt,
             // Model registry
             commands::list_published_models,
             commands::publish_model_to_registry,
             commands::unpublish_model,
+
             // Shared sessions
             commands::list_shared_sessions,
             commands::share_agent_session,
+            commands::share_agent_session_full,
+            commands::get_shared_session_context,
+            commands::continue_shared_session,
+            commands::update_shared_session_permission,
+            commands::delete_shared_session,
             // Settings enforcement
             commands::push_team_enforcement,
+            commands::update_team_enforcement_config,
             commands::get_team_enforcement,
+            commands::get_team_enforcement_config,
+            // Shared inference endpoints
+            commands::list_shared_inference_endpoints,
+            commands::save_shared_inference_endpoint,
+            commands::delete_shared_inference_endpoint,
             // Usage tracking
             commands::get_usage_stats,
             commands::get_usage_by_member,
             commands::get_usage_by_model,
+            commands::get_team_billing_stats,
             commands::get_usage_recent,
             // User profile
             commands::get_user_profile,
@@ -1213,6 +1307,52 @@ pub fn run() {
             // Proxy settings
             commands::get_proxy_settings,
             commands::set_proxy_settings,
+            // ─── Cluster Mode (Team/Enterprise) ───
+            cluster_commands::add_worker_by_ip,
+            cluster_commands::discover_workers,
+            cluster_commands::list_workers,
+            cluster_commands::remove_worker,
+            cluster_commands::regenerate_worker_token,
+            cluster_commands::get_cluster_status,
+            cluster_commands::get_cluster_metrics,
+            cluster_commands::get_cluster_audit_log,
+            cluster_commands::get_cluster_tls_state,
+            cluster_commands::rotate_cluster_tls,
+            cluster_commands::set_cluster_mode_enabled,
+            // ─── SSO (Enterprise) ───
+            sso::configure_sso,
+            sso::get_sso_config,
+            sso::is_sso_enabled,
+            sso::begin_oidc_auth,
+            sso::complete_oidc_auth,
+            sso::process_saml_response,
+            sso::get_sso_session,
+            sso::has_valid_sso_session,
+            sso::sso_sign_out,
+            // ─── IT Administration (Enterprise) ───
+            it_admin::apply_deployment_config_command,
+            it_admin::load_deployment_config_command,
+            it_admin::get_auto_update_config_command,
+            it_admin::set_auto_update_config_command,
+            it_admin::generate_it_usage_report_command,
+            it_admin::get_proxy_config_command,
+            it_admin::export_gpo_template_command,
+            // ─── Settings Enforcement views + GDPR data portability ───
+            commands::sync_team_enforcement,
+            commands::get_enforced_restrictions,
+            commands::check_feature_allowed,
+            commands::export_user_data,
+            commands::erase_user_data,
+            // ─── Team seat lifecycle + compliance reports ───
+            commands::list_team_seats,
+            commands::invite_team_seat,
+            commands::revoke_team_seat,
+            commands::transfer_team_seat,
+            commands::activate_team_seat,
+            commands::get_seat_info,
+            commands::generate_gdpr_report,
+            commands::generate_hipaa_report,
+            commands::generate_data_residency_report,
             // Agent personas
             commands::get_personas,
             commands::save_personas,
